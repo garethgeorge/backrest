@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "यदि कंटेनर बैकअप शुरू होने से पहले ही बंद थे, तो उन्हें वैसा ही छोड़ देता है।",
   "hooks_docker_only_restore_affected_label": "केवल इस बैकअप द्वारा बंद/पॉज़ किए गए कंटेनरों को रिस्टोर करें",
-  "hooks_docker_stop_timeout_label": "स्टॉप टाइमआउट (सेकंड)"
+  "hooks_docker_stop_timeout_label": "स्टॉप टाइमआउट (सेकंड)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

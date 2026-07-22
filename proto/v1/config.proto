@@ -131,10 +131,12 @@ message Repo {
   string origin_instance_id = 14 [json_name="originInstanceId", (v1.field_meta).external_config = EXTERNAL_CONFIG_FORBIDDEN]; // set when this repo was pushed from a remote instance; marks it as non-editable
   ForgetPolicy forget_policy = 15 [json_name="forgetPolicy"]; // optional repo-level forget policy. If set, overrides per-plan retention policies.
   Engine engine = 16 [json_name="engine"]; // backup engine used for this repo (defaults to restic if unspecified).
+  string description = 17 [json_name="description"]; // human-readable description of this repo.
 }
 
 message Plan {
   string id = 1 [json_name="id", (v1.field_meta).identity_key = true]; // unique but human readable ID for this plan.
+  string description = 15 [json_name="description"]; // human-readable description of this plan.
   string repo = 2 [json_name="repo"]; // ID of the repo to use.
   repeated string paths = 4 [json_name="paths"]; // paths to include in the backup.
   repeated string excludes = 5 [json_name="excludes"]; // glob patterns to exclude.

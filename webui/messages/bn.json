@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "ব্যাকআপ শুরু হওয়ার আগেই যদি কন্টেইনারগুলো বন্ধ থাকে, তবে সেগুলোকে অপরিবর্তিত রাখে।",
   "hooks_docker_only_restore_affected_label": "শুধুমাত্র এই ব্যাকআপের মাধ্যমে বন্ধ/পজ করা কন্টেইনারগুলোই পুনরুদ্ধার করুন",
-  "hooks_docker_stop_timeout_label": "বন্ধ করার টাইমআউট (সেকেন্ড)"
+  "hooks_docker_stop_timeout_label": "বন্ধ করার টাইমআউট (সেকেন্ড)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }
