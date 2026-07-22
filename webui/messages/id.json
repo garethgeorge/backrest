@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "Membiarkan kontainer tetap tidak tersentuh jika sudah berhenti sebelum pencadangan dimulai.",
   "hooks_docker_only_restore_affected_label": "Hanya pulihkan kontainer yang dihentikan/dijeda oleh pencadangan ini",
-  "hooks_docker_stop_timeout_label": "Batas Waktu Henti (detik)"
+  "hooks_docker_stop_timeout_label": "Batas Waktu Henti (detik)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

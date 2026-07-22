@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "백업이 시작되기 전에 이미 중지되어 있던 컨테이너는 그대로 유지합니다.",
   "hooks_docker_only_restore_affected_label": "이 백업에서 중지/일시 중지된 컨테이너만 복원",
-  "hooks_docker_stop_timeout_label": "중지 시간 제한 (초)"
+  "hooks_docker_stop_timeout_label": "중지 시간 제한 (초)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

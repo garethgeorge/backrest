@@ -1,6 +1,6 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Code } from "@chakra-ui/react";
+import { Box, Code, Text } from "@chakra-ui/react";
 import { FiAlertTriangle, FiEdit2 } from "react-icons/fi";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
@@ -30,6 +30,7 @@ import {
 } from "../../components/ui/tabs";
 import { MAX_OPERATION_HISTORY } from "../../constants";
 import * as m from "../../paraglide/messages";
+import { nl2br } from "../../lib/util";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
@@ -269,6 +270,14 @@ export const RepoView = ({
           </>
         }
       />
+
+      {repoInConfig.description && (
+        <Box mb={4}>
+          <Text color="fg.muted" fontSize="sm">
+            {nl2br(repoInConfig.description)}
+          </Text>
+        </Box>
+      )}
 
       {isRustic && !rusticAvailable && (
         <StatusBanner
