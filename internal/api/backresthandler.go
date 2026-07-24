@@ -26,9 +26,11 @@ import (
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/eventemitter"
+	hooktypes "github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	orchestratorlogging "github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/platformutil"
@@ -1220,6 +1222,89 @@ func (s *BackrestHandler) GetRuntimeState(ctx context.Context, req *connect.Requ
 	}
 	return connect.NewResponse(s.orchestrator.RuntimeState()), nil
 }
+
+// TestHook sends a test message using the provided hook configuration.
+func (s *BackrestHandler) TestHook(ctx context.Context, req *connect.Request[v1.Hook]) (*connect.Response[emptypb.Empty], error) {
+	hook := req.Msg
+
+	handler, err := hooktypes.DefaultRegistry().GetHandler(hook)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unknown hook type: %w", err))
+	}
+
+	event := v1.Hook_CONDITION_SNAPSHOT_SUCCESS
+	if len(hook.Conditions) > 0 {
+		event = hook.Conditions[0]
+	}
+
+	vars := tasks.HookVars{
+		Task:     "test hook",
+		Event:    event,
+		Repo:     &v1.Repo{Id: "test-repo", Guid: "test-guid"},
+		Plan:     &v1.Plan{Id: "test-plan", Repo: "test-repo"},
+		CurTime:  time.Now(),
+		Duration: 0,
+	}
+
+	ctx = orchestratorlogging.ContextWithWriter(ctx, io.Discard)
+	if err := handler.Execute(ctx, hook, vars, &testHookRunner{}, event); err != nil {
+		return nil, fmt.Errorf("failed to execute test hook: %w", err)
+	}
+
+	return connect.NewResponse(&emptypb.Empty{}), nil
+}
+
+type testHookRunner struct{}
+
+func (r *testHookRunner) InstanceID() string { return "test" }
+
+func (r *testHookRunner) GetOperation(id int64) (*v1.Operation, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *testHookRunner) CreateOperation(op ...*v1.Operation) error { return nil }
+
+func (r *testHookRunner) UpdateOperation(op ...*v1.Operation) error { return nil }
+
+func (r *testHookRunner) DeleteOperation(id ...int64) error { return nil }
+
+func (r *testHookRunner) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
+	return nil
+}
+
+func (r *testHookRunner) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
+	return nil
+}
+
+func (r *testHookRunner) GetRepo(repoID string) (*v1.Repo, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *testHookRunner) GetPlan(planID string) (*v1.Plan, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *testHookRunner) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	return plan.GetPaths(), nil, nil
+}
+
+func (r *testHookRunner) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestrator, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *testHookRunner) ScheduleTask(task tasks.Task, priority int) error { return nil }
+
+func (r *testHookRunner) Config() *v1.Config { return &v1.Config{} }
+
+func (r *testHookRunner) Logger(ctx context.Context) *zap.Logger { return zap.L() }
+
+func (r *testHookRunner) LogrefWriter() (string, io.WriteCloser, error) {
+	return "test", &nopWriteCloser{io.Discard}, nil
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
 
 // withLookupCode tags err with connect.CodeNotFound when it stems from a missing
 // repo or plan lookup (orchestrator.ErrRepoNotFound / ErrPlanNotFound), preserving

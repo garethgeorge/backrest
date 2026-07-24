@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  HookSchema,
   Hook_ConditionSchema,
   Hook_Docker_ActionSchema,
   Hook_OnErrorSchema,
@@ -29,6 +30,7 @@ import {
   FiHash,
   FiRadio,
   FiBox,
+  FiPlay,
 } from "react-icons/fi";
 import {
   MenuTrigger,
@@ -43,6 +45,9 @@ import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
 import { SecretRefHint } from "./SecretRefHint";
+import { backrestService } from "../../api/client";
+import { alerts } from "./Alerts";
+import { fromJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 
 export interface DockerHookFields {
@@ -395,6 +400,20 @@ const HookItem = ({
   onChange: (h: HookFields) => void;
 }) => {
   const typeName = findHookTypeName(hook);
+  const [testing, setTesting] = React.useState(false);
+
+  const handleTest = async () => {
+    setTesting(true);
+    try {
+      const hookProto = fromJson(HookSchema, hook as any, { ignoreUnknownFields: true });
+      await backrestService.testHook(hookProto);
+      alerts.success("Test hook sent successfully");
+    } catch (e: any) {
+      alerts.error("Test hook failed: " + e.message);
+    } finally {
+      setTesting(false);
+    }
+  };
 
   // @ts-ignore
   const handleConditionChange = (value: string | string[]) => {
@@ -411,6 +430,17 @@ const HookItem = ({
           <Text fontWeight="bold">
             {m.hooks_form_list_hook()} {index + 1}: {typeName}
           </Text>
+          <IconButton
+            size="xs"
+            variant="ghost"
+            colorPalette="blue"
+            onClick={handleTest}
+            aria-label="Test hook"
+            loading={testing}
+            data-testid="hook-test"
+          >
+            <FiPlay />
+          </IconButton>
           <IconButton
             size="xs"
             variant="ghost"

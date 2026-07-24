@@ -2926,7 +2926,7 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x12STATE_TOPIC_CONFIG\x10\x01\x12\x1d\n" +
 	"\x19STATE_TOPIC_RUNTIME_STATE\x10\x02\x12\x1b\n" +
 	"\x17STATE_TOPIC_PEER_STATES\x10\x03\x12!\n" +
-	"\x1dSTATE_TOPIC_DOCKER_CONTAINERS\x10\x042\xdd\r\n" +
+	"\x1dSTATE_TOPIC_DOCKER_CONTAINERS\x10\x042\x8d\x0e\n" +
 	"\bBackrest\x121\n" +
 	"\tGetConfig\x12\x16.google.protobuf.Empty\x1a\n" +
 	".v1.Config\"\x00\x12%\n" +
@@ -2962,7 +2962,8 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x0fGetCapabilities\x12\x16.google.protobuf.Empty\x1a\x18.v1.CapabilitiesResponse\"\x00\x125\n" +
 	"\tPausePlan\x12\x14.v1.PausePlanRequest\x1a\x10.v1.RuntimeState\"\x00\x12=\n" +
 	"\x0fGetRuntimeState\x12\x16.google.protobuf.Empty\x1a\x10.v1.RuntimeState\"\x00\x12<\n" +
-	"\x0eGetStateEvents\x12\x16.google.protobuf.Empty\x1a\x0e.v1.StateEvent\"\x000\x01B,Z*github.com/garethgeorge/backrest/gen/go/v1b\x06proto3"
+	"\x0eGetStateEvents\x12\x16.google.protobuf.Empty\x1a\x0e.v1.StateEvent\"\x000\x01\x12.\n" +
+	"\bTestHook\x12\b.v1.Hook\x1a\x16.google.protobuf.Empty\"\x00B,Z*github.com/garethgeorge/backrest/gen/go/v1b\x06proto3"
 
 var (
 	file_v1_service_proto_rawDescOnce sync.Once
@@ -3029,11 +3030,12 @@ var file_v1_service_proto_goTypes = []any{
 	(*emptypb.Empty)(nil),                            // 47: google.protobuf.Empty
 	(*Config)(nil),                                   // 48: v1.Config
 	(*types.StringValue)(nil),                        // 49: types.StringValue
-	(*OperationEvent)(nil),                           // 50: v1.OperationEvent
-	(*OperationList)(nil),                            // 51: v1.OperationList
-	(*ResticSnapshotList)(nil),                       // 52: v1.ResticSnapshotList
-	(*types.BytesValue)(nil),                         // 53: types.BytesValue
-	(*types.StringList)(nil),                         // 54: types.StringList
+	(*Hook)(nil),                                     // 50: v1.Hook
+	(*OperationEvent)(nil),                           // 51: v1.OperationEvent
+	(*OperationList)(nil),                            // 52: v1.OperationList
+	(*ResticSnapshotList)(nil),                       // 53: v1.ResticSnapshotList
+	(*types.BytesValue)(nil),                         // 54: types.BytesValue
+	(*types.StringList)(nil),                         // 55: types.StringList
 }
 var file_v1_service_proto_depIdxs = []int32{
 	43, // 0: v1.CheckRepoExistsRequest.repo:type_name -> v1.Repo
@@ -3084,35 +3086,37 @@ var file_v1_service_proto_depIdxs = []int32{
 	34, // 45: v1.Backrest.PausePlan:input_type -> v1.PausePlanRequest
 	47, // 46: v1.Backrest.GetRuntimeState:input_type -> google.protobuf.Empty
 	47, // 47: v1.Backrest.GetStateEvents:input_type -> google.protobuf.Empty
-	48, // 48: v1.Backrest.GetConfig:output_type -> v1.Config
-	48, // 49: v1.Backrest.SetConfig:output_type -> v1.Config
-	7,  // 50: v1.Backrest.SetupSftp:output_type -> v1.SetupSftpResponse
-	9,  // 51: v1.Backrest.CheckRepoExists:output_type -> v1.CheckRepoExistsResponse
-	48, // 52: v1.Backrest.AddRepo:output_type -> v1.Config
-	48, // 53: v1.Backrest.RemoveRepo:output_type -> v1.Config
-	50, // 54: v1.Backrest.GetOperationEvents:output_type -> v1.OperationEvent
-	51, // 55: v1.Backrest.GetOperations:output_type -> v1.OperationList
-	52, // 56: v1.Backrest.ListSnapshots:output_type -> v1.ResticSnapshotList
-	18, // 57: v1.Backrest.ListSnapshotFiles:output_type -> v1.ListSnapshotFilesResponse
-	47, // 58: v1.Backrest.Backup:output_type -> google.protobuf.Empty
-	4,  // 59: v1.Backrest.DoRepoTask:output_type -> v1.ScheduleTaskResponse
-	4,  // 60: v1.Backrest.Forget:output_type -> v1.ScheduleTaskResponse
-	4,  // 61: v1.Backrest.Restore:output_type -> v1.ScheduleTaskResponse
-	47, // 62: v1.Backrest.Cancel:output_type -> google.protobuf.Empty
-	53, // 63: v1.Backrest.GetLogs:output_type -> types.BytesValue
-	23, // 64: v1.Backrest.RunCommand:output_type -> v1.RunCommandResponse
-	49, // 65: v1.Backrest.GetDownloadURL:output_type -> types.StringValue
-	47, // 66: v1.Backrest.ClearHistory:output_type -> google.protobuf.Empty
-	54, // 67: v1.Backrest.PathAutocomplete:output_type -> types.StringList
-	26, // 68: v1.Backrest.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
-	28, // 69: v1.Backrest.GeneratePairingToken:output_type -> v1.GeneratePairingTokenResponse
-	30, // 70: v1.Backrest.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
-	33, // 71: v1.Backrest.GetCapabilities:output_type -> v1.CapabilitiesResponse
-	35, // 72: v1.Backrest.PausePlan:output_type -> v1.RuntimeState
-	35, // 73: v1.Backrest.GetRuntimeState:output_type -> v1.RuntimeState
-	36, // 74: v1.Backrest.GetStateEvents:output_type -> v1.StateEvent
-	48, // [48:75] is the sub-list for method output_type
-	21, // [21:48] is the sub-list for method input_type
+	50, // 48: v1.Backrest.TestHook:input_type -> v1.Hook
+	48, // 49: v1.Backrest.GetConfig:output_type -> v1.Config
+	48, // 50: v1.Backrest.SetConfig:output_type -> v1.Config
+	7,  // 51: v1.Backrest.SetupSftp:output_type -> v1.SetupSftpResponse
+	9,  // 52: v1.Backrest.CheckRepoExists:output_type -> v1.CheckRepoExistsResponse
+	48, // 53: v1.Backrest.AddRepo:output_type -> v1.Config
+	48, // 54: v1.Backrest.RemoveRepo:output_type -> v1.Config
+	51, // 55: v1.Backrest.GetOperationEvents:output_type -> v1.OperationEvent
+	52, // 56: v1.Backrest.GetOperations:output_type -> v1.OperationList
+	53, // 57: v1.Backrest.ListSnapshots:output_type -> v1.ResticSnapshotList
+	18, // 58: v1.Backrest.ListSnapshotFiles:output_type -> v1.ListSnapshotFilesResponse
+	47, // 59: v1.Backrest.Backup:output_type -> google.protobuf.Empty
+	4,  // 60: v1.Backrest.DoRepoTask:output_type -> v1.ScheduleTaskResponse
+	4,  // 61: v1.Backrest.Forget:output_type -> v1.ScheduleTaskResponse
+	4,  // 62: v1.Backrest.Restore:output_type -> v1.ScheduleTaskResponse
+	47, // 63: v1.Backrest.Cancel:output_type -> google.protobuf.Empty
+	54, // 64: v1.Backrest.GetLogs:output_type -> types.BytesValue
+	23, // 65: v1.Backrest.RunCommand:output_type -> v1.RunCommandResponse
+	49, // 66: v1.Backrest.GetDownloadURL:output_type -> types.StringValue
+	47, // 67: v1.Backrest.ClearHistory:output_type -> google.protobuf.Empty
+	55, // 68: v1.Backrest.PathAutocomplete:output_type -> types.StringList
+	26, // 69: v1.Backrest.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
+	28, // 70: v1.Backrest.GeneratePairingToken:output_type -> v1.GeneratePairingTokenResponse
+	30, // 71: v1.Backrest.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
+	33, // 72: v1.Backrest.GetCapabilities:output_type -> v1.CapabilitiesResponse
+	35, // 73: v1.Backrest.PausePlan:output_type -> v1.RuntimeState
+	35, // 74: v1.Backrest.GetRuntimeState:output_type -> v1.RuntimeState
+	36, // 75: v1.Backrest.GetStateEvents:output_type -> v1.StateEvent
+	47, // 76: v1.Backrest.TestHook:output_type -> google.protobuf.Empty
+	49, // [49:77] is the sub-list for method output_type
+	21, // [21:49] is the sub-list for method input_type
 	21, // [21:21] is the sub-list for extension type_name
 	21, // [21:21] is the sub-list for extension extendee
 	0,  // [0:21] is the sub-list for field type_name
