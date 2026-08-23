@@ -36,6 +36,7 @@ import {
   GetOperationsRequestSchema,
   OpSelectorSchema,
   SummaryDashboardResponse,
+  SummaryDashboardResponse_BackupChart,
   SummaryDashboardResponse_Summary,
 } from "../../../gen/ts/v1/service_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
@@ -59,7 +60,7 @@ import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
 import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
 import * as m from "../../paraglide/messages";
-import { HistoryStrip } from "./HistoryStrip";
+import { DayCell, HistoryStrip } from "./HistoryStrip";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -290,6 +291,31 @@ function summaryStatus(
   }
 
   return { latestTs, running, state, color: STATE_COLORS[state] };
+}
+
+const DAY_MS = 86_400_000;
+
+// Returns the flow ID of the first backup in the chart that falls on the day
+// starting at dayTimestampMs, if any.
+function flowIdForDay(
+  chart: SummaryDashboardResponse_BackupChart | undefined,
+  dayTimestampMs: bigint,
+): bigint | undefined {
+  if (!chart || dayTimestampMs === 0n) return undefined;
+  const start = dayTimestampMs;
+  const end = start + BigInt(DAY_MS);
+  for (let i = 0; i < chart.flowId.length; i++) {
+    const ts = chart.timestampMs[i];
+    if (ts >= start && ts < end) {
+      return chart.flowId[i];
+    }
+  }
+  return undefined;
+}
+
+// Details page link for a summary, selecting the given flow if there is one.
+function detailsLink(base: string, flowId: bigint | string | undefined) {
+  return flowId !== undefined ? `${base}?flowId=${flowId.toString()}` : base;
 }
 
 // ─── Progress bar (animated shimmer) ─────────────────────────────────────────
@@ -588,7 +614,7 @@ const SummaryCardShell = ({
   // Target for the "X ago" line, e.g. the details page with the latest flow selected.
   latestTo?: string;
   // Target when a day in the 30-day history strip is clicked.
-  historyTo?: string;
+  historyTo?: (cell: DayCell) => string;
   title: string;
   subtitle?: string | null;
   status: SummaryStatus;
@@ -687,7 +713,9 @@ const SummaryCardShell = ({
         <Box mt="auto" pt={2}>
           <HistoryStrip
             buckets={historyBuckets}
-            onCellClick={historyTo ? () => navigate(historyTo) : undefined}
+            onCellClick={
+              historyTo ? (cell) => navigate(historyTo(cell)) : undefined
+            }
           />
           <RetentionFooter text={retentionTextLine} />
         </Box>
@@ -750,10 +778,12 @@ const PlanCard = ({
           ? `/plan/${summary.id}?flowId=${lastFlowId}`
           : `/plan/${summary.id}`
       }
-      historyTo={
-        lastFlowId
-          ? `/plan/${summary.id}?flowId=${lastFlowId}`
-          : `/plan/${summary.id}`
+      historyTo={(cell) =>
+        detailsLink(
+          `/plan/${summary.id}`,
+          cell.bucket &&
+            flowIdForDay(summary.recentBackups, cell.bucket.timestampMs),
+        )
       }
       title={prettyPlanId(summary.id)}
       subtitle={schedLine}
@@ -853,7 +883,13 @@ const RepoCard = ({
           ? `/repo/${summary.id}?flowId=${lastFlowId}`
           : `/repo/${summary.id}`
       }
-      historyTo={`/repo/${summary.id}`}
+      historyTo={(cell) =>
+        detailsLink(
+          `/repo/${summary.id}`,
+          cell.bucket &&
+            flowIdForDay(summary.recentBackups, cell.bucket.timestampMs),
+        )
+      }
       title={summary.id}
       status={status}
       hasOlderBackups={summary.historyLast30days.length >= 30}

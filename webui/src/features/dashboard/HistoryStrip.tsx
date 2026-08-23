@@ -18,7 +18,7 @@ type CellKind =
   | "err"
   | "other";
 
-interface DayCell {
+export interface DayCell {
   kind: CellKind;
   label: string; // local date label for the tooltip
   isToday: boolean;
@@ -282,7 +282,7 @@ export const HistoryStrip = ({
   onCellClick,
 }: {
   buckets: SummaryDashboardResponse_DayStatusBucket[];
-  onCellClick?: () => void;
+  onCellClick?: (cell: DayCell) => void;
 }) => {
   const cells = toCells(buckets);
 
@@ -325,7 +325,7 @@ export const HistoryStrip = ({
                   onCellClick
                     ? (e: React.MouseEvent) => {
                         e.stopPropagation();
-                        onCellClick();
+                        onCellClick(c);
                       }
                     : undefined
                 }
