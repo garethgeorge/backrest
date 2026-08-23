@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Flex,
@@ -95,9 +95,13 @@ const TREE_SPLITTER_PANELS = [
 export const OperationTreeView = ({
   req,
   isPlanView,
+  selectedFlowId,
+  selectPending,
 }: React.PropsWithoutRef<{
   req: GetOperationsRequest;
   isPlanView?: boolean;
+  selectedFlowId?: string;
+  selectPending?: boolean;
 }>) => {
   const config = useConfig()[0];
   const setScreenWidth = useState(window.innerWidth)[1];
@@ -260,6 +264,8 @@ export const OperationTreeView = ({
       <DisplayOperationTree
         operations={instanceBackups}
         isPlanView={isPlanView}
+        initialSelectedFlowId={selectedFlowId}
+        selectPending={selectPending}
         onSelect={handleSelect}
       />
     );
@@ -363,10 +369,14 @@ const DisplayOperationTree = React.memo(
     operations,
     isPlanView,
     onSelect,
+    initialSelectedFlowId,
+    selectPending,
   }: {
     operations: FlowDisplayInfo[];
     isPlanView?: boolean;
     onSelect?: (flow: FlowDisplayInfo | null) => any;
+    initialSelectedFlowId?: string;
+    selectPending?: boolean;
   }) => {
     const buildTreeData = () => {
       const leafGroupFn = (op: FlowDisplayInfo) => op.flowID.toString(16);
@@ -568,6 +578,60 @@ const DisplayOperationTree = React.memo(
       );
     }
     const [selectedValue, setSelectedValue] = useState<string[]>([]);
+
+    const onSelectRef = useRef(onSelect);
+    useEffect(() => {
+      onSelectRef.current = onSelect;
+    });
+    const lastAppliedSelection = useRef<string | undefined>(undefined);
+
+    useEffect(() => {
+      const selectionKey =
+        initialSelectedFlowId ?? (selectPending ? "PENDING" : undefined);
+      if (!selectionKey) return;
+      // Only apply an initial selection once. The collection is rebuilt as
+      // new operation data arrives, but we don't want to reset the user's
+      // manual selection each time.
+      if (lastAppliedSelection.current === selectionKey) {
+        return;
+      }
+
+      const matches = (n: OpTreeNode): boolean => {
+        if (initialSelectedFlowId) {
+          return n.backup?.flowID.toString() === initialSelectedFlowId;
+        }
+        if (selectPending) {
+          return n.backup?.status === OperationStatus.STATUS_PENDING;
+        }
+        return false;
+      };
+
+      const find = (
+        nodes: OpTreeNode[],
+        path: string[],
+      ): { node: OpTreeNode; path: string[] } | undefined => {
+        for (const n of nodes) {
+          if (matches(n)) {
+            return { node: n, path };
+          }
+          if (n.children) {
+            const found = find(n.children, [...path, n.id]);
+            if (found) return found;
+          }
+        }
+      };
+
+      const result = find(collection.rootNode.children ?? [], []);
+      if (!result) return;
+
+      const { node, path } = result;
+      setSelectedValue([node.id]);
+      setExpandedValue((prev) =>
+        Array.from(new Set([...prev, ...path, node.id])),
+      );
+      onSelectRef.current?.(node.backup!);
+      lastAppliedSelection.current = selectionKey;
+    }, [initialSelectedFlowId, selectPending, collection]);
 
     const renderNode = useCallback(
       ({ node, nodeState }: { node: OpTreeNode; nodeState: any }) =>

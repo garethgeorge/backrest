@@ -525,17 +525,34 @@ const StatusDot = ({ color, pulsing }: { color: string; pulsing?: boolean }) =>
     <Box w="9px" h="9px" borderRadius="full" bg={color} />
   );
 
-// One "Label value" pair in a card's meta row.
+// One "Label value" pair in a card's meta row. When onClick is given the
+// value becomes a link of its own (the click does not reach the card).
 const MetaItem = ({
   label,
   children,
+  onClick,
 }: {
   label: string;
   children: React.ReactNode;
+  onClick?: () => void;
 }) => (
   <Box fontSize="12.5px" color="fg.muted">
     {label}{" "}
-    <Text as="span" fontWeight="600" color="fg.default">
+    <Text
+      as="span"
+      fontWeight="600"
+      color="fg.default"
+      cursor={onClick ? "pointer" : undefined}
+      _hover={onClick ? { textDecoration: "underline" } : undefined}
+      onClick={
+        onClick
+          ? (e: React.MouseEvent) => {
+              e.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
+    >
       {children}
     </Text>
   </Box>
@@ -557,6 +574,7 @@ const RetentionFooter = ({ text }: { text: string | null }) =>
 
 const SummaryCardShell = ({
   to,
+  latestTo,
   title,
   subtitle,
   status,
@@ -566,6 +584,8 @@ const SummaryCardShell = ({
   children,
 }: {
   to: string;
+  // Target for the "X ago" line, e.g. the details page with the latest flow selected.
+  latestTo?: string;
   title: string;
   subtitle?: string | null;
   status: SummaryStatus;
@@ -639,7 +659,22 @@ const SummaryCardShell = ({
         </Flex>
 
         {status.latestTs > 0 && !status.running && status.state !== "idle" && (
-          <Text fontSize="13px" color="fg.muted" mt={3}>
+          <Text
+            fontSize="13px"
+            color="fg.muted"
+            mt={3}
+            alignSelf="flex-start"
+            cursor={latestTo ? "pointer" : undefined}
+            _hover={latestTo ? { textDecoration: "underline" } : undefined}
+            onClick={
+              latestTo
+                ? (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    navigate(latestTo);
+                  }
+                : undefined
+            }
+          >
             {agoText(status.latestTs)}
           </Text>
         )}
@@ -664,6 +699,7 @@ const PlanCard = ({
   summary: SummaryDashboardResponse_Summary;
   onFinished?: () => void;
 }) => {
+  const navigate = useNavigate();
   const [config] = useConfig();
   const status = summaryStatus(summary);
   const { running } = status;
@@ -687,6 +723,7 @@ const PlanCard = ({
   const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
   const protectedBytes = Number(summary.protectedBytes);
   const lastUploadBytes = Number(summary.recentBackups?.bytesAdded[0] ?? 0);
+  const lastFlowId = summary.recentBackups?.flowId[0]?.toString();
 
   const repoHasScheduledForget = hasScheduledForget(repoCfg);
   const rawRetLine = retentionText(
@@ -702,6 +739,11 @@ const PlanCard = ({
   return (
     <SummaryCardShell
       to={`/plan/${summary.id}`}
+      latestTo={
+        lastFlowId
+          ? `/plan/${summary.id}?flowId=${lastFlowId}`
+          : `/plan/${summary.id}`
+      }
       title={prettyPlanId(summary.id)}
       subtitle={schedLine}
       status={status}
@@ -739,12 +781,18 @@ const PlanCard = ({
       {!running && (
         <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
           {nextMs > 0 && (
-            <MetaItem label={m.dashboard_card_next_run()}>
+            <MetaItem
+              label={m.dashboard_card_next_run()}
+              onClick={() => navigate(`/plan/${summary.id}?select=pending`)}
+            >
               {untilText(nextMs) ?? m.dashboard_time_soon()}
             </MetaItem>
           )}
           {destLabel && (
-            <MetaItem label={m.dashboard_card_destination()}>
+            <MetaItem
+              label={m.dashboard_card_destination()}
+              onClick={() => navigate(`/repo/${destLabel}`)}
+            >
               {destLabel}
             </MetaItem>
           )}
@@ -773,6 +821,7 @@ const RepoCard = ({
 }) => {
   const [config] = useConfig();
   const status = summaryStatus(summary);
+  const lastFlowId = summary.recentBackups?.flowId[0]?.toString();
   const protectedBytes = Number(summary.protectedBytes);
   const totalSnapshots = Number(summary.totalSnapshots);
   const bytesAdded30d = Number(summary.bytesAddedLast30days);
@@ -788,6 +837,11 @@ const RepoCard = ({
   return (
     <SummaryCardShell
       to={`/repo/${summary.id}`}
+      latestTo={
+        lastFlowId
+          ? `/repo/${summary.id}?flowId=${lastFlowId}`
+          : `/repo/${summary.id}`
+      }
       title={summary.id}
       status={status}
       hasOlderBackups={summary.historyLast30days.length >= 30}
@@ -954,7 +1008,9 @@ const RecentActivity = ({
               outlineColor: "colorPalette.focusRing",
               outlineOffset: "-2px",
             }}
-            onClick={() => navigate(`/plan/${row.planId}`)}
+            onClick={() =>
+              navigate(`/plan/${row.planId}?flowId=${row.flowId.toString()}`)
+            }
           >
             <Flex align="center" gap="13px">
               <Box
