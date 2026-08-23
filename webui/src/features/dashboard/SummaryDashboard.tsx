@@ -575,6 +575,7 @@ const RetentionFooter = ({ text }: { text: string | null }) =>
 const SummaryCardShell = ({
   to,
   latestTo,
+  historyTo,
   title,
   subtitle,
   status,
@@ -586,6 +587,8 @@ const SummaryCardShell = ({
   to: string;
   // Target for the "X ago" line, e.g. the details page with the latest flow selected.
   latestTo?: string;
+  // Target when a day in the 30-day history strip is clicked.
+  historyTo?: string;
   title: string;
   subtitle?: string | null;
   status: SummaryStatus;
@@ -682,7 +685,10 @@ const SummaryCardShell = ({
         {children}
 
         <Box mt="auto" pt={2}>
-          <HistoryStrip buckets={historyBuckets} />
+          <HistoryStrip
+            buckets={historyBuckets}
+            onCellClick={historyTo ? () => navigate(historyTo) : undefined}
+          />
           <RetentionFooter text={retentionTextLine} />
         </Box>
       </Card.Body>
@@ -740,6 +746,11 @@ const PlanCard = ({
     <SummaryCardShell
       to={`/plan/${summary.id}`}
       latestTo={
+        lastFlowId
+          ? `/plan/${summary.id}?flowId=${lastFlowId}`
+          : `/plan/${summary.id}`
+      }
+      historyTo={
         lastFlowId
           ? `/plan/${summary.id}?flowId=${lastFlowId}`
           : `/plan/${summary.id}`
@@ -842,6 +853,7 @@ const RepoCard = ({
           ? `/repo/${summary.id}?flowId=${lastFlowId}`
           : `/repo/${summary.id}`
       }
+      historyTo={`/repo/${summary.id}`}
       title={summary.id}
       status={status}
       hasOlderBackups={summary.historyLast30days.length >= 30}

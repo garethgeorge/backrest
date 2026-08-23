@@ -279,8 +279,10 @@ function cellAriaLabel(cell: DayCell): string {
 
 export const HistoryStrip = ({
   buckets,
+  onCellClick,
 }: {
   buckets: SummaryDashboardResponse_DayStatusBucket[];
+  onCellClick?: () => void;
 }) => {
   const cells = toCells(buckets);
 
@@ -318,7 +320,20 @@ export const HistoryStrip = ({
                 bg={style.bg}
                 opacity={style.dim ? 0.35 : 1}
                 _dark={style.dim ? { opacity: 0.65 } : undefined}
-                cursor="default"
+                cursor={onCellClick ? "pointer" : "default"}
+                onClick={
+                  onCellClick
+                    ? (e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        onCellClick();
+                      }
+                    : undefined
+                }
+                _hover={
+                  onCellClick
+                    ? { boxShadow: "0 0 0 2px var(--chakra-colors-fg-muted)" }
+                    : undefined
+                }
                 outline={c.isToday ? "2px solid" : undefined}
                 outlineColor={c.isToday ? "fg" : undefined}
                 outlineOffset={c.isToday ? "0px" : undefined}
