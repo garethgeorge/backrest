@@ -1,16 +1,18 @@
 import { create } from "@bufbuild/protobuf";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationSchema,
   OperationStatus,
 } from "../../../gen/ts/v1/operations_pb";
+import { BackupProgressEntrySchema } from "../../../gen/ts/v1/restic_pb";
 import { BytesValueSchema } from "../../../gen/ts/types/value_pb";
 import { backrestService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
-import { OperationRow } from "./OperationRow";
+import { BackupOperationStatus, OperationRow } from "./OperationRow";
 
 const waitForInteractOutsideReady = () =>
   act(
@@ -124,4 +126,48 @@ describe("OperationRow", () => {
       ),
     );
   });
+});
+
+describe("backup remaining time in operation details", () => {
+  it.each([
+    OperationStatus.STATUS_ERROR,
+    OperationStatus.STATUS_USER_CANCELLED,
+    OperationStatus.STATUS_SYSTEM_CANCELLED,
+  ])(
+    "removes the estimate after transitioning to status %s",
+    (terminalStatus) => {
+      const status = create(BackupProgressEntrySchema, {
+        entry: {
+          case: "status",
+          value: {
+            secondsElapsed: 60n,
+            secondsRemaining: 200n,
+            bytesDone: 1024n,
+            totalBytes: 2048n,
+          },
+        },
+      });
+      const { rerender } = render(
+        <BackupOperationStatus
+          status={status}
+          operationStatus={OperationStatus.STATUS_INPROGRESS}
+        />,
+        {
+          wrapper: ({ children }) => (
+            <ChakraProvider value={defaultSystem}>{children}</ChakraProvider>
+          ),
+        },
+      );
+      expect(screen.getByText("1m / ~3m20s")).toBeInTheDocument();
+
+      rerender(
+        <BackupOperationStatus
+          status={status}
+          operationStatus={terminalStatus}
+        />,
+      );
+      expect(screen.queryByText(/~3m20s/)).not.toBeInTheDocument();
+      expect(screen.getByText("1m")).toBeInTheDocument();
+    },
+  );
 });

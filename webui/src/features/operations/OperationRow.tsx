@@ -35,7 +35,9 @@ import {
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
   formatBytes,
+  formatCoarseDuration,
   formatDuration,
+  formatRemainingTime,
   formatTime,
   normalizeSnapshotId,
 } from "../../lib/formatting";
@@ -194,6 +196,7 @@ export const OperationRow = ({
       children: (
         <BackupOperationStatus
           status={backupOp.lastStatus}
+          operationStatus={operation.status}
           dryRun={backupOp.dryRun}
         />
       ),
@@ -658,11 +661,13 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
   );
 };
 
-const BackupOperationStatus = ({
+export const BackupOperationStatus = ({
   status,
+  operationStatus,
   dryRun,
 }: {
   status?: BackupProgressEntry;
+  operationStatus: OperationStatus;
   dryRun?: boolean;
 }) => {
   if (!status) {
@@ -692,6 +697,21 @@ const BackupOperationStatus = ({
                 ? "—"
                 : `${Number(st.filesDone).toLocaleString()} / ${Number(st.totalFiles).toLocaleString()}`
             }
+          />
+          <StatCell
+            label={m.op_row_elapsed_remaining()}
+            value={[
+              formatCoarseDuration(Number(st.secondsElapsed)),
+              operationStatus === OperationStatus.STATUS_INPROGRESS
+                ? formatRemainingTime(
+                    Number(st.secondsRemaining),
+                    Number(st.secondsElapsed),
+                    Number(st.bytesDone),
+                  )
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" / ")}
           />
         </SimpleGrid>
         {st.currentFile && st.currentFile.length > 0 && (
