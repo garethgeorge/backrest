@@ -2,9 +2,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Locator } from '@playwright/test';
+import { create, fromBinary, fromJson } from '@bufbuild/protobuf';
+import { ConfigSchema } from '../../gen/ts/v1/config_pb';
+import { AddRepoRequestSchema, CheckRepoExistsRequestSchema } from '../../gen/ts/v1/service_pb';
 import { test as harnessTest, expect } from '../harness/fixtures';
 import { BackrestInstance } from '../harness/backrest';
-import { seedInstance, seedPlan } from '../harness/seed';
+import { backrestClient, seedInstance, seedPlan } from '../harness/seed';
 import { SftpServer } from '../harness/sftpserver';
 
 /**
@@ -194,6 +197,96 @@ test.describe('sftp-backed repository', () => {
     const snapshotEntries = await fs.readdir(path.join(repoDir, 'snapshots'));
     expect(snapshotEntries.length).toBe(1);
   });
+
+  for (const mode of ['args', 'command']) {
+    test(`retains custom sftp.${mode} when testing, editing and backing up an existing repo`, async ({
+      page,
+      sftp,
+      sftpBackrest: backrest,
+    }) => {
+      await seedInstance(backrest);
+      const sshConfigPath = path.join(sftp.root, 'client_config');
+      await fs.writeFile(
+        sshConfigPath,
+        [
+          'Host storage-alias',
+          `  HostName ${sftp.host}`,
+          `  User ${sftp.user}`,
+          `  Port ${sftp.port}`,
+          `  IdentityFile ${sftp.clientKeyPath}`,
+          `  UserKnownHostsFile ${sftp.knownHostsPath}`,
+          '  BatchMode yes',
+          '  IdentitiesOnly yes',
+          '  StrictHostKeyChecking yes',
+          '',
+        ].join('\n'),
+      );
+      const repoDir = path.join(sftp.reposDir, 'existing');
+      const uri = `sftp:storage-alias:${repoDir}`;
+      const flags = [
+        '--verbose',
+        mode === 'args'
+          ? `--option=sftp.args=-F${sshConfigPath}`
+          : `--option=sftp.command='ssh -F ${sshConfigPath} -s storage-alias sftp'`,
+      ];
+      const client = backrestClient(backrest);
+      const seed = await client.addRepo(
+        create(AddRepoRequestSchema, {
+          repo: { id: 'existing', uri, password: PASSWORD, flags, autoUnlock: false },
+        }),
+      );
+      const repo = seed.repos.find((repo) => repo.id === 'existing');
+      expect(repo?.flags).toEqual(flags);
+
+      await page.goto(backrest.url);
+      const sidebarItem = page.getByTestId('sidebar-item-repo-existing');
+      await sidebarItem.hover();
+      await sidebarItem.getByRole('button').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await dialog.getByText('Auto Unlock', { exact: true }).click();
+
+      const testRequest = page.waitForRequest((req) => req.url().endsWith('/CheckRepoExists'));
+      await dialog.getByTestId('add-repo-test-config').click();
+      expect(
+        fromBinary(CheckRepoExistsRequestSchema, (await testRequest).postDataBuffer()!).repo,
+      ).toMatchObject({ flags, autoUnlock: true });
+      await expect(page.getByText(/and found an existing repo/)).toBeVisible({ timeout: 15_000 });
+
+      const saveRequest = page.waitForRequest((req) => req.url().endsWith('/AddRepo'));
+      await dialog.getByTestId('add-repo-submit').click();
+      expect(
+        fromBinary(AddRepoRequestSchema, (await saveRequest).postDataBuffer()!).repo,
+      ).toMatchObject({ flags, autoUnlock: true });
+      await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+      expect((await client.getConfig({})).repos.find((repo) => repo.id === 'existing')).toMatchObject(
+        { flags, autoUnlock: true, guid: repo?.guid },
+      );
+      const onDisk = fromJson(
+        ConfigSchema,
+        JSON.parse(await fs.readFile(backrest.configFile, 'utf8')),
+      );
+      expect(onDisk.repos.find((repo) => repo.id === 'existing')).toMatchObject({
+        flags,
+        autoUnlock: true,
+      });
+
+      const dataPath = await backrest.makeTestData({
+        'hello.txt': 'backup after editing SFTP config',
+      });
+      await seedPlan(backrest, 'existing-plan', 'existing', [dataPath]);
+      await page.goto(`${backrest.url}/#/plan/existing-plan`);
+      await page.reload();
+      await page.getByTestId('plan-backup-now').click();
+      await page.getByRole('tab', { name: 'List View' }).click();
+      await expect(
+        page.locator('[data-testid="operation-row"][data-op-type="Backup"][data-status="success"]'),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect
+        .poll(async () => (await fs.readdir(path.join(repoDir, 'snapshots'))).length)
+        .toBe(1);
+    });
+  }
 
   test('unreachable sftp port: Test Configuration surfaces an error and the dialog stays open', async ({
     page,

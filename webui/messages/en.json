@@ -315,6 +315,8 @@
   "op_subtitle_took": "took {duration}",
   "add_repo_modal_button_set_env": "Set Environment Variable",
   "add_repo_modal_field_flags": "Flags",
+  "add_repo_modal_custom_sftp_flags": "This repository uses custom SSH options. Edit them under {advanced} → {flags}.",
+  "add_repo_modal_sftp_path_quotes": "SSH paths in this form cannot contain quotation marks.",
   "add_repo_modal_error_flag_format": "Value should be a CLI flag e.g. see restic --help",
   "add_repo_modal_button_set_flag": "Set Flag",
   "add_repo_modal_field_prune_policy_help": "Prune operations remove unreferenced data from your restic repository e.g. forgotten snapshots etc. This is the only time restic deletes data from storage. Prune should run infrequently, around once a month is a good starting point.",

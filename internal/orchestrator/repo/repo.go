@@ -74,9 +74,10 @@ func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath stri
 		opts = append(opts, extraOpts...)
 	}
 
-	// Add BatchMode=yes to sftp.args if it's not already set.
+	// Default to BatchMode only when SSH options are not supplied. restic
+	// rejects sftp.args and sftp.command when both are set.
 	if slices.IndexFunc(repoConfig.GetFlags(), func(a string) bool {
-		return strings.Contains(a, "sftp.args")
+		return strings.Contains(a, "sftp.args") || strings.Contains(a, "sftp.command=")
 	}) == -1 {
 		opts = append(opts, restic.WithFlags("-o", "sftp.args=-oBatchMode=yes"))
 	}
