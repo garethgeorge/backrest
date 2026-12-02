@@ -159,6 +159,135 @@ describe("AddRepoModal", () => {
     );
   });
 
+  it.each([
+    "--option=sftp.args=-F/config/ssh_config",
+    "--option=sftp.args='-oBatchMode=yes -i /key -oProxyJump=bastion'",
+    "-o 'sftp.command=ssh storage -s sftp'",
+  ])("preserves %s when testing or saving an unrelated edit", async (flag) => {
+    const flags = ["--verbose", flag];
+    const template = makeRepo({
+      id: "sftp-repo",
+      uri: "sftp:storage:/repo",
+      password: "example",
+      autoUnlock: false,
+      flags,
+    });
+    const config = makeConfig({ repos: [template] });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: true }),
+    );
+    vi.mocked(backrestService.addRepo).mockResolvedValue(config);
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config,
+    });
+
+    expect(
+      await screen.findByText(
+        m.add_repo_modal_custom_sftp_flags({
+          advanced: m.add_plan_modal_advanced(),
+          flags: m.add_repo_modal_field_flags(),
+        }),
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      await screen.findByText(m.add_repo_modal_field_auto_unlock()),
+    );
+    await user.click(screen.getByTestId("add-repo-test-config"));
+    await user.click(screen.getByTestId("add-repo-submit"));
+    const expected = expect.objectContaining({
+      repo: expect.objectContaining({ flags, autoUnlock: true }),
+    });
+    expect(backrestService.checkRepoExists).toHaveBeenCalledWith(expected);
+    expect(backrestService.addRepo).toHaveBeenCalledWith(expected);
+  });
+
+  it("edits a legacy SFTP flag while preserving SSH paths and flag order", async () => {
+    const template = makeRepo({
+      id: "sftp-repo",
+      uri: "sftp:storage:/repo",
+      password: "example",
+      flags: [
+        "--option=sftp.args='-oBatchMode=yes -i @/ssh/key -p 23 -oUserKnownHostsFile=/ssh/known_hosts'",
+        "--verbose",
+      ],
+    });
+    const config = makeConfig({ repos: [template] });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: true }),
+    );
+    vi.mocked(backrestService.addRepo).mockResolvedValue(config);
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config,
+    });
+
+    expect(await screen.findByTestId("add-repo-sftp-identity")).toHaveValue(
+      "@/ssh/key",
+    );
+    const port = screen.getByTestId("add-repo-sftp-port").querySelector("input")!;
+    expect(port).toHaveValue("23");
+    await user.clear(port);
+    await user.click(screen.getByTestId("add-repo-test-config"));
+    expect(backrestService.checkRepoExists).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          flags: [
+            `--option=sftp.args='-oBatchMode=yes -i "/ssh/key" -oUserKnownHostsFile="/ssh/known_hosts"'`,
+            "--verbose",
+          ],
+        }),
+      }),
+    );
+    await user.type(port, "2222");
+    port.select();
+    await user.paste("2222.5");
+    await user.tab();
+    await waitFor(() => expect(port).toHaveValue("2222"));
+    await user.click(screen.getByTestId("add-repo-submit"));
+
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          flags: [
+            `--option=sftp.args='-oBatchMode=yes -i "/ssh/key" -p 2222 -oUserKnownHostsFile="/ssh/known_hosts"'`,
+            "--verbose",
+          ],
+        }),
+      }),
+    );
+  });
+
+  it("keeps the path field usable when a quoted path is pasted in add mode", async () => {
+    const config = makeConfig();
+    vi.mocked(backrestService.addRepo).mockResolvedValue(config);
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config,
+    });
+    await fillCreateForm(user, {
+      id: "sftp-repo",
+      uri: "sftp:storage:/repo",
+      password: "example",
+    });
+
+    const path = await screen.findByTestId("add-repo-sftp-identity");
+    await user.click(path);
+    await user.paste('"/ssh/key"');
+    expect(
+      await screen.findByText(m.add_repo_modal_sftp_path_quotes()),
+    ).toBeVisible();
+    expect(path).toHaveValue("");
+    await user.paste("/ssh/key");
+    expect(path).toHaveValue("/ssh/key");
+    await user.click(screen.getByTestId("add-repo-submit"));
+
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          flags: [`--option=sftp.args='-oBatchMode=yes -i "/ssh/key"'`],
+        }),
+      }),
+    );
+  });
+
   it("edit mode prefills and disables identity fields and deletes via confirm", async () => {
     const template = makeRepo({
       id: "existing-repo",
