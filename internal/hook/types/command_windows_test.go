@@ -19,27 +19,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 )
 
-func assertTempPS1Cleaned(t *testing.T, logs string) {
-	t.Helper()
-	for _, line := range strings.Split(logs, "\n") {
-		if !strings.HasPrefix(line, "[script] [") {
-			continue
-		}
-		fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(line, "[script] ["), "]"))
-		if len(fields) == 0 {
-			continue
-		}
-		tmpPath := fields[len(fields)-1]
-		if strings.HasSuffix(tmpPath, ".ps1") {
-			if _, statErr := os.Stat(tmpPath); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("temporary PowerShell script %q was not cleaned up (statErr=%v)", tmpPath, statErr)
-			}
-			return
-		}
-	}
-	t.Fatalf("did not find .ps1 temp path in [script] logs:\n%s", logs)
-}
-
 func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 	if _, err := exec.LookPath("powershell.exe"); err != nil {
 		t.Fatalf("powershell.exe not found in PATH: %v", err)
@@ -61,7 +40,7 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 			t.Fatalf("Execute() error = %v\nlogs:\n%s", err, logBuf.String())
 		}
 
-		assertTempPS1Cleaned(t, logBuf.String())
+		assertTempScriptCleaned(t, logBuf.String())
 
 		out := extractOutputLines(logBuf.String())
 		if !strings.Contains(out, "branch=else") || strings.Contains(out, "branch=true") {
@@ -119,7 +98,7 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 			t.Fatalf("Execute() mutated caller vars.Error: got %q, want %q", vars.Error, rawErr)
 		}
 
-		assertTempPS1Cleaned(t, logBuf.String())
+		assertTempScriptCleaned(t, logBuf.String())
 
 		if out := extractOutputLines(logBuf.String()); !strings.Contains(out, "summary-ok") {
 			t.Fatalf("expected summary-ok in output, got:\n%s", out)
@@ -155,6 +134,6 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
 			t.Fatalf("expected exit code 42, got err=%v", err)
 		}
-		assertTempPS1Cleaned(t, logBuf.String())
+		assertTempScriptCleaned(t, logBuf.String())
 	})
 }

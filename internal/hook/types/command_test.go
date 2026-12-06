@@ -1513,25 +1513,7 @@ cat "$file"
 	}
 
 	// Verify temporary .ps1 path logged in [script] was cleaned up.
-	assertTempScriptCleaned := func(logs string) {
-		t.Helper()
-		for _, line := range strings.Split(logs, "\n") {
-			if strings.HasPrefix(line, "[script] [") {
-				fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(line, "[script] ["), "]"))
-				if len(fields) > 0 {
-					tmpPath := fields[len(fields)-1]
-					if strings.HasSuffix(tmpPath, ".ps1") {
-						if _, statErr := os.Stat(tmpPath); !errors.Is(statErr, os.ErrNotExist) {
-							t.Fatalf("temp file %q was not cleaned up (statErr=%v)", tmpPath, statErr)
-						}
-						return
-					}
-				}
-			}
-		}
-		t.Fatalf("did not find .ps1 path in [script] log:\n%s", logs)
-	}
-	assertTempScriptCleaned(logBuf.String())
+	assertTempScriptCleaned(t, logBuf.String())
 
 	// Also verify failing fake pwsh exits non-zero and still cleans up temp .ps1 file.
 	failWrapper := filepath.Join(tmpDir, "failbin", "pwsh")
@@ -1546,7 +1528,30 @@ cat "$file"
 	if err := (commandHandler{}).Execute(failCtx, commandHook(fmt.Sprintf("#!%s\necho hi", failWrapper)), &vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err == nil {
 		t.Fatalf("expected error from failing pwsh execution")
 	}
-	assertTempScriptCleaned(failLog.String())
+	assertTempScriptCleaned(t, failLog.String())
+}
+
+func assertTempScriptCleaned(t *testing.T, logs string) {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		if !strings.HasPrefix(line, "[script] [") {
+			continue
+		}
+		lineBody := strings.TrimSuffix(strings.TrimPrefix(line, "[script] ["), "]")
+		idx := strings.LastIndex(lineBody, " -File ")
+		if idx == -1 {
+			continue
+		}
+		tmpPath := lineBody[idx+len(" -File "):]
+		if !strings.HasSuffix(tmpPath, ".ps1") {
+			continue
+		}
+		if _, statErr := os.Stat(tmpPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("temp file %q was not cleaned up (statErr=%v)", tmpPath, statErr)
+		}
+		return
+	}
+	t.Fatalf("did not find .ps1 path in [script] log:\n%s", logs)
 }
 
 func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {

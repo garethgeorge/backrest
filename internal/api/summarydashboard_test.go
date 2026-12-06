@@ -526,6 +526,7 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
+	rolledOver := localMidnight(time.Now()).After(midnight)
 
 	findSummary := func(list []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
 		for _, item := range list {
@@ -550,23 +551,43 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 		if s.ProtectedBytes != snaps[3].totalBytes {
 			t.Errorf("%s: got ProtectedBytes=%d, want %d", s.Id, s.ProtectedBytes, snaps[3].totalBytes)
 		}
-		if len(s.HistoryLast_30Days) != 5 {
-			t.Fatalf("%s: expected 5 day buckets (days -4..0), got %d", s.Id, len(s.HistoryLast_30Days))
+		gotLen := len(s.HistoryLast_30Days)
+		if gotLen != 5 && !(rolledOver && gotLen == 6) {
+			t.Fatalf("%s: expected 5 day buckets (or 6 across midnight rollover), got %d", s.Id, gotLen)
 		}
-		// Day indices: 0 (-4, forgotten), 1 (-3, forgotten), 2 (-2, missed -> overdue), 3 (-1, active), 4 (today, active).
-		for dayIdx, b := range s.HistoryLast_30Days {
-			wantOverdue := dayIdx == 2
-			if b.Overdue != wantOverdue {
-				t.Errorf("%s day[%d]: Overdue=%v, want %v", s.Id, dayIdx, b.Overdue, wantOverdue)
+		byDay := make(map[int64]*v1.SummaryDashboardResponse_DayStatusBucket, gotLen)
+		for _, b := range s.HistoryLast_30Days {
+			byDay[b.TimestampMs] = b
+		}
+		// Offsets: -4 (forgotten), -3 (forgotten), -2 (missed -> overdue), -1 (active), 0 (today, active).
+		for offset := -4; offset <= 0; offset++ {
+			ts := midnight.AddDate(0, 0, offset).UnixMilli()
+			b, ok := byDay[ts]
+			if !ok {
+				t.Fatalf("%s: missing history bucket for day offset %d (%d)", s.Id, offset, ts)
 			}
-			if dayIdx == 2 {
+			wantOverdue := offset == -2
+			if b.Overdue != wantOverdue {
+				t.Errorf("%s offset %d: Overdue=%v, want %v", s.Id, offset, b.Overdue, wantOverdue)
+			}
+			if offset == -2 {
 				if len(b.StatusCounts) != 0 {
-					t.Errorf("%s day[2]: expected 0 status counts on missed day, got %+v", s.Id, b.StatusCounts)
+					t.Errorf("%s offset -2: expected 0 status counts on missed day, got %+v", s.Id, b.StatusCounts)
 				}
 			} else {
 				if len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS || b.StatusCounts[0].Count != 1 {
-					t.Errorf("%s day[%d]: expected 1 STATUS_SUCCESS, got %+v", s.Id, dayIdx, b.StatusCounts)
+					t.Errorf("%s offset %d: expected 1 STATUS_SUCCESS, got %+v", s.Id, offset, b.StatusCounts)
 				}
+			}
+		}
+		if rolledOver && gotLen == 6 {
+			ts := midnight.AddDate(0, 0, 1).UnixMilli()
+			b, ok := byDay[ts]
+			if !ok {
+				t.Fatalf("%s: missing rolled-over trailing bucket (%d)", s.Id, ts)
+			}
+			if b.Overdue || len(b.StatusCounts) != 0 {
+				t.Errorf("%s rolled-over bucket: expected empty non-overdue bucket, got Overdue=%v StatusCounts=%+v", s.Id, b.Overdue, b.StatusCounts)
 			}
 		}
 	}

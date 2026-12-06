@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,30 +21,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
-
-func copyRepoDir(t *testing.T, src, dst string) {
-	t.Helper()
-	if err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o600)
-	}); err != nil {
-		t.Fatalf("copyRepoDir(%q -> %q): %v", src, dst, err)
-	}
-}
 
 // TestLifecycle_AutoInitMoveURIAndRefreshConfig exercises the full config, API,
 // and orchestrator lifecycle:
@@ -232,10 +207,9 @@ func TestLifecycle_AutoInitMoveURIAndRefreshConfig(t *testing.T) {
 		t.Fatalf("cached RepoOrchestrator URI = %q, want %q", rorchV1.Config().GetUri(), repoDir1)
 	}
 
-	// 4. Copy the repository to repoDir2 and delete repoDir1 so any stale cached URI fails.
-	copyRepoDir(t, repoDir1, repoDir2)
-	if err := os.RemoveAll(repoDir1); err != nil {
-		t.Fatalf("RemoveAll(repoDir1): %v", err)
+	// 4. Move the repository to repoDir2 so any stale cached URI fails.
+	if err := os.Rename(repoDir1, repoDir2); err != nil {
+		t.Fatalf("os.Rename(repoDir1 -> repoDir2): %v", err)
 	}
 
 	checkMovedResp, err := handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
@@ -295,9 +269,8 @@ func TestLifecycle_AutoInitMoveURIAndRefreshConfig(t *testing.T) {
 
 	// 5. Move again to repoDir3, update ConfigManager directly, call Orchestrator.RefreshConfig(),
 	// and verify TASK_CHECK executes against repoDir3 using a newly invalidated RepoOrchestrator.
-	copyRepoDir(t, repoDir2, repoDir3)
-	if err := os.RemoveAll(repoDir2); err != nil {
-		t.Fatalf("RemoveAll(repoDir2): %v", err)
+	if err := os.Rename(repoDir2, repoDir3); err != nil {
+		t.Fatalf("os.Rename(repoDir2 -> repoDir3): %v", err)
 	}
 
 	if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
