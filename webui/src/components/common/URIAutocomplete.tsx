@@ -19,9 +19,8 @@ import { backrestService } from "../../api/client";
 import { isWindows } from "../../state/buildcfg";
 import { StringList } from "../../../gen/ts/types/value_pb";
 
-const sep = isWindows ? "\\" : "/";
-
 export const URIAutocomplete = (props: any) => {
+  const sep = isWindows ? "\\" : "/";
   // Extract specific props we handle manually, pass rest to Root.
   // inputProps (e.g. data-testid) are forwarded to the underlying input element.
   const { value, onChange, placeholder, disabled, inputProps, ...rest } = props;
@@ -74,7 +73,7 @@ export const URIAutocomplete = (props: any) => {
         setItems(newItems);
       })
       .catch((e) => console.error("Path autocomplete error:", e));
-  }, []);
+  }, [sep]);
 
   // Debounced fetch
   const debouncedFetch = useMemo(() => debounce(doFetch, 300), [doFetch]);

@@ -17,6 +17,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
+	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/google/shlex"
@@ -401,6 +402,10 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
+
+	if runtime.GOOS == "windows" {
+		target = platformutil.DenormalizeWindowsPath(target)
+	}
 
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
 

@@ -1261,6 +1261,207 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestResolveRestoreTarget(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 3, 11, 14, 5, 9, 0, time.UTC)
+	unixHome := func() (string, error) { return "/home/alice", nil }
+	winHome := func() (string, error) { return `C:\Users\Alice`, nil }
+	errHome := func() (string, error) { return "", errors.New("home not set") }
+
+	tests := []struct {
+		name      string
+		target    string
+		isWindows bool
+		getHome   func() (string, error)
+		want      string
+		wantCode  connect.Code
+	}{
+		{
+			name:      "unix empty uses HOME Downloads",
+			target:    "",
+			isWindows: false,
+			getHome:   unixHome,
+			want:      "/home/alice/Downloads/restic-restore-2026-03-11T14-05-09",
+		},
+		{
+			name:      "windows empty uses USERPROFILE Downloads",
+			target:    "   ",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `C:\Users\Alice\Downloads\restic-restore-2026-03-11T14-05-09`,
+		},
+		{
+			name:      "windows empty fails when home missing",
+			target:    "",
+			isWindows: true,
+			getHome:   errHome,
+			wantCode:  connect.CodeFailedPrecondition,
+		},
+		{
+			name:      "unix preserves /A path without mangling",
+			target:    "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+			isWindows: false,
+			getHome:   unixHome,
+			want:      "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+		},
+		{
+			name:      "windows denormalizes restic drive path",
+			target:    "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+		},
+		{
+			name:      "windows denormalizes lowercase drive path",
+			target:    "/a/foo/bar",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\foo\bar`,
+		},
+		{
+			name:      "windows accepts native drive path",
+			target:    `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+		},
+		{
+			name:      "windows normalizes forward slashes in drive path",
+			target:    "C:/Users/Alice/restore",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `C:\Users\Alice\restore`,
+		},
+		{
+			name:      "windows accepts UNC backslash path",
+			target:    `\\fileserver\share\restore`,
+			isWindows: true,
+			getHome:   winHome,
+			want:      `\\fileserver\share\restore`,
+		},
+		{
+			name:      "windows accepts UNC forward slash path",
+			target:    "//fileserver/share/restore",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `\\fileserver\share\restore`,
+		},
+		{
+			name:      "windows rejects drive-relative path",
+			target:    "C:foo",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects bare drive colon",
+			target:    "C:",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects backslash current-drive rooted path",
+			target:    `\A\foo`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects multi-char posix root path",
+			target:    "/home/user/foo",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects relative path",
+			target:    `restore\out`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects incomplete UNC path",
+			target:    `\\fileserver`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveRestoreTarget(tc.target, tc.isWindows, tc.getHome, fixedNow)
+			if tc.wantCode != 0 {
+				if err == nil {
+					t.Fatalf("expected error code %v, got nil (result %q)", tc.wantCode, got)
+				}
+				if connect.CodeOf(err) != tc.wantCode {
+					t.Fatalf("error code = %v, want %v (err: %v)", connect.CodeOf(err), tc.wantCode, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveRestoreTarget(%q) = %q, want %q", tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRestoreDefaultDownloadsTarget(t *testing.T) {
+	// Initialize SUT before overriding HOME/USERPROFILE so resticinstaller's
+	// sync.Once resolves the persistent restic binary rather than a temp dir.
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "local",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:      t.TempDir(),
+				Password: "test",
+				Flags:    []string{"--no-cache"},
+			},
+		},
+	}))
+
+	tempHome := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", tempHome)
+	} else {
+		t.Setenv("HOME", tempHome)
+	}
+
+	resp, err := sut.handler.Restore(context.Background(), connect.NewRequest(&v1.RestoreSnapshotRequest{
+		RepoId:     "local",
+		PlanId:     "test",
+		SnapshotId: strings.Repeat("a", 64),
+		Target:     "",
+	}))
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+
+	op, err := sut.oplog.Get(resp.Msg.OperationId)
+	if err != nil {
+		t.Fatalf("oplog.Get() error = %v", err)
+	}
+	restoreOp := op.GetOperationRestore()
+	if restoreOp == nil {
+		t.Fatalf("expected OperationRestore, got %T", op.Op)
+	}
+	wantPrefix := filepath.Join(tempHome, "Downloads", "restic-restore-")
+	if !strings.HasPrefix(restoreOp.Target, wantPrefix) {
+		t.Errorf("OperationRestore.Target = %q, want prefix %q", restoreOp.Target, wantPrefix)
+	}
+}
+
 func TestRunCommand(t *testing.T) {
 	testutil.InstallZapLogger(t)
 	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
