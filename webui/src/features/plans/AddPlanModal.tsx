@@ -411,6 +411,7 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_excludes()}
               items={getField(["excludes"]) || []}
               onUpdate={(items: string[]) => updateField(["excludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_excludes_tooltip_prefix()}{" "}
@@ -431,6 +432,7 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_iexcludes()}
               items={getField(["iexcludes"]) || []}
               onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_iexcludes_tooltip_prefix()}{" "}

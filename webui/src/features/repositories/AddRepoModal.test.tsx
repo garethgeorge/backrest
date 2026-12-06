@@ -82,6 +82,7 @@ describe("AddRepoModal", () => {
     expect(await screen.findByPlaceholderText("repo1")).toBeInTheDocument();
     expect(getUriInput()).toBeInTheDocument();
     expect(getPasswordInput()).toBeInTheDocument();
+    expect(screen.getByText("S3 e.g. s3:https://...")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
     ).toBeInTheDocument();

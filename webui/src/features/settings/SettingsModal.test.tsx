@@ -43,6 +43,14 @@ describe("SettingsModal (first-run path)", () => {
 
     expect(await screen.findByText(initialSetupTitle)).toBeInTheDocument();
     expect(screen.getByText(m.app_menu_settings())).toBeInTheDocument();
+    expect(
+      screen.getByText("When enabled, no login is required to access Backrest."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "When disabled, no login is required to access Backrest.",
+      ),
+    ).not.toBeInTheDocument();
 
     const instanceInput = screen.getByPlaceholderText(instancePlaceholder);
     expect(instanceInput).toHaveValue("");

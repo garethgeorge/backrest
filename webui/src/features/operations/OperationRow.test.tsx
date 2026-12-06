@@ -76,4 +76,52 @@ describe("OperationRow", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
   });
+
+  it("renders localized Delete and Confirm Delete? labels for operation deletion", async () => {
+    vi.mocked(backrestService.clearHistory).mockResolvedValue({} as any);
+
+    const operation = create(OperationSchema, {
+      id: 99n,
+      flowId: 99n,
+      repoId: "repo1",
+      repoGuid: "guid1",
+      planId: "plan1",
+      instanceId: "host1",
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_005_000n,
+      status: OperationStatus.STATUS_SUCCESS,
+      op: {
+        case: "operationBackup",
+        value: { dryRun: false },
+      },
+    });
+
+    const { user } = renderWithProviders(
+      <OperationRow operation={operation} showDelete={true} />,
+      {
+        config: makeConfig({
+          repos: [makeRepo({ id: "repo1", guid: "guid1" })],
+        }),
+      },
+    );
+
+    await user.click(screen.getByTestId("operation-row-actions"));
+    const deleteItem = await screen.findByText("Delete");
+    expect(deleteItem).toBeInTheDocument();
+    expect(screen.queryByText("op_row_delete")).not.toBeInTheDocument();
+
+    await user.click(deleteItem);
+    const confirmItem = await screen.findByText("Confirm Delete?");
+    expect(confirmItem).toBeInTheDocument();
+    expect(screen.queryByText("op_row_confirm_delete")).not.toBeInTheDocument();
+
+    await user.click(confirmItem);
+    await waitFor(() =>
+      expect(backrestService.clearHistory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          selector: expect.objectContaining({ ids: [99n] }),
+        }),
+      ),
+    );
+  });
 });
