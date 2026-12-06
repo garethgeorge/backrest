@@ -169,9 +169,38 @@ Replace `127.0.0.1:9898` with your Backrest instance's bind address. Any path ot
 
 If you also want to expose the UI publicly (not recommended without additional auth in front), add a second `reverse_proxy` block without the path matcher — but be aware this also exposes the admin API.
 
+### Traefik
+
+Backrest listens for cleartext HTTP/2 (`h2c`) on port `9898`. When terminating TLS at Traefik (recommended, requires Backrest v1.14.0+ on clients for `https://` with HTTP/2 `h2` ALPN), configure the router for TLS on your HTTPS entrypoint (e.g. `websecure` on port `443`) and configure the backend service with `scheme: h2c`:
+
+```yaml
+services:
+  backrest:
+    image: garethgeorge/backrest:latest
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik
+
+      # Multi-host sync (TLS terminated at Traefik, h2c to Backrest)
+      traefik.http.routers.backrest-sync.entrypoints: websecure
+      traefik.http.routers.backrest-sync.rule: Host(`backrest.example.com`) && PathPrefix(`/v1sync.BackrestSyncService/`)
+      traefik.http.routers.backrest-sync.tls: "true"
+      # Uncomment if using an ACME certificate resolver configured in Traefik:
+      # traefik.http.routers.backrest-sync.tls.certresolver: letsencrypt
+      traefik.http.routers.backrest-sync.service: backrest-sync
+      traefik.http.services.backrest-sync.loadbalancer.server.scheme: h2c
+      traefik.http.services.backrest-sync.loadbalancer.server.port: "9898"
+    networks:
+      - traefik
+```
+
+- **Client Instance URL with TLS**: Use `https://backrest.example.com` (or `https://backrest.example.com:<port>` if your TLS entrypoint is not on port `443`). Do **not** connect with `http://` when `tls: "true"` is set on the router — Traefik will return `HTTP status 404 Not Found` because plaintext HTTP requests do not match TLS routers.
+- **LAN-only plaintext `h2c` (without TLS)**: Omit `traefik.http.routers.backrest-sync.tls` and point the router at a non-TLS entrypoint (e.g. port `9898`), then configure clients with `http://backrest.example.com:9898`.
+- **Keep-alive / idle timeouts**: If Traefik drops an otherwise healthy idle stream after ~60–180 seconds, either raise your Traefik entrypoint's `transport.respondingTimeouts.readTimeout` / `idleTimeout` (e.g. `0s` or `24h`) or lower Backrest's `--multihost-heartbeat-interval` flag / `BACKREST_MULTIHOST_HEARTBEAT_INTERVAL` environment variable (e.g. `30s`, down from the `600s` default).
+
 ## Troubleshooting
 
-**Client can't connect**: Verify the Instance URL is reachable from the client. The URL should include the port (default 9898). If using a reverse proxy, ensure it supports HTTP/2 (needed for the bidirectional sync stream) and is configured to allow long polling requests (e.g. 10+ minutes). Disable any proxy timeouts or payload size limits that could interfere with the sync connection. Recommend using a modern reverse proxy like Caddy. See the [Reverse Proxy](#reverse-proxy) section above for a working Caddy config.
+**Client can't connect**: Verify the Instance URL is reachable from the client and uses the matching scheme (`https://` for a TLS reverse proxy with HTTP/2 `h2` ALPN, or `http://` for direct `h2c`). If connecting directly without a reverse proxy, include the port (default `9898`). An `HTTP status 404 Not Found` error behind a reverse proxy usually means a scheme mismatch (such as `http://` hitting a `tls: true` router), a `Host`/`PathPrefix` rule mismatch, or a base path on the Instance URL that the proxy is not stripping. If connections drop after a few minutes of inactivity, check proxy HTTP/2 and idle timeout settings or lower `BACKREST_MULTIHOST_HEARTBEAT_INTERVAL`. See the [Reverse Proxy](#reverse-proxy) section above for working Caddy and Traefik configurations.
 
 **Pairing fails**: Check that the pairing token hasn't expired and hasn't exceeded its max uses. Generate a new token if needed.
 

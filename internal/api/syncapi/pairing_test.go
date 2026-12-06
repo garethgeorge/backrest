@@ -217,6 +217,112 @@ func TestPairingTokenFlow(t *testing.T) {
 	if len(hostConfig.Multihost.PairingTokens) != 0 {
 		t.Errorf("expected 0 pairing tokens after consumption, got %d", len(hostConfig.Multihost.PairingTokens))
 	}
+
+	// Verify the client cleared InitialPairingSecret once server authorization was confirmed.
+	testutil.Try(t, ctx, func() error {
+		clientCfg, err := peerClient.configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if len(clientCfg.GetMultihost().GetKnownHosts()) != 1 {
+			return fmt.Errorf("expected 1 known host, got %d", len(clientCfg.GetMultihost().GetKnownHosts()))
+		}
+		if secret := clientCfg.Multihost.KnownHosts[0].GetInitialPairingSecret(); secret != "" {
+			return fmt.Errorf("expected client pairing secret to be cleared, still %q", secret)
+		}
+		return nil
+	})
+}
+
+func TestPairingTokenFlow_Stress(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	for i := 0; i < 10; i++ {
+		t.Run(fmt.Sprintf("round-%d", i), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			hostKey, err := cryptoutil.GeneratePrivateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientKey, err := cryptoutil.GeneratePrivateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pairingSecret, err := cryptoutil.GeneratePairingSecret()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			peerHost := newPeerUnderTest(t, &v1.Config{
+				Version:  migrations.CurrentVersion,
+				Instance: defaultHostID,
+				Multihost: &v1.Multihost{
+					Identity: hostKey,
+					PairingTokens: []*v1.Multihost_PairingToken{
+						{
+							Secret:        pairingSecret,
+							Label:         fmt.Sprintf("stress-%d", i),
+							CreatedAtUnix: time.Now().Unix(),
+							ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+							MaxUses:       1,
+						},
+					},
+				},
+			})
+			hostAddr := startH2CSyncServerOnly(t, peerHost)
+
+			peerClient := newPeerUnderTest(t, &v1.Config{
+				Version:  migrations.CurrentVersion,
+				Instance: defaultClientID,
+				Multihost: &v1.Multihost{
+					Identity: clientKey,
+					KnownHosts: []*v1.Multihost_Peer{
+						{
+							Keyid:                hostKey.Keyid,
+							InstanceId:           defaultHostID,
+							InstanceUrl:          fmt.Sprintf("http://%s", hostAddr),
+							InitialPairingSecret: pairingSecret,
+						},
+					},
+				},
+			})
+
+			syncCtx, cancelSync := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); peerHost.manager.RunSync(syncCtx) }()
+			go func() { defer wg.Done(); peerClient.manager.RunSync(syncCtx) }()
+			defer func() {
+				cancelSync()
+				wg.Wait()
+			}()
+
+			testutil.Try(t, ctx, func() error {
+				hostCfg, err := peerHost.configMgr.Get()
+				if err != nil {
+					return err
+				}
+				if len(hostCfg.GetMultihost().GetAuthorizedClients()) != 1 || len(hostCfg.GetMultihost().GetPairingTokens()) != 0 {
+					return fmt.Errorf("round %d: waiting for host pairing commit (clients=%d, tokens=%d)",
+						i, len(hostCfg.GetMultihost().GetAuthorizedClients()), len(hostCfg.GetMultihost().GetPairingTokens()))
+				}
+				clientCfg, err := peerClient.configMgr.Get()
+				if err != nil {
+					return err
+				}
+				if clientCfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+					return fmt.Errorf("round %d: waiting for client pairing secret to clear", i)
+				}
+				st := peerClient.manager.peerStateManager.GetPeerState(hostKey.Keyid)
+				if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+					return fmt.Errorf("round %d: waiting for CONNECTED state, got %+v", i, st)
+				}
+				return nil
+			})
+		})
+	}
 }
 
 func TestPairingTokenExpiredRejected(t *testing.T) {
@@ -279,6 +385,12 @@ func TestPairingTokenExpiredRejected(t *testing.T) {
 	hostConfig, _ := peerHost.configMgr.Get()
 	if len(hostConfig.Multihost.AuthorizedClients) != 0 {
 		t.Errorf("expected 0 authorized clients, got %d", len(hostConfig.Multihost.AuthorizedClients))
+	}
+
+	// Client should not clear InitialPairingSecret when pairing was rejected.
+	clientConfig, _ := peerClient.configMgr.Get()
+	if got := clientConfig.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret(); got != pairingSecret {
+		t.Errorf("expected client pairing secret %q to be preserved after rejection, got %q", pairingSecret, got)
 	}
 }
 
