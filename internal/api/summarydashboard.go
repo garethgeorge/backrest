@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,26 +40,45 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 
 	// One accumulator per repo and per plan; each operation in the pass below is
 	// dispatched to at most one of each.
-	repoAccs := make(map[string]*summaryAcc) // keyed by repo GUID
-	planAccs := make(map[string]*summaryAcc) // keyed by plan ID
+	repoAccs := make(map[string]*summaryAcc, len(cfg.Repos)) // keyed by repo GUID
+	planAccs := make(map[string]*summaryAcc, len(cfg.Plans)) // keyed by plan ID
 	for _, repo := range cfg.Repos {
 		repoAccs[repo.GetGuid()] = newSummaryAcc(cutoffMidnight)
 	}
 	for _, plan := range cfg.Plans {
 		planAccs[plan.Id] = newSummaryAcc(cutoffMidnight)
 	}
-	// Walk every operation for this instance, newest to oldest, dispatching each
-	// backup to its plan's and its repo's accumulator.
+	// Track the most recent successful stats operation per repo; used as a
+	// fallback for repos whose backups are managed outside Backrest.
+	repoLatestStats := make(map[string]*v1.RepoStats)
+
+	// Walk every operation for this instance, newest to oldest, dispatching backup,
+	// indexed-snapshot, and repo-stats evidence to the relevant accumulators.
 	if err := s.oplog.Query(oplog.Query{}.SetInstanceID(cfg.Instance).SetReversed(true), func(op *v1.Operation) error {
-		backupOp := op.GetOperationBackup()
-		if backupOp == nil {
+		if backupOp := op.GetOperationBackup(); backupOp != nil {
+			if acc, ok := planAccs[op.PlanId]; ok {
+				acc.observeBackup(op, backupOp)
+			}
+			if acc, ok := repoAccs[op.RepoGuid]; ok {
+				acc.observeBackup(op, backupOp)
+			}
 			return nil
 		}
-		if acc, ok := planAccs[op.PlanId]; ok {
-			acc.observe(op, backupOp)
+		if indexOp := op.GetOperationIndexSnapshot(); indexOp != nil {
+			if acc, ok := planAccs[op.PlanId]; ok {
+				acc.observeIndexedSnapshot(op, indexOp)
+			}
+			if acc, ok := repoAccs[op.RepoGuid]; ok {
+				acc.observeIndexedSnapshot(op, indexOp)
+			}
+			return nil
 		}
-		if acc, ok := repoAccs[op.RepoGuid]; ok {
-			acc.observe(op, backupOp)
+		if statsOp := op.GetOperationStats(); statsOp != nil && statsOp.Stats != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+			if _, ok := repoAccs[op.RepoGuid]; ok {
+				if _, exists := repoLatestStats[op.RepoGuid]; !exists {
+					repoLatestStats[op.RepoGuid] = statsOp.Stats
+				}
+			}
 		}
 		return nil
 	}); err != nil {
@@ -70,12 +90,17 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 		DataPath:   env.DataDir(),
 	}
 	for _, repo := range cfg.Repos {
+		guid := repo.GetGuid()
+		acc := repoAccs[guid]
+		acc.resolve(repoLatestStats[guid])
 		response.RepoSummaries = append(response.RepoSummaries,
-			repoAccs[repo.GetGuid()].finalize(repo.Id, now, repoAllowedStaleness(cfg, repo.Id, now)))
+			acc.finalize(repo.Id, now, repoAllowedStaleness(cfg, repo.Id, now)))
 	}
 	for _, plan := range cfg.Plans {
+		acc := planAccs[plan.Id]
+		acc.resolve(nil)
 		response.PlanSummaries = append(response.PlanSummaries,
-			planAccs[plan.Id].finalize(plan.Id, now, allowedStaleness(plan.Schedule, now)))
+			acc.finalize(plan.Id, now, allowedStaleness(plan.Schedule, now)))
 	}
 
 	return connect.NewResponse(response), nil
@@ -121,8 +146,36 @@ type summaryDayAcc struct {
 	statusCounts map[v1.OperationStatus]int64
 }
 
-// summaryAcc accumulates the backup operations for one plan or repo, observed
-// newest to oldest, into a dashboard summary.
+type chartEntry struct {
+	flowID      int64
+	timestampMs int64
+	durationMs  int64
+	status      v1.OperationStatus
+	bytesAdded  int64
+}
+
+type okBackupCandidate struct {
+	startTime           time.Time
+	snapshotID          string
+	snapshotForgot      bool
+	totalBytesProcessed int64
+}
+
+type indexedSnapshotEvidence struct {
+	snapshotID string
+	flowID     int64
+	startTime  time.Time
+	endTimeMs  int64
+	summary    *v1.SnapshotSummary
+}
+
+type backupSummary interface {
+	GetDataAdded() int64
+	GetTotalBytesProcessed() int64
+}
+
+// summaryAcc accumulates the backup and indexed-snapshot operations for one
+// plan or repo into a dashboard summary.
 type summaryAcc struct {
 	cutoffMidnight time.Time
 
@@ -134,7 +187,8 @@ type summaryAcc struct {
 	backupsWarning30 int64
 	nextBackupTime   int64
 	protectedBytes   int64
-	backupChart      *v1.SummaryDashboardResponse_BackupChart
+	totalSnapshots   int64
+	chartEntries     []chartEntry
 
 	// Per-day accumulators keyed by the day's local-midnight unix millis. oldestDay
 	// tracks the earliest in-window day with a backup; reachedCutoff means backups
@@ -147,17 +201,31 @@ type summaryAcc struct {
 	// reset the staleness clock, plus the most recent OK backup before the window.
 	okBackupDates            []time.Time
 	lastOkBackupBeforeWindow time.Time
+
+	// Tracking across the full oplog pass so unmatched indexed snapshots (#1307),
+	// all-forgotten snapshot states (#1379), and stats-only repos (#1257) resolve
+	// accurately regardless of oplog entry ordering.
+	seenBackupSnapshotIDs map[string]struct{}
+	okBackups             []okBackupCandidate
+	sawAnyIndexSnapshot   bool
+	activeSnapshotIDs     map[string]struct{}
+	forgottenSnapshotIDs  map[string]struct{}
+	indexedSnapshotsByID  map[string]indexedSnapshotEvidence
+	resolved              bool
 }
 
 func newSummaryAcc(cutoffMidnight time.Time) *summaryAcc {
 	return &summaryAcc{
-		cutoffMidnight: cutoffMidnight,
-		backupChart:    &v1.SummaryDashboardResponse_BackupChart{},
-		perDay:         make(map[int64]*summaryDayAcc),
+		cutoffMidnight:        cutoffMidnight,
+		perDay:                make(map[int64]*summaryDayAcc),
+		seenBackupSnapshotIDs: make(map[string]struct{}),
+		activeSnapshotIDs:     make(map[string]struct{}),
+		forgottenSnapshotIDs:  make(map[string]struct{}),
+		indexedSnapshotsByID:  make(map[string]indexedSnapshotEvidence),
 	}
 }
 
-func (a *summaryAcc) observe(op *v1.Operation, backupOp *v1.OperationBackup) {
+func (a *summaryAcc) observeBackup(op *v1.Operation, backupOp *v1.OperationBackup) {
 	startTime := time.UnixMilli(op.UnixTimeStartMs)
 	opMidnight := localMidnight(startTime)
 	if op.GetStatus() == v1.OperationStatus_STATUS_PENDING {
@@ -167,23 +235,101 @@ func (a *summaryAcc) observe(op *v1.Operation, backupOp *v1.OperationBackup) {
 		return
 	}
 
+	rawSummary := backupOp.GetLastStatus().GetSummary()
+	snapID := op.SnapshotId
+	if snapID == "" && !backupOp.DryRun {
+		snapID = rawSummary.GetSnapshotId()
+	}
+	if snapID != "" && !backupOp.DryRun {
+		a.seenBackupSnapshotIDs[snapID] = struct{}{}
+	}
+
 	// Dry runs don't reset the staleness clock, matching the scheduler's view.
 	isOkBackup := (op.Status == v1.OperationStatus_STATUS_SUCCESS ||
 		op.Status == v1.OperationStatus_STATUS_WARNING) && !backupOp.DryRun
-	summary := backupOp.GetLastStatus().GetSummary()
+
+	var summary backupSummary
+	if rawSummary != nil {
+		summary = rawSummary
+	}
+	a.observeCompletedBackup(startTime, op.UnixTimeEndMs, op.FlowId, op.Status, isOkBackup, summary)
+
+	if isOkBackup {
+		a.okBackups = append(a.okBackups, okBackupCandidate{
+			startTime:           startTime,
+			snapshotID:          snapID,
+			snapshotForgot:      backupOp.SnapshotForgot,
+			totalBytesProcessed: rawSummary.GetTotalBytesProcessed(),
+		})
+	}
+}
+
+func (a *summaryAcc) observeIndexedSnapshot(op *v1.Operation, indexOp *v1.OperationIndexSnapshot) {
+	a.sawAnyIndexSnapshot = true
+
+	snap := indexOp.GetSnapshot()
+	snapID := snap.GetId()
+	if snapID == "" {
+		snapID = op.GetSnapshotId()
+	}
+	if snapID == "" {
+		return
+	}
+
+	if indexOp.Forgot {
+		a.forgottenSnapshotIDs[snapID] = struct{}{}
+		delete(a.activeSnapshotIDs, snapID)
+		delete(a.indexedSnapshotsByID, snapID)
+		return
+	}
+
+	if _, forgotten := a.forgottenSnapshotIDs[snapID]; forgotten {
+		return
+	}
+
+	a.activeSnapshotIDs[snapID] = struct{}{}
+
+	if snap == nil {
+		return
+	}
+	startMs := snap.UnixTimeMs
+	if startMs == 0 {
+		startMs = op.UnixTimeStartMs
+	}
+	ev := indexedSnapshotEvidence{
+		snapshotID: snapID,
+		flowID:     op.FlowId,
+		startTime:  time.UnixMilli(startMs),
+		endTimeMs:  op.UnixTimeEndMs,
+		summary:    snap.Summary,
+	}
+	if existing, exists := a.indexedSnapshotsByID[snapID]; !exists || (existing.summary == nil && snap.Summary != nil) {
+		a.indexedSnapshotsByID[snapID] = ev
+	}
+}
+
+func (a *summaryAcc) observeCompletedBackup(
+	startTime time.Time,
+	endTimeMs int64,
+	flowID int64,
+	status v1.OperationStatus,
+	isOkBackup bool,
+	summary backupSummary,
+) {
+	opMidnight := localMidnight(startTime)
 
 	// Backups older than the 30-day window don't affect 30-day totals or day buckets,
 	// but still supply the staleness anchor, protected_bytes, and recent_backups so
 	// plans whose backups all predate the window don't appear as having no backups yet.
 	if opMidnight.Before(a.cutoffMidnight) {
 		a.reachedCutoff = true
-		if isOkBackup && a.lastOkBackupBeforeWindow.IsZero() {
+		if isOkBackup && (a.lastOkBackupBeforeWindow.IsZero() || startTime.After(a.lastOkBackupBeforeWindow)) {
 			a.lastOkBackupBeforeWindow = startTime
 		}
 	} else {
 		a.backupsExamined++
 
-		switch op.Status {
+		switch status {
 		case v1.OperationStatus_STATUS_SUCCESS:
 			a.backupsSuccess30++
 		case v1.OperationStatus_STATUS_ERROR:
@@ -197,8 +343,8 @@ func (a *summaryAcc) observe(op *v1.Operation, backupOp *v1.OperationBackup) {
 		}
 
 		if summary != nil {
-			a.bytesScanned30 += summary.TotalBytesProcessed
-			a.bytesAdded30 += summary.DataAdded
+			a.bytesScanned30 += summary.GetTotalBytesProcessed()
+			a.bytesAdded30 += summary.GetDataAdded()
 		}
 
 		// Update the per-day aggregate for this backup's day.
@@ -208,37 +354,134 @@ func (a *summaryAcc) observe(op *v1.Operation, backupOp *v1.OperationBackup) {
 			acc = &summaryDayAcc{statusCounts: make(map[v1.OperationStatus]int64)}
 			a.perDay[dayMs] = acc
 		}
-		acc.statusCounts[op.Status]++
+		acc.statusCounts[status]++
 		if summary != nil {
-			acc.bytesAdded += summary.DataAdded
-			acc.bytesScanned += summary.TotalBytesProcessed
+			acc.bytesAdded += summary.GetDataAdded()
+			acc.bytesScanned += summary.GetTotalBytesProcessed()
 		}
 		if a.oldestDay.IsZero() || opMidnight.Before(a.oldestDay) {
 			a.oldestDay = opMidnight
 		}
 	}
 
-	// protected_bytes: the most recent (first seen) good backup's total size.
-	if a.protectedBytes == 0 && summary != nil && isOkBackup {
-		a.protectedBytes = summary.TotalBytesProcessed
+	duration := endTimeMs - startTime.UnixMilli()
+	if duration <= 1000 {
+		duration = 1000
+	}
+	var bytesAdded int64
+	if summary != nil {
+		bytesAdded = summary.GetDataAdded()
+	}
+	a.chartEntries = append(a.chartEntries, chartEntry{
+		flowID:      flowID,
+		timestampMs: startTime.UnixMilli(),
+		durationMs:  duration,
+		status:      status,
+		bytesAdded:  bytesAdded,
+	})
+}
+
+// resolve integrates unmatched non-forgotten indexed snapshots (#1307) and computes
+// protectedBytes and totalSnapshots (#1379, #1257) after the full oplog pass.
+func (a *summaryAcc) resolve(repoStats *v1.RepoStats) {
+	if a.resolved {
+		return
+	}
+	a.resolved = true
+
+	// 1. Feed unmatched non-forgotten indexed snapshots as backup evidence.
+	unmatched := make([]indexedSnapshotEvidence, 0, len(a.indexedSnapshotsByID))
+	for snapID, ev := range a.indexedSnapshotsByID {
+		if _, forgotten := a.forgottenSnapshotIDs[snapID]; forgotten {
+			continue
+		}
+		if _, seen := a.seenBackupSnapshotIDs[snapID]; seen {
+			continue
+		}
+		unmatched = append(unmatched, ev)
+	}
+	slices.SortStableFunc(unmatched, func(x, y indexedSnapshotEvidence) int {
+		return y.startTime.Compare(x.startTime)
+	})
+	for _, ev := range unmatched {
+		var summary backupSummary
+		if ev.summary != nil {
+			summary = ev.summary
+		}
+		a.observeCompletedBackup(ev.startTime, ev.endTimeMs, ev.flowID, v1.OperationStatus_STATUS_SUCCESS, true, summary)
+		a.okBackups = append(a.okBackups, okBackupCandidate{
+			startTime:           ev.startTime,
+			snapshotID:          ev.snapshotID,
+			totalBytesProcessed: ev.summary.GetTotalBytesProcessed(),
+		})
 	}
 
-	if len(a.backupChart.TimestampMs) < summaryChartBackups {
-		duration := op.UnixTimeEndMs - op.UnixTimeStartMs
-		if duration <= 1000 {
-			duration = 1000
-		}
+	// 2. Resolve ProtectedBytes and TotalSnapshots.
+	if a.sawAnyIndexSnapshot && len(a.activeSnapshotIDs) == 0 {
+		// All indexed snapshots have been forgotten/pruned. Keep 30d history and
+		// recent_backups intact, but do not resurrect stale protected bytes or stats.
+		a.protectedBytes = 0
+		a.totalSnapshots = 0
+		return
+	}
 
-		a.backupChart.FlowId = append(a.backupChart.FlowId, op.FlowId)
-		a.backupChart.TimestampMs = append(a.backupChart.TimestampMs, op.UnixTimeStartMs)
-		a.backupChart.DurationMs = append(a.backupChart.DurationMs, duration)
-		a.backupChart.Status = append(a.backupChart.Status, op.Status)
-		a.backupChart.BytesAdded = append(a.backupChart.BytesAdded, summary.GetDataAdded())
+	slices.SortStableFunc(a.okBackups, func(x, y okBackupCandidate) int {
+		return y.startTime.Compare(x.startTime)
+	})
+
+	if a.sawAnyIndexSnapshot {
+		a.totalSnapshots = int64(len(a.activeSnapshotIDs))
+		for _, b := range a.okBackups {
+			if b.snapshotForgot {
+				continue
+			}
+			if b.snapshotID != "" {
+				if _, forgotten := a.forgottenSnapshotIDs[b.snapshotID]; forgotten {
+					continue
+				}
+			}
+			if b.totalBytesProcessed > 0 {
+				a.protectedBytes = b.totalBytesProcessed
+				break
+			}
+		}
+		if a.protectedBytes == 0 {
+			active := make([]indexedSnapshotEvidence, 0, len(a.indexedSnapshotsByID))
+			for snapID, ev := range a.indexedSnapshotsByID {
+				if _, forgotten := a.forgottenSnapshotIDs[snapID]; !forgotten {
+					active = append(active, ev)
+				}
+			}
+			slices.SortStableFunc(active, func(x, y indexedSnapshotEvidence) int {
+				return y.startTime.Compare(x.startTime)
+			})
+			for _, ev := range active {
+				if bytes := ev.summary.GetTotalBytesProcessed(); bytes > 0 {
+					a.protectedBytes = bytes
+					break
+				}
+			}
+		}
+		if a.protectedBytes == 0 && repoStats != nil {
+			a.protectedBytes = repoStats.TotalSize
+		}
+		return
+	}
+
+	for _, b := range a.okBackups {
+		if b.totalBytesProcessed > 0 {
+			a.protectedBytes = b.totalBytesProcessed
+			break
+		}
+	}
+	if a.protectedBytes == 0 && repoStats != nil {
+		a.protectedBytes = repoStats.TotalSize
+		a.totalSnapshots = repoStats.SnapshotCount
 	}
 }
 
 // finalize builds the summary proto. allowedStaleness > 0 enables overdue
-// detection on the day history.
+// detection on the day history. finalize does not mutate the accumulator.
 func (a *summaryAcc) finalize(id string, now time.Time, allowedStaleness time.Duration) *v1.SummaryDashboardResponse_Summary {
 	todayMidnight := localMidnight(now)
 
@@ -251,7 +494,7 @@ func (a *summaryAcc) finalize(id string, now time.Time, allowedStaleness time.Du
 	// anchor counts only when the window has no OK backup of its own, so a fully
 	// stalled plan still flags every day, while an overdue stretch that ended
 	// before the window's first OK backup is resolved history and stays muted.
-	okBackupDates := a.okBackupDates
+	okBackupDates := slices.Clone(a.okBackupDates)
 	if len(okBackupDates) == 0 && !a.lastOkBackupBeforeWindow.IsZero() {
 		okBackupDates = append(okBackupDates, a.lastOkBackupBeforeWindow)
 	}
@@ -311,6 +554,29 @@ func (a *summaryAcc) finalize(id string, now time.Time, allowedStaleness time.Du
 		history = append(history, bucket)
 	}
 
+	entries := slices.Clone(a.chartEntries)
+	slices.SortStableFunc(entries, func(x, y chartEntry) int {
+		return cmp.Compare(y.timestampMs, x.timestampMs)
+	})
+	if len(entries) > summaryChartBackups {
+		entries = entries[:summaryChartBackups]
+	}
+	chart := &v1.SummaryDashboardResponse_BackupChart{}
+	if len(entries) > 0 {
+		chart.FlowId = make([]int64, len(entries))
+		chart.TimestampMs = make([]int64, len(entries))
+		chart.DurationMs = make([]int64, len(entries))
+		chart.Status = make([]v1.OperationStatus, len(entries))
+		chart.BytesAdded = make([]int64, len(entries))
+		for i, e := range entries {
+			chart.FlowId[i] = e.flowID
+			chart.TimestampMs[i] = e.timestampMs
+			chart.DurationMs[i] = e.durationMs
+			chart.Status[i] = e.status
+			chart.BytesAdded[i] = e.bytesAdded
+		}
+	}
+
 	return &v1.SummaryDashboardResponse_Summary{
 		Id:                        id,
 		BytesScannedLast_30Days:   a.bytesScanned30,
@@ -321,8 +587,9 @@ func (a *summaryAcc) finalize(id string, now time.Time, allowedStaleness time.Du
 		BytesScannedAvg:           a.bytesScanned30 / backupsExamined,
 		BytesAddedAvg:             a.bytesAdded30 / backupsExamined,
 		NextBackupTimeMs:          a.nextBackupTime,
-		RecentBackups:             a.backupChart,
+		RecentBackups:             chart,
 		ProtectedBytes:            a.protectedBytes,
+		TotalSnapshots:            a.totalSnapshots,
 		HistoryLast_30Days:        history,
 	}
 }
