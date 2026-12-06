@@ -78,214 +78,38 @@ export const parseSftpUri = (uri: string): SftpUriParts => {
   return { user, host: stripHostBrackets(hostPart) };
 };
 
-export interface ShellToken {
-  value: string;
-  start: number;
-  end: number;
-}
-
 /**
- * Splits a shell-style string into unquoted tokens with source character spans,
- * respecting single/double quotes and keeping backslashes literal (Windows paths).
+ * Splits a shell-style string into unquoted tokens while keeping backslashes
+ * literal so Windows paths retain their separators.
  */
-export const tokenizeShellWithSpans = (input: string): ShellToken[] => {
-  const tokens: ShellToken[] = [];
+export const splitShellTokens = (input: string): string[] => {
+  const tokens: string[] = [];
   let buf = "";
   let inSingle = false;
   let inDouble = false;
   let hasToken = false;
-  let tokenStart = 0;
 
   for (let i = 0; i < input.length; i++) {
     const c = input[i];
     if (c === "'" && !inDouble) {
-      if (!hasToken) tokenStart = i;
       inSingle = !inSingle;
       hasToken = true;
     } else if (c === '"' && !inSingle) {
-      if (!hasToken) tokenStart = i;
       inDouble = !inDouble;
       hasToken = true;
     } else if ((c === " " || c === "\t") && !inSingle && !inDouble) {
       if (hasToken) {
-        tokens.push({ value: buf, start: tokenStart, end: i });
+        tokens.push(buf);
         buf = "";
         hasToken = false;
       }
     } else {
-      if (!hasToken) tokenStart = i;
       buf += c;
       hasToken = true;
     }
   }
-  if (hasToken) {
-    tokens.push({ value: buf, start: tokenStart, end: input.length });
-  }
+  if (hasToken) tokens.push(buf);
   return tokens;
-};
-
-/** Splits a shell-style string into tokens using `tokenizeShellWithSpans`. */
-export const splitShellTokens = (input: string): string[] =>
-  tokenizeShellWithSpans(input).map((t) => t.value);
-
-const unwrapMatchingQuotes = (s: string): string => {
-  if (
-    s.length >= 2 &&
-    ((s.startsWith("'") && s.endsWith("'")) ||
-      (s.startsWith('"') && s.endsWith('"')))
-  ) {
-    return s.slice(1, -1);
-  }
-  return s;
-};
-
-interface ResticOptionMatch {
-  opt: string;
-  startFlagIndex: number;
-  startOffset: number;
-  endFlagIndex: number;
-  endOffset: number;
-}
-
-// Mirrors Go backend's forEachResticOption across tokenized flags[] entries.
-const findResticOptions = (flags: string[]): ResticOptionMatch[] => {
-  const flattened: { flagIndex: number; token: ShellToken }[] = [];
-  for (let flagIndex = 0; flagIndex < (flags || []).length; flagIndex++) {
-    const f = flags[flagIndex];
-    if (!f) continue;
-    for (const token of tokenizeShellWithSpans(f)) {
-      flattened.push({ flagIndex, token });
-    }
-  }
-
-  const matches: ResticOptionMatch[] = [];
-  for (let i = 0; i < flattened.length; i++) {
-    const cur = flattened[i];
-    const val = cur.token.value;
-    if (val.startsWith("--option=")) {
-      matches.push({
-        opt: val.slice("--option=".length),
-        startFlagIndex: cur.flagIndex,
-        startOffset: cur.token.start,
-        endFlagIndex: cur.flagIndex,
-        endOffset: cur.token.end,
-      });
-    } else if (val.startsWith("-o") && val.length > 2) {
-      matches.push({
-        opt: val.slice(2),
-        startFlagIndex: cur.flagIndex,
-        startOffset: cur.token.start,
-        endFlagIndex: cur.flagIndex,
-        endOffset: cur.token.end,
-      });
-    } else if ((val === "-o" || val === "--option") && i + 1 < flattened.length) {
-      const next = flattened[++i];
-      matches.push({
-        opt: next.token.value,
-        startFlagIndex: cur.flagIndex,
-        startOffset: cur.token.start,
-        endFlagIndex: next.flagIndex,
-        endOffset: next.token.end,
-      });
-    }
-  }
-  return matches;
-};
-
-const hasOptionKey = (opt: string, key: string): boolean => {
-  if (opt.startsWith(`${key}=`)) return true;
-  return opt.split(",").some((part) => part.trim().startsWith(`${key}=`));
-};
-
-const extractOptionValue = (opt: string, key: string): string | null => {
-  const trimmed = unwrapMatchingQuotes(opt.trim());
-  if (!trimmed.startsWith(`${key}=`)) return null;
-  return unwrapMatchingQuotes(trimmed.slice(key.length + 1));
-};
-
-export const hasSftpCommandFlag = (flags: string[]): boolean =>
-  findResticOptions(flags || []).some((m) =>
-    hasOptionKey(unwrapMatchingQuotes(m.opt.trim()), "sftp.command"),
-  );
-
-export interface ParsedSftpArgs {
-  identityFile: string;
-  port: number | null;
-  knownHostsPath: string;
-  hasExplicitBatchMode: boolean;
-  extraTokens: string[];
-}
-
-const parseSftpArgsValue = (val: string): ParsedSftpArgs => {
-  const tokens = splitShellTokens(val);
-  let identityFile = "";
-  let port: number | null = null;
-  let knownHostsPath = "";
-  let hasExplicitBatchMode = false;
-  const extraTokens: string[] = [];
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    const lower = tok.toLowerCase();
-    if (tok === "-i" && i + 1 < tokens.length) {
-      identityFile = tokens[++i].replace(/^@/, "");
-    } else if (tok.startsWith("-i") && tok.length > 2) {
-      identityFile = tok.slice(2).replace(/^@/, "");
-    } else if (tok === "-p" && i + 1 < tokens.length) {
-      const parsed = parseInt(tokens[++i], 10);
-      if (!Number.isNaN(parsed)) port = parsed;
-    } else if (
-      tok.startsWith("-p") &&
-      tok.length > 2 &&
-      /^\d+$/.test(tok.slice(2))
-    ) {
-      port = parseInt(tok.slice(2), 10);
-    } else if (lower.startsWith("-ouserknownhostsfile=")) {
-      knownHostsPath = tok.slice("-oUserKnownHostsFile=".length);
-    } else if (
-      tok === "-o" &&
-      i + 1 < tokens.length &&
-      tokens[i + 1].toLowerCase().startsWith("userknownhostsfile=")
-    ) {
-      knownHostsPath = tokens[++i].slice("UserKnownHostsFile=".length);
-    } else if (lower.startsWith("-obatchmode=")) {
-      hasExplicitBatchMode = true;
-      if (!lower.endsWith("=yes")) {
-        extraTokens.push(tok);
-      }
-    } else if (
-      tok === "-o" &&
-      i + 1 < tokens.length &&
-      tokens[i + 1].toLowerCase().startsWith("batchmode=")
-    ) {
-      hasExplicitBatchMode = true;
-      const next = tokens[++i];
-      if (!next.toLowerCase().endsWith("=yes")) {
-        extraTokens.push("-o", next);
-      }
-    } else {
-      extraTokens.push(tok);
-    }
-  }
-
-  return {
-    identityFile,
-    port,
-    knownHostsPath,
-    hasExplicitBatchMode,
-    extraTokens,
-  };
-};
-
-export const parseSftpArgsFlag = (flag: string): ParsedSftpArgs | null => {
-  if (!flag) return null;
-  for (const match of findResticOptions([flag])) {
-    const val = extractOptionValue(match.opt, "sftp.args");
-    if (val !== null) {
-      return parseSftpArgsValue(val);
-    }
-  }
-  return null;
 };
 
 export interface SftpFieldsState {
@@ -294,149 +118,163 @@ export interface SftpFieldsState {
   knownHostsPath: string;
 }
 
-export const extractSftpFieldsFromFlags = (flags: string[]): SftpFieldsState => {
-  for (const match of findResticOptions(flags || [])) {
-    const val = extractOptionValue(match.opt, "sftp.args");
-    if (val !== null) {
-      const parsed = parseSftpArgsValue(val);
-      return {
-        identityFile: parsed.identityFile,
-        port: parsed.port,
-        knownHostsPath: parsed.knownHostsPath,
-      };
+/** Reports whether a flag entry configures restic `sftp.args` or `sftp.command`. */
+export const isSftpFlag = (flag: string): boolean =>
+  /(?:^|[\s,"'=]|-o)sftp\.(?:args|command)(?=[\s=,'"]|$)/.test(flag || "");
+
+const unwrapOuterValue = (raw: string): string | null => {
+  if (!raw) return null;
+  const q = raw[0];
+  if (q === "'" || q === '"') {
+    return raw.length >= 2 && raw.indexOf(q, 1) === raw.length - 1
+      ? raw.slice(1, -1)
+      : null;
+  }
+  return /[\s,"']/.test(raw) ? null : raw;
+};
+
+const hasBalancedQuotes = (s: string): boolean => {
+  let inSingle = false;
+  let inDouble = false;
+  for (const c of s) {
+    if (c === "'" && !inDouble) inSingle = !inSingle;
+    else if (c === '"' && !inSingle) inDouble = !inDouble;
+  }
+  return !inSingle && !inDouble;
+};
+
+/**
+ * Parses a standalone Backrest-managed `sftp.args` flag (`-o`/`--option`)
+ * whose SSH arguments consist strictly of `-oBatchMode=yes`, `-i`, `-p`, and
+ * `-oUserKnownHostsFile=`. Returns null for custom or combined flags.
+ */
+export const parseManagedSftpArgsFlag = (
+  flag: string,
+): SftpFieldsState | null => {
+  const m = (flag || "")
+    .trim()
+    .match(/^(?:--option(?:\s+|=)|-o\s*)sftp\.args=(.+)$/);
+  const inner = m ? unwrapOuterValue(m[1]) : null;
+  if (inner === null || !hasBalancedQuotes(inner)) return null;
+
+  const tokens = splitShellTokens(inner);
+  let identityFile: string | undefined;
+  let port: number | undefined;
+  let knownHostsPath: string | undefined;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "-oBatchMode=yes") continue;
+    if (tok === "-o" && i + 1 < tokens.length) {
+      const opt = tokens[++i];
+      if (opt === "BatchMode=yes") continue;
+      if (
+        opt.toLowerCase().startsWith("userknownhostsfile=") &&
+        knownHostsPath === undefined
+      ) {
+        knownHostsPath = opt.slice("userknownhostsfile=".length);
+        continue;
+      }
+      return null;
     }
+    if (
+      tok.toLowerCase().startsWith("-ouserknownhostsfile=") &&
+      knownHostsPath === undefined
+    ) {
+      knownHostsPath = tok.slice("-ouserknownhostsfile=".length);
+      continue;
+    }
+    if (tok === "-i" && i + 1 < tokens.length && identityFile === undefined) {
+      identityFile = tokens[++i];
+      continue;
+    }
+    if (tok === "-p" && i + 1 < tokens.length && port === undefined) {
+      const pStr = tokens[++i];
+      const p = Number(pStr);
+      if (!/^\d+$/.test(pStr) || p < 1 || p > 65535) return null;
+      port = p;
+      continue;
+    }
+    return null;
+  }
+
+  return {
+    identityFile: identityFile ?? "",
+    port: port ?? null,
+    knownHostsPath: knownHostsPath ?? "",
+  };
+};
+
+/**
+ * Returns true if `flags` contains any `sftp.command`, custom `sftp.args`,
+ * co-located sibling flag on the same `sftp.args` entry, or multiple SFTP flags.
+ */
+export const hasCustomSftpFlags = (flags: string[]): boolean => {
+  let managedCount = 0;
+  for (const flag of flags || []) {
+    if (!flag || !isSftpFlag(flag)) continue;
+    if (parseManagedSftpArgsFlag(flag) !== null) {
+      managedCount++;
+    } else {
+      return true;
+    }
+  }
+  return managedCount > 1;
+};
+
+export const extractSftpFieldsFromFlags = (
+  flags: string[],
+): SftpFieldsState => {
+  if (hasCustomSftpFlags(flags)) {
+    return { identityFile: "", port: null, knownHostsPath: "" };
+  }
+  for (const flag of flags || []) {
+    const parsed = parseManagedSftpArgsFlag(flag);
+    if (parsed) return parsed;
   }
   return { identityFile: "", port: null, knownHostsPath: "" };
 };
 
 const formatSshArgValue = (val: string): string => {
-  const clean = val.replace(/"/g, "");
+  const clean = val.replace(/["']/g, "");
   return /\s/.test(clean) ? `"${clean}"` : clean;
 };
 
-const formatSshOption = (optionFlag: string, val: string): string => {
-  const clean = val.replace(/"/g, "");
-  return /\s/.test(clean)
-    ? `${optionFlag}="${clean}"`
-    : `${optionFlag}=${clean}`;
-};
-
-const formatSshRawToken = (tok: string): string => {
-  if (/\s/.test(tok) && !tok.includes('"')) {
-    const eqIdx = tok.indexOf("=");
-    if (eqIdx !== -1) {
-      return `${tok.slice(0, eqIdx)}="${tok.slice(eqIdx + 1)}"`;
-    }
-    return `"${tok}"`;
-  }
-  return tok;
-};
-
-const replaceOptionInFlags = (
-  flags: string[],
-  match: ResticOptionMatch,
-  replacement: string | null,
-): string[] => {
-  const next = [...flags];
-  if (match.startFlagIndex === match.endFlagIndex) {
-    const line = next[match.startFlagIndex] || "";
-    const before = line.slice(0, match.startOffset).trimEnd();
-    const after = line.slice(match.endOffset).trimStart();
-    const updated = [before, replacement, after].filter(Boolean).join(" ");
-    if (updated) {
-      next[match.startFlagIndex] = updated;
-    } else {
-      next.splice(match.startFlagIndex, 1);
-    }
-    return next;
-  }
-
-  const startLine = next[match.startFlagIndex] || "";
-  const endLine = next[match.endFlagIndex] || "";
-  const newStart = startLine.slice(0, match.startOffset).trimEnd();
-  const afterEnd = endLine.slice(match.endOffset).trimStart();
-  const newEnd = [replacement, afterEnd].filter(Boolean).join(" ");
-
-  next[match.startFlagIndex] = newStart;
-  next[match.endFlagIndex] = newEnd;
-  return next.filter((f, idx) =>
-    idx === match.startFlagIndex || idx === match.endFlagIndex ? f !== "" : true,
-  );
-};
-
+/**
+ * Updates `currentFlags` with Backrest's canonical `--option=sftp.args=...`
+ * entry, leaving `currentFlags` untouched when custom SFTP flags are present.
+ */
 export const applySftpConfigToFlags = (
   currentFlags: string[],
   fields: SftpFieldsState,
 ): string[] => {
-  let flags = [...(currentFlags || [])];
-  if (hasSftpCommandFlag(flags)) {
-    return flags;
-  }
-
-  const matches = findResticOptions(flags).filter(
-    (m) => extractOptionValue(m.opt, "sftp.args") !== null,
-  );
-  const firstMatch = matches[0] ?? null;
-  const parsedExisting = firstMatch
-    ? parseSftpArgsValue(extractOptionValue(firstMatch.opt, "sftp.args")!)
-    : null;
-  const extraTokens = parsedExisting?.extraTokens ?? [];
-
-  const cleanIdentity = fields.identityFile.startsWith("@")
-    ? fields.identityFile.slice(1)
-    : fields.identityFile;
-  const validPort =
-    fields.port != null &&
-    !Number.isNaN(fields.port) &&
-    fields.port > 0 &&
-    fields.port !== 22
-      ? fields.port
-      : null;
-  const knownHostsPath = fields.knownHostsPath;
-
-  const hasCustomExtra = extraTokens.length > 0;
-  if (!cleanIdentity && !validPort && !knownHostsPath && !hasCustomExtra) {
-    // Nothing custom to pass via sftp.args; leave sibling flags intact so
-    // repo.go supplies -oBatchMode=yes at runtime.
-    for (let i = matches.length - 1; i >= 0; i--) {
-      flags = replaceOptionInFlags(flags, matches[i], null);
-    }
+  const flags = [...(currentFlags || [])];
+  if (hasCustomSftpFlags(flags)) {
     return flags;
   }
 
   const parts: string[] = [];
-  const hasExplicitBatchMode = extraTokens.some((t) =>
-    t.toLowerCase().includes("batchmode="),
-  );
-  if (!hasExplicitBatchMode) {
-    parts.push("-oBatchMode=yes");
+  const id = fields.identityFile.trim();
+  const kh = fields.knownHostsPath.trim();
+  if (id) parts.push("-i", formatSshArgValue(id));
+  if (fields.port != null && !Number.isNaN(fields.port) && fields.port > 0) {
+    parts.push("-p", String(fields.port));
   }
-  for (const tok of extraTokens) {
-    parts.push(formatSshRawToken(tok));
-  }
-  if (cleanIdentity) {
-    parts.push("-i", formatSshArgValue(cleanIdentity));
-  }
-  if (validPort !== null) {
-    parts.push("-p", String(validPort));
-  }
-  if (knownHostsPath) {
-    parts.push(formatSshOption("-oUserKnownHostsFile", knownHostsPath));
-  }
+  if (kh) parts.push(`-oUserKnownHostsFile=${formatSshArgValue(kh)}`);
 
-  // Outer single quotes keep Windows backslashes and inner double-quoted
-  // spaced paths literal through shlex.Split; repo.go rewrites inner quotes
-  // for restic's CSV --option parser at execution time.
-  const sftpArgs = parts.join(" ");
-  const flagStr = `--option=sftp.args='${sftpArgs}'`;
+  const managedFlag =
+    parts.length > 0
+      ? `--option=sftp.args='-oBatchMode=yes ${parts.join(" ")}'`
+      : null;
 
-  if (firstMatch) {
-    for (let i = matches.length - 1; i >= 1; i--) {
-      flags = replaceOptionInFlags(flags, matches[i], null);
-    }
-    return replaceOptionInFlags(flags, firstMatch, flagStr);
+  const idx = flags.findIndex((f) => parseManagedSftpArgsFlag(f) !== null);
+  if (managedFlag === null) {
+    return idx === -1 ? flags : flags.filter((_, i) => i !== idx);
   }
-  flags.push(flagStr);
+  if (idx === -1) {
+    return [...flags, managedFlag];
+  }
+  flags[idx] = managedFlag;
   return flags;
 };
 

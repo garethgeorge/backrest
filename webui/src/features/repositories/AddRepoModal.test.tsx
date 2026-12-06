@@ -22,8 +22,10 @@ import {
 } from "./AddRepoModal";
 import {
   applySftpConfigToFlags,
-  hasSftpCommandFlag,
-  parseSftpArgsFlag,
+  extractSftpFieldsFromFlags,
+  hasCustomSftpFlags,
+  isSftpFlag,
+  parseManagedSftpArgsFlag,
   parseSftpUri,
 } from "./sftpFlags";
 import { renderWithProviders } from "../../test/render";
@@ -926,7 +928,84 @@ describe("SFTP helpers", () => {
     });
   });
 
-  it("parseSftpArgsFlag and applySftpConfigToFlags preserve custom flags without duplicating sftp.args", () => {
+  it("detects custom SFTP flags vs Backrest-managed sftp.args and updates flags without clobbering custom configs", () => {
+    expect(isSftpFlag("--no-cache")).toBe(false);
+    expect(isSftpFlag("-o sftp.connections=5")).toBe(false);
+    expect(isSftpFlag(`-o sftp.args="-F /config/.ssh/config"`)).toBe(true);
+    expect(isSftpFlag(`-osftp.args='-i /key'`)).toBe(true);
+    expect(isSftpFlag(`-o cache.dir=/tmp,sftp.args="-i /key"`)).toBe(true);
+    expect(isSftpFlag(`-o sftp.command="ssh -i /key -s sftp"`)).toBe(true);
+
+    // Managed flags (standalone sftp.args with only -oBatchMode=yes, -i, -p, -oUserKnownHostsFile)
+    expect(
+      parseManagedSftpArgsFlag(
+        `--option=sftp.args='-oBatchMode=yes -i /my/key -p 2222 -oUserKnownHostsFile=/my/kh'`,
+      ),
+    ).toEqual({
+      identityFile: "/my/key",
+      port: 2222,
+      knownHostsPath: "/my/kh",
+    });
+    expect(
+      parseManagedSftpArgsFlag(
+        `-o sftp.args="-o userknownhostsfile=/kh1 -o BatchMode=yes"`,
+      ),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh1",
+    });
+    expect(
+      parseManagedSftpArgsFlag(`-o sftp.args="-ouserknownhostsfile=/kh2"`),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh2",
+    });
+
+    // Custom / combined / malformed flags return null from parseManagedSftpArgsFlag
+    const customFlag = `-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`;
+    const colocatedFlag = `--no-cache -o sftp.args="-i /config/.ssh/id_ed25519" --verbose`;
+    const csvFlag = `-o cache.dir=/tmp,sftp.args="-i /key"`;
+    const cmdFlag = `-o sftp.command="ssh -i /key -s sftp"`;
+    expect(parseManagedSftpArgsFlag(customFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(colocatedFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(csvFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(cmdFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(`--option=sftp.args='unclosed`)).toBeNull();
+
+    // hasCustomSftpFlags flags any custom directive or duplicate sftp.args lines
+    expect(hasCustomSftpFlags(["--no-cache"])).toBe(false);
+    expect(
+      hasCustomSftpFlags([`--option=sftp.args='-oBatchMode=yes -p 23'`]),
+    ).toBe(false);
+    expect(hasCustomSftpFlags([customFlag])).toBe(true);
+    expect(hasCustomSftpFlags([colocatedFlag])).toBe(true);
+    expect(hasCustomSftpFlags([csvFlag])).toBe(true);
+    expect(hasCustomSftpFlags([cmdFlag])).toBe(true);
+    expect(hasCustomSftpFlags([`--no-cache ${cmdFlag}`])).toBe(true);
+    expect(
+      hasCustomSftpFlags([
+        `--option=sftp.args='-i /key1'`,
+        `--option=sftp.args='-p 2222'`,
+      ]),
+    ).toBe(true);
+
+    // extractSftpFieldsFromFlags leaves custom configs blank while helpers are disabled
+    expect(extractSftpFieldsFromFlags([customFlag])).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "",
+    });
+    expect(
+      extractSftpFieldsFromFlags([`--option=sftp.args='-i /my/key -p 2222'`]),
+    ).toEqual({
+      identityFile: "/my/key",
+      port: 2222,
+      knownHostsPath: "",
+    });
+
+    // applySftpConfigToFlags preserves non-SFTP and custom SFTP flags untouched
     expect(
       applySftpConfigToFlags(["--no-cache"], {
         identityFile: "",
@@ -934,87 +1013,17 @@ describe("SFTP helpers", () => {
         knownHostsPath: "",
       }),
     ).toEqual(["--no-cache"]);
+    for (const preserved of [[customFlag], [colocatedFlag], [cmdFlag]]) {
+      expect(
+        applySftpConfigToFlags(preserved, {
+          identityFile: "/ignored",
+          port: 2222,
+          knownHostsPath: "/ignored/kh",
+        }),
+      ).toEqual(preserved);
+    }
 
-    const customFlag = `-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`;
-    expect(parseSftpArgsFlag(customFlag)).toEqual({
-      identityFile: "",
-      port: null,
-      knownHostsPath: "/config/.ssh/known_hosts",
-      hasExplicitBatchMode: false,
-      extraTokens: ["-F", "/config/.ssh/config"],
-    });
-
-    // Case-insensitive UserKnownHostsFile= matching
-    expect(
-      parseSftpArgsFlag(`-o sftp.args="-o userknownhostsfile=/kh1"`),
-    ).toEqual({
-      identityFile: "",
-      port: null,
-      knownHostsPath: "/kh1",
-      hasExplicitBatchMode: false,
-      extraTokens: [],
-    });
-    expect(
-      parseSftpArgsFlag(`-o sftp.args="-ouserknownhostsfile=/kh2"`),
-    ).toEqual({
-      identityFile: "",
-      port: null,
-      knownHostsPath: "/kh2",
-      hasExplicitBatchMode: false,
-      extraTokens: [],
-    });
-
-    // Multi-flag line: sibling flags before/after sftp.args stay outside sftp.args
-    const multiFlag = `--no-cache -o sftp.args="-F /config/.ssh/config" --verbose`;
-    expect(parseSftpArgsFlag(multiFlag)).toEqual({
-      identityFile: "",
-      port: null,
-      knownHostsPath: "",
-      hasExplicitBatchMode: false,
-      extraTokens: ["-F", "/config/.ssh/config"],
-    });
-    expect(
-      applySftpConfigToFlags([multiFlag], {
-        identityFile: "",
-        port: 23,
-        knownHostsPath: "",
-      }),
-    ).toEqual([
-      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 23' --verbose`,
-    ]);
-    expect(
-      applySftpConfigToFlags([multiFlag], {
-        identityFile: "",
-        port: null,
-        knownHostsPath: "",
-      }),
-    ).toEqual([
-      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config' --verbose`,
-    ]);
-
-    expect(
-      applySftpConfigToFlags([customFlag], {
-        identityFile: "",
-        port: 23,
-        knownHostsPath: "/config/.ssh/known_hosts",
-      }),
-    ).toEqual([
-      `--option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 23 -oUserKnownHostsFile=/config/.ssh/known_hosts'`,
-    ]);
-
-    const cmdFlag = `-o sftp.command="ssh -i /key -s sftp"`;
-    expect(hasSftpCommandFlag([cmdFlag])).toBe(true);
-    expect(
-      hasSftpCommandFlag([`--no-cache -o sftp.command="ssh -i /key -s sftp"`]),
-    ).toBe(true);
-    expect(
-      applySftpConfigToFlags([cmdFlag], {
-        identityFile: "/ignored",
-        port: 2222,
-        knownHostsPath: "",
-      }),
-    ).toEqual([cmdFlag]);
-
+    // Builds, updates, and clears canonical managed --option=sftp.args flag
     expect(
       applySftpConfigToFlags([], {
         identityFile: "C:\\Users\\Alice Smith\\.ssh\\id_ed25519",
@@ -1024,41 +1033,29 @@ describe("SFTP helpers", () => {
     ).toEqual([
       `--option=sftp.args='-oBatchMode=yes -i "C:\\Users\\Alice Smith\\.ssh\\id_ed25519" -oUserKnownHostsFile="C:\\Users\\Alice Smith\\.ssh\\known_hosts"'`,
     ]);
-
-    // Collapses duplicate sftp.args directives on update (across separate lines
-    // and when co-located on a single line with sibling flags).
     expect(
       applySftpConfigToFlags(
-        [
-          `--no-cache`,
-          `-o sftp.args="-F /config/.ssh/config"`,
-          `--option=sftp.args='-i /stale/key'`,
-        ],
+        ["--no-cache", `--option=sftp.args='-oBatchMode=yes -i /old'`],
         {
-          identityFile: "/new/key",
+          identityFile: "/new",
           port: 2222,
           knownHostsPath: "",
         },
       ),
     ).toEqual([
-      `--no-cache`,
-      `--option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -i /new/key -p 2222'`,
+      "--no-cache",
+      `--option=sftp.args='-oBatchMode=yes -i /new -p 2222'`,
     ]);
-
     expect(
       applySftpConfigToFlags(
-        [
-          `--no-cache -o sftp.args="-F /config/.ssh/config" --option=sftp.args='-i /stale/key' --verbose`,
-        ],
+        ["--no-cache", `--option=sftp.args='-oBatchMode=yes -p 2222'`],
         {
           identityFile: "",
-          port: 2323,
+          port: null,
           knownHostsPath: "",
         },
       ),
-    ).toEqual([
-      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 2323' --verbose`,
-    ]);
+    ).toEqual(["--no-cache"]);
   });
 });
 
@@ -1100,6 +1097,15 @@ describe("AddRepoModal SFTP behavior", () => {
     await user.click(flagInput);
     await user.paste(`-o sftp.args="-F /config/.ssh/config"`);
 
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
+
     await user.click(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
     );
@@ -1109,7 +1115,7 @@ describe("AddRepoModal SFTP behavior", () => {
     expect(submittedRepo.flags).toEqual([`-o sftp.args="-F /config/.ssh/config"`]);
   });
 
-  it("preserves custom sftp.args options when editing an existing SFTP repo", async () => {
+  it("preserves custom sftp.args options and disables helper fields when editing an existing SFTP repo", async () => {
     const template = makeRepo({
       id: "sftp-edit",
       uri: "sftp:storagebox:/repo",
@@ -1126,9 +1132,14 @@ describe("AddRepoModal SFTP behavior", () => {
       config: makeConfig({ repos: [template] }),
     });
 
-    expect(await screen.findByTestId("add-repo-sftp-known-hosts")).toHaveValue(
-      "/config/.ssh/known_hosts",
-    );
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
 
     await user.click(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
@@ -1323,7 +1334,7 @@ describe("AddRepoModal SFTP behavior", () => {
     ]);
   });
 
-  it("handles co-located flags on the same Flags entry without duplicating sftp.args or folding sibling flags", async () => {
+  it("disables SFTP helper fields and preserves flags untouched when co-located flags share an entry with sftp.args", async () => {
     vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig());
 
     const { user } = renderWithProviders(<AddRepoModal template={null} />, {
@@ -1346,11 +1357,14 @@ describe("AddRepoModal SFTP behavior", () => {
     await user.click(flagInput);
     await user.paste(`--no-cache -o sftp.args="-F /config/.ssh/config"`);
 
-    const portInput = within(
-      screen.getByTestId("add-repo-sftp-port"),
-    ).getByRole("spinbutton");
-    await user.click(portInput);
-    await user.paste("2222");
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
 
     await user.click(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
@@ -1360,7 +1374,7 @@ describe("AddRepoModal SFTP behavior", () => {
     const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0]
       .repo!;
     expect(submittedRepo.flags).toEqual([
-      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 2222'`,
+      `--no-cache -o sftp.args="-F /config/.ssh/config"`,
     ]);
   });
 

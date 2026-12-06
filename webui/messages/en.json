@@ -589,7 +589,7 @@
   "add_repo_modal_to_proceed_known_hosts_windows": "To proceed, add the correct host key to your OpenSSH known_hosts file (typically %USERPROFILE%\\.ssh\\known_hosts) or specify a custom path in the \"Known Hosts File\" field below.",
   "add_repo_modal_sftp_identity_placeholder_windows": "C:\\Users\\user\\.ssh\\id_ed25519",
   "add_repo_modal_sftp_known_hosts_placeholder_windows": "%USERPROFILE%\\.ssh\\known_hosts",
-  "add_repo_modal_sftp_command_active_hint": "Custom sftp.command flag is configured; SFTP helper fields below are disabled while sftp.command is in Advanced Flags.",
+  "add_repo_modal_sftp_custom_flags_hint": "Custom SFTP flags (sftp.args or sftp.command) are configured in Advanced Flags; edit them directly in Flags below.",
   "add_repo_modal_generated_ssh_keypair_at_keyPath": "Generated SSH keypair at {keyPath}",
   "add_repo_modal_setup_ssh_key_optional": "Setup SSH Key (Optional)",
   "add_repo_modal_click_generate_key_to_create_an_ssh_key_pair_for_this_host_b": "Click \"Generate Key\" to create an SSH key pair for this host. Backrest will attempt to scan the host key into known_hosts automatically. You will then need to add the generated public key to",
