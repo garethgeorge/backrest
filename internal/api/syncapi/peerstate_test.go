@@ -104,3 +104,40 @@ func TestPeerStateManager_OnStateChanged(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerStateManager_NonBlockingEmitWithSlowSubscriber(t *testing.T) {
+	t.Parallel()
+	for name, psm := range PeerStateManagersForTest(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// Unread subscriber with small buffer must never block SetPeerState or GetPeerState.
+			slowCh := psm.OnStateChanged().SubscribeWithCapacity(1)
+			t.Cleanup(func() {
+				psm.OnStateChanged().Unsubscribe(slowCh)
+			})
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for i := 0; i < 150; i++ {
+					st := newPeerState("inst", "peer-key")
+					st.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
+					st.ConnectionStateMessage = "connected"
+					psm.SetPeerState("peer-key", st)
+				}
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("SetPeerState blocked on unread subscriber")
+			}
+
+			got := psm.GetPeerState("peer-key")
+			if got == nil || got.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				t.Fatalf("unexpected GetPeerState result: %+v", got)
+			}
+		})
+	}
+}

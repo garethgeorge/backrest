@@ -274,6 +274,7 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 			c.syncConfigSnapshot,
 			c.oplog,
 			c.peer,
+			pairingSecret != "",
 			func() error {
 				if handshakeTimer != nil && !handshakeTimer.Stop() {
 					return NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout))
@@ -428,6 +429,7 @@ type syncSessionHandlerClient struct {
 	// manifestMu prevents sendManifest flow from racing with operations forwarded from the server, sendManifest deletes missing operations so we'd miss any operations created while a flow is in progress.
 	manifestMu sync.Mutex
 
+	hasPairingSecret       bool
 	onHandshakeComplete    func() error
 	onPairingSecretCleared func()
 	clearPairingSecretOnce sync.Once
@@ -439,6 +441,7 @@ func newSyncHandlerClient(
 	snapshot syncConfigSnapshot,
 	oplog *oplog.OpLog,
 	peer *v1.Multihost_Peer, // The peer this handler is associated with, must be set before calling OnConnectionEstablished.
+	hasPairingSecret bool,
 	onHandshakeComplete func() error,
 	onPairingSecretCleared func(),
 ) *syncSessionHandlerClient {
@@ -449,6 +452,7 @@ func newSyncHandlerClient(
 		localInstanceID:        snapshot.config.Instance,
 		oplog:                  oplog,
 		peer:                   peer,
+		hasPairingSecret:       hasPairingSecret,
 		onHandshakeComplete:    onHandshakeComplete,
 		onPairingSecretCleared: onPairingSecretCleared,
 
@@ -655,28 +659,39 @@ func (c *syncSessionHandlerClient) OnConnectionDisconnected() {
 // handleUnknownPeerPairing commits).
 func (c *syncSessionHandlerClient) clearPairingSecretIfNeeded() {
 	c.clearPairingSecretOnce.Do(func() {
-		if c.onPairingSecretCleared != nil {
-			c.onPairingSecretCleared()
+		if !c.hasPairingSecret {
+			return
 		}
 		snapshotHosts := c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts()
 		khIdx := slices.IndexFunc(snapshotHosts, func(kh *v1.Multihost_Peer) bool {
 			return kh.GetKeyid() == c.peer.GetKeyid()
 		})
 		if khIdx < 0 || snapshotHosts[khIdx].GetInitialPairingSecret() == "" {
+			if c.onPairingSecretCleared != nil {
+				c.onPairingSecretCleared()
+			}
 			return
 		}
+		var cleared bool
 		if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 			idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
 				return kh.GetKeyid() == c.peer.GetKeyid()
 			})
-			if idx >= 0 {
-				cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
+			if idx < 0 || cfg.GetMultihost().GetKnownHosts()[idx].GetInitialPairingSecret() == "" {
+				return nil, nil
 			}
+			cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
 			cfg.Modno++
+			cleared = true
 			return cfg, nil
 		}); err != nil {
 			c.l.Sugar().Warnf("failed to clear pairing secret after successful pairing: %v", err)
-		} else {
+			return
+		}
+		if c.onPairingSecretCleared != nil {
+			c.onPairingSecretCleared()
+		}
+		if cleared {
 			c.l.Sugar().Infof("cleared pairing secret for peer %q after successful connection", c.peer.InstanceId)
 		}
 	})

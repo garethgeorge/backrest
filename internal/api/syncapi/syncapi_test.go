@@ -852,7 +852,7 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 	defer cancel()
 
 	// Important that we subscribe to the state change before we try the initial check to avoid races.
-	onStateChanged := peer.manager.peerStateManager.OnStateChanged().Subscribe()
+	onStateChanged := peer.manager.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 	defer peer.manager.peerStateManager.OnStateChanged().Unsubscribe(onStateChanged)
 
 	// First check if the peer is already connected.

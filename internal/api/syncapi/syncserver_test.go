@@ -8,6 +8,9 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/types"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
+	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/config/migrations"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/testutil"
@@ -406,5 +409,159 @@ func TestSyncServer_HandleOperationManifest_EvictsDeletedMappings(t *testing.T) 
 	}
 	if cachedOpID != 0 || cachedFlowID != 0 {
 		t.Fatalf("expected evicted mappings (0, 0), got (%d, %d)", cachedOpID, cachedFlowID)
+	}
+}
+
+func TestSyncServer_InvalidPermissionLeavesPeerUnsetAndDisconnectNoop(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	psm := NewInMemoryPeerStateManager()
+	mgr := &SyncManager{
+		connectedPeers:   make(map[string]*connectedPeerHandle),
+		serverPeerSeq:    make(map[string]uint64),
+		peerStateManager: psm,
+	}
+
+	const peerKey = "ed25519.bad-perm-peer"
+	connectedState := newPeerState(defaultClientID, peerKey)
+	connectedState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
+	connectedState.ConnectionStateMessage = "connected"
+	psm.SetPeerState(peerKey, connectedState)
+
+	badPeer := &v1.Multihost_Peer{
+		InstanceId: defaultClientID,
+		Keyid:      peerKey,
+		Permissions: []*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_READ_CONFIG,
+				Scopes: []string{"invalid-scope"},
+			},
+		},
+	}
+
+	snapshot := &syncConfigSnapshot{
+		config: &v1.Config{
+			Instance: defaultHostID,
+			Multihost: &v1.Multihost{
+				AuthorizedClients: []*v1.Multihost_Peer{badPeer},
+			},
+		},
+	}
+
+	h := newSyncHandlerServer(mgr, snapshot, nil)
+	err := h.OnConnectionEstablished(context.Background(), newBidiSyncCommandStream(), badPeer)
+	if err == nil {
+		t.Fatal("expected error for invalid permission scope, got nil")
+	}
+	if h.peer != nil {
+		t.Fatalf("expected h.peer to remain nil on permission validation failure, got %+v", h.peer)
+	}
+	if h.handle != nil {
+		t.Fatalf("expected h.handle to remain nil on permission validation failure")
+	}
+
+	// Even if disconnectServerPeer is called with a nil handle directly, it must not clobber PeerState.
+	mgr.disconnectServerPeer(peerKey, nil, func() *PeerState {
+		st := newPeerState(defaultClientID, peerKey)
+		st.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
+		return st
+	})
+	if st := psm.GetPeerState(peerKey); st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+		t.Fatalf("expected PeerState to remain CONNECTED, got %+v", st)
+	}
+}
+
+func TestSyncManager_InvalidPrivateKeyClearsSnapshot(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	goodKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr := &config.ConfigManager{
+		Store: &config.MemoryStore{
+			Config: &v1.Config{
+				Version:  migrations.CurrentVersion,
+				Instance: defaultHostID,
+				Multihost: &v1.Multihost{
+					Identity: goodKey,
+				},
+			},
+		},
+	}
+
+	mgr := NewSyncManager(cfgMgr, nil, nil, NewInMemoryPeerStateManager())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.RunSync(ctx)
+	}()
+
+	testutil.Try(t, ctx, func() error {
+		if mgr.getSyncConfigSnapshot() == nil {
+			return context.DeadlineExceeded
+		}
+		return nil
+	})
+
+	// Clearing multihost config via ConfigManager triggers RunSync to clear snapshot.
+	if err := cfgMgr.Update(&v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    1,
+		Instance: defaultHostID,
+	}); err != nil {
+		t.Fatalf("ConfigManager.Update(no multihost): %v", err)
+	}
+	testutil.Try(t, ctx, func() error {
+		if mgr.getSyncConfigSnapshot() != nil {
+			return context.DeadlineExceeded
+		}
+		return nil
+	})
+
+	// Restore valid snapshot via RunSync.
+	if err := cfgMgr.Update(&v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    2,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: goodKey,
+		},
+	}); err != nil {
+		t.Fatalf("ConfigManager.Update(goodKey): %v", err)
+	}
+	testutil.Try(t, ctx, func() error {
+		if mgr.getSyncConfigSnapshot() == nil {
+			return context.DeadlineExceeded
+		}
+		return nil
+	})
+
+	cancel()
+	<-done
+
+	// Verify setSyncConfigSnapshot clears an existing snapshot on invalid private key.
+	badCfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    3,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: &v1.PrivateKey{
+				Keyid:       goodKey.Keyid,
+				Ed25519Priv: "corrupt",
+				Ed25519Pub:  goodKey.Ed25519Pub,
+			},
+		},
+	}
+	if _, ok := mgr.setSyncConfigSnapshot(badCfg); ok {
+		t.Fatal("expected setSyncConfigSnapshot to fail for invalid private key")
+	}
+	if mgr.getSyncConfigSnapshot() != nil {
+		t.Fatal("expected snapshot to be cleared after NewPrivateKey failure")
 	}
 }

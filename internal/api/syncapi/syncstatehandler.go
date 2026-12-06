@@ -50,7 +50,7 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 	defer cancel(nil)
 
 	// Subscribe to the peer state changes
-	onStateChangeChan := h.mgr.peerStateManager.OnStateChanged().Subscribe()
+	onStateChangeChan := h.mgr.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 
 	messagesToSend := make(chan *v1sync.PeerState, 100) // Buffered channel to allow sending items without blocking
 
@@ -60,7 +60,11 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 			if state == nil {
 				continue // Skip if the peer state is not found
 			}
-			messagesToSend <- peerStateToProto(state)
+			select {
+			case messagesToSend <- peerStateToProto(state):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 
@@ -71,6 +75,8 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 
 	// Start a goroutine to listen for state changes and send them to the stream
 	go func() {
+		defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
+
 		config, err := h.mgr.configMgr.Get()
 		if err != nil {
 			cancel(err)
@@ -84,7 +90,6 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 			cancel(nil)
 		}
 
-		defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
 		for {
 			select {
 			case <-ctx.Done():
