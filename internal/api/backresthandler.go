@@ -509,15 +509,23 @@ func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Reques
 	}), nil
 }
 
-// scheduleTaskAndWait schedules the task and blocks until it completes, returning the task's error.
-func (s *BackrestHandler) scheduleTaskAndWait(t tasks.Task, priority int) error {
-	var taskErr error
-	wait := make(chan struct{})
-	if _, err := s.orchestrator.ScheduleTask(t, priority, func(e error) { taskErr = e; close(wait) }); err != nil {
+// scheduleTaskAndWait schedules the task and blocks until it completes or ctx is cancelled, returning the task's error.
+func (s *BackrestHandler) scheduleTaskAndWait(ctx context.Context, t tasks.Task, priority int) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	<-wait
-	return taskErr
+	errCh := make(chan error, 1)
+	if _, err := s.orchestrator.ScheduleTask(t, priority, func(e error) {
+		errCh <- e
+	}); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		return err
+	}
 }
 
 func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.BackupRequest]) (*connect.Response[emptypb.Empty], error) {
@@ -529,13 +537,16 @@ func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.Ba
 	if err != nil {
 		return nil, withLookupCode(err)
 	}
-	if err := s.scheduleTaskAndWait(tasks.NewOneoffBackupTask(repo, plan, time.Now(), req.Msg.DryRun), tasks.TaskPriorityInteractive); err != nil {
-		return nil, err
+	if err := s.scheduleTaskAndWait(ctx, tasks.NewOneoffBackupTask(repo, plan, time.Now(), req.Msg.DryRun), tasks.TaskPriorityInteractive); err != nil {
+		return nil, withLookupCode(err)
 	}
 	return connect.NewResponse(&emptypb.Empty{}), nil
 }
 
 func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.ForgetRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	at := time.Now()
 
 	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
@@ -562,6 +573,9 @@ func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.Fo
 }
 
 func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1.DoRepoTaskRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var task tasks.Task
 
 	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
@@ -609,6 +623,9 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 }
 
 func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.RestoreSnapshotRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req.Msg.Target = strings.TrimSpace(req.Msg.Target)
 	req.Msg.Path = strings.TrimSpace(req.Msg.Path)
 
