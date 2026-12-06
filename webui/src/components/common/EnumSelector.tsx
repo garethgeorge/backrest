@@ -20,6 +20,8 @@ export interface EnumSelectorProps<T extends string> {
   onChange: (value: T | T[]) => void;
   options: EnumOption<T>[];
   multiSelect?: boolean;
+  disabled?: boolean;
+  portalled?: boolean;
   placeholder?: string;
   size?: "xs" | "sm" | "md" | "lg";
   /**
@@ -35,6 +37,8 @@ export const EnumSelector = <T extends string>({
   onChange,
   options,
   multiSelect = false,
+  disabled = false,
+  portalled = true,
   placeholder = "Select...",
   size = "sm",
   ariaLabel,
@@ -60,6 +64,7 @@ export const EnumSelector = <T extends string>({
   return (
     <SelectRoot
       multiple={multiSelect}
+      disabled={disabled}
       collection={collection}
       value={currentValue}
       onValueChange={handleValueChange}
@@ -69,7 +74,7 @@ export const EnumSelector = <T extends string>({
       <SelectTrigger ariaLabel={ariaLabel}>
         <SelectValueText placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent zIndex={2000}>
+      <SelectContent portalled={portalled} zIndex={2000}>
         {collection.items.map((item: any) => (
           <SelectItem item={item} key={item.value}>
             <Box>

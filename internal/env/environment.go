@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ var (
 	EnvVarDataDir                    = "BACKREST_DATA"                         // path to data directory
 	EnvVarBindAddress                = "BACKREST_PORT"                         // port to bind to (default 9898)
 	EnvVarBinPath                    = "BACKREST_RESTIC_COMMAND"               // path to restic binary (default restic)
+	EnvVarRusticBinPath              = "BACKREST_RUSTIC_COMMAND"               // path to rustic binary (default rustic)
+	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL" // interval for multihost heartbeat messages
 	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                // timeout for the /readyz readiness check
 )
@@ -25,6 +28,8 @@ var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults 
 var flagConfigPath = flag.String("config-file", "", "path to config file, defaults to XDG_CONFIG_HOME/backrest/config.json. Overrides BACKREST_CONFIG environment variable.")
 var flagBindAddress = flag.String("bind-address", "", "address to bind to, defaults to 127.0.0.1:9898. Use :9898 to listen on all interfaces. Overrides BACKREST_PORT environment variable.")
 var flagResticBinPath = flag.String("restic-cmd", "", "path to restic binary, defaults to a backrest managed version of restic. Overrides BACKREST_RESTIC_COMMAND environment variable.")
+var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, defaults to a backrest managed version of rustic. Overrides BACKREST_RUSTIC_COMMAND environment variable.")
+var flagEnableRustic = flag.Bool("enable-rustic", false, "experimental: enable rustic backup engine support and auto-install rustic if needed. Overrides BACKREST_ENABLE_RUSTIC environment variable.")
 var flagMultihostHeartbeatInterval = flag.Duration("multihost-heartbeat-interval", 600*time.Second, "interval in seconds to send heartbeat messages to other hosts in a multihost setup. Defaults to 600 seconds, but can be set lower to keep connections alive with reverse proxies that aggressively timeout idle connections.")
 var flagReadyTimeout = flag.Duration("ready-timeout", 0, "timeout for the /readyz readiness check to query the operation log. Defaults to 10 seconds. Overrides the BACKREST_READY_TIMEOUT environment variable.")
 
@@ -92,6 +97,42 @@ func ResticBinPath() string {
 		return val
 	}
 	return ""
+}
+
+// RusticBinPath returns the configured rustic binary path override, if any.
+func RusticBinPath() string {
+	if *flagRusticBinPath != "" {
+		return *flagRusticBinPath
+	}
+	if val := os.Getenv(EnvVarRusticBinPath); val != "" {
+		return val
+	}
+	return ""
+}
+
+// EnableRustic reports whether Backrest is configured to enable rustic backup engine support.
+func EnableRustic() bool {
+	flagSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "enable-rustic" {
+			flagSet = true
+		}
+	})
+	if flagSet {
+		return *flagEnableRustic
+	}
+	if val := os.Getenv(EnvVarEnableRustic); val != "" {
+		parsed, err := strconv.ParseBool(val)
+		if err != nil {
+			zap.S().Warnf("Invalid boolean for %s: %q, defaulting to false", EnvVarEnableRustic, val)
+			return false
+		}
+		return parsed
+	}
+	if RusticBinPath() != "" {
+		return true
+	}
+	return false
 }
 
 func MultihostHeartbeatInterval() time.Duration {

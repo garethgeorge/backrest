@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/protoutil"
-	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -60,8 +58,8 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			}
 
 			return forgetHelper(ctx, st, runner, plan.Retention,
-				restic.WithFlags("--tag", strings.Join(tags, ",")),
-				restic.WithFlags("--group-by", ""),
+				repo.WithForgetTags(tags...),
+				repo.WithForgetGroupBy(""),
 			)
 		},
 	}
@@ -155,7 +153,7 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 
 	policy := repoProto.GetForgetPolicy().GetRetention()
 	if err := forgetHelper(ctx, st, runner, policy,
-		restic.WithFlags("--group-by", "tags"),
+		repo.WithForgetGroupBy("tags"),
 	); err != nil {
 		return err
 	}
@@ -173,8 +171,8 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 }
 
 // forgetHelper contains the shared logic for running a forget operation.
-// It handles unlock, hooks, calling restic forget, and marking forgotten snapshots in the oplog.
-func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...restic.GenericOption) error {
+// It handles unlock, hooks, calling forget, and marking forgotten snapshots in the oplog.
+func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...repo.ForgetOption) error {
 	t := st.Task
 
 	if protoutil.IsRetentionPolicyKeepAll(policy) {

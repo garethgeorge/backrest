@@ -35,6 +35,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -75,6 +76,25 @@ func (s *BackrestHandler) SetDockerProvider(p DockerProvider) {
 	s.dockerProvider = p
 }
 
+// GetCapabilities implements v1.Backrest.GetCapabilities.
+func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
+	if s.orchestrator != nil {
+		return connect.NewResponse(s.orchestrator.Capabilities()), nil
+	}
+	return connect.NewResponse(&v1.CapabilitiesResponse{
+		Engines: []*v1.CapabilitiesResponse_EngineInfo{
+			{
+				Engine:    v1.Repo_ENGINE_RESTIC,
+				Available: true,
+			},
+			{
+				Engine:    v1.Repo_ENGINE_RUSTIC,
+				Available: env.EnableRustic(),
+			},
+		},
+	}), nil
+}
+
 // GetConfig implements GET /v1/config
 func (s *BackrestHandler) GetConfig(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.Config], error) {
 	c, err := s.config.Get()
@@ -113,8 +133,8 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
 }
 
-// cloneConfigWithRepo fetches the current config, sanitizes and upserts r into a clone of it,
-// then locates the restic binary and builds a RepoOrchestrator for r against the cloned config.
+// cloneConfigWithRepo fetches the current config and upserts r into a clone of it,
+// then locates the engine binary and builds a RepoOrchestrator for r against the cloned config.
 // oldRepo is the previously-existing repo with the same ID, or nil if r is new.
 func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRepo *v1.Repo, orch *repo.RepoOrchestrator, err error) {
 	cfg, err = s.config.Get()
@@ -122,6 +142,7 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		return nil, nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
+	engine := repo.EngineFromProto(r)
 	cfg = proto.Clone(cfg).(*v1.Config)
 	if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == r.Id }); idx != -1 {
 		oldRepo = cfg.Repos[idx]
@@ -130,12 +151,31 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		cfg.Repos = append(cfg.Repos, r)
 	}
 
-	bin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to find or install restic binary: %w", err)
+	var bin string
+	if engine == repo.EngineRustic {
+		if s.orchestrator != nil && s.orchestrator.RusticBin() != "" {
+			bin = s.orchestrator.RusticBin()
+		} else if env.EnableRustic() {
+			bin, err = rusticinstaller.FindOrInstallRusticBinary()
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to find or install rustic binary: %w", err)
+			}
+		}
+		if bin == "" {
+			return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("rustic engine is not enabled on this server (start backrest with --enable-rustic or BACKREST_ENABLE_RUSTIC=true)"))
+		}
+	} else {
+		if s.orchestrator != nil && s.orchestrator.ResticBin() != "" {
+			bin = s.orchestrator.ResticBin()
+		} else {
+			bin, err = resticinstaller.FindOrInstallResticBinary()
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to find or install restic binary: %w", err)
+			}
+		}
 	}
 
-	orch, err = repo.NewRepoOrchestrator(cfg, r, bin)
+	orch, err = repo.NewRepoOrchestratorWithEngine(cfg, r, engine, bin)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
 	}
@@ -203,24 +243,26 @@ func classifyCheckRepoExistsError(ctx context.Context, r *repo.RepoOrchestrator,
 		zap.S().Debugf("repo %q does not exist", repoID)
 		return &v1.CheckRepoExistsResponse{Exists: false}, nil
 	}
-	// restic's sftp backend shells out to ssh; with an unknown or mismatched
-	// host key (and BatchMode=yes) ssh prints a host-key verification failure
-	// to stderr, which surfaces inside the wrapped restic error. Report this
-	// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
-	// of a generic error.
-	if isHostKeyVerificationError(err) {
-		zap.S().Debugf("repo %q host key untrusted", repoID)
-		return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
-	}
-	if r != nil && isSFTPStartupError(err) {
-		stderr, probeErr := r.ProbeSFTPStderr(ctx)
-		if probeErr != nil {
-			if isHostKeyVerificationMessage(stderr) {
-				zap.S().Debugf("repo %q host key untrusted (detected via ssh probe)", repoID)
-				return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
-			}
-			if trimmed := strings.TrimSpace(stderr); trimmed != "" && !strings.Contains(err.Error(), "subprocess ") {
-				err = fmt.Errorf("%w\nssh stderr:\n%s", err, trimmed)
+	if r == nil || r.Engine() == repo.EngineRestic {
+		// restic's sftp backend shells out to ssh; with an unknown or mismatched
+		// host key (and BatchMode=yes) ssh prints a host-key verification failure
+		// to stderr, which surfaces inside the wrapped restic error. Report this
+		// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
+		// of a generic error.
+		if isHostKeyVerificationError(err) {
+			zap.S().Debugf("repo %q host key untrusted", repoID)
+			return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+		}
+		if r != nil && isSFTPStartupError(err) {
+			stderr, probeErr := r.ProbeSFTPStderr(ctx)
+			if probeErr != nil {
+				if isHostKeyVerificationMessage(stderr) {
+					zap.S().Debugf("repo %q host key untrusted (detected via ssh probe)", repoID)
+					return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+				}
+				if trimmed := strings.TrimSpace(stderr); trimmed != "" && !strings.Contains(err.Error(), "subprocess ") {
+					err = fmt.Errorf("%w\nssh stderr:\n%s", err, trimmed)
+				}
 			}
 		}
 	}
@@ -271,6 +313,10 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	c, oldRepoPre, r, err := s.cloneConfigWithRepo(newRepo)
 	if err != nil {
 		return nil, err
+	}
+
+	if oldRepoPre != nil && repo.EngineFromProto(oldRepoPre) != repo.EngineFromProto(newRepo) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
 	}
 
 	if err := repo.ValidateRepoPassword(newRepo); err != nil {
@@ -328,6 +374,9 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		instanceID = cfg.Instance
 		if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
 			oldRepo = cfg.Repos[idx]
+			if repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo) {
+				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
+			}
 			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, newRepo.Guid); err != nil {
 				return nil, err
 			}

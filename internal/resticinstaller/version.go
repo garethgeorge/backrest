@@ -10,6 +10,11 @@ import (
 	"go.uber.org/zap"
 )
 
+// GetResticVersion returns the version reported by the restic binary at binary.
+func GetResticVersion(binary string) (string, error) {
+	return getResticVersion(binary)
+}
+
 func getResticVersion(binary string) (string, error) {
 	cmd := exec.Command(binary, "version")
 	out, err := cmd.Output()

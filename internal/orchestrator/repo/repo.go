@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"runtime"
 	"sort"
 	"strings"
@@ -28,18 +27,24 @@ import (
 )
 
 // RepoOrchestrator implements higher level repository operations on top of
-// the restic package. It can be thought of as a controller for a repo.
+// an engine-specific RepoClient (restic or rustic). It can be thought of as a
+// controller for a repo.
 type RepoOrchestrator struct {
 	mu sync.Mutex
 
 	config     *v1.Config
 	repoConfig *v1.Repo
-	repo       *restic.Repo
+	engine     Engine
+	repo       RepoClient
 }
 
 // ErrMissingRepoPassword is returned when a repository has no password source
 // configured in its own config, flags, or the Backrest process environment.
 var ErrMissingRepoPassword = errors.New("missing repo password: provide a password, set RESTIC_PASSWORD, RESTIC_PASSWORD_FILE, or RESTIC_PASSWORD_COMMAND in the repo or process environment, or pass --insecure-no-password")
+
+// ErrMissingRusticRepoPassword is returned when a rustic repository has no
+// password or masterkey source configured.
+var ErrMissingRusticRepoPassword = errors.New("missing rustic repo credentials: provide a password, set RUSTIC_PASSWORD*, RUSTIC_KEY*, or RUSTIC_USE_PROFILE in the repo or process environment, or pass a rustic password/key/profile flag")
 
 var passwordEnvVars = []string{
 	"RESTIC_PASSWORD",
@@ -47,23 +52,40 @@ var passwordEnvVars = []string{
 	"RESTIC_PASSWORD_COMMAND",
 }
 
+var rusticPasswordEnvVars = []string{
+	"RUSTIC_PASSWORD",
+	"RUSTIC_PASSWORD_FILE",
+	"RUSTIC_PASSWORD_COMMAND",
+	"RUSTIC_KEY",
+	"RUSTIC_KEY_FILE",
+	"RUSTIC_KEY_COMMAND",
+	"RUSTIC_USE_PROFILE",
+}
+
 // ValidateRepoPassword checks that repoConfig has a repository password source
-// when executed by restic (an inline password, RESTIC_PASSWORD* in repo.Env or
-// the process environment, or a password/--insecure-no-password flag).
+// for its configured engine (restic or rustic).
 func ValidateRepoPassword(repoConfig *v1.Repo) error {
 	if repoConfig == nil {
 		return errors.New("repo is required")
 	}
 
-	resolvedEnv := make(map[string]string, len(passwordEnvVars))
-	for _, key := range passwordEnvVars {
+	if EngineFromProto(repoConfig) == EngineRustic {
+		return validateRusticRepoPassword(repoConfig)
+	}
+	return validateResticRepoPassword(repoConfig)
+}
+
+func resolveCredentialEnv(repoConfig *v1.Repo, envKeys []string, inlineKey string) map[string]string {
+	resolvedEnv := make(map[string]string, len(envKeys))
+	for _, key := range envKeys {
 		resolvedEnv[key] = os.Getenv(key)
 	}
 
-	if p := repoConfig.GetPassword(); p != "" {
-		resolvedEnv["RESTIC_PASSWORD"] = p
-		resolvedEnv["RESTIC_PASSWORD_FILE"] = ""
-		resolvedEnv["RESTIC_PASSWORD_COMMAND"] = ""
+	if p := repoConfig.GetPassword(); p != "" && inlineKey != "" {
+		for _, k := range envKeys {
+			resolvedEnv[k] = ""
+		}
+		resolvedEnv[inlineKey] = p
 	}
 
 	for _, e := range repoConfig.GetEnv() {
@@ -71,96 +93,133 @@ func ValidateRepoPassword(repoConfig *v1.Repo) error {
 		if !ok {
 			continue
 		}
-		if _, isPwVar := resolvedEnv[key]; isPwVar {
+		if _, isCredVar := resolvedEnv[key]; isCredVar {
 			resolvedEnv[key] = val
 		}
 	}
+	return resolvedEnv
+}
 
+func hasFlagWithValue(flagArgs []string, longNames []string, shortNames []string) bool {
+	for i := 0; i < len(flagArgs); i++ {
+		arg := flagArgs[i]
+		for _, name := range longNames {
+			if arg == name {
+				if i+1 < len(flagArgs) && flagArgs[i+1] != "" {
+					return true
+				}
+			} else if strings.HasPrefix(arg, name+"=") && len(arg) > len(name)+1 {
+				return true
+			}
+		}
+		for _, short := range shortNames {
+			if arg == short {
+				if i+1 < len(flagArgs) && flagArgs[i+1] != "" {
+					return true
+				}
+			} else if strings.HasPrefix(arg, short+"=") && len(arg) > len(short)+1 {
+				return true
+			} else if strings.HasPrefix(arg, short) && len(arg) > len(short) && arg[len(short)] != '=' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateResticRepoPassword(repoConfig *v1.Repo) error {
+	resolvedEnv := resolveCredentialEnv(repoConfig, passwordEnvVars, "RESTIC_PASSWORD")
 	for _, key := range passwordEnvVars {
 		if resolvedEnv[key] != "" {
 			return nil
 		}
 	}
 
-	flagArgs, err := parseResticFlags(repoConfig.GetFlags(), repoConfig.GetId())
+	flagArgs, err := parseRepoFlags(repoConfig.GetFlags(), repoConfig.GetId())
 	if err != nil {
 		return err
 	}
 
-	for i := 0; i < len(flagArgs); i++ {
-		arg := flagArgs[i]
-		switch {
-		case arg == "--insecure-no-password":
-			return nil
-		case arg == "--password-file", arg == "-p", arg == "--password-command":
-			if i+1 < len(flagArgs) && flagArgs[i+1] != "" {
-				return nil
-			}
-		case strings.HasPrefix(arg, "--password-file=") && len(arg) > len("--password-file="):
-			return nil
-		case strings.HasPrefix(arg, "--password-command=") && len(arg) > len("--password-command="):
-			return nil
-		case strings.HasPrefix(arg, "-p=") && len(arg) > len("-p="):
-			return nil
-		case strings.HasPrefix(arg, "-p") && len(arg) > 2 && arg[2] != '=':
+	for _, arg := range flagArgs {
+		if arg == "--insecure-no-password" {
 			return nil
 		}
+	}
+	if hasFlagWithValue(flagArgs, []string{"--password-file", "--password-command"}, []string{"-p"}) {
+		return nil
 	}
 
 	return ErrMissingRepoPassword
 }
 
+func validateRusticRepoPassword(repoConfig *v1.Repo) error {
+	flagArgs, err := parseRepoFlags(repoConfig.GetFlags(), repoConfig.GetId())
+	if err != nil {
+		return err
+	}
+	for _, arg := range flagArgs {
+		if arg == "--insecure-no-password" {
+			return errors.New("rustic does not support --insecure-no-password")
+		}
+	}
+
+	resolvedEnv := resolveCredentialEnv(repoConfig, rusticPasswordEnvVars, "RUSTIC_PASSWORD")
+	for _, key := range rusticPasswordEnvVars {
+		if resolvedEnv[key] != "" {
+			return nil
+		}
+	}
+
+	if hasFlagWithValue(
+		flagArgs,
+		[]string{"--password", "--password-file", "--password-command", "--key", "--key-file", "--key-command", "--use-profile"},
+		[]string{"-p", "-P"},
+	) {
+		return nil
+	}
+
+	return ErrMissingRusticRepoPassword
+}
+
 // NewRepoOrchestrator accepts a config and a repo that is configured with the properties of that config object.
 func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath string) (*RepoOrchestrator, error) {
+	return NewRepoOrchestratorWithEngine(config, repoConfig, EngineFromProto(repoConfig), resticPath)
+}
+
+// NewRepoOrchestratorWithEngine instantiates a RepoOrchestrator backed by the given engine and binary path.
+func NewRepoOrchestratorWithEngine(config *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
 	if config.Instance == "" {
 		return nil, errors.New("instance is a required field in the backrest config")
 	}
 
-	var opts []restic.GenericOption
-	opts = append(opts, restic.WithEnviron())
-
-	if p := repoConfig.GetPassword(); p != "" {
-		// Set config password last so it takes precedence over any RESTIC_PASSWORD
-		// in the system environment (e.g. set via Docker Compose). Also clear
-		// RESTIC_PASSWORD_FILE and RESTIC_PASSWORD_COMMAND so they cannot
-		// override the password that the user configured in Backrest.
-		opts = append(opts, restic.WithEnv(
-			"RESTIC_PASSWORD="+p,
-			"RESTIC_PASSWORD_FILE=",
-			"RESTIC_PASSWORD_COMMAND=",
-		))
+	var client RepoClient
+	var err error
+	switch engine {
+	case EngineRustic:
+		client, err = newRusticClient(repoConfig, binPath)
+	case EngineRestic:
+		client, err = newResticClient(repoConfig, binPath)
+	default:
+		return nil, fmt.Errorf("unsupported repo engine %q", engine)
 	}
-
-	if env := repoConfig.GetEnv(); len(env) != 0 {
-		for _, e := range env {
-			opts = append(opts, restic.WithEnv(ExpandEnv(e)))
-		}
-	}
-
-	expandedURI := ExpandEnv(repoConfig.GetUri())
-
-	flags, err := prepareResticFlags(expandedURI, repoConfig.Id, repoConfig.GetFlags())
 	if err != nil {
 		return nil, err
 	}
-	if len(flags) > 0 {
-		opts = append(opts, restic.WithFlags(flags...))
-	}
-
-	// Resolve command prefix
-	if extraOpts, err := resolveCommandPrefix(repoConfig.GetCommandPrefix()); err != nil {
-		return nil, fmt.Errorf("resolve command prefix: %w", err)
-	} else {
-		opts = append(opts, extraOpts...)
-	}
-
-	repo := restic.NewRepo(resticPath, expandedURI, opts...)
 
 	return &RepoOrchestrator{
 		config:     config,
 		repoConfig: repoConfig,
-		repo:       repo,
+		engine:     engine,
+		repo:       client,
 	}, nil
+}
+
+// Engine returns the backup engine used by this repository orchestrator.
+func (r *RepoOrchestrator) Engine() Engine {
+	if r == nil {
+		return EngineRestic
+	}
+	return r.engine
 }
 
 func (r *RepoOrchestrator) logger(ctx context.Context) *zap.Logger {
@@ -177,6 +236,9 @@ func (r *RepoOrchestrator) Exists(ctx context.Context) error {
 // ssh's stderr pipe. Returns ("", nil) if the repository is not a standard
 // ssh-backed sftp repository (e.g. non-sftp URI or custom sftp.command).
 func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) {
+	if r.engine == EngineRustic {
+		return "", nil
+	}
 	expandedURI := ExpandEnv(r.repoConfig.GetUri())
 	args, ok := sftpProbeArgs(expandedURI, r.repoConfig.GetId(), r.repoConfig.GetFlags())
 	if !ok {
@@ -312,7 +374,7 @@ func (r *RepoOrchestrator) Snapshots(ctx context.Context) ([]*restic.Snapshot, e
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	snapshots, err := r.repo.Snapshots(ctx, restic.WithFlags("--no-lock"))
+	snapshots, err := r.repo.Snapshots(ctx, SnapshotsOpts{})
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -329,9 +391,7 @@ func (r *RepoOrchestrator) SnapshotsForPlan(ctx context.Context, plan *v1.Plan) 
 		tags = append(tags, TagForInstance(r.config.Instance))
 	}
 
-	snapshots, err := r.repo.Snapshots(ctx,
-		restic.WithFlags("--tag", strings.Join(tags, ",")),
-		restic.WithFlags("--no-lock"))
+	snapshots, err := r.repo.Snapshots(ctx, SnapshotsOpts{Tags: tags})
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for plan %q: %w", plan.Id, err)
 	}
@@ -355,44 +415,42 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun boo
 
 	startTime := time.Now()
 
-	var opts []restic.GenericOption
-	opts = append(opts, restic.WithFlags(
-		"--exclude-caches",
-		"--tag", TagForPlan(plan.Id),
-	))
-
+	tags := []string{TagForPlan(plan.Id)}
 	if r.config.Instance != "" {
-		opts = append(opts, restic.WithFlags("--tag", TagForInstance(r.config.Instance)))
+		tags = append(tags, TagForInstance(r.config.Instance))
 	} else {
 		zap.L().Warn("Creating a backup without an 'instance' tag as no value is set in the config. In a future backrest release this will be an error.")
 	}
 
-	for _, exclude := range plan.Excludes {
-		opts = append(opts, restic.WithFlags("--exclude", exclude))
-	}
-	for _, iexclude := range plan.Iexcludes {
-		opts = append(opts, restic.WithFlags("--iexclude", iexclude))
-	}
+	var parentSnapshot string
 	if len(snapshots) > 0 {
-		opts = append(opts, restic.WithFlags("--parent", snapshots[len(snapshots)-1].Id))
+		parentSnapshot = snapshots[len(snapshots)-1].Id
 	}
 
+	var extraFlags []string
 	for _, f := range plan.GetBackupFlags() {
 		args, err := shlex.Split(f)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse backup flag %q for plan %q: %w", f, plan.Id, err)
 		}
-		opts = append(opts, restic.WithFlags(args...))
+		extraFlags = append(extraFlags, args...)
 	}
 
-	if dryRun {
-		opts = append(opts, restic.WithFlags("--dry-run", "-vv"))
+	backupOpts := BackupOpts{
+		Paths:          plan.Paths,
+		Tags:           tags,
+		Excludes:       plan.Excludes,
+		Iexcludes:      plan.Iexcludes,
+		ExcludeCaches:  true,
+		ParentSnapshot: parentSnapshot,
+		ExtraFlags:     extraFlags,
+		DryRun:         dryRun,
 	}
 
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 	l.Debug("starting backup", zap.String("plan", plan.Id))
-	summary, err := r.repo.Backup(ctx, plan.Paths, progressCallback, opts...)
+	summary, err := r.repo.Backup(ctx, backupOpts, progressCallback)
 	if err != nil {
 		return summary, fmt.Errorf("failed to backup: %w", err)
 	}
@@ -405,7 +463,7 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	_, entries, err := r.repo.ListDirectory(ctx, snapshotId, path, restic.WithFlags("--no-lock"))
+	entries, err := r.repo.ListDirectory(ctx, snapshotId, path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list snapshot files: %w", err)
 	}
@@ -418,7 +476,7 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 	return lsEnts, nil
 }
 
-func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...restic.GenericOption) ([]*v1.ResticSnapshot, error) {
+func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...ForgetOption) ([]*v1.ResticSnapshot, error) {
 	if policy == nil {
 		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
 	}
@@ -432,15 +490,19 @@ func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolic
 		return nil, fmt.Errorf("repo %q: forget called with invalid retention policy", r.repoConfig.Id)
 	}
 
+	var forgetOpts ForgetOpts
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&forgetOpts)
+		}
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	result, err := r.repo.Forget(
-		ctx, resticPolicy,
-		opts...,
-	)
+	result, err := r.repo.Forget(ctx, resticPolicy, forgetOpts)
 	if err != nil {
 		return nil, fmt.Errorf("forget for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -482,15 +544,13 @@ func (r *RepoOrchestrator) Prune(ctx context.Context, output io.Writer) error {
 		}
 	}
 
-	var opts []restic.GenericOption
-	if policy.MaxUnusedBytes != 0 {
-		opts = append(opts, restic.WithFlags("--max-unused", fmt.Sprintf("%vB", policy.MaxUnusedBytes)))
-	} else {
-		opts = append(opts, restic.WithFlags("--max-unused", fmt.Sprintf("%v%%", policy.MaxUnusedPercent)))
+	opts := PruneOpts{
+		MaxUnusedBytes:   policy.MaxUnusedBytes,
+		MaxUnusedPercent: policy.MaxUnusedPercent,
 	}
 
 	r.logger(ctx).Debug("prune snapshots")
-	err := r.repo.Prune(ctx, output, opts...)
+	err := r.repo.Prune(ctx, output, opts)
 	if err != nil {
 		return fmt.Errorf("prune snapshots for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -503,12 +563,12 @@ func (r *RepoOrchestrator) Check(ctx context.Context, output io.Writer) error {
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	var opts []restic.GenericOption
+	var opts CheckOpts
 	if r.repoConfig.CheckPolicy != nil {
 		switch m := r.repoConfig.CheckPolicy.Mode.(type) {
 		case *v1.CheckPolicy_ReadDataSubsetPercent:
 			if m.ReadDataSubsetPercent > 0 {
-				opts = append(opts, restic.WithFlags(fmt.Sprintf("--read-data-subset=%.4f%%", m.ReadDataSubsetPercent)))
+				opts.ReadDataSubsetPercent = m.ReadDataSubsetPercent
 			}
 		case *v1.CheckPolicy_StructureOnly:
 		default:
@@ -516,7 +576,7 @@ func (r *RepoOrchestrator) Check(ctx context.Context, output io.Writer) error {
 	}
 
 	r.logger(ctx).Debug("checking repo")
-	err := r.repo.Check(ctx, output, opts...)
+	err := r.repo.Check(ctx, output, opts)
 	if err != nil {
 		return fmt.Errorf("check repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -535,28 +595,15 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
 
-	var opts []restic.GenericOption
-	opts = append(opts, restic.WithFlags("--target", target))
-
-	if snapshotPath != "" {
-		normalizedPath := strings.ReplaceAll(snapshotPath, "\\", "/")
-
-		dir := path.Dir(normalizedPath)
-		base := path.Base(normalizedPath)
-
-		if dir != "" {
-			snapshotId = snapshotId + ":" + dir
-		}
-		if base != "" {
-			opts = append(opts, restic.WithFlags("--include", "/"+escapeGlob(base)))
-		}
-	}
-
-	summary, err := r.repo.Restore(ctx, snapshotId, func(event *restic.RestoreProgressEntry) {
+	summary, err := r.repo.Restore(ctx, RestoreOpts{
+		SnapshotID:   snapshotId,
+		SnapshotPath: snapshotPath,
+		Target:       target,
+	}, func(event *restic.RestoreProgressEntry) {
 		if progressCallback != nil {
 			progressCallback(protoutil.RestoreProgressEntryToProto(event))
 		}
-	}, opts...)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("restore snapshot %q for repo %v: %w", snapshotId, r.repoConfig.Id, err)
 	}
@@ -573,7 +620,7 @@ func (r *RepoOrchestrator) Dump(ctx context.Context, snapshotId string, snapshot
 
 // UnlockIfAutoEnabled unlocks the repo if the auto unlock feature is enabled.
 func (r *RepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
-	if !r.repoConfig.AutoUnlock {
+	if r.engine == EngineRustic || !r.repoConfig.AutoUnlock {
 		return nil
 	}
 	r.mu.Lock()
@@ -683,7 +730,7 @@ func escapeGlob(s string) string {
 	return globEscapeReplacer.Replace(s)
 }
 
-func parseResticFlags(rawFlags []string, repoID string) ([]string, error) {
+func parseRepoFlags(rawFlags []string, repoID string) ([]string, error) {
 	var parsedFlags []string
 	for _, f := range rawFlags {
 		args, err := shlex.Split(ExpandEnv(f))
@@ -693,6 +740,10 @@ func parseResticFlags(rawFlags []string, repoID string) ([]string, error) {
 		parsedFlags = append(parsedFlags, args...)
 	}
 	return parsedFlags, nil
+}
+
+func parseResticFlags(rawFlags []string, repoID string) ([]string, error) {
+	return parseRepoFlags(rawFlags, repoID)
 }
 
 func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error) {

@@ -60,7 +60,7 @@ import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
 import { backrestService, syncStateService, setAuthToken } from "../api/client";
-import { useConfig } from "./provider";
+import { useCapabilitiesState, useConfig } from "./provider";
 import { shouldShowSettings } from "../state/configutil";
 import { OpSelector, OpSelectorSchema } from "../../gen/ts/v1/service_pb";
 import {
@@ -1110,6 +1110,7 @@ export const AuthenticationBoundary = ({
   children: React.ReactNode;
 }) => {
   const [config, setConfig] = useConfig();
+  const [, setCapabilities] = useCapabilitiesState();
   const showModal = useShowModal();
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1152,6 +1153,14 @@ export const AuthenticationBoundary = ({
         ])) as Config;
         if (signal.aborted) return;
         setConfig(config);
+        void backrestService
+          .getCapabilities({}, { signal })
+          .then((caps) => {
+            if (!signal.aborted && caps) setCapabilities(caps);
+          })
+          .catch(() => {
+            // Older servers or transient failures degrade gracefully to restic-only.
+          });
         if (shouldShowSettings(config)) {
           const { SettingsModal } =
             await import("../features/settings/SettingsModal");
@@ -1200,7 +1209,7 @@ export const AuthenticationBoundary = ({
     const msg = lastErr?.message || m.app_error_initial_config();
     setError(msg);
     alerts.error(msg, 0);
-  }, [setConfig, showModal]);
+  }, [setConfig, setCapabilities, showModal]);
 
   useEffect(() => {
     void loadConfig();

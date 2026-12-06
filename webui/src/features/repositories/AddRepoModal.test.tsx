@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { create } from "@bufbuild/protobuf";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
@@ -31,7 +32,14 @@ import {
 import { renderWithProviders } from "../../test/render";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
-import { makeConfig, makeRepo, connectError, Code } from "../../test/proto";
+import {
+  makeCapabilities,
+  makeConfig,
+  makeRepo,
+  connectError,
+  Code,
+} from "../../test/proto";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
   CheckRepoExistsResponseSchema,
   SetupSftpResponseSchema,
@@ -752,6 +760,123 @@ describe("AddRepoModal", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("hides engine selector by default when server does not report rustic available", async () => {
+    renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities({ rusticAvailable: false }),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    expect(screen.queryByTestId("add-repo-engine")).not.toBeInTheDocument();
+  });
+
+  it("shows engine selector when rustic is available, marks it experimental, differentiates form, and submits ENGINE_RUSTIC", async () => {
+    const resolvedConfig = makeConfig({
+      repos: [
+        makeRepo({
+          id: "myrustic",
+          uri: "opendal:s3",
+          engine: Repo_Engine.RUSTIC,
+        }),
+      ],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities({ rusticAvailable: true }),
+    });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    const engineTrigger = await screen.findByRole("combobox", {
+      name: m.add_repo_modal_field_engine(),
+    });
+    expect(
+      screen.queryByTestId("add-repo-rustic-experimental-warning"),
+    ).not.toBeInTheDocument();
+
+    await user.click(engineTrigger);
+    const rusticOption = await screen.findByRole("option", {
+      name: /Rustic \(Experimental\)/i,
+    });
+    await user.click(rusticOption);
+
+    // Experimental warning banner appears, Auto-Unlock hides, and URI helper switches to rustic-native URIs.
+    expect(
+      screen.getByTestId("add-repo-rustic-experimental-warning"),
+    ).toHaveTextContent(m.add_repo_modal_warning_rustic_experimental());
+    expect(
+      screen.queryByText(m.add_repo_modal_field_auto_unlock()),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_field_uri_tooltip_rustic_opendal()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_warning_missing_password_rustic()),
+    ).toBeInTheDocument();
+
+    // Entering a restic-only scheme triggers a warning banner and does NOT open SFTP wizard.
+    const nameInput = screen.getByPlaceholderText("repo1");
+    await user.type(nameInput, "myrustic");
+    await user.click(getUriInput());
+    await user.paste("sftp:user@host:/repo");
+    expect(
+      await screen.findByTestId("add-repo-rustic-uri-warning"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(m.add_repo_modal_setup_ssh_key_optional()),
+    ).not.toBeInTheDocument();
+
+    // Switching to opendal:s3 clears warning and submits without requiring restic AWS_* env vars.
+    await user.clear(getUriInput());
+    await user.paste("opendal:s3");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-rustic-uri-warning"),
+      ).not.toBeInTheDocument(),
+    );
+    await user.type(getPasswordInput(), "rustic-secret");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          id: "myrustic",
+          uri: "opendal:s3",
+          engine: Repo_Engine.RUSTIC,
+        }),
+      }),
+    );
+  });
+
+  it("disables engine selector in edit mode for an existing rustic repo and warns if server disables rustic", async () => {
+    const template = makeRepo({
+      id: "rustic-existing",
+      uri: "local:/tmp/rustic",
+      password: "pw",
+      engine: Repo_Engine.RUSTIC,
+    });
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ rusticAvailable: false }),
+    });
+
+    const engineTrigger = await screen.findByRole("combobox", {
+      name: m.add_repo_modal_field_engine(),
+    });
+    expect(engineTrigger).toBeDisabled();
+    expect(
+      screen.getByTestId("add-repo-rustic-experimental-warning"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("add-repo-rustic-unavailable"),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("getMissingSchemeEnvVarsHint", () => {
@@ -759,6 +884,13 @@ describe("getMissingSchemeEnvVarsHint", () => {
     expect(getMissingSchemeEnvVarsHint({ uri: "/tmp/local", env: [] })).toBeNull();
     expect(
       getMissingSchemeEnvVarsHint({ uri: "sftp:user@host:/repo", env: [] }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        engine: "ENGINE_RUSTIC",
+        uri: "s3:https://example/bucket",
+        env: [],
+      }),
     ).toBeNull();
     expect(
       getMissingSchemeEnvVarsHint({ uri: "s3:https://example/bucket", env: [] }),
@@ -887,6 +1019,56 @@ describe("hasLocalPasswordConfig", () => {
     expect(
       hasLocalPasswordConfig({ flags: ["--password-command=echo secret"] }),
     ).toBe(true);
+  });
+
+  it("enforces rustic-native env vars and flags when engine is ENGINE_RUSTIC", () => {
+    expect(
+      hasLocalPasswordConfig({ engine: "ENGINE_RUSTIC", password: "secret" }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_PASSWORD=secret"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_KEY_FILE=/tmp/key"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_USE_PROFILE=/etc/rustic.toml"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["-P myprofile"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["--key-command=cat /key"],
+      }),
+    ).toBe(true);
+
+    // Rejects restic-specific credentials/flags on rustic repos.
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RESTIC_PASSWORD=secret"],
+      }),
+    ).toBe(false);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["--insecure-no-password"],
+      }),
+    ).toBe(false);
   });
 });
 

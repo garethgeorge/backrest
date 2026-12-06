@@ -81,6 +81,9 @@ service Backrest {
 
   // ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
   rpc ListDockerContainers(ListDockerContainersRequest) returns (ListDockerContainersResponse) {}
+
+  // GetCapabilities returns server capabilities including available backup engines.
+  rpc GetCapabilities(google.protobuf.Empty) returns (CapabilitiesResponse) {}
 }
 
 // OpSelector is a message that can be used to select operations e.g. by query.
@@ -317,4 +320,13 @@ message DockerMount {
   bool recommended = 8;
   string skip_reason = 9;
   string mount_hint = 10;
+}
+
+message CapabilitiesResponse {
+  message EngineInfo {
+    Repo.Engine engine = 1;
+    bool available = 2;
+    string version = 3;
+  }
+  repeated EngineInfo engines = 1;
 }

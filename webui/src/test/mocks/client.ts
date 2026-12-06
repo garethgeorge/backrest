@@ -1,10 +1,14 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
   OperationListSchema,
   type OperationEvent,
 } from "../../../gen/ts/v1/operations_pb";
-import { ListDockerContainersResponseSchema } from "../../../gen/ts/v1/service_pb";
+import {
+  CapabilitiesResponseSchema,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/service_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
 // via vi.mock("@/api/client", ...). It must mirror the real module's exports.
@@ -49,8 +53,17 @@ export const makeEventStream = <T = OperationEvent>() => {
   };
 };
 
+const defaultCapabilities = () =>
+  create(CapabilitiesResponseSchema, {
+    engines: [
+      { engine: Repo_Engine.RESTIC, available: true, version: "" },
+      { engine: Repo_Engine.RUSTIC, available: false, version: "" },
+    ],
+  });
+
 export const backrestService = {
   getConfig: vi.fn(),
+  getCapabilities: vi.fn(async () => defaultCapabilities()),
   setConfig: vi.fn(),
   setupSftp: vi.fn(),
   checkRepoExists: vi.fn(),
@@ -110,6 +123,9 @@ export const resetClientMocks = () => {
   }
   backrestService.getOperationEvents.mockImplementation(neverStream);
   backrestService.getLogs.mockImplementation(neverStream);
+  backrestService.getCapabilities.mockImplementation(async () =>
+    defaultCapabilities(),
+  );
   backrestService.getOperations.mockImplementation(async () =>
     create(OperationListSchema, {}),
   );
