@@ -148,7 +148,7 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_PRUNE_SUCCESS,
 	}, HookVars{}); err != nil {
-		return fmt.Errorf("execute prune end hooks: %w", err)
+		return PostCompletionHookError(runner.Logger(ctx), "execute prune end hooks", err)
 	}
 
 	return nil

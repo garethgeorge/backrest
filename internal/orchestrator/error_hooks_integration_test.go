@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 type recordedHookPing struct {
@@ -612,4 +614,198 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		assert.Equal(t, 1, countByPath(got, "/failing-start/start"))
 		assert.Equal(t, 1, countByPath(got, "/any-error/fail"))
 	})
+}
+
+func TestOrchestratorUserCancelSuppressesErrorHooksAndFiresSnapshotEnd(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	tmpDir := t.TempDir()
+	startedMarker := filepath.Join(tmpDir, "backup-started")
+	fakeRestic := filepath.Join(tmpDir, "restic")
+	script := `#!/bin/sh
+case "$1" in
+  snapshots)
+    echo '[]'
+    exit 0
+    ;;
+  backup)
+    touch "` + startedMarker + `"
+    exec sleep 30
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	require.NoError(t, os.WriteFile(fakeRestic, []byte(script), 0o755))
+
+	srv, pings, mu := newHookCaptureServer(t)
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	cfg := &v1.Config{
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{
+				Id:       "repo1",
+				Guid:     repoGUID,
+				Uri:      t.TempDir(),
+				Password: "test",
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:    "plan1",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-start"},
+						},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-err"},
+						},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/any-err"},
+						},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-end"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	orch, opLog := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	require.NoError(t, err)
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- orch.RunTask(context.Background(), st)
+	}()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(startedMarker)
+		return err == nil
+	}, 5*time.Second, 20*time.Millisecond, "fake restic backup never started")
+
+	require.NoError(t, orch.CancelOperation(st.Op.Id, v1.OperationStatus_STATUS_USER_CANCELLED))
+
+	err = <-runDone
+	require.Error(t, err)
+
+	storedOp, err := opLog.Get(st.Op.Id)
+	require.NoError(t, err)
+	assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, storedOp.Status)
+
+	got := snapshotPings(pings, mu)
+	assert.Equal(t, 1, countByPath(got, "/snap-start/start"))
+	assert.Equal(t, 1, countByPath(got, "/snap-end/log"))
+	assert.Equal(t, 0, countByPath(got, "/snap-err/fail"))
+	assert.Equal(t, 0, countByPath(got, "/any-err/fail"))
+}
+
+func TestOrchestratorPostCompletionRetryHookDoesNotRerunBackup(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	var backupCalls atomic.Int32
+	tmpDir := t.TempDir()
+	counterFile := filepath.Join(tmpDir, "count")
+	fakeRestic := filepath.Join(tmpDir, "restic")
+	script := `#!/bin/sh
+case "$1" in
+  snapshots)
+    echo '[]'
+    exit 0
+    ;;
+  backup)
+    echo 1 >> "` + counterFile + `"
+    echo '{"message_type":"summary","files_new":1,"total_files_processed":1,"total_bytes_processed":10,"data_added":10,"snapshot_id":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	require.NoError(t, os.WriteFile(fakeRestic, []byte(script), 0o755))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	cfg := &v1.Config{
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{
+				Id:       "repo1",
+				Guid:     repoGUID,
+				Uri:      t.TempDir(),
+				Password: "test",
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:    "plan1",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						OnError:    v1.Hook_ON_ERROR_RETRY_1MINUTE,
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/end"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
+	// Clear default scheduled tasks so queue assertions check only our task.
+	orch.taskQueue.Reset()
+
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	require.NoError(t, err)
+	originalOp := proto.Clone(st.Op).(*v1.Operation)
+
+	err = orch.RunTask(context.Background(), st)
+	require.Error(t, err)
+
+	stc := stContainer{
+		ScheduledTask: st,
+		priority:      tasks.TaskPriorityInteractive,
+		createdTime:   time.Now(),
+	}
+	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
+	for _, queued := range orch.taskQueue.GetAll() {
+		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
+	}
+
+	rawCount, readErr := os.ReadFile(counterFile)
+	require.NoError(t, readErr)
+	backupCalls.Store(int32(len(strings.Split(strings.TrimSpace(string(rawCount)), "\n"))))
+	assert.Equal(t, int32(1), backupCalls.Load())
 }

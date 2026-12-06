@@ -148,6 +148,11 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid int
 	deletedByType := make(map[string]int)
 	counts := make(map[groupByKey]int)
+	recordDelete := func(op *v1.Operation, counter *int) {
+		forgetIDs = append(forgetIDs, op.Id)
+		*counter++
+		deletedByType[opTypeName(op.Op)]++
+	}
 
 	if err := runner.QueryOperations(oplog.Query{}.SetReversed(true), func(op *v1.Operation) error {
 		validIDs[op.Id] = struct{}{}
@@ -156,9 +161,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		if op.OriginalInstanceKeyid != "" {
 			_, ok := knownPeerKeyids[op.OriginalInstanceKeyid]
 			if !ok {
-				forgetIDs = append(forgetIDs, op.Id)
-				deletedByUnknownPeerKeyid++
-				deletedByType[reflect.TypeOf(op.Op).String()]++
+				recordDelete(op, &deletedByUnknownPeerKeyid)
 				return nil
 			}
 		}
@@ -170,9 +173,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		// operations (and non-snapshot flow siblings) to age out per type-based GC so
 		// the 30-day dashboard retains accurate backup history.
 		if hasSnapshot && forgot && isIndexSnapshot {
-			forgetIDs = append(forgetIDs, op.Id)
-			deletedByForgottenSnapshot++
-			deletedByType[reflect.TypeOf(op.Op).String()]++
+			recordDelete(op, &deletedByForgottenSnapshot)
 			return nil
 		}
 
@@ -202,14 +203,10 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		deleted := false
 		if count > st.keepMin {
 			if st.keepMax > 0 && count > st.keepMax {
-				forgetIDs = append(forgetIDs, op.Id)
-				deletedByMaxCount++
-				deletedByType[key.Type.String()]++
+				recordDelete(op, &deletedByMaxCount)
 				deleted = true
 			} else if curTime-op.UnixTimeStartMs > st.maxAge.Milliseconds() {
-				forgetIDs = append(forgetIDs, op.Id)
-				deletedByMaxAge++
-				deletedByType[key.Type.String()]++
+				recordDelete(op, &deletedByMaxAge)
 				deleted = true
 			}
 		}
@@ -287,4 +284,11 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 	zap.L().Info("collecting garbage logs", zap.Any("logs_removed", len(toDelete)))
 
 	return nil
+}
+
+func opTypeName(op any) string {
+	if op == nil {
+		return "<nil>"
+	}
+	return reflect.TypeOf(op).String()
 }
