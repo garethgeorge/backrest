@@ -130,14 +130,7 @@ export const RepoView = ({
     [repoGuid],
   );
   if (!repoInConfig) {
-    return (
-      <Box>
-        {m.repo_deleted_message()}
-        <Box as="pre" p={2} bg="bg.muted" borderRadius="md" overflowX="auto">
-          {JSON.stringify(config, null, 2)}
-        </Box>
-      </Box>
-    );
+    return <Box>{m.repo_deleted_message()}</Box>;
   }
   repo = repoInConfig;
 
