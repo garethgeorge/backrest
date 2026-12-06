@@ -172,6 +172,36 @@ func TestAddHostKey_Validation(t *testing.T) {
 	}
 }
 
+func TestValidateHostPort(t *testing.T) {
+	cases := []struct {
+		name    string
+		host    string
+		port    string
+		wantErr bool
+	}{
+		{name: "valid host and empty port", host: "example.com", port: ""},
+		{name: "valid host and port", host: "storagebox", port: "23"},
+		{name: "valid ipv6 bracketed", host: "[::1]", port: "2222"},
+		{name: "empty host", host: "", port: "22", wantErr: true},
+		{name: "leading dash host", host: "-oProxyCommand=id", port: "22", wantErr: true},
+		{name: "whitespace in host", host: "bad host", port: "22", wantErr: true},
+		{name: "control char in host", host: "bad\nhost", port: "22", wantErr: true},
+		{name: "port zero", host: "example.com", port: "0", wantErr: true},
+		{name: "port too high", host: "example.com", port: "65536", wantErr: true},
+		{name: "port negative", host: "example.com", port: "-1", wantErr: true},
+		{name: "port non-numeric", host: "example.com", port: "ssh", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateHostPort(tc.host, tc.port)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateHostPort(%q, %q) err = %v, wantErr = %v", tc.host, tc.port, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func findExecutable(name string) (string, bool) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, true
