@@ -17,11 +17,14 @@ import {
   FiMoreHorizontal,
 } from "react-icons/fi";
 import { useShowModal } from "../../components/common/ModalManager";
-import { formatBytes, normalizeSnapshotId } from "../../lib/formatting";
+import {
+  formatBytes,
+  formatRestoreTargetPath,
+} from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
 import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
-import { pathSeparator } from "../../state/buildcfg";
+import { isWindows } from "../../state/buildcfg";
 import { create, toJsonString } from "@bufbuild/protobuf";
 import {
   createTreeCollection,
@@ -422,7 +425,7 @@ const FileNode = ({
   );
 };
 
-const RestoreModal = ({
+export const RestoreModal = ({
   repoId,
   planId,
   snapshotId,
@@ -434,31 +437,15 @@ const RestoreModal = ({
   path: string;
 }) => {
   const showModal = useShowModal();
-  const [target, setTarget] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
   const defaultPath = useMemo(() => {
-    if (path === pathSeparator) {
-      return "";
-    }
-    return path + "-backrest-restore-" + normalizeSnapshotId(snapshotId);
-  }, [path]);
+    return formatRestoreTargetPath(path, snapshotId, isWindows);
+  }, [path, snapshotId, isWindows]);
+  const [target, setTarget] = useState(defaultPath);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setTarget(defaultPath);
   }, [defaultPath]);
-
-  const handleValid = () => {
-    // Basic validation
-    if (target) {
-      let p = target;
-      if (p.endsWith(pathSeparator)) {
-        p = p.slice(0, -1);
-      }
-      const dirname = basename(p);
-    }
-    return true;
-  };
 
   const handleOk = async () => {
     try {
@@ -515,12 +502,4 @@ const RestoreModal = ({
       </Stack>
     </FormModal>
   );
-};
-
-const basename = (path: string) => {
-  const idx = path.lastIndexOf(pathSeparator);
-  if (idx === -1) {
-    return path;
-  }
-  return path.slice(0, idx + 1);
 };

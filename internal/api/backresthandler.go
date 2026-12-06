@@ -30,6 +30,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/pkg/restic"
@@ -637,16 +638,46 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 	return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: id}), nil
 }
 
+func resolveRestoreTarget(target string, isWindows bool, getHomeDir func() (string, error), now time.Time) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		homeDir, err := getHomeDir()
+		if err != nil || homeDir == "" {
+			if err != nil {
+				return "", connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot determine home directory for default restore target: %w", err))
+			}
+			return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot determine home directory for default restore target"))
+		}
+		defaultName := fmt.Sprintf("restic-restore-%v", now.Format("2006-01-02T15-04-05"))
+		if isWindows {
+			return strings.TrimRight(homeDir, `\/`) + `\Downloads\` + defaultName, nil
+		}
+		return path.Join(homeDir, "Downloads", defaultName), nil
+	}
+
+	if isWindows {
+		target = platformutil.DenormalizeWindowsPath(target)
+		if !platformutil.IsWindowsAbsPath(target) {
+			return "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("restore target %q must be an absolute Windows path with a drive letter or UNC share (e.g. C:\\path)", target))
+		}
+		target = strings.ReplaceAll(target, "/", `\`)
+	}
+
+	return target, nil
+}
+
 func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.RestoreSnapshotRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req.Msg.Target = strings.TrimSpace(req.Msg.Target)
+	now := time.Now()
+	target, err := resolveRestoreTarget(req.Msg.Target, runtime.GOOS == "windows", os.UserHomeDir, now)
+	if err != nil {
+		return nil, err
+	}
+	req.Msg.Target = target
 	req.Msg.Path = strings.TrimSpace(req.Msg.Path)
 
-	if req.Msg.Target == "" {
-		req.Msg.Target = path.Join(os.Getenv("HOME"), "Downloads", fmt.Sprintf("restic-restore-%v", time.Now().Format("2006-01-02T15-04-05")))
-	}
 	if req.Msg.Path == "" {
 		req.Msg.Path = "/"
 	}
@@ -660,8 +691,7 @@ func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.R
 		return nil, withLookupCode(err)
 	}
 
-	at := time.Now()
-	id, err := s.orchestrator.ScheduleTask(tasks.NewOneoffRestoreTask(repo, req.Msg.PlanId, 0 /* flowID */, at, req.Msg.SnapshotId, req.Msg.Path, req.Msg.Target), tasks.TaskPriorityInteractive+tasks.TaskPriorityDefault)
+	id, err := s.orchestrator.ScheduleTask(tasks.NewOneoffRestoreTask(repo, req.Msg.PlanId, 0 /* flowID */, now, req.Msg.SnapshotId, req.Msg.Path, req.Msg.Target), tasks.TaskPriorityInteractive+tasks.TaskPriorityDefault)
 	if err != nil {
 		return nil, fmt.Errorf("failed to schedule restore task: %w", err)
 	}

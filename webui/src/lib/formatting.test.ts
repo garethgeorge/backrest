@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  denormalizeSnapshotPath,
   formatBytes,
   formatDate,
   formatDuration,
   formatMonth,
+  formatRestoreTargetPath,
   formatTime,
   localISOTime,
   normalizeSnapshotId,
@@ -154,5 +156,120 @@ describe("localISOTime", () => {
     const ms = 1610668800000;
     expect(localISOTime(String(ms))).toBe(localISOTime(ms));
     expect(localISOTime(new Date(ms))).toBe(localISOTime(ms));
+  });
+});
+
+describe("denormalizeSnapshotPath", () => {
+  it("denormalizes Windows drive paths when windows is true", () => {
+    expect(denormalizeSnapshotPath("/A", true)).toBe("A:\\");
+    expect(denormalizeSnapshotPath("/a", true)).toBe("A:\\");
+    expect(denormalizeSnapshotPath("/A/", true)).toBe("A:\\");
+    expect(denormalizeSnapshotPath("/A///", true)).toBe("A:\\");
+    expect(denormalizeSnapshotPath("/a/foo/bar", true)).toBe("A:\\foo\\bar");
+    expect(
+      denormalizeSnapshotPath(
+        "/A/[portable]/[Internet]/Firefox/Data/profile",
+        true,
+      ),
+    ).toBe("A:\\[portable]\\[Internet]\\Firefox\\Data\\profile");
+    expect(denormalizeSnapshotPath("/C/Users/Alice/", true)).toBe(
+      "C:\\Users\\Alice",
+    );
+  });
+
+  it("does not mangle non-drive POSIX, UNC, or special prefixes on Windows", () => {
+    expect(denormalizeSnapshotPath("/", true)).toBe("/");
+    expect(denormalizeSnapshotPath("", true)).toBe("");
+    expect(denormalizeSnapshotPath("/home/user/docs", true)).toBe(
+      "/home/user/docs",
+    );
+    expect(denormalizeSnapshotPath("//server/share/dir", true)).toBe(
+      "//server/share/dir",
+    );
+    expect(denormalizeSnapshotPath("/@/server/share", true)).toBe(
+      "/@/server/share",
+    );
+    expect(denormalizeSnapshotPath("/1/foo", true)).toBe("/1/foo");
+    expect(denormalizeSnapshotPath("\\A\\foo", true)).toBe("\\A\\foo");
+  });
+
+  it("returns paths unchanged when windows is false", () => {
+    expect(
+      denormalizeSnapshotPath(
+        "/A/[portable]/[Internet]/Firefox/Data/profile",
+        false,
+      ),
+    ).toBe("/A/[portable]/[Internet]/Firefox/Data/profile");
+    expect(denormalizeSnapshotPath("/a/foo/bar", false)).toBe("/a/foo/bar");
+    expect(denormalizeSnapshotPath("/A", false)).toBe("/A");
+  });
+});
+
+describe("formatRestoreTargetPath", () => {
+  const snapId = "abcdef1234567890";
+
+  it("returns empty string (Downloads) for root paths on both Unix and Windows", () => {
+    expect(formatRestoreTargetPath("/", snapId, false)).toBe("");
+    expect(formatRestoreTargetPath("/", snapId, true)).toBe("");
+    expect(formatRestoreTargetPath("", snapId, false)).toBe("");
+    expect(formatRestoreTargetPath("", snapId, true)).toBe("");
+  });
+
+  it("formats Windows drive subpaths with backslashes and drive letter", () => {
+    expect(
+      formatRestoreTargetPath(
+        "/A/[portable]/[Internet]/Firefox/Data/profile",
+        snapId,
+        true,
+      ),
+    ).toBe(
+      "A:\\[portable]\\[Internet]\\Firefox\\Data\\profile-backrest-restore-abcdef12",
+    );
+    expect(formatRestoreTargetPath("/a/foo/bar", snapId, true)).toBe(
+      "A:\\foo\\bar-backrest-restore-abcdef12",
+    );
+    expect(formatRestoreTargetPath("/C/Users/Alice/", snapId, true)).toBe(
+      "C:\\Users\\Alice-backrest-restore-abcdef12",
+    );
+  });
+
+  it("formats Windows drive root without leading hyphen", () => {
+    expect(formatRestoreTargetPath("/A", snapId, true)).toBe(
+      "A:\\backrest-restore-abcdef12",
+    );
+    expect(formatRestoreTargetPath("/A/", snapId, true)).toBe(
+      "A:\\backrest-restore-abcdef12",
+    );
+  });
+
+  it("handles already-native Windows drive paths safely", () => {
+    expect(formatRestoreTargetPath("D:\\backups\\data", snapId, true)).toBe(
+      "D:\\backups\\data-backrest-restore-abcdef12",
+    );
+    expect(formatRestoreTargetPath("D:\\", snapId, true)).toBe(
+      "D:\\backrest-restore-abcdef12",
+    );
+  });
+
+  it("defaults non-drive snapshot paths to Downloads on Windows", () => {
+    expect(formatRestoreTargetPath("/home/user/docs", snapId, true)).toBe("");
+    expect(formatRestoreTargetPath("/server/share/dir", snapId, true)).toBe("");
+    expect(formatRestoreTargetPath("C:relative", snapId, true)).toBe("");
+  });
+
+  it("preserves POSIX paths on non-Windows systems", () => {
+    expect(formatRestoreTargetPath("/home/user/docs", snapId, false)).toBe(
+      "/home/user/docs-backrest-restore-abcdef12",
+    );
+    expect(
+      formatRestoreTargetPath(
+        "/A/[portable]/[Internet]/Firefox",
+        snapId,
+        false,
+      ),
+    ).toBe("/A/[portable]/[Internet]/Firefox-backrest-restore-abcdef12");
+    expect(formatRestoreTargetPath("/var/log/", snapId, false)).toBe(
+      "/var/log-backrest-restore-abcdef12",
+    );
   });
 });
