@@ -66,7 +66,7 @@ func TestTasksTriggeredByEvent_CommandEscapesWhileNotificationRaw(t *testing.T) 
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
 						Action: &v1.Hook_ActionCommand{
 							ActionCommand: &v1.Hook_Command{
-								Command: fmt.Sprintf("echo {{ .Error }} > %s", outFile),
+								Command: fmt.Sprintf("echo {{ .ShellEscape .Error }} > %s", outFile),
 							},
 						},
 					},
