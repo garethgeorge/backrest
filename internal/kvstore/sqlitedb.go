@@ -22,7 +22,7 @@ func NewSqliteDbForKvStore(db string) (*sql.DB, error) {
 	}
 	dbpool, err := sql.Open("sqlite3", db)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite pool: %v", err)
+		return nil, fmt.Errorf("open sqlite pool: %w", err)
 	}
 	if vfs.SupportsSharedMemory {
 		_, err = dbpool.ExecContext(context.Background(), `
@@ -30,13 +30,15 @@ func NewSqliteDbForKvStore(db string) (*sql.DB, error) {
 			PRAGMA synchronous = NORMAL;
 		`)
 		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
+			_ = dbpool.Close()
+			return nil, fmt.Errorf("run multiline query: %w", err)
 		}
 	}
 	if runtime.GOOS == "darwin" {
 		_, err = dbpool.ExecContext(context.Background(), "PRAGMA checkpoint_fullfsync = 1")
 		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
+			_ = dbpool.Close()
+			return nil, fmt.Errorf("run multiline query: %w", err)
 		}
 	}
 	return dbpool, nil
