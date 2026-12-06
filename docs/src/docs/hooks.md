@@ -93,6 +93,8 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `.ShellEscape`     | Escapes strings for shell usage | <code v-pre>{{ .ShellEscape "my string" }}</code>    |
 | `.JsonMarshal`     | Converts value to JSON          | <code v-pre>{{ .JsonMarshal .SnapshotStats }}</code> |
 
+> **Command Hook Shell Escaping:** In Command hooks, untrusted runtime fields (`.Error`, `.SnapshotId`, and `.SnapshotStats` string fields — including `.Error` rendered inside `.Summary`) are automatically escaped for POSIX shell tokens, while notification hooks receive the raw unescaped text. Because shell-escaped values (from automatic escaping or `.ShellEscape`) emit a standalone single-quoted token, use them **unquoted** (e.g., <code v-pre>echo {{ .Error }}</code> or <code v-pre>echo {{ .ShellEscape .Summary }}</code>) rather than wrapping them in extra quotes (<code v-pre>echo "{{ .Error }}"</code> or <code v-pre>echo '{{ .Error }}'</code>), as double quotes still permit shell expansion and quote breakout.
+
 ## Default Summary Template
 
 Below is the implementation of the `.Summary` function, which you can use as a reference for creating custom templates:
