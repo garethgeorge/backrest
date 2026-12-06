@@ -1754,3 +1754,161 @@ func TestGetSummaryDashboardDispatch(t *testing.T) {
 			planA.ProtectedBytes, repo.ProtectedBytes)
 	}
 }
+
+func TestForgetPolicyKeepAllEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	hookSentinel := filepath.Join(t.TempDir(), "forget_error_hook.txt")
+	errorCmd := fmt.Sprintf("echo err > %s", hookSentinel)
+	if runtime.GOOS == "windows" {
+		errorCmd = fmt.Sprintf("echo \"err\" | Out-File -FilePath %q", hookSentinel)
+	}
+
+	backupDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(backupDir, "data.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "local",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:      t.TempDir(),
+				Password: "test",
+				Flags:    []string{"--no-cache"},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1},
+					},
+					Retention: &v1.RetentionPolicy{
+						Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{
+							v1.Hook_CONDITION_FORGET_ERROR,
+							v1.Hook_CONDITION_ANY_ERROR,
+						},
+						Action: &v1.Hook_ActionCommand{
+							ActionCommand: &v1.Hook_Command{
+								Command: errorCmd,
+							},
+						},
+					},
+				},
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:   "test",
+				Repo: "local",
+				Paths: []string{
+					backupDir,
+				},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Disabled{Disabled: true},
+				},
+				Retention: &v1.RetentionPolicy{
+					Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+				},
+			},
+		},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+
+	go func() {
+		sut.orch.Run(ctx)
+	}()
+
+	// Create 2 snapshots so any non-keep-all forget would have snapshots to inspect.
+	for i := 0; i < 2; i++ {
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"})); err != nil {
+			t.Fatalf("Backup() %d error = %v", i, err)
+		}
+	}
+
+	if err := testutil.Retry(t, ctx, func() error {
+		var indexed int
+		for _, op := range getOperations(t, sut.oplog) {
+			if _, ok := op.GetOp().(*v1.Operation_OperationIndexSnapshot); ok && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				indexed++
+			}
+		}
+		if indexed < 2 {
+			return fmt.Errorf("waiting for 2 indexed snapshots, got %d", indexed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("backups did not finish indexing: %v", err)
+	}
+
+	// Trigger repo-level forget (ScheduledForgetTask) and plan-level forget (OneoffForgetTask).
+	repoForgetResp, err := sut.handler.DoRepoTask(ctx, connect.NewRequest(&v1.DoRepoTaskRequest{
+		RepoId: "local",
+		Task:   v1.DoRepoTaskRequest_TASK_FORGET,
+	}))
+	if err != nil {
+		t.Fatalf("DoRepoTask(TASK_FORGET) error = %v", err)
+	}
+
+	planForgetResp, err := sut.handler.Forget(ctx, connect.NewRequest(&v1.ForgetRequest{
+		RepoId: "local",
+		PlanId: "test",
+	}))
+	if err != nil {
+		t.Fatalf("Forget() error = %v", err)
+	}
+
+	waitSuccess := func(opID int64, label string) {
+		if err := testutil.Retry(t, ctx, func() error {
+			op, err := sut.oplog.Get(opID)
+			if err != nil {
+				return err
+			}
+			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_INPROGRESS {
+				return fmt.Errorf("%s operation %d still %v", label, opID, op.Status)
+			}
+			if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+				t.Fatalf("%s operation %d failed with status %v: %s", label, opID, op.Status, op.DisplayMessage)
+			}
+			forgetOp := op.GetOperationForget()
+			if forgetOp == nil {
+				t.Fatalf("%s operation %d missing OperationForget", label, opID)
+			}
+			if len(forgetOp.Forget) != 0 {
+				t.Fatalf("%s removed %d snapshots, want 0", label, len(forgetOp.Forget))
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("waiting for %s operation %d: %v", label, opID, err)
+		}
+	}
+
+	waitSuccess(repoForgetResp.Msg.OperationId, "repo forget")
+	waitSuccess(planForgetResp.Msg.OperationId, "plan forget")
+
+	if _, err := os.Stat(hookSentinel); err == nil {
+		t.Fatalf("forget error hook fired unexpectedly (sentinel %q exists)", hookSentinel)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat hook sentinel: %v", err)
+	}
+
+	repoOrch, err := sut.orch.GetRepoOrchestrator("local")
+	if err != nil {
+		t.Fatalf("GetRepoOrchestrator() error = %v", err)
+	}
+	snaps, err := repoOrch.Snapshots(ctx)
+	if err != nil {
+		t.Fatalf("Snapshots() error = %v", err)
+	}
+	if len(snaps) != 2 {
+		t.Fatalf("expected 2 snapshots preserved, got %d", len(snaps))
+	}
+}

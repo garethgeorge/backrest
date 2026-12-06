@@ -282,6 +282,25 @@ func TestBackupTaskRun(t *testing.T) {
 			wantScheduled: []string{"index_snapshots"},
 		},
 		{
+			name: "successful backup with keep-all retention skips per-plan forget",
+			fake: &fakeRepoOrchestrator{
+				backupResult: &restic.BackupProgressEntry{
+					MessageType:         "summary",
+					SnapshotId:          testSnapshotID,
+					TotalBytesProcessed: 1000,
+				},
+			},
+			plan: &v1.Plan{
+				Id:   "plan1",
+				Repo: "repo1",
+				Retention: &v1.RetentionPolicy{
+					Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+				},
+			},
+			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_SUCCESS, v1.Hook_CONDITION_SNAPSHOT_END},
+			wantScheduled: []string{"index_snapshots"},
+		},
+		{
 			name: "successful backup with repo-level scheduled forget skips per-plan forget",
 			repo: &v1.Repo{
 				Id: "repo1", Guid: "guid1",
@@ -440,21 +459,54 @@ func TestForgetSnapshotTaskRun(t *testing.T) {
 // --- ScheduledForgetTask tests ---
 
 func TestScheduledForgetTaskRun(t *testing.T) {
+	defaultRepo := func() *v1.Repo {
+		return &v1.Repo{
+			Id: "repo1", Guid: "guid1",
+			ForgetPolicy: &v1.ForgetPolicy{
+				Retention: &v1.RetentionPolicy{
+					Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+				},
+			},
+		}
+	}
+
+	keepAllRepo := func() *v1.Repo {
+		return &v1.Repo{
+			Id: "repo1", Guid: "guid1",
+			ForgetPolicy: &v1.ForgetPolicy{
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1},
+				},
+				Retention: &v1.RetentionPolicy{
+					Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+				},
+			},
+		}
+	}
+
 	tests := []struct {
 		name          string
+		repo          *v1.Repo
+		force         bool
 		fake          *fakeRepoOrchestrator
 		wantErr       bool
 		wantHooks     []v1.Hook_Condition
+		wantNotHooks  []v1.Hook_Condition
 		wantScheduled int
+		wantKeepAllOp bool
 	}{
 		{
 			name:          "success",
+			repo:          defaultRepo(),
+			force:         true,
 			fake:          &fakeRepoOrchestrator{},
 			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_FORGET_START, v1.Hook_CONDITION_FORGET_SUCCESS},
 			wantScheduled: 1, // stats task
 		},
 		{
 			name:    "forget error",
+			repo:    defaultRepo(),
+			force:   true,
 			fake:    &fakeRepoOrchestrator{forgetErr: fmt.Errorf("forget failed")},
 			wantErr: true,
 			wantHooks: []v1.Hook_Condition{
@@ -465,9 +517,132 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 		},
 		{
 			name:    "unlock error",
+			repo:    defaultRepo(),
+			force:   true,
 			fake:    &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
 			wantErr: true,
 			wantHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_FORGET_ERROR,
+				v1.Hook_CONDITION_ANY_ERROR,
+			},
+		},
+		{
+			name:  "keep-all retention scheduled run is clean no-op",
+			repo:  keepAllRepo(),
+			force: false,
+			fake: &fakeRepoOrchestrator{
+				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
+				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
+			},
+			wantNotHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_FORGET_START,
+				v1.Hook_CONDITION_FORGET_SUCCESS,
+				v1.Hook_CONDITION_FORGET_ERROR,
+				v1.Hook_CONDITION_ANY_ERROR,
+			},
+			wantScheduled: 0,
+			wantKeepAllOp: true,
+		},
+		{
+			name:  "keep-all retention forced run is clean no-op",
+			repo:  keepAllRepo(),
+			force: true,
+			fake: &fakeRepoOrchestrator{
+				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
+				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
+			},
+			wantNotHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_FORGET_START,
+				v1.Hook_CONDITION_FORGET_SUCCESS,
+				v1.Hook_CONDITION_FORGET_ERROR,
+				v1.Hook_CONDITION_ANY_ERROR,
+			},
+			wantScheduled: 0,
+			wantKeepAllOp: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := newTestConfig(tc.repo)
+			runner := setupTestRunner(t, cfg, tc.fake)
+
+			task := NewScheduledForgetTask(tc.repo, PlanForSystemTasks, tc.force)
+			st := nextAndCreate(t, task, runner)
+			require.NotNil(t, st.Op, "expected scheduled task to produce an operation")
+
+			err := task.Run(context.Background(), st, runner)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			for _, cond := range tc.wantHooks {
+				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
+			}
+			for _, cond := range tc.wantNotHooks {
+				assert.False(t, hookContains(runner.hookCalls, cond), "unexpected hook %v", cond)
+			}
+
+			if tc.wantKeepAllOp {
+				forgetOp := st.Op.GetOperationForget()
+				require.NotNil(t, forgetOp)
+				assert.Empty(t, forgetOp.Forget)
+				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
+			}
+
+			assert.Len(t, runner.scheduledTasks, tc.wantScheduled)
+		})
+	}
+}
+
+// --- OneoffForgetTask tests ---
+
+func TestOneoffForgetTaskRun(t *testing.T) {
+	tests := []struct {
+		name         string
+		retention    *v1.RetentionPolicy
+		fake         *fakeRepoOrchestrator
+		wantErr      bool
+		wantHooks    []v1.Hook_Condition
+		wantNotHooks []v1.Hook_Condition
+		wantKeepAll  bool
+	}{
+		{
+			name: "success",
+			retention: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+			},
+			fake:      &fakeRepoOrchestrator{},
+			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_FORGET_START, v1.Hook_CONDITION_FORGET_SUCCESS},
+		},
+		{
+			name: "keep-all retention is clean no-op",
+			retention: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+			},
+			fake: &fakeRepoOrchestrator{
+				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
+				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
+			},
+			wantNotHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_FORGET_START,
+				v1.Hook_CONDITION_FORGET_SUCCESS,
+				v1.Hook_CONDITION_FORGET_ERROR,
+				v1.Hook_CONDITION_ANY_ERROR,
+			},
+			wantKeepAll: true,
+		},
+		{
+			name:      "nil retention error triggers forget error hook without panic",
+			retention: nil,
+			fake: &fakeRepoOrchestrator{
+				forgetErr: fmt.Errorf("forget called with nil retention policy"),
+			},
+			wantErr: true,
+			wantHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_FORGET_START,
 				v1.Hook_CONDITION_FORGET_ERROR,
 				v1.Hook_CONDITION_ANY_ERROR,
 			},
@@ -476,18 +651,16 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &v1.Repo{
-				Id: "repo1", Guid: "guid1",
-				ForgetPolicy: &v1.ForgetPolicy{
-					Retention: &v1.RetentionPolicy{
-						Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
-					},
-				},
+			repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+			plan := &v1.Plan{
+				Id:        "plan1",
+				Repo:      "repo1",
+				Retention: tc.retention,
 			}
-			cfg := newTestConfig(repo)
+			cfg := newTestConfig(repo, plan)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
-			task := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
+			task := NewOneoffForgetTask(repo, plan.Id, 1, time.Now())
 			st := nextAndCreate(t, task, runner)
 
 			err := task.Run(context.Background(), st, runner)
@@ -500,8 +673,16 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			for _, cond := range tc.wantHooks {
 				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
 			}
+			for _, cond := range tc.wantNotHooks {
+				assert.False(t, hookContains(runner.hookCalls, cond), "unexpected hook %v", cond)
+			}
 
-			assert.Len(t, runner.scheduledTasks, tc.wantScheduled)
+			if tc.wantKeepAll {
+				forgetOp := st.Op.GetOperationForget()
+				require.NotNil(t, forgetOp)
+				assert.Empty(t, forgetOp.Forget)
+				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
+			}
 		})
 	}
 }

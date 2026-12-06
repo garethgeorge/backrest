@@ -214,17 +214,26 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 }
 
 func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...restic.GenericOption) ([]*v1.ResticSnapshot, error) {
+	if policy == nil {
+		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
+	}
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		r.logger(ctx).Debug("skipping forget, retention policy is keep-all")
+		return nil, nil
+	}
+
+	resticPolicy := protoutil.RetentionPolicyFromProto(policy)
+	if resticPolicy == nil {
+		return nil, fmt.Errorf("repo %q: forget called with invalid retention policy", r.repoConfig.Id)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	if policy == nil {
-		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
-	}
-
 	result, err := r.repo.Forget(
-		ctx, protoutil.RetentionPolicyFromProto(policy),
+		ctx, resticPolicy,
 		opts...,
 	)
 	if err != nil {

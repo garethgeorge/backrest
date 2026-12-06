@@ -166,6 +166,16 @@ func TestValidateRepoForgetPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "valid forget policy with keep all",
+			repo: &v1.Repo{
+				Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID,
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule:  &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+					Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true}},
+				},
+			},
+		},
+		{
 			name: "forget policy with nil retention",
 			repo: &v1.Repo{
 				Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID,

@@ -352,6 +352,10 @@ func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*Snapsho
 }
 
 func (r *Repo) Forget(ctx context.Context, policy *RetentionPolicy, opts ...GenericOption) (*ForgetResult, error) {
+	if policy == nil {
+		return nil, errors.New("forget called with nil retention policy")
+	}
+
 	args := []string{"forget", "--json"}
 	args = append(args, policy.toForgetFlags()...)
 
@@ -510,6 +514,9 @@ type RetentionPolicy struct {
 }
 
 func (r *RetentionPolicy) toForgetFlags() []string {
+	if r == nil {
+		return nil
+	}
 	flags := []string{}
 	if r.KeepLastN != 0 {
 		flags = append(flags, "--keep-last", fmt.Sprintf("%d", r.KeepLastN))

@@ -490,3 +490,72 @@ func TestRestoreAmbiguity(t *testing.T) {
 		t.Errorf("FAIL: Expected main file missing: %s", expectedFile)
 	}
 }
+
+func TestForgetKeepAllAndInvalidPolicies(t *testing.T) {
+	t.Parallel()
+
+	repoDir := t.TempDir()
+	testData := test.CreateTestData(t)
+
+	r := &v1.Repo{
+		Id:       "test-forget-keepall",
+		Uri:      repoDir,
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+
+	plan := &v1.Plan{
+		Id:    "test-plan",
+		Repo:  r.Id,
+		Paths: []string{testData},
+	}
+
+	orchestrator := initRepoHelper(t, configForTest, r)
+
+	for i := 0; i < 2; i++ {
+		if _, err := orchestrator.Backup(context.Background(), plan, false, nil); err != nil {
+			t.Fatalf("backup %d error: %v", i, err)
+		}
+	}
+
+	// KeepAll must be a clean no-op: return no removed snapshots, no error, and preserve all snapshots.
+	keepAll := &v1.RetentionPolicy{
+		Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+	}
+	forgotten, err := orchestrator.Forget(context.Background(), keepAll)
+	if err != nil {
+		t.Fatalf("Forget(PolicyKeepAll) unexpected error: %v", err)
+	}
+	if len(forgotten) != 0 {
+		t.Fatalf("Forget(PolicyKeepAll) removed %d snapshots, want 0", len(forgotten))
+	}
+
+	snapshots, err := orchestrator.Snapshots(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshots() error: %v", err)
+	}
+	if len(snapshots) != 2 {
+		t.Fatalf("expected 2 snapshots preserved, got %d", len(snapshots))
+	}
+
+	// Also prove PolicyKeepAll never invokes the restic binary at all.
+	noBinaryOrch, err := NewRepoOrchestrator(configForTest, r, "/nonexistent/restic")
+	if err != nil {
+		t.Fatalf("NewRepoOrchestrator() error: %v", err)
+	}
+	forgotten, err = noBinaryOrch.Forget(context.Background(), keepAll)
+	if err != nil {
+		t.Fatalf("noBinaryOrch.Forget(PolicyKeepAll) unexpected error: %v", err)
+	}
+	if len(forgotten) != 0 {
+		t.Fatalf("noBinaryOrch.Forget(PolicyKeepAll) removed %d snapshots, want 0", len(forgotten))
+	}
+
+	// Nil and empty retention policies must return explicit errors without panicking or invoking restic.
+	if _, err := noBinaryOrch.Forget(context.Background(), nil); err == nil {
+		t.Fatal("expected error for nil retention policy, got nil")
+	}
+	if _, err := noBinaryOrch.Forget(context.Background(), &v1.RetentionPolicy{}); err == nil {
+		t.Fatal("expected error for empty retention policy, got nil")
+	}
+}

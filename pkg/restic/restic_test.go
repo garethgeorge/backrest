@@ -446,6 +446,57 @@ func TestResticForget(t *testing.T) {
 	}
 }
 
+func TestRetentionPolicyToForgetFlags(t *testing.T) {
+	t.Parallel()
+
+	var nilPolicy *RetentionPolicy
+	if flags := nilPolicy.toForgetFlags(); len(flags) != 0 {
+		t.Errorf("expected empty flags for nil policy, got %v", flags)
+	}
+
+	emptyPolicy := &RetentionPolicy{}
+	if flags := emptyPolicy.toForgetFlags(); len(flags) != 0 {
+		t.Errorf("expected empty flags for empty policy, got %v", flags)
+	}
+
+	fullPolicy := &RetentionPolicy{
+		KeepLastN:          3,
+		KeepHourly:         24,
+		KeepDaily:          7,
+		KeepWeekly:         4,
+		KeepMonthly:        12,
+		KeepYearly:         2,
+		KeepWithinDuration: "1y2m3d",
+	}
+	want := []string{
+		"--keep-last", "3",
+		"--keep-hourly", "24",
+		"--keep-daily", "7",
+		"--keep-weekly", "4",
+		"--keep-monthly", "12",
+		"--keep-yearly", "2",
+		"--keep-within", "1y2m3d",
+	}
+	if got := fullPolicy.toForgetFlags(); !reflect.DeepEqual(got, want) {
+		t.Errorf("toForgetFlags() = %v, want %v", got, want)
+	}
+}
+
+func TestResticForgetNilPolicy(t *testing.T) {
+	t.Parallel()
+
+	// Use a nonexistent binary path to prove Forget rejects a nil policy
+	// explicitly before attempting to spawn restic or dereferencing policy.
+	r := NewRepo("/nonexistent/restic", t.TempDir())
+	res, err := r.Forget(context.Background(), nil)
+	if err == nil {
+		t.Fatalf("expected error for nil retention policy, got nil (res=%+v)", res)
+	}
+	if res != nil {
+		t.Errorf("expected nil result for nil retention policy, got %+v", res)
+	}
+}
+
 func TestResticForgetMultiGroup(t *testing.T) {
 	t.Parallel()
 
