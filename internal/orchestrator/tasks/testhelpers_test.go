@@ -56,7 +56,7 @@ func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun
 	return f.backupResult, f.backupErr
 }
 
-func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.ForgetOption) ([]*v1.ResticSnapshot, error) {
+func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error) {
 	return f.forgetResult, f.forgetErr
 }
 

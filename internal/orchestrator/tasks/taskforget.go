@@ -58,8 +58,8 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			}
 
 			return forgetHelper(ctx, st, runner, plan.Retention,
-				repo.WithForgetTags(tags...),
-				repo.WithForgetGroupBy(""),
+				repo.WithTags(tags...),
+				repo.WithGroupBy(""),
 			)
 		},
 	}
@@ -153,7 +153,7 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 
 	policy := repoProto.GetForgetPolicy().GetRetention()
 	if err := forgetHelper(ctx, st, runner, policy,
-		repo.WithForgetGroupBy("tags"),
+		repo.WithGroupBy("tags"),
 	); err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 
 // forgetHelper contains the shared logic for running a forget operation.
 // It handles unlock, hooks, calling forget, and marking forgotten snapshots in the oplog.
-func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...repo.ForgetOption) error {
+func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...repo.Option) error {
 	t := st.Task
 
 	if protoutil.IsRetentionPolicyKeepAll(policy) {

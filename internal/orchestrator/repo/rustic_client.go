@@ -49,13 +49,11 @@ func newRusticClient(repoConfig *v1.Repo, rusticPath string) (*rusticClient, err
 		opts = append(opts, rustic.WithFlags(flags...))
 	}
 
-	prefixCmds, err := resolveCommandPrefixArgs(repoConfig.GetCommandPrefix())
+	extraOpts, err := resolveCommandPrefix(repoConfig.GetCommandPrefix())
 	if err != nil {
 		return nil, fmt.Errorf("resolve command prefix: %w", err)
 	}
-	for _, cmd := range prefixCmds {
-		opts = append(opts, rustic.WithPrefixCommand(cmd...))
-	}
+	opts = append(opts, extraOpts...)
 
 	return &rusticClient{
 		repo: rustic.NewRepo(rusticPath, expandedURI, opts...),
@@ -79,50 +77,54 @@ func filteredEnviron(excludeKeys ...string) []string {
 	return out
 }
 
-func (c *rusticClient) Exists(ctx context.Context) error {
-	return c.repo.Exists(ctx)
+func (c *rusticClient) Exists(ctx context.Context, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Exists(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Config(ctx context.Context) (restic.RepoConfig, error) {
-	return c.repo.Config(ctx)
+func (c *rusticClient) Config(ctx context.Context, opts ...Option) (restic.RepoConfig, error) {
+	o := ResolveOptions(opts...)
+	return c.repo.Config(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Init(ctx context.Context) error {
-	return c.repo.Init(ctx)
+func (c *rusticClient) Init(ctx context.Context, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Init(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Snapshots(ctx context.Context, opts SnapshotsOpts) ([]*restic.Snapshot, error) {
+func (c *rusticClient) Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error) {
+	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
-	if len(opts.Tags) > 0 {
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--filter-tags", strings.Join(opts.Tags, ",")))
+	if len(o.Tags) > 0 {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--filter-tags", strings.Join(o.Tags, ",")))
 	}
+	rusticOpts = append(rusticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Snapshots(ctx, rusticOpts...)
 }
 
-func (c *rusticClient) Backup(ctx context.Context, opts BackupOpts, progressCallback func(*restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
+func (c *rusticClient) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...Option) (*restic.BackupProgressEntry, error) {
+	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
-	if opts.ExcludeCaches {
+	if o.ExcludeCaches {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--exclude-if-present", "CACHEDIR.TAG"))
 	}
-	for _, tag := range opts.Tags {
+	for _, tag := range o.Tags {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--tag", tag))
 	}
-	for _, exc := range opts.Excludes {
+	for _, exc := range o.Excludes {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--glob", negateGlobPattern(exc)))
 	}
-	for _, iexc := range opts.Iexcludes {
+	for _, iexc := range o.Iexcludes {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--iglob", negateGlobPattern(iexc)))
 	}
-	if opts.ParentSnapshot != "" {
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--parent", opts.ParentSnapshot))
+	if o.ParentSnapshot != "" {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--parent", o.ParentSnapshot))
 	}
-	if len(opts.ExtraFlags) > 0 {
-		rusticOpts = append(rusticOpts, rustic.WithFlags(opts.ExtraFlags...))
-	}
-	if opts.DryRun {
+	if o.DryRun {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--dry-run", "--log-level", "debug"))
 	}
-	return c.repo.Backup(ctx, opts.Paths, progressCallback, rusticOpts...)
+	rusticOpts = append(rusticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Backup(ctx, paths, progressCallback, rusticOpts...)
 }
 
 func negateGlobPattern(pattern string) string {
@@ -132,80 +134,93 @@ func negateGlobPattern(pattern string) string {
 	return "!" + pattern
 }
 
-func (c *rusticClient) ListDirectory(ctx context.Context, snapshotID, dirPath string) ([]*restic.LsEntry, error) {
-	_, entries, err := c.repo.ListDirectory(ctx, snapshotID, dirPath)
+func (c *rusticClient) ListDirectory(ctx context.Context, snapshotID, dirPath string, opts ...Option) ([]*restic.LsEntry, error) {
+	o := ResolveOptions(opts...)
+	_, entries, err := c.repo.ListDirectory(ctx, snapshotID, dirPath, passthroughGenericOpts(o)...)
 	return entries, err
 }
 
-func (c *rusticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ForgetOpts) (*restic.ForgetResult, error) {
+func (c *rusticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error) {
+	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
-	if len(opts.Tags) > 0 {
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--filter-tags", strings.Join(opts.Tags, ",")))
+	if len(o.Tags) > 0 {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--filter-tags", strings.Join(o.Tags, ",")))
 	}
-	if opts.GroupBy != nil {
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--group-by", *opts.GroupBy))
+	if o.GroupBy != nil {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--group-by", *o.GroupBy))
 	}
+	rusticOpts = append(rusticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Forget(ctx, policy, rusticOpts...)
 }
 
-func (c *rusticClient) ForgetSnapshot(ctx context.Context, snapshotID string) error {
-	return c.repo.ForgetSnapshot(ctx, snapshotID)
+func (c *rusticClient) ForgetSnapshot(ctx context.Context, snapshotID string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.ForgetSnapshot(ctx, snapshotID, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Prune(ctx context.Context, output io.Writer, opts PruneOpts) error {
+func (c *rusticClient) Prune(ctx context.Context, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
-	if opts.MaxUnusedBytes != 0 {
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--max-unused", fmt.Sprintf("%dB", opts.MaxUnusedBytes)))
+	if o.MaxUnusedBytes != 0 {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--max-unused", fmt.Sprintf("%dB", o.MaxUnusedBytes)))
 	} else {
 		// rustic's LimitOption::Percentage only accepts integer percentages.
-		pct := int64(math.Round(opts.MaxUnusedPercent))
+		pct := int64(math.Round(o.MaxUnusedPercent))
 		if pct < 0 {
 			pct = 0
 		}
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--max-unused", fmt.Sprintf("%d%%", pct)))
 	}
+	rusticOpts = append(rusticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Prune(ctx, output, rusticOpts...)
 }
 
-func (c *rusticClient) Check(ctx context.Context, output io.Writer, opts CheckOpts) error {
+func (c *rusticClient) Check(ctx context.Context, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
-	if opts.ReadDataSubsetPercent > 0 {
+	if o.ReadDataSubsetPercent > 0 {
 		// rustic's clap definition requires --read-data alongside --read-data-subset.
-		rusticOpts = append(rusticOpts, rustic.WithFlags("--read-data", fmt.Sprintf("--read-data-subset=%.4f%%", opts.ReadDataSubsetPercent)))
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--read-data", fmt.Sprintf("--read-data-subset=%.4f%%", o.ReadDataSubsetPercent)))
 	}
+	rusticOpts = append(rusticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Check(ctx, output, rusticOpts...)
 }
 
-func (c *rusticClient) Restore(ctx context.Context, opts RestoreOpts, progressCallback func(*restic.RestoreProgressEntry)) (*restic.RestoreProgressEntry, error) {
-	normPath := strings.Trim(strings.ReplaceAll(opts.SnapshotPath, "\\", "/"), "/")
-	snapSpec := opts.SnapshotID
-	dest := opts.Target
+func (c *rusticClient) Restore(ctx context.Context, snapshotID, target string, progressCallback func(*restic.RestoreProgressEntry), opts ...Option) (*restic.RestoreProgressEntry, error) {
+	o := ResolveOptions(opts...)
+	normPath := strings.Trim(strings.ReplaceAll(o.SnapshotPath, "\\", "/"), "/")
+	snapSpec := snapshotID
+	dest := target
 	if normPath != "" {
-		if err := os.MkdirAll(opts.Target, 0755); err != nil {
-			return nil, fmt.Errorf("create restore target directory %q: %w", opts.Target, err)
+		if err := os.MkdirAll(target, 0755); err != nil {
+			return nil, fmt.Errorf("create restore target directory %q: %w", target, err)
 		}
-		snapSpec = opts.SnapshotID + ":" + normPath
-		dest = filepath.Join(opts.Target, path.Base(normPath))
+		snapSpec = snapshotID + ":" + normPath
+		dest = filepath.Join(target, path.Base(normPath))
 	}
-	return c.repo.Restore(ctx, snapSpec, dest, progressCallback)
+	return c.repo.Restore(ctx, snapSpec, dest, progressCallback, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer) error {
-	return c.repo.Dump(ctx, snapshotID, filePath, output)
+func (c *rusticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Dump(ctx, snapshotID, filePath, output, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Stats(ctx context.Context) (*restic.RepoStats, error) {
-	return c.repo.Stats(ctx)
+func (c *rusticClient) Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error) {
+	o := ResolveOptions(opts...)
+	return c.repo.Stats(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) AddTags(ctx context.Context, snapshotIDs, tags []string) error {
-	return c.repo.AddTags(ctx, snapshotIDs, tags)
+func (c *rusticClient) AddTags(ctx context.Context, snapshotIDs, tags []string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.AddTags(ctx, snapshotIDs, tags, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Unlock(ctx context.Context) error {
+func (c *rusticClient) Unlock(ctx context.Context, opts ...Option) error {
 	return nil
 }
 
-func (c *rusticClient) GenericCommand(ctx context.Context, args []string) error {
-	return c.repo.GenericCommand(ctx, args)
+func (c *rusticClient) GenericCommand(ctx context.Context, args []string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.GenericCommand(ctx, args, passthroughGenericOpts(o)...)
 }

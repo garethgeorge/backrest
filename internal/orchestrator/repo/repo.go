@@ -374,7 +374,7 @@ func (r *RepoOrchestrator) Snapshots(ctx context.Context) ([]*restic.Snapshot, e
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	snapshots, err := r.repo.Snapshots(ctx, SnapshotsOpts{})
+	snapshots, err := r.repo.Snapshots(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -391,7 +391,7 @@ func (r *RepoOrchestrator) SnapshotsForPlan(ctx context.Context, plan *v1.Plan) 
 		tags = append(tags, TagForInstance(r.config.Instance))
 	}
 
-	snapshots, err := r.repo.Snapshots(ctx, SnapshotsOpts{Tags: tags})
+	snapshots, err := r.repo.Snapshots(ctx, WithTags(tags...))
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for plan %q: %w", plan.Id, err)
 	}
@@ -415,42 +415,41 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun boo
 
 	startTime := time.Now()
 
-	tags := []string{TagForPlan(plan.Id)}
+	opts := []Option{
+		WithExcludeCaches(),
+		WithTags(TagForPlan(plan.Id)),
+	}
 	if r.config.Instance != "" {
-		tags = append(tags, TagForInstance(r.config.Instance))
+		opts = append(opts, WithTags(TagForInstance(r.config.Instance)))
 	} else {
 		zap.L().Warn("Creating a backup without an 'instance' tag as no value is set in the config. In a future backrest release this will be an error.")
 	}
 
-	var parentSnapshot string
+	if len(plan.Excludes) > 0 {
+		opts = append(opts, WithExcludes(plan.Excludes...))
+	}
+	if len(plan.Iexcludes) > 0 {
+		opts = append(opts, WithIexcludes(plan.Iexcludes...))
+	}
 	if len(snapshots) > 0 {
-		parentSnapshot = snapshots[len(snapshots)-1].Id
+		opts = append(opts, WithParentSnapshot(snapshots[len(snapshots)-1].Id))
 	}
 
-	var extraFlags []string
 	for _, f := range plan.GetBackupFlags() {
 		args, err := shlex.Split(f)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse backup flag %q for plan %q: %w", f, plan.Id, err)
 		}
-		extraFlags = append(extraFlags, args...)
+		opts = append(opts, WithFlags(args...))
 	}
-
-	backupOpts := BackupOpts{
-		Paths:          plan.Paths,
-		Tags:           tags,
-		Excludes:       plan.Excludes,
-		Iexcludes:      plan.Iexcludes,
-		ExcludeCaches:  true,
-		ParentSnapshot: parentSnapshot,
-		ExtraFlags:     extraFlags,
-		DryRun:         dryRun,
+	if dryRun {
+		opts = append(opts, WithDryRun())
 	}
 
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 	l.Debug("starting backup", zap.String("plan", plan.Id))
-	summary, err := r.repo.Backup(ctx, backupOpts, progressCallback)
+	summary, err := r.repo.Backup(ctx, plan.Paths, progressCallback, opts...)
 	if err != nil {
 		return summary, fmt.Errorf("failed to backup: %w", err)
 	}
@@ -476,7 +475,7 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 	return lsEnts, nil
 }
 
-func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...ForgetOption) ([]*v1.ResticSnapshot, error) {
+func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...Option) ([]*v1.ResticSnapshot, error) {
 	if policy == nil {
 		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
 	}
@@ -490,19 +489,12 @@ func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolic
 		return nil, fmt.Errorf("repo %q: forget called with invalid retention policy", r.repoConfig.Id)
 	}
 
-	var forgetOpts ForgetOpts
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&forgetOpts)
-		}
-	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	result, err := r.repo.Forget(ctx, resticPolicy, forgetOpts)
+	result, err := r.repo.Forget(ctx, resticPolicy, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("forget for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -544,13 +536,15 @@ func (r *RepoOrchestrator) Prune(ctx context.Context, output io.Writer) error {
 		}
 	}
 
-	opts := PruneOpts{
-		MaxUnusedBytes:   policy.MaxUnusedBytes,
-		MaxUnusedPercent: policy.MaxUnusedPercent,
+	var opts []Option
+	if policy.MaxUnusedBytes != 0 {
+		opts = append(opts, WithMaxUnusedBytes(policy.MaxUnusedBytes))
+	} else {
+		opts = append(opts, WithMaxUnusedPercent(policy.MaxUnusedPercent))
 	}
 
 	r.logger(ctx).Debug("prune snapshots")
-	err := r.repo.Prune(ctx, output, opts)
+	err := r.repo.Prune(ctx, output, opts...)
 	if err != nil {
 		return fmt.Errorf("prune snapshots for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -563,12 +557,12 @@ func (r *RepoOrchestrator) Check(ctx context.Context, output io.Writer) error {
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	var opts CheckOpts
+	var opts []Option
 	if r.repoConfig.CheckPolicy != nil {
 		switch m := r.repoConfig.CheckPolicy.Mode.(type) {
 		case *v1.CheckPolicy_ReadDataSubsetPercent:
 			if m.ReadDataSubsetPercent > 0 {
-				opts.ReadDataSubsetPercent = m.ReadDataSubsetPercent
+				opts = append(opts, WithReadDataSubsetPercent(m.ReadDataSubsetPercent))
 			}
 		case *v1.CheckPolicy_StructureOnly:
 		default:
@@ -576,7 +570,7 @@ func (r *RepoOrchestrator) Check(ctx context.Context, output io.Writer) error {
 	}
 
 	r.logger(ctx).Debug("checking repo")
-	err := r.repo.Check(ctx, output, opts)
+	err := r.repo.Check(ctx, output, opts...)
 	if err != nil {
 		return fmt.Errorf("check repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -595,15 +589,15 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
 
-	summary, err := r.repo.Restore(ctx, RestoreOpts{
-		SnapshotID:   snapshotId,
-		SnapshotPath: snapshotPath,
-		Target:       target,
-	}, func(event *restic.RestoreProgressEntry) {
+	var opts []Option
+	if snapshotPath != "" {
+		opts = append(opts, WithSnapshotPath(snapshotPath))
+	}
+	summary, err := r.repo.Restore(ctx, snapshotId, target, func(event *restic.RestoreProgressEntry) {
 		if progressCallback != nil {
 			progressCallback(protoutil.RestoreProgressEntryToProto(event))
 		}
-	})
+	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("restore snapshot %q for repo %v: %w", snapshotId, r.repoConfig.Id, err)
 	}

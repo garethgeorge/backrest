@@ -78,30 +78,31 @@ func hasProfileOverride(args []string, env []string) bool {
 // commandWithContext builds an exec.Cmd placing global profile isolation before
 // subcommand/args and separating positionalArgs after flags.
 func (r *Repo) commandWithContext(ctx context.Context, subcommandArgs []string, positionalArgs []string, opts ...GenericOption) *exec.Cmd {
-	opt := &GenericOpts{}
-	resolveOpts(opt, r.opts)
-	resolveOpts(opt, opts)
+	opt := restic.ResolveGenericOpts(append(slices.Clone(r.opts), opts...)...)
+
+	extraArgs := opt.ExtraArgs()
+	extraEnv := opt.ExtraEnv()
 
 	var fullCmd []string
-	fullCmd = append(fullCmd, opt.prefixCmd...)
+	fullCmd = append(fullCmd, opt.PrefixCmd()...)
 	if r.cmd != "" {
 		fullCmd = append(fullCmd, r.cmd)
 	}
 
 	// Suppress ambient rustic.toml loading unless the user explicitly specified a profile.
-	if !hasProfileOverride(opt.extraArgs, opt.extraEnv) {
+	if !hasProfileOverride(extraArgs, extraEnv) {
 		if profPath, err := getEmptyProfilePath(); err == nil && profPath != "" {
 			fullCmd = append(fullCmd, "--use-profile", profPath)
 		}
 	}
 
 	fullCmd = append(fullCmd, subcommandArgs...)
-	fullCmd = append(fullCmd, opt.extraArgs...)
+	fullCmd = append(fullCmd, extraArgs...)
 	fullCmd = append(fullCmd, positionalArgs...)
 
 	cmd := exec.CommandContext(ctx, fullCmd[0], fullCmd[1:]...)
 	platformutil.SetPlatformOptions(cmd)
-	cmd.Env = append(cmd.Env, opt.extraEnv...)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	return cmd
 }
 
@@ -556,40 +557,16 @@ func retentionPolicyToFlags(r *restic.RetentionPolicy) []string {
 	return flags
 }
 
-// GenericOpts holds command customization options.
-type GenericOpts struct {
-	extraArgs []string
-	extraEnv  []string
-	prefixCmd []string
-}
-
-func resolveOpts(opt *GenericOpts, opts []GenericOption) {
-	for _, o := range opts {
-		o(opt)
-	}
-}
+// GenericOpts holds command customization options, shared with pkg/restic.
+type GenericOpts = restic.GenericOpts
 
 // GenericOption mutates GenericOpts for a Repo or individual command call.
-type GenericOption func(opts *GenericOpts)
+type GenericOption = restic.GenericOption
 
-func WithFlags(flags ...string) GenericOption {
-	return func(opts *GenericOpts) {
-		opts.extraArgs = append(opts.extraArgs, flags...)
-	}
-}
-
-func WithEnv(env ...string) GenericOption {
-	return func(opts *GenericOpts) {
-		opts.extraEnv = append(opts.extraEnv, env...)
-	}
-}
-
-func WithEnviron() GenericOption {
-	return WithEnv(os.Environ()...)
-}
-
-func WithPrefixCommand(args ...string) GenericOption {
-	return func(opts *GenericOpts) {
-		opts.prefixCmd = append(opts.prefixCmd, args...)
-	}
-}
+var (
+	WithFlags             = restic.WithFlags
+	WithEnv               = restic.WithEnv
+	WithEnviron           = restic.WithEnviron
+	WithPropagatedEnvVars = restic.WithPropagatedEnvVars
+	WithPrefixCommand     = restic.WithPrefixCommand
+)

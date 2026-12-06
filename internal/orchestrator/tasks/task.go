@@ -18,7 +18,7 @@ import (
 type RepoOrchestrator interface {
 	UnlockIfAutoEnabled(ctx context.Context) error
 	Backup(ctx context.Context, plan *v1.Plan, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
-	Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.ForgetOption) ([]*v1.ResticSnapshot, error)
+	Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error)
 	ForgetSnapshot(ctx context.Context, snapshotId string) error
 	Prune(ctx context.Context, output io.Writer) error
 	Check(ctx context.Context, output io.Writer) error

@@ -253,8 +253,8 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	forgot, err := rorch.Forget(
 		ctx,
 		&v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}},
-		WithForgetTags(TagForPlan(plan.Id), TagForInstance(cfg.Instance)),
-		WithForgetGroupBy(""),
+		WithTags(TagForPlan(plan.Id), TagForInstance(cfg.Instance)),
+		WithGroupBy(""),
 	)
 	if err != nil {
 		t.Fatalf("Forget() error = %v", err)

@@ -57,97 +57,123 @@ func newResticClient(repoConfig *v1.Repo, resticPath string) (*resticClient, err
 	}, nil
 }
 
-func (c *resticClient) Exists(ctx context.Context) error {
-	return c.repo.Exists(ctx)
+func passthroughGenericOpts(o CommandOpts) []restic.GenericOption {
+	var opts []restic.GenericOption
+	if len(o.ExtraFlags) > 0 {
+		opts = append(opts, restic.WithFlags(o.ExtraFlags...))
+	}
+	if len(o.ExtraEnv) > 0 {
+		opts = append(opts, restic.WithEnv(o.ExtraEnv...))
+	}
+	return opts
 }
 
-func (c *resticClient) Config(ctx context.Context) (restic.RepoConfig, error) {
-	return c.repo.Config(ctx)
+func (c *resticClient) Exists(ctx context.Context, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Exists(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Init(ctx context.Context) error {
-	return c.repo.Init(ctx)
+func (c *resticClient) Config(ctx context.Context, opts ...Option) (restic.RepoConfig, error) {
+	o := ResolveOptions(opts...)
+	return c.repo.Config(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Snapshots(ctx context.Context, opts SnapshotsOpts) ([]*restic.Snapshot, error) {
+func (c *resticClient) Init(ctx context.Context, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Init(ctx, passthroughGenericOpts(o)...)
+}
+
+func (c *resticClient) Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error) {
+	o := ResolveOptions(opts...)
 	// Always pass --no-lock to avoid cancellation-orphaned listing locks and
 	// allow snapshot browsing during repository maintenance.
 	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
-	if len(opts.Tags) > 0 {
-		resticOpts = append(resticOpts, restic.WithFlags("--tag", strings.Join(opts.Tags, ",")))
+	if len(o.Tags) > 0 {
+		resticOpts = append(resticOpts, restic.WithFlags("--tag", strings.Join(o.Tags, ",")))
 	}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Snapshots(ctx, resticOpts...)
 }
 
-func (c *resticClient) Backup(ctx context.Context, opts BackupOpts, progressCallback func(*restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
+func (c *resticClient) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...Option) (*restic.BackupProgressEntry, error) {
+	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption
-	if opts.ExcludeCaches {
+	if o.ExcludeCaches {
 		resticOpts = append(resticOpts, restic.WithFlags("--exclude-caches"))
 	}
-	for _, tag := range opts.Tags {
-		resticOpts = append(resticOpts, restic.WithFlags("--tag", tag))
+	if len(o.Tags) > 0 {
+		resticOpts = append(resticOpts, restic.WithTags(o.Tags...))
 	}
-	for _, exclude := range opts.Excludes {
+	for _, exclude := range o.Excludes {
 		resticOpts = append(resticOpts, restic.WithFlags("--exclude", exclude))
 	}
-	for _, iexclude := range opts.Iexcludes {
+	for _, iexclude := range o.Iexcludes {
 		resticOpts = append(resticOpts, restic.WithFlags("--iexclude", iexclude))
 	}
-	if opts.ParentSnapshot != "" {
-		resticOpts = append(resticOpts, restic.WithFlags("--parent", opts.ParentSnapshot))
+	if o.ParentSnapshot != "" {
+		resticOpts = append(resticOpts, restic.WithFlags("--parent", o.ParentSnapshot))
 	}
-	if len(opts.ExtraFlags) > 0 {
-		resticOpts = append(resticOpts, restic.WithFlags(opts.ExtraFlags...))
-	}
-	if opts.DryRun {
+	if o.DryRun {
 		resticOpts = append(resticOpts, restic.WithFlags("--dry-run", "-vv"))
 	}
-	return c.repo.Backup(ctx, opts.Paths, progressCallback, resticOpts...)
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Backup(ctx, paths, progressCallback, resticOpts...)
 }
 
-func (c *resticClient) ListDirectory(ctx context.Context, snapshotID, dirPath string) ([]*restic.LsEntry, error) {
-	_, entries, err := c.repo.ListDirectory(ctx, snapshotID, dirPath, restic.WithFlags("--no-lock"))
+func (c *resticClient) ListDirectory(ctx context.Context, snapshotID, dirPath string, opts ...Option) ([]*restic.LsEntry, error) {
+	o := ResolveOptions(opts...)
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	_, entries, err := c.repo.ListDirectory(ctx, snapshotID, dirPath, resticOpts...)
 	return entries, err
 }
 
-func (c *resticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ForgetOpts) (*restic.ForgetResult, error) {
+func (c *resticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error) {
+	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption
-	if len(opts.Tags) > 0 {
-		resticOpts = append(resticOpts, restic.WithFlags("--tag", strings.Join(opts.Tags, ",")))
+	if len(o.Tags) > 0 {
+		resticOpts = append(resticOpts, restic.WithFlags("--tag", strings.Join(o.Tags, ",")))
 	}
-	if opts.GroupBy != nil {
-		resticOpts = append(resticOpts, restic.WithFlags("--group-by", *opts.GroupBy))
+	if o.GroupBy != nil {
+		resticOpts = append(resticOpts, restic.WithFlags("--group-by", *o.GroupBy))
 	}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Forget(ctx, policy, resticOpts...)
 }
 
-func (c *resticClient) ForgetSnapshot(ctx context.Context, snapshotID string) error {
-	return c.repo.ForgetSnapshot(ctx, snapshotID)
+func (c *resticClient) ForgetSnapshot(ctx context.Context, snapshotID string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.ForgetSnapshot(ctx, snapshotID, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Prune(ctx context.Context, output io.Writer, opts PruneOpts) error {
+func (c *resticClient) Prune(ctx context.Context, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption
-	if opts.MaxUnusedBytes != 0 {
-		resticOpts = append(resticOpts, restic.WithFlags("--max-unused", fmt.Sprintf("%vB", opts.MaxUnusedBytes)))
+	if o.MaxUnusedBytes != 0 {
+		resticOpts = append(resticOpts, restic.WithFlags("--max-unused", fmt.Sprintf("%vB", o.MaxUnusedBytes)))
 	} else {
-		resticOpts = append(resticOpts, restic.WithFlags("--max-unused", fmt.Sprintf("%v%%", opts.MaxUnusedPercent)))
+		resticOpts = append(resticOpts, restic.WithFlags("--max-unused", fmt.Sprintf("%v%%", o.MaxUnusedPercent)))
 	}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Prune(ctx, output, resticOpts...)
 }
 
-func (c *resticClient) Check(ctx context.Context, output io.Writer, opts CheckOpts) error {
+func (c *resticClient) Check(ctx context.Context, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption
-	if opts.ReadDataSubsetPercent > 0 {
-		resticOpts = append(resticOpts, restic.WithFlags(fmt.Sprintf("--read-data-subset=%.4f%%", opts.ReadDataSubsetPercent)))
+	if o.ReadDataSubsetPercent > 0 {
+		resticOpts = append(resticOpts, restic.WithFlags(fmt.Sprintf("--read-data-subset=%.4f%%", o.ReadDataSubsetPercent)))
 	}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Check(ctx, output, resticOpts...)
 }
 
-func (c *resticClient) Restore(ctx context.Context, opts RestoreOpts, progressCallback func(*restic.RestoreProgressEntry)) (*restic.RestoreProgressEntry, error) {
-	resticOpts := []restic.GenericOption{restic.WithFlags("--target", opts.Target)}
-	snapshotSpec := opts.SnapshotID
-	if opts.SnapshotPath != "" {
-		normalizedPath := strings.ReplaceAll(opts.SnapshotPath, "\\", "/")
+func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, progressCallback func(*restic.RestoreProgressEntry), opts ...Option) (*restic.RestoreProgressEntry, error) {
+	o := ResolveOptions(opts...)
+	resticOpts := []restic.GenericOption{restic.WithFlags("--target", target)}
+	snapshotSpec := snapshotID
+	if o.SnapshotPath != "" {
+		normalizedPath := strings.ReplaceAll(o.SnapshotPath, "\\", "/")
 		dir := path.Dir(normalizedPath)
 		base := path.Base(normalizedPath)
 		if dir != "" {
@@ -157,25 +183,31 @@ func (c *resticClient) Restore(ctx context.Context, opts RestoreOpts, progressCa
 			resticOpts = append(resticOpts, restic.WithFlags("--include", "/"+escapeGlob(base)))
 		}
 	}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Restore(ctx, snapshotSpec, progressCallback, resticOpts...)
 }
 
-func (c *resticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer) error {
-	return c.repo.Dump(ctx, snapshotID, filePath, output)
+func (c *resticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Dump(ctx, snapshotID, filePath, output, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Stats(ctx context.Context) (*restic.RepoStats, error) {
-	return c.repo.Stats(ctx)
+func (c *resticClient) Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error) {
+	o := ResolveOptions(opts...)
+	return c.repo.Stats(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) AddTags(ctx context.Context, snapshotIDs, tags []string) error {
-	return c.repo.AddTags(ctx, snapshotIDs, tags)
+func (c *resticClient) AddTags(ctx context.Context, snapshotIDs, tags []string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.AddTags(ctx, snapshotIDs, tags, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Unlock(ctx context.Context) error {
-	return c.repo.Unlock(ctx)
+func (c *resticClient) Unlock(ctx context.Context, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Unlock(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) GenericCommand(ctx context.Context, args []string) error {
-	return c.repo.GenericCommand(ctx, args)
+func (c *resticClient) GenericCommand(ctx context.Context, args []string, opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.GenericCommand(ctx, args, passthroughGenericOpts(o)...)
 }
