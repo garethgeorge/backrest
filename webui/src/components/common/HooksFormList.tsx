@@ -1,6 +1,5 @@
 import React from "react";
 import {
-  Hook_Condition,
   Hook_ConditionSchema,
   Hook_OnErrorSchema,
 } from "../../../gen/ts/v1/config_pb";
@@ -10,7 +9,6 @@ import {
   Stack,
   Input,
   Text,
-  Badge,
   IconButton,
   Card,
   Textarea,
@@ -18,7 +16,18 @@ import {
   useControllableState,
   SimpleGrid,
 } from "@chakra-ui/react";
-import { FiPlus, FiTrash2, FiInfo } from "react-icons/fi";
+import {
+  FiPlus,
+  FiTrash2,
+  FiInfo,
+  FiTerminal,
+  FiBell,
+  FiMessageSquare,
+  FiSend,
+  FiActivity,
+  FiHash,
+  FiRadio,
+} from "react-icons/fi";
 import {
   MenuTrigger,
   MenuContent,
@@ -26,6 +35,7 @@ import {
   MenuItemText,
   MenuRoot,
 } from "../ui/menu";
+import { Field } from "../ui/field";
 import { Tooltip } from "../ui/tooltip";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
@@ -67,12 +77,17 @@ export const hooksListTooltipText = (
 );
 
 const hookConditionDescriptions: Record<string, string> = {
-  CONDITION_SNAPSHOT_START: m.repo_hooks_command_runs_condition_snapshot_start(),
+  CONDITION_SNAPSHOT_START:
+    m.repo_hooks_command_runs_condition_snapshot_start(),
   CONDITION_SNAPSHOT_END: m.repo_hooks_command_runs_condition_snapshot_end(),
-  CONDITION_SNAPSHOT_SUCCESS: m.repo_hooks_command_runs_condition_snapshot_success(),
-  CONDITION_SNAPSHOT_ERROR: m.repo_hooks_command_runs_condition_snapshot_error(),
-  CONDITION_SNAPSHOT_WARNING: m.repo_hooks_command_runs_condition_snapshot_warning(),
-  CONDITION_SNAPSHOT_SKIPPED: m.repo_hooks_command_runs_condition_snapshot_skipped(),
+  CONDITION_SNAPSHOT_SUCCESS:
+    m.repo_hooks_command_runs_condition_snapshot_success(),
+  CONDITION_SNAPSHOT_ERROR:
+    m.repo_hooks_command_runs_condition_snapshot_error(),
+  CONDITION_SNAPSHOT_WARNING:
+    m.repo_hooks_command_runs_condition_snapshot_warning(),
+  CONDITION_SNAPSHOT_SKIPPED:
+    m.repo_hooks_command_runs_condition_snapshot_skipped(),
   CONDITION_PRUNE_START: m.repo_hooks_command_runs_condition_prune_start(),
   CONDITION_PRUNE_SUCCESS: m.repo_hooks_command_runs_condition_prune_success(),
   CONDITION_PRUNE_ERROR: m.repo_hooks_command_runs_condition_prune_error(),
@@ -80,23 +95,54 @@ const hookConditionDescriptions: Record<string, string> = {
   CONDITION_CHECK_SUCCESS: m.repo_hooks_command_runs_condition_check_success(),
   CONDITION_CHECK_ERROR: m.repo_hooks_command_runs_condition_check_error(),
   CONDITION_FORGET_START: m.repo_hooks_command_runs_condition_forget_start(),
-  CONDITION_FORGET_SUCCESS: m.repo_hooks_command_runs_condition_forget_success(),
+  CONDITION_FORGET_SUCCESS:
+    m.repo_hooks_command_runs_condition_forget_success(),
   CONDITION_FORGET_ERROR: m.repo_hooks_command_runs_condition_forget_error(),
   CONDITION_ANY_ERROR: m.repo_hooks_command_runs_condition_any_error(),
   CONDITION_UNKNOWN: m.repo_hooks_command_runs_condition_unknown(),
 };
 
-const conditionOptions: EnumOption<string>[] = Hook_ConditionSchema.values.map(
-  (v) => ({
-    label: v.name,
+const hookConditionLabels: Record<string, string> = {
+  CONDITION_ANY_ERROR: m.hook_cond_any_error(),
+  CONDITION_SNAPSHOT_START: m.hook_cond_snapshot_start(),
+  CONDITION_SNAPSHOT_END: m.hook_cond_snapshot_end(),
+  CONDITION_SNAPSHOT_ERROR: m.hook_cond_snapshot_error(),
+  CONDITION_SNAPSHOT_WARNING: m.hook_cond_snapshot_warning(),
+  CONDITION_SNAPSHOT_SUCCESS: m.hook_cond_snapshot_success(),
+  CONDITION_SNAPSHOT_SKIPPED: m.hook_cond_snapshot_skipped(),
+  CONDITION_PRUNE_START: m.hook_cond_prune_start(),
+  CONDITION_PRUNE_ERROR: m.hook_cond_prune_error(),
+  CONDITION_PRUNE_SUCCESS: m.hook_cond_prune_success(),
+  CONDITION_CHECK_START: m.hook_cond_check_start(),
+  CONDITION_CHECK_ERROR: m.hook_cond_check_error(),
+  CONDITION_CHECK_SUCCESS: m.hook_cond_check_success(),
+  CONDITION_FORGET_START: m.hook_cond_forget_start(),
+  CONDITION_FORGET_ERROR: m.hook_cond_forget_error(),
+  CONDITION_FORGET_SUCCESS: m.hook_cond_forget_success(),
+};
+
+const hookOnErrorLabels: Record<string, string> = {
+  ON_ERROR_IGNORE: m.hooks_on_error_ignore(),
+  ON_ERROR_CANCEL: m.hooks_on_error_cancel(),
+  ON_ERROR_FATAL: m.hooks_on_error_fatal(),
+  ON_ERROR_RETRY_1MINUTE: m.hooks_on_error_retry_1m(),
+  ON_ERROR_RETRY_10MINUTES: m.hooks_on_error_retry_10m(),
+  ON_ERROR_RETRY_EXPONENTIAL_BACKOFF: m.hooks_on_error_retry_exp(),
+};
+
+const conditionOptions: EnumOption<string>[] = Hook_ConditionSchema.values
+  .filter((v) => v.name !== "CONDITION_UNKNOWN")
+  .map((v) => ({
+    label: hookConditionLabels[v.name] || v.name,
     value: v.name,
-    description: hookConditionDescriptions[v.name],
-  }),
-);
+    description: hookConditionDescriptions[v.name]
+      ? `${v.name} · ${hookConditionDescriptions[v.name]}`
+      : v.name,
+  }));
 
 const onErrorOptions: EnumOption<string>[] = Hook_OnErrorSchema.values.map(
   (v) => ({
-    label: v.name,
+    label: hookOnErrorLabels[v.name] || v.name,
     value: v.name,
   }),
 );
@@ -153,28 +199,44 @@ export const HooksFormList = ({
       <MenuRoot>
         {/* @ts-ignore */}
         <MenuTrigger asChild>
-          <Button variant="outline" borderStyle="dashed" size="sm" width="full">
+          <Button
+            variant="outline"
+            borderStyle="dashed"
+            size="sm"
+            width="full"
+            data-testid="hooks-add"
+          >
             <FiPlus /> {m.add_plan_modal_field_add_hook()}
           </Button>
         </MenuTrigger>
         {/* @ts-ignore */}
-        <MenuContent zIndex={2000}>
-          <SimpleGrid columns={3} gap={2} p={2}>
+        <MenuContent zIndex={2000} minW="300px">
+          <SimpleGrid columns={2} gap={1.5} p={2}>
             {hookTypes.map((type) => (
               // @ts-ignore
               <MenuItem
                 key={type.name}
+                value={type.oneofKey}
                 onClick={(e) => {
                   e.stopPropagation();
                   addHook(JSON.parse(JSON.stringify(type.template))); // Deep clone
                 }}
                 cursor="pointer"
-                justifyContent="center"
+                justifyContent="flex-start"
+                gap={2}
                 borderRadius="md"
                 _hover={{ bg: "bg.muted" }}
               >
+                <Box
+                  color="fg.muted"
+                  display="inline-flex"
+                  flexShrink={0}
+                  aria-hidden="true"
+                >
+                  {type.icon}
+                </Box>
                 {/* @ts-ignore */}
-                <MenuItemText textAlign="center">{type.name}</MenuItemText>
+                <MenuItemText>{type.name}</MenuItemText>
               </MenuItem>
             ))}
           </SimpleGrid>
@@ -210,32 +272,35 @@ const HookItem = ({
       <Card.Header pb={2}>
         <Flex align="center" justify="space-between">
           <Text fontWeight="bold">
-            Hook {index + 1}: {typeName}
+            {m.hooks_form_list_hook()} {index + 1}: {typeName}
           </Text>
           <IconButton
             size="xs"
             variant="ghost"
             colorPalette="red"
             onClick={onRemove}
-            aria-label="Remove hook"
+            aria-label={m.hooks_form_list_remove_hook()}
+            data-testid="hook-remove"
           >
             <FiTrash2 />
           </IconButton>
         </Flex>
       </Card.Header>
       <Card.Body gap={3}>
-        <HookConditionsTooltip>
-          <Box width="full">
-            <EnumSelector
-              multiSelect
-              options={conditionOptions}
-              value={hook.conditions}
-              onChange={handleConditionChange}
-              placeholder={m.repo_hooks_command_runs_when()}
-              size="sm"
-            />
-          </Box>
-        </HookConditionsTooltip>
+        <Field label={m.hooks_field_conditions()}>
+          <HookConditionsTooltip>
+            <Box width="full" data-testid="hook-conditions">
+              <EnumSelector
+                multiSelect
+                options={conditionOptions}
+                value={hook.conditions}
+                onChange={handleConditionChange}
+                placeholder={m.repo_hooks_command_runs_when()}
+                size="sm"
+              />
+            </Box>
+          </HookConditionsTooltip>
+        </Field>
 
         <HookBuilder hook={hook} onChange={onChange} />
       </Card.Body>
@@ -245,6 +310,7 @@ const HookItem = ({
 
 const hookTypes: {
   name: string;
+  icon: React.ReactNode;
   template: HookFields;
   oneofKey: string;
   component: ({
@@ -255,306 +321,327 @@ const hookTypes: {
     onChange: (h: HookFields) => void;
   }) => React.ReactNode;
 }[] = [
-    {
-      name: m.repo_hooks_command_label(),
-      template: {
-        actionCommand: {
-          command: "echo {{ .ShellEscape .Summary }}",
-        },
-        conditions: [],
+  {
+    name: m.repo_hooks_command_label(),
+    icon: <FiTerminal size={14} />,
+    template: {
+      actionCommand: {
+        command: "echo {{ .ShellEscape .Summary }}",
       },
-      oneofKey: "actionCommand",
-      component: ({ hook, onChange }) => {
-        const updateCommand = (val: string) => {
-          onChange({
-            ...hook,
-            actionCommand: { ...hook.actionCommand, command: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
-            <Text fontSize="sm" fontWeight="medium">
-              {m.repo_hooks_command_script_label()}
-            </Text>
+      conditions: [],
+    },
+    oneofKey: "actionCommand",
+    component: ({ hook, onChange }) => {
+      const updateCommand = (val: string) => {
+        onChange({
+          ...hook,
+          actionCommand: { ...hook.actionCommand, command: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_script()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionCommand?.command || ""}
               onChange={(e) => updateCommand(e.target.value)}
               size="sm"
+              data-testid="hook-command"
             />
-            <ItemOnErrorSelector hook={hook} onChange={onChange} />
-          </Stack>
-        );
-      },
+          </Field>
+          <ItemOnErrorSelector hook={hook} onChange={onChange} />
+        </Stack>
+      );
     },
-    {
-      name: "Shoutrrr",
-      template: {
-        actionShoutrrr: {
-          template: "{{ .Summary }}",
-        },
-        conditions: [],
+  },
+  {
+    name: "Shoutrrr",
+    icon: <FiRadio size={14} />,
+    template: {
+      actionShoutrrr: {
+        template: "{{ .Summary }}",
       },
-      oneofKey: "actionShoutrrr",
-      component: ({ hook, onChange }) => {
-        const updateShoutrrr = (field: string, val: string) => {
-          onChange({
-            ...hook,
-            actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionShoutrrr",
+    component: ({ hook, onChange }) => {
+      const updateShoutrrr = (field: string, val: string) => {
+        onChange({
+          ...hook,
+          actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_service_url()}>
             <Input
-              placeholder="Shoutrrr URL"
+              placeholder={m.hooks_form_list_service_url({ service: "Shoutrrr" })}
               value={hook.actionShoutrrr?.shoutrrrUrl || ""}
               onChange={(e) => updateShoutrrr("shoutrrrUrl", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionShoutrrr?.template || ""}
               onChange={(e) => updateShoutrrr("template", e.target.value)}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-    {
-      name: "Discord",
-      template: {
-        actionDiscord: {
-          webhookUrl: "",
-          template: "{{ .Summary }}",
-        },
-        conditions: [],
+  },
+  {
+    name: "Discord",
+    icon: <FiMessageSquare size={14} />,
+    template: {
+      actionDiscord: {
+        webhookUrl: "",
+        template: "{{ .Summary }}",
       },
-      oneofKey: "actionDiscord",
-      component: ({ hook, onChange }) => {
-        const updateDiscord = (field: string, val: string) => {
-          onChange({
-            ...hook,
-            actionDiscord: { ...hook.actionDiscord, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionDiscord",
+    component: ({ hook, onChange }) => {
+      const updateDiscord = (field: string, val: string) => {
+        onChange({
+          ...hook,
+          actionDiscord: { ...hook.actionDiscord, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_webhook_url()}>
             <Input
-              placeholder="Discord Webhook URL"
+              placeholder={m.hooks_form_list_webhook_url({ service: "Discord" })}
               value={hook.actionDiscord?.webhookUrl || ""}
               onChange={(e) => updateDiscord("webhookUrl", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionDiscord?.template || ""}
               onChange={(e) => updateDiscord("template", e.target.value)}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-    {
-      name: "Gotify",
-      template: {
-        actionGotify: {
-          baseUrl: "",
-          token: "",
-          template: "{{ .Summary }}",
-          titleTemplate:
-            "Backrest {{ .EventName .Event }} in plan {{ .Plan.Id }}",
-          priority: 5,
-        },
-        conditions: [],
+  },
+  {
+    name: "Gotify",
+    icon: <FiBell size={14} />,
+    template: {
+      actionGotify: {
+        baseUrl: "",
+        token: "",
+        template: "{{ .Summary }}",
+        titleTemplate:
+          "Backrest {{ .EventName .Event }} in plan {{ .Plan.Id }}",
+        priority: 4,
       },
-      oneofKey: "actionGotify",
-      component: ({ hook, onChange }) => {
-        const updateGotify = (field: string, val: any) => {
-          onChange({
-            ...hook,
-            actionGotify: { ...hook.actionGotify, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionGotify",
+    component: ({ hook, onChange }) => {
+      const updateGotify = (field: string, val: any) => {
+        onChange({
+          ...hook,
+          actionGotify: { ...hook.actionGotify, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_base_url()}>
             <Input
-              placeholder="Gotify Base URL"
+              placeholder={m.hooks_form_list_service_base_url({ service: "Gotify" })}
               value={hook.actionGotify?.baseUrl || ""}
               onChange={(e) => updateGotify("baseUrl", e.target.value)}
               size="sm"
             />
+          </Field>
+          <Field label={m.hooks_field_token()}>
             <Input
-              placeholder="Gotify Token"
+              placeholder={m.hooks_form_list_service_token({ service: "Gotify" })}
               value={hook.actionGotify?.token || ""}
               onChange={(e) => updateGotify("token", e.target.value)}
               size="sm"
             />
+          </Field>
+          <Field label={m.hooks_field_title_template()}>
             <Input
-              placeholder="Title Template"
+              placeholder={m.hooks_form_list_title_template()}
               value={hook.actionGotify?.titleTemplate || ""}
               onChange={(e) => updateGotify("titleTemplate", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionGotify?.template || ""}
               onChange={(e) => updateGotify("template", e.target.value)}
               size="sm"
             />
+          </Field>
+          <Field label={m.hooks_field_priority()}>
             <EnumSelector
               options={[
-                { label: "0 - No notification", value: "0" },
-                { label: "1 - Icon in notification bar", value: "1" },
-                { label: "4 - Icon in notification bar + Sound", value: "4" },
+                { label: "0 - " + m.hooks_form_list_no_notification(), value: "0" },
+                { label: "1 - " + m.hooks_form_list_icon_in_notification_bar(), value: "1" },
+                { label: "4 - " + m.hooks_form_list_icon_in_notification_bar_sound(), value: "4" },
                 {
-                  label: "8 - Icon in notification bar + Sound + Vibration",
+                  label: "8 - " + m.hooks_form_list_icon_in_notification_bar_sound_vibration(),
                   value: "8",
                 },
               ]}
-              value={String(hook.actionGotify?.priority ?? 5)}
+              value={String(hook.actionGotify?.priority ?? 4)}
               onChange={(val) =>
                 updateGotify("priority", parseInt(val as string))
               }
-              placeholder="Priority"
+              placeholder={m.hooks_form_list_priority()}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-    {
-      name: "Slack",
-      template: {
-        actionSlack: {
-          webhookUrl: "",
-          template: "{{ .Summary }}",
-        },
-        conditions: [],
+  },
+  {
+    name: "Slack",
+    icon: <FiHash size={14} />,
+    template: {
+      actionSlack: {
+        webhookUrl: "",
+        template: "{{ .Summary }}",
       },
-      oneofKey: "actionSlack",
-      component: ({ hook, onChange }) => {
-        const updateSlack = (field: string, val: string) => {
-          onChange({
-            ...hook,
-            actionSlack: { ...hook.actionSlack, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionSlack",
+    component: ({ hook, onChange }) => {
+      const updateSlack = (field: string, val: string) => {
+        onChange({
+          ...hook,
+          actionSlack: { ...hook.actionSlack, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_webhook_url()}>
             <Input
-              placeholder="Slack Webhook URL"
+              placeholder={m.hooks_form_list_service_url({ service: "Slack" })}
               value={hook.actionSlack?.webhookUrl || ""}
               onChange={(e) => updateSlack("webhookUrl", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionSlack?.template || ""}
               onChange={(e) => updateSlack("template", e.target.value)}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-    {
-      name: m.repo_hooks_healthchecks_label(),
-      template: {
-        actionHealthchecks: {
-          webhookUrl: "",
-          template: "{{ .Summary }}",
-        },
-        conditions: [],
+  },
+  {
+    name: "Healthchecks",
+    icon: <FiActivity size={14} />,
+    template: {
+      actionHealthchecks: {
+        webhookUrl: "",
+        template: "{{ .Summary }}",
       },
-      oneofKey: "actionHealthchecks",
-      component: ({ hook, onChange }) => {
-        const updateHealthchecks = (field: string, val: string) => {
-          onChange({
-            ...hook,
-            actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionHealthchecks",
+    component: ({ hook, onChange }) => {
+      const updateHealthchecks = (field: string, val: string) => {
+        onChange({
+          ...hook,
+          actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_ping_url()}>
             <Input
-              placeholder="Ping URL"
+              placeholder={m.hooks_form_list_ping_url({ service: "Ping" })}
               value={hook.actionHealthchecks?.webhookUrl || ""}
               onChange={(e) => updateHealthchecks("webhookUrl", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionHealthchecks?.template || ""}
               onChange={(e) => updateHealthchecks("template", e.target.value)}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-    {
-      name: "Telegram",
-      template: {
-        actionTelegram: {
-          botToken: "",
-          chatId: "",
-          template: "{{ .Summary }}",
-        },
-        conditions: [],
+  },
+  {
+    name: "Telegram",
+    icon: <FiSend size={14} />,
+    template: {
+      actionTelegram: {
+        botToken: "",
+        chatId: "",
+        template: "{{ .Summary }}",
       },
-      oneofKey: "actionTelegram",
-      component: ({ hook, onChange }) => {
-        const updateTelegram = (field: string, val: string) => {
-          onChange({
-            ...hook,
-            actionTelegram: { ...hook.actionTelegram, [field]: val },
-          });
-        };
-        return (
-          <Stack gap={2}>
+      conditions: [],
+    },
+    oneofKey: "actionTelegram",
+    component: ({ hook, onChange }) => {
+      const updateTelegram = (field: string, val: string) => {
+        onChange({
+          ...hook,
+          actionTelegram: { ...hook.actionTelegram, [field]: val },
+        });
+      };
+      return (
+        <Stack gap={3}>
+          <Field label={m.hooks_field_bot_token()}>
             <Input
-              placeholder="Bot Token"
+              placeholder={m.hooks_form_list_service_token({ service: "Bot" })}
               value={hook.actionTelegram?.botToken || ""}
               onChange={(e) => updateTelegram("botToken", e.target.value)}
               size="sm"
             />
+          </Field>
+          <Field label={m.hooks_field_chat_id()}>
             <Input
-              placeholder="Chat ID"
+              placeholder={m.hooks_form_list_chat_id()}
               value={hook.actionTelegram?.chatId || ""}
               onChange={(e) => updateTelegram("chatId", e.target.value)}
               size="sm"
             />
-            <Text fontSize="sm" mt={1}>
-              {m.repo_hooks_command_template_label()}
-            </Text>
+          </Field>
+          <Field label={m.hooks_field_text_template()}>
             <Textarea
               fontFamily="monospace"
               value={hook.actionTelegram?.template || ""}
               onChange={(e) => updateTelegram("template", e.target.value)}
               size="sm"
             />
-          </Stack>
-        );
-      },
+          </Field>
+        </Stack>
+      );
     },
-  ];
+  },
+];
 
 const findHookTypeName = (field: HookFields): string => {
   if (!field) {
@@ -576,7 +663,7 @@ const HookBuilder = ({
   onChange: (h: HookFields) => void;
 }) => {
   if (!hook) {
-    return <Text>Unknown hook type</Text>;
+    return <Text>{m.hooks_form_list_unknown_hook_type()}</Text>;
   }
 
   for (const hookType of hookTypes) {
@@ -585,7 +672,7 @@ const HookBuilder = ({
     }
   }
 
-  return <Text>Unknown hook type</Text>;
+  return <Text>{m.hooks_form_list_unknown_hook_type()}</Text>;
 };
 
 const ItemOnErrorSelector = ({
@@ -596,39 +683,40 @@ const ItemOnErrorSelector = ({
   onChange: (h: HookFields) => void;
 }) => {
   return (
-    <Stack gap={2}>
-      <Flex align="center" gap={1}>
-        <Text fontSize="sm" fontWeight="medium">
-          {m.repo_hooks_command_error_label()}
-        </Text>
-        <Tooltip
-          content={
-            <Box>
-              <Text fontWeight="bold">{m.repo_hooks_command_error_info_what()}</Text>
-              <Text fontSize="xs">
-                {m.repo_hooks_command_error_info_only()}
-              </Text>
-              <Stack gap={1} mt={1} fontSize="xs">
-                <Text>• {m.repo_hooks_command_error_info_ignore()}</Text>
-                <Text>• {m.repo_hooks_command_error_info_fatal()}</Text>
-                <Text>• {m.repo_hooks_command_error_info_cancel()}</Text>
-              </Stack>
-            </Box>
-          }
-        >
-          <IconButton aria-label="info" size="xs" variant="ghost">
-            <FiInfo />
-          </IconButton>
-        </Tooltip>
-      </Flex>
-      <EnumSelector
-        options={onErrorOptions}
-        value={hook.onError || ""}
-        onChange={(val) => onChange({ ...hook, onError: val as string })}
-        placeholder={m.repo_hooks_command_error_tooltip()}
-        size="sm"
-      />
-    </Stack>
+    <Flex align="end" gap={1.5} width="full">
+      <Box flex={1}>
+        <Field label={m.hooks_field_on_error()}>
+          <EnumSelector
+            options={onErrorOptions}
+            value={hook.onError || ""}
+            onChange={(val) => onChange({ ...hook, onError: val as string })}
+            placeholder={m.repo_hooks_command_error_tooltip()}
+            size="sm"
+          />
+        </Field>
+      </Box>
+      <Tooltip
+        content={
+          <Box>
+            <Text fontWeight="bold">
+              {m.repo_hooks_command_error_info_what()}
+            </Text>
+            <Text fontSize="xs">
+              {m.repo_hooks_command_error_info_only()}
+            </Text>
+            <Stack gap={1} mt={1} fontSize="xs">
+              <Text>• {m.repo_hooks_command_error_info_ignore()}</Text>
+              <Text>• {m.repo_hooks_command_error_info_fatal()}</Text>
+              <Text>• {m.repo_hooks_command_error_info_cancel()}</Text>
+            </Stack>
+          </Box>
+        }
+      >
+        <IconButton aria-label="info" size="sm" variant="ghost">
+          <FiInfo />
+        </IconButton>
+      </Tooltip>
+    </Flex>
   );
 };
 
@@ -637,12 +725,12 @@ const HookConditionsTooltip = ({ children }: { children: React.ReactNode }) => {
     <Tooltip
       content={
         <Box>
-          <Text fontWeight="bold">{m.repo_hooks_command_runs_info_available()}</Text>
+          <Text fontWeight="bold">
+            {m.repo_hooks_command_runs_info_available()}
+          </Text>
           <Stack gap={0} fontSize="xs">
             <Text>• {m.repo_hooks_command_runs_info_any_error()}</Text>
-            <Text>
-              • {m.repo_hooks_command_runs_info_start()}
-            </Text>
+            <Text>• {m.repo_hooks_command_runs_info_start()}</Text>
             <Text>• {m.repo_hooks_command_runs_info_end()}</Text>
             <Text>• {m.repo_hooks_command_runs_info_success()}</Text>
             <Text>• {m.repo_hooks_command_runs_info_error()}</Text>

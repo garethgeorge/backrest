@@ -33,6 +33,29 @@ curl -fsS --retry 3 https://hc-ping.com/your-uuid
 {{ end -}}
 ```
 
+#### Spooky Particles Check-in
+Send start, success and failure pings to a [Spooky Particles](https://spookyparticles.com/docs/check-ins) check-in. The ping link accepts a `/start` ending, a bare link for success and a `/fail` ending. A POST body is kept as the run's note, so the error message is sent along with the failure.
+
+**Event:** `CONDITION_SNAPSHOT_START`  
+**Error Behavior:** `ON_ERROR_IGNORE`
+
+```bash v-pre
+#!/bin/bash
+curl -fsS -m 10 --retry 3 https://spookyparticles.com/api/ping/your-token/start
+```
+
+**Event:** `CONDITION_SNAPSHOT_END`  
+**Error Behavior:** `ON_ERROR_IGNORE`
+
+```bash v-pre
+#!/bin/bash
+{{ if .Error -}}
+curl -fsS -m 10 --retry 3 --data-raw {{ .ShellEscape .Error }} https://spookyparticles.com/api/ping/your-token/fail
+{{ else -}}
+curl -fsS -m 10 --retry 3 https://spookyparticles.com/api/ping/your-token
+{{ end -}}
+```
+
 ### System Notifications
 
 #### MacOS System Notifications
@@ -44,9 +67,9 @@ Display system notifications for backup events.
 ```bash v-pre
 #!/bin/bash
 {{ if .Error -}}
-osascript -e 'display notification "{{ .ShellEscape .Task }} failed" with title "Backrest"'
+osascript -e 'on run argv' -e 'display notification (item 1 of argv & " failed") with title "Backrest"' -e 'end run' {{ .ShellEscape .Task }}
 {{ else -}}
-osascript -e 'display notification "{{ .ShellEscape .Task }} succeeded" with title "Backrest"'
+osascript -e 'on run argv' -e 'display notification (item 1 of argv & " succeeded") with title "Backrest"' -e 'end run' {{ .ShellEscape .Task }}
 {{ end -}}
 ```
 
@@ -142,7 +165,7 @@ $defbutton = [System.Windows.Forms.MessageBoxDefaultButton]::Button1
 $buttons = [System.Windows.Forms.MessageBoxButtons]::OK
 $icon = [System.Windows.Forms.MessageBoxIcon]::Error
 $title = "Backrest"
-$message = '{{ .Summary }}'
+$message = {{ .ShellEscape .Summary }}
 [System.Windows.Forms.MessageBox]::Show($message, $title, $buttons, $icon, $defbutton, $options)
 ```
 
@@ -156,7 +179,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $balloon = New-Object System.Windows.Forms.NotifyIcon
 $balloon.Icon = [System.Drawing.SystemIcons]::Warning
 $balloon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
-$balloon.BalloonTipText = '{{ .Summary }}'
+$balloon.BalloonTipText = {{ .ShellEscape .Summary }}
 $balloon.BalloonTipTitle = "Backrest"
 $balloon.Visible = $true
 $balloon.ShowBalloonTip(5000)
@@ -176,7 +199,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $balloon = New-Object System.Windows.Forms.NotifyIcon
 $balloon.Icon = [System.Drawing.SystemIcons]::Information
 $balloon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-$balloon.BalloonTipText = '{{ .Summary }}'
+$balloon.BalloonTipText = {{ .ShellEscape .Summary }}
 $balloon.BalloonTipTitle = "Backrest"
 $balloon.Visible = $true
 $balloon.ShowBalloonTip(5000)

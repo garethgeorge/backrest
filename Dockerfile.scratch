@@ -1,6 +1,6 @@
 # Stage 1: Dependencies (Alpine)
 FROM alpine:latest AS alpine
-RUN apk add --no-cache ca-certificates tini-static
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tini-static
 RUN mkdir /tmp-orig
 
 ARG TARGETPLATFORM

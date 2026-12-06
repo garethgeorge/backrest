@@ -98,18 +98,20 @@ func peerStateFromProto(state *v1sync.PeerState) *PeerState {
 	}
 }
 
+const defaultPeerStateEmitterCapacity = 64
+
 type PeerStateManager interface {
 	GetPeerState(keyID string) *PeerState
 	GetAll() []*PeerState
 	SetPeerState(keyID string, state *PeerState)
-	OnStateChanged() eventemitter.Receiver[*PeerState]
+	OnStateChanged() *eventemitter.EventEmitter[*PeerState]
 	Close() error
 }
 
 type InMemoryPeerStateManager struct {
 	mu             sync.Mutex
 	peerStates     map[string]*PeerState // keyID -> PeerState
-	onStateChanged eventemitter.BlockingEventEmitter[*PeerState]
+	onStateChanged eventemitter.EventEmitter[*PeerState]
 }
 
 var _ PeerStateManager = (*InMemoryPeerStateManager)(nil) // Ensure InMemoryPeerStateManager implements PeerStateManager interface
@@ -117,15 +119,13 @@ var _ PeerStateManager = (*InMemoryPeerStateManager)(nil) // Ensure InMemoryPeer
 func NewInMemoryPeerStateManager() *InMemoryPeerStateManager {
 	return &InMemoryPeerStateManager{
 		peerStates: make(map[string]*PeerState),
-		onStateChanged: eventemitter.BlockingEventEmitter[*PeerState]{
-			EventEmitter: eventemitter.EventEmitter[*PeerState]{
-				DefaultCapacity: 10, // Default capacity for the event emitter
-			},
+		onStateChanged: eventemitter.EventEmitter[*PeerState]{
+			DefaultCapacity: defaultPeerStateEmitterCapacity,
 		},
 	}
 }
 
-func (m *InMemoryPeerStateManager) OnStateChanged() eventemitter.Receiver[*PeerState] {
+func (m *InMemoryPeerStateManager) OnStateChanged() *eventemitter.EventEmitter[*PeerState] {
 	return &m.onStateChanged
 }
 
@@ -149,12 +149,12 @@ func (m *InMemoryPeerStateManager) GetAll() []*PeerState {
 }
 
 func (m *InMemoryPeerStateManager) SetPeerState(keyID string, state *PeerState) {
+	stored := state.Clone()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.peerStates[keyID] = stored
+	m.mu.Unlock()
 
-	copy := state.Clone()
-	m.peerStates[keyID] = copy
-	m.onStateChanged.Emit(copy)
+	m.onStateChanged.Emit(state.Clone())
 }
 
 func (m *InMemoryPeerStateManager) Close() error {
@@ -163,9 +163,11 @@ func (m *InMemoryPeerStateManager) Close() error {
 
 type SqlitePeerStateManager struct {
 	mu             sync.Mutex
-	onStateChanged eventemitter.BlockingEventEmitter[*PeerState]
+	onStateChanged eventemitter.EventEmitter[*PeerState]
 	kvstore        kvstore.KvStore
 }
+
+var _ PeerStateManager = (*SqlitePeerStateManager)(nil)
 
 func NewSqlitePeerStateManager(dbpool *sql.DB) (*SqlitePeerStateManager, error) {
 	kv, err := kvstore.NewSqliteKVStore(dbpool, "peer_states")
@@ -173,17 +175,15 @@ func NewSqlitePeerStateManager(dbpool *sql.DB) (*SqlitePeerStateManager, error) 
 		return nil, fmt.Errorf("failed to create kvstore: %v", err)
 	}
 	m := &SqlitePeerStateManager{
-		onStateChanged: eventemitter.BlockingEventEmitter[*PeerState]{
-			EventEmitter: eventemitter.EventEmitter[*PeerState]{
-				DefaultCapacity: 10, // Default capacity for the event emitter
-			},
+		onStateChanged: eventemitter.EventEmitter[*PeerState]{
+			DefaultCapacity: defaultPeerStateEmitterCapacity,
 		},
 		kvstore: kv,
 	}
 	return m, nil
 }
 
-func (m *SqlitePeerStateManager) OnStateChanged() eventemitter.Receiver[*PeerState] {
+func (m *SqlitePeerStateManager) OnStateChanged() *eventemitter.EventEmitter[*PeerState] {
 	return &m.onStateChanged
 }
 
@@ -229,17 +229,18 @@ func (m *SqlitePeerStateManager) GetAll() []*PeerState {
 }
 
 func (m *SqlitePeerStateManager) SetPeerState(keyID string, state *PeerState) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	stateProto := peerStateToProto(state)
 	stateBytes, err := proto.Marshal(stateProto)
 	if err != nil {
 		zap.S().Warnf("error marshalling peer state for key %s: %v", keyID, err)
 	}
 
+	m.mu.Lock()
 	if err := m.kvstore.Set(keyID, stateBytes); err != nil {
 		zap.S().Warnf("error setting peer state for key %s: %v", keyID, err)
 	}
+	m.mu.Unlock()
+
 	m.onStateChanged.Emit(state.Clone())
 }
 

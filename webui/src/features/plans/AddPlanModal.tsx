@@ -1,5 +1,4 @@
 import {
-  Flex,
   Stack,
   Input,
   createListCollection,
@@ -26,21 +25,20 @@ import {
   Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
-import { FiFileText, FiFolder, FiClock, FiArchive, FiSliders } from "react-icons/fi";
+import {
+  FiFileText,
+  FiFolder,
+  FiClock,
+  FiArchive,
+  FiSliders,
+} from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { namePattern } from "../../lib/util";
+import { getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { useConfig } from "../../app/provider";
 import { backrestService } from "../../api/client";
-import {
-  clone,
-  create,
-  equals,
-  fromJson,
-  toJson,
-} from "@bufbuild/protobuf";
+import { clone, create, equals, fromJson, toJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
-import { Button } from "../../components/ui/button";
 import { Field } from "../../components/ui/field";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
@@ -80,7 +78,13 @@ const planDefaults = create(PlanSchema, {
   },
 });
 
-export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | null, onSaveOverride?: (plan: Plan) => Promise<void> }) => {
+export const AddPlanModal = ({
+  template,
+  onSaveOverride,
+}: {
+  template: Plan | null;
+  onSaveOverride?: (plan: Plan) => Promise<void>;
+}) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
@@ -91,7 +95,9 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
       : toJson(PlanSchema, planDefaults, { alwaysEmitImplicit: true }),
   );
 
-  const selectedRepo = config?.repos.find((r) => r.id === (template?.repo || formData?.repo));
+  const selectedRepo = config?.repos.find(
+    (r) => r.id === (template?.repo || formData?.repo),
+  );
   const repoHasScheduledForget =
     !!selectedRepo?.forgetPolicy?.schedule &&
     selectedRepo.forgetPolicy.schedule.schedule.case !== undefined &&
@@ -105,27 +111,11 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
     );
   }, [template]);
 
-  const updateField = (path: string[], value: any) => {
-    setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        curr[path[i]] = curr[path[i]] ? { ...curr[path[i]] } : {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
-    });
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
+  const getField = (path: string[]) => getAtPath(formData, path);
 
   if (!config) return null;
 
@@ -160,7 +150,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         throw new Error(m.add_plan_modal_validation_plan_name_required());
       }
       if (!namePattern.test(formData.id)) {
-        throw new Error(m.add_plan_modal_validation_plan_name_pattern());
+        throw new Error(m.settings_auth_name_pattern());
       }
       if (!template && config.plans.find((p) => p.id === formData.id)) {
         throw new Error(m.add_plan_modal_validation_plan_exists());
@@ -175,10 +165,16 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
 
-      const scheduleValue = formData.schedule?.schedule?.value;
-      const isCron = formData.schedule?.schedule?.case === "cron";
+      const cronExpr =
+        typeof formData.schedule?.cron === "string"
+          ? formData.schedule.cron
+          : formData.schedule?.schedule?.case === "cron"
+            ? formData.schedule.schedule.value
+            : undefined;
       const isSubHourly =
-        isCron && scheduleValue && !/^\d+ /.test(scheduleValue);
+        typeof cronExpr === "string" &&
+        cronExpr.length > 0 &&
+        !/^\d+ /.test(cronExpr);
 
       if (
         isSubHourly &&
@@ -186,7 +182,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         !(formData.retention.policyTimeBucketed.keepLastN > 1)
       ) {
         throw new Error(
-          "Your schedule runs more than once per hour; please specify a 'Latest (Count)' greater than 1 in Retention Policy.",
+          m.add_plan_modal_your_schedule_runs_more_than_once_per_hour_please_specify_a({ count: 1 }),
         );
       }
 
@@ -215,7 +211,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
 
       if (template) {
         const idx = configCopy.plans.findIndex((r) => r.id === template.id);
-        if (idx === -1) throw new Error("failed to update plan, not found");
+        if (idx === -1) throw new Error(m.add_plan_modal_failed_to_update_plan_not_found());
         configCopy.plans[idx] = plan;
       } else {
         configCopy.plans.push(plan);
@@ -225,7 +221,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
       showModal(null);
     } catch (e: any) {
       alerts.error(
-        formatErrorAlert(e, m.add_plan_modal_error_operation_prefix()),
+        formatErrorAlert(e, m.settings_error_operation()),
       );
     } finally {
       setConfirmLoading(false);
@@ -246,36 +242,12 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
   });
 
   const sections: SectionDef[] = [
-    { id: "details", label: "Details", icon: <FiFileText size={14} /> },
-    { id: "scope", label: "Scope", icon: <FiFolder size={14} /> },
-    { id: "schedule", label: "Schedule", icon: <FiClock size={14} /> },
-    { id: "retention", label: "Retention", icon: <FiArchive size={14} /> },
-    { id: "advanced", label: "Advanced", icon: <FiSliders size={14} /> },
+    { id: "details", label: m.op_row_details(), icon: <FiFileText size={14} /> },
+    { id: "scope", label: m.add_plan_modal_scope(), icon: <FiFolder size={14} /> },
+    { id: "schedule", label: m.add_plan_modal_schedule(), icon: <FiClock size={14} /> },
+    { id: "retention", label: m.add_plan_modal_retention(), icon: <FiArchive size={14} /> },
+    { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
-
-  const footer = (
-    <Flex gap={2} justify="flex-end" width="full">
-      <Button
-        variant="outline"
-        disabled={confirmLoading}
-        onClick={() => showModal(null)}
-      >
-        {m.add_plan_modal_button_cancel()}
-      </Button>
-      {template && (
-        <ConfirmButton
-          danger
-          onClickAsync={handleDestroy}
-          confirmTitle={m.add_plan_modal_button_confirm_delete()}
-        >
-          {m.add_plan_modal_button_delete()}
-        </ConfirmButton>
-      )}
-      <Button loading={confirmLoading} onClick={handleOk}>
-        {m.add_plan_modal_button_submit()}
-      </Button>
-    </Flex>
-  );
 
   return (
     <TwoPaneModal
@@ -284,18 +256,35 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
       title={
         template
           ? m.add_plan_modal_title_update()
-          : m.add_plan_modal_title_add()
+          : m.app_menu_add_plan()
       }
       headerIcon={<FiFileText size={14} />}
       sections={sections}
-      footer={footer}
+      footerMode="submit"
+      leftActions={
+        template ? (
+          <ConfirmButton
+            danger
+            variant="outline"
+            size="sm"
+            onClickAsync={handleDestroy}
+            confirmTitle={m.add_plan_modal_button_confirm_delete()}
+          >
+            {m.add_plan_modal_button_delete()}
+          </ConfirmButton>
+        ) : undefined
+      }
+      onSubmit={handleOk}
+      submitLabel={m.add_plan_modal_button_submit()}
+      submitting={confirmLoading}
+      submitTestId="add-plan-submit"
     >
       {/* Details Section */}
       <TwoPaneSection id="details">
         <SectionCard
           icon={<FiFileText size={16} />}
           title={m.op_row_backup_details()}
-          description="Plan name and target repository."
+          description={m.add_plan_modal_plan_name_and_target_repository()}
         >
           <Stack gap={4}>
             <Field
@@ -310,11 +299,13 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
               }
               errorText={
                 !!formData.id && !namePattern.test(formData.id)
-                  ? m.add_plan_modal_validation_plan_name_pattern()
+                  ? m.settings_auth_name_pattern()
                   : m.add_plan_modal_validation_plan_exists()
               }
             >
               <Input
+                size="sm"
+                data-testid="add-plan-name"
                 value={getField(["id"])}
                 onChange={(e) => updateField(["id"], e.target.value)}
                 disabled={!!template}
@@ -332,39 +323,58 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
                 collection={repoOptions}
                 size="sm"
                 value={[getField(["repo"])]}
-                onValueChange={(e: any) =>
-                  updateField(["repo"], e.value[0])
-                }
+                onValueChange={(e: any) => updateField(["repo"], e.value[0])}
                 disabled={!!template}
                 width="full"
               >
                 {/* @ts-ignore */}
-                <SelectTrigger>
+                <SelectTrigger data-testid="add-plan-repo-select">
                   {/* @ts-ignore */}
-                  <SelectValueText placeholder={m.add_plan_modal_field_repository_select()} />
+                  <SelectValueText
+                    placeholder={m.add_plan_modal_field_repository_select()}
+                  />
                 </SelectTrigger>
                 {/* @ts-ignore */}
                 <SelectContent>
                   {localRepos.length > 0 && remoteRepos.length > 0 && (
-                    <CText fontSize="xs" fontWeight="bold" color="fg.muted" px={2} py={1}>
-                      Local
+                    <CText
+                      fontSize="xs"
+                      fontWeight="bold"
+                      color="fg.muted"
+                      px={2}
+                      py={1}
+                    >
+                      {m.add_plan_modal_local()}
                     </CText>
                   )}
-                  {repoOptions.items.slice(0, localRepos.length).map((item: any) => (
-                    <SelectItem item={item} key={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
+                  {repoOptions.items
+                    .slice(0, localRepos.length)
+                    .map((item: any) => (
+                      <SelectItem item={item} key={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
                   {remoteRepos.length > 0 && (
-                    <CText fontSize="xs" fontWeight="bold" color="fg.muted" px={2} py={1} mt={1} borderTopWidth="1px" borderColor="border">
-                      Remote
+                    <CText
+                      fontSize="xs"
+                      fontWeight="bold"
+                      color="fg.muted"
+                      px={2}
+                      py={1}
+                      mt={1}
+                      borderTopWidth="1px"
+                      borderColor="border"
+                    >
+                      {m.app_remote()}
                     </CText>
                   )}
-                  {repoOptions.items.slice(localRepos.length).map((item: any) => (
-                    <SelectItem item={item} key={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
+                  {repoOptions.items
+                    .slice(localRepos.length)
+                    .map((item: any) => (
+                      <SelectItem item={item} key={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </SelectRoot>
             </Field>
@@ -377,7 +387,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         <SectionCard
           icon={<FiFolder size={16} />}
           title={m.settings_peer_permission_scopes()}
-          description="Directories and exclusion patterns."
+          description={m.add_plan_modal_directories_and_exclusion_patterns()}
         >
           <Stack gap={4}>
             <DynamicList
@@ -388,14 +398,14 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
               required
               autocompleteType="uri"
               placeholder={m.add_plan_modal_field_paths()}
+              testId="add-plan-path"
             />
 
             <DynamicList
               label={m.add_plan_modal_field_excludes()}
               items={getField(["excludes"]) || []}
-              onUpdate={(items: string[]) =>
-                updateField(["excludes"], items)
-              }
+              onUpdate={(items: string[]) => updateField(["excludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_excludes_tooltip_prefix()}{" "}
@@ -406,7 +416,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
                   >
                     {m.add_plan_modal_field_excludes_tooltip_link()}
                   </a>{" "}
-                  {m.add_plan_modal_field_excludes_tooltip_suffix()}
+                  {m.add_repo_modal_field_uri_tooltip_info()}
                 </>
               }
               placeholder={m.add_plan_modal_field_excludes()}
@@ -415,9 +425,8 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
             <DynamicList
               label={m.add_plan_modal_field_iexcludes()}
               items={getField(["iexcludes"]) || []}
-              onUpdate={(items: string[]) =>
-                updateField(["iexcludes"], items)
-              }
+              onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_iexcludes_tooltip_prefix()}{" "}
@@ -428,7 +437,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
                   >
                     {m.add_plan_modal_field_excludes_tooltip_link()}
                   </a>{" "}
-                  {m.add_plan_modal_field_excludes_tooltip_suffix()}
+                  {m.add_repo_modal_field_uri_tooltip_info()}
                 </>
               }
               placeholder={m.add_plan_modal_field_iexcludes()}
@@ -442,7 +451,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         <SectionCard
           icon={<FiClock size={16} />}
           title={m.add_plan_modal_field_schedule()}
-          description="When backups run automatically."
+          description={m.add_plan_modal_when_backups_run_automatically()}
         >
           <ScheduleFormItem
             value={getField(["schedule"])}
@@ -457,7 +466,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         <SectionCard
           icon={<FiArchive size={16} />}
           title={m.add_plan_modal_retention_policy_label()}
-          description="How long to keep snapshots before forgetting them."
+          description={m.add_plan_modal_how_long_to_keep_snapshots_before_forgetting_them()}
         >
           {repoHasScheduledForget ? (
             <CText color="fg.muted" fontStyle="italic">
@@ -477,8 +486,8 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
       <TwoPaneSection id="advanced">
         <SectionCard
           icon={<FiSliders size={16} />}
-          title={m.add_plan_modal_advanced_label()}
-          description="Extra flags and notification hooks."
+          title={m.add_plan_modal_advanced()}
+          description={m.add_plan_modal_extra_flags_and_notification_hooks()}
         >
           <Stack gap={4}>
             <DynamicList
@@ -492,15 +501,18 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
               autocompleteType="flag"
             />
 
-            <Field
-              label={m.add_plan_modal_field_hooks()}
-              helperText={hooksListTooltipText}
-            >
+            <Stack gap={1.5} width="full">
+              <CText fontSize="sm" fontWeight="medium">
+                {m.add_repo_modal_hooks()}
+              </CText>
+              <CText fontSize="xs" color="fg.muted">
+                {hooksListTooltipText}
+              </CText>
               <HooksFormList
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />
-            </Field>
+            </Stack>
           </Stack>
         </SectionCard>
       </TwoPaneSection>
@@ -510,7 +522,7 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
         <AccordionItem value="json-preview">
           <AccordionItemTrigger>
             <CText fontSize="sm" color="fg.muted">
-              {m.add_repo_modal_preview_json()}
+              {m.add_plan_modal_preview_json()}
             </CText>
           </AccordionItemTrigger>
           <AccordionItemContent>
@@ -530,4 +542,3 @@ export const AddPlanModal = ({ template, onSaveOverride }: { template: Plan | nu
     </TwoPaneModal>
   );
 };
-

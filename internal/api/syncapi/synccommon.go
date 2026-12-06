@@ -94,7 +94,34 @@ func runSync(
 		return err
 	}
 
-	for item := range commandStream.ReadChannel() {
+	readCh := commandStream.ReadChannel()
+	confirmed := false
+	for {
+		var item *v1sync.SyncStreamItem
+		var ok bool
+		// Drain buffered items before checking termination so messages received
+		// immediately prior to stream close are never dropped.
+		select {
+		case item, ok = <-readCh:
+		default:
+			select {
+			case item, ok = <-readCh:
+			case <-commandStream.Done():
+				return commandStream.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if !ok {
+			return commandStream.Err()
+		}
+		if !confirmed {
+			confirmed = true
+			if ch, ok := handler.(interface{ OnPeerConfirmed() }); ok {
+				ch.OnPeerConfirmed()
+			}
+		}
+
 		switch item.GetAction().(type) {
 		case *v1sync.SyncStreamItem_Heartbeat:
 			if err := handler.HandleHeartbeat(ctx, commandStream, item.GetHeartbeat()); err != nil {
@@ -144,7 +171,6 @@ func runSync(
 			return NewSyncErrorProtocol(fmt.Errorf("unknown action type %T in sync stream item", item.GetAction()))
 		}
 	}
-	return nil
 }
 
 // createHandshakePacket builds the post-encryption identity handshake. The
@@ -351,31 +377,35 @@ func newRemoteOpIDMapper(oplog *oplog.OpLog, cacheSize int) (*remoteOpIDMapper, 
 	}, nil
 }
 
-// translateOpID translates a remote operation ID to a local one.
-func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, originalOpId int64) (int64, error) {
-	if originalOpId == 0 {
+func (om *remoteOpIDMapper) translateID(
+	cache *lru.Cache[remoteOpIdCacheKey, int64],
+	originalInstanceKeyid string,
+	originalID int64,
+	buildQuery func(q oplog.Query) oplog.Query,
+	extractID func(op oplog.OpMetadata) int64,
+) (int64, error) {
+	if originalID == 0 {
 		return 0, nil
 	}
 
 	cacheKey := remoteOpIdCacheKey{
 		OriginalInstanceKeyid: unique.Make(originalInstanceKeyid),
-		ID:                    originalOpId,
+		ID:                    originalID,
 	}
 
 	// Check cache first
-	if translatedID, ok := om.opIDLru.Get(cacheKey); ok {
+	if translatedID, ok := cache.Get(cacheKey); ok {
 		return translatedID, nil
 	}
 
 	// Cache miss - query the database. Use QueryMetadata directly to handle
 	// the case where duplicates already exist (return the first match).
 	var translatedID int64
-	err := om.oplog.QueryMetadata(oplog.Query{
+	err := om.oplog.QueryMetadata(buildQuery(oplog.Query{
 		OriginalInstanceKeyid: &originalInstanceKeyid,
-		OriginalID:            &originalOpId,
-	}, func(op oplog.OpMetadata) error {
+	}), func(op oplog.OpMetadata) error {
 		if translatedID == 0 {
-			translatedID = op.ID
+			translatedID = extractID(op)
 		}
 		return oplog.ErrStopIteration
 	})
@@ -387,48 +417,28 @@ func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, original
 	}
 
 	// Cache the result and return
-	om.opIDLru.Add(cacheKey, translatedID)
+	cache.Add(cacheKey, translatedID)
 	return translatedID, nil
+}
+
+// translateOpID translates a remote operation ID to a local one.
+func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, originalOpId int64) (int64, error) {
+	return om.translateID(om.opIDLru, originalInstanceKeyid, originalOpId, func(q oplog.Query) oplog.Query {
+		q.OriginalID = &originalOpId
+		return q
+	}, func(op oplog.OpMetadata) int64 {
+		return op.ID
+	})
 }
 
 // translateFlowID translates a remote flow ID to a local one.
 func (om *remoteOpIDMapper) translateFlowID(originalInstanceKeyid string, originalFlowId int64) (int64, error) {
-	if originalFlowId == 0 {
-		return 0, nil
-	}
-
-	cacheKey := remoteOpIdCacheKey{
-		OriginalInstanceKeyid: unique.Make(originalInstanceKeyid),
-		ID:                    originalFlowId,
-	}
-
-	// Check cache first
-	if translatedID, ok := om.flowIDLru.Get(cacheKey); ok {
-		return translatedID, nil
-	}
-
-	// Cache miss - query the database. Use QueryMetadata directly to handle
-	// the case where duplicates already exist (return the first match).
-	var translatedID int64
-	err := om.oplog.QueryMetadata(oplog.Query{
-		OriginalInstanceKeyid: &originalInstanceKeyid,
-		OriginalFlowID:        &originalFlowId,
-	}, func(op oplog.OpMetadata) error {
-		if translatedID == 0 {
-			translatedID = op.FlowID
-		}
-		return oplog.ErrStopIteration
+	return om.translateID(om.flowIDLru, originalInstanceKeyid, originalFlowId, func(q oplog.Query) oplog.Query {
+		q.OriginalFlowID = &originalFlowId
+		return q
+	}, func(op oplog.OpMetadata) int64 {
+		return op.FlowID
 	})
-	if err != nil {
-		return 0, err
-	}
-	if translatedID == 0 {
-		return 0, nil // No results means the ID is not found
-	}
-
-	// Cache the result and return
-	om.flowIDLru.Add(cacheKey, translatedID)
-	return translatedID, nil
 }
 
 func (om *remoteOpIDMapper) TranslateOpIdAndFlowID(originalInstanceKeyid string, originalOpId int64, originalFlowId int64) (int64, int64, error) {
@@ -447,4 +457,46 @@ func (om *remoteOpIDMapper) TranslateOpIdAndFlowID(originalInstanceKeyid string,
 		return 0, 0, err
 	}
 	return opID, flowID, nil
+}
+
+// Set caches the local opID and flowID mappings for a remote operation.
+// Zero IDs are ignored so callers may populate either or both mappings.
+func (om *remoteOpIDMapper) Set(originalInstanceKeyid string, originalOpId int64, localOpId int64, originalFlowId int64, localFlowId int64) {
+	om.opCacheMu.Lock()
+	defer om.opCacheMu.Unlock()
+
+	keyHandle := unique.Make(originalInstanceKeyid)
+	if originalOpId != 0 && localOpId != 0 {
+		om.opIDLru.Add(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalOpId,
+		}, localOpId)
+	}
+	if originalFlowId != 0 && localFlowId != 0 {
+		om.flowIDLru.Add(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalFlowId,
+		}, localFlowId)
+	}
+}
+
+// Evict removes cached opID and flowID mappings for the given remote IDs.
+// Zero IDs are ignored so callers may evict only one or both.
+func (om *remoteOpIDMapper) Evict(originalInstanceKeyid string, originalOpId int64, originalFlowId int64) {
+	om.opCacheMu.Lock()
+	defer om.opCacheMu.Unlock()
+
+	keyHandle := unique.Make(originalInstanceKeyid)
+	if originalOpId != 0 {
+		om.opIDLru.Remove(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalOpId,
+		})
+	}
+	if originalFlowId != 0 {
+		om.flowIDLru.Remove(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalFlowId,
+		})
+	}
 }

@@ -2,13 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ListSnapshotFilesRequestSchema,
   ListSnapshotFilesResponse,
-  ListSnapshotFilesResponseSchema,
   LsEntry,
   LsEntrySchema,
-  RestoreSnapshotRequest,
   RestoreSnapshotRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
 import {
+  FiChevronRight,
   FiFile,
   FiFolder,
   FiDownload,
@@ -17,11 +16,14 @@ import {
   FiMoreHorizontal,
 } from "react-icons/fi";
 import { useShowModal } from "../../components/common/ModalManager";
-import { formatBytes, normalizeSnapshotId } from "../../lib/formatting";
+import {
+  formatBytes,
+  formatRestoreTargetPath,
+} from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
 import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
-import { pathSeparator } from "../../state/buildcfg";
+import { isWindows } from "../../state/buildcfg";
 import { create, toJsonString } from "@bufbuild/protobuf";
 import {
   createTreeCollection,
@@ -40,10 +42,8 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchIndicator,
   TreeViewBranchContent,
   TreeViewBranch,
-  TreeViewNodeProvider,
 } from "../../components/ui/tree-view";
 import {
   MenuRoot,
@@ -56,6 +56,7 @@ import { FormModal } from "../../components/common/FormModal";
 import { Field } from "../../components/ui/field";
 import { alerts } from "../../components/common/Alerts";
 
+import * as m from "../../paraglide/messages";
 const SnapshotBrowserContext = React.createContext<{
   snapshotId: string;
   planId?: string;
@@ -117,7 +118,6 @@ const findInTree = (
 
 export const SnapshotBrowser = ({
   repoId,
-  repoGuid,
   planId,
   snapshotId,
   snapshotOpId,
@@ -125,7 +125,6 @@ export const SnapshotBrowser = ({
   snapshotId: string;
   snapshotOpId?: bigint;
   repoId: string;
-  repoGuid: string;
   planId?: string;
 }>) => {
   const showModal = useShowModal();
@@ -174,18 +173,9 @@ export const SnapshotBrowser = ({
     // But we can trigger a load for root immediately to populate it if expanded.
     loadData("/");
     setExpandedKeys(new Set(["/"])); // Auto-expand root for better UX
-  }, [repoId, repoGuid, snapshotId]);
+  }, [repoId, snapshotId]);
 
   const loadData = async (key: string) => {
-    // Check if node exists first
-    let exists = false;
-    for (const node of treeData) {
-      if (findInTree(node, key)) {
-        exists = true;
-        break;
-      }
-    }
-
     let path = key;
     if (!path.endsWith("/")) {
       path += "/";
@@ -201,7 +191,7 @@ export const SnapshotBrowser = ({
       const resp = await backrestService.listSnapshotFiles(
         create(ListSnapshotFilesRequestSchema, {
           path,
-          repoGuid,
+          repoId,
           snapshotId,
         }),
       );
@@ -224,7 +214,7 @@ export const SnapshotBrowser = ({
         });
       });
     } catch (e: any) {
-      alerts.error("Failed to load snapshot files: " + e.message);
+      alerts.error(m.snapshot_browser_failed_to_load_snapshot_files_message({ message: e.message }));
     } finally {
       setLoadingKeys((prev) => {
         const next = new Set(prev);
@@ -264,6 +254,7 @@ export const SnapshotBrowser = ({
               render={({ node, nodeState }: any) => {
                 const isBranch = !!node.children;
                 if (isBranch) {
+                  const isExpanded = expandedKeys.has(node.key);
                   return (
                     <TreeViewBranch>
                       <TreeViewBranchControl
@@ -281,14 +272,33 @@ export const SnapshotBrowser = ({
                           setExpandedKeys(newExpanded);
                         }}
                       >
-                        <Box mr={2}>
+                        <Box
+                          mr={1}
+                          display="inline-flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          flexShrink={0}
+                          color="fg.muted"
+                          transform={isExpanded ? "rotate(90deg)" : undefined}
+                          transition="transform 0.15s"
+                        >
+                          <FiChevronRight size={13} />
+                        </Box>
+                        <Box
+                          mr={2}
+                          display="inline-flex"
+                          alignItems="center"
+                          flexShrink={0}
+                        >
                           {loadingKeys.has(node.key) ? (
                             <Spinner size="xs" />
                           ) : (
                             <FiFolder />
                           )}
                         </Box>
-                        <TreeViewBranchText>{node.title}</TreeViewBranchText>
+                        <TreeViewBranchText flex={1} minW={0}>
+                          {node.title}
+                        </TreeViewBranchText>
                       </TreeViewBranchControl>
                       <TreeViewBranchContent />
                     </TreeViewBranch>
@@ -297,10 +307,18 @@ export const SnapshotBrowser = ({
                 return (
                   // @ts-ignore
                   <TreeViewItem value={node.key}>
-                    <Box mr={2}>
+                    <Box w="13px" mr={1} flexShrink={0} aria-hidden="true" />
+                    <Box
+                      mr={2}
+                      display="inline-flex"
+                      alignItems="center"
+                      flexShrink={0}
+                    >
                       <FiFile />
                     </Box>
-                    <TreeViewItemText>{node.title}</TreeViewItemText>
+                    <TreeViewItemText flex={1} minW={0}>
+                      {node.title}
+                    </TreeViewItemText>
                   </TreeViewItem>
                 );
               }}
@@ -330,14 +348,14 @@ const FileNode = ({
         window.open(resp.value, "_blank");
       })
       .catch((e) => {
-        alerts.error("Failed to fetch download URL: " + e.message);
+        alerts.error(m.snapshot_browser_failed_to_fetch_download_url_message({ message: e.message }));
       });
   };
 
   const showInfo = () => {
     showModal(
       <FormModal
-        title={"Path Info for " + entry.path}
+        title={m.snapshot_browser_path_info_for_path({ path: entry.path })}
         isOpen={true}
         onClose={() => showModal(null)}
         footer={null}
@@ -363,21 +381,41 @@ const FileNode = ({
   };
 
   return (
-    <Flex align="center" justify="space-between" width="full">
-      <Text>
-        {entry.name}
+    <Flex
+      align="center"
+      justify="space-between"
+      gap={2}
+      width="full"
+      minW={0}
+      data-testid="snapshot-browser-entry"
+    >
+      <Flex align="center" gap={2} minW={0} flex={1}>
+        <Text minW={0} truncate>
+          {entry.name}
+        </Text>
         {entry.type === "file" && (
-          <Text as="span" color="fg.muted" ml={2} fontSize="sm">
+          <Text
+            as="span"
+            flexShrink={0}
+            whiteSpace="nowrap"
+            fontFamily="mono"
+            fontSize="xs"
+            color="fg.muted"
+          >
             ({formatBytes(Number(entry.size))})
           </Text>
         )}
-      </Text>
+      </Flex>
 
-      <Box onClick={(e: any) => e.stopPropagation()}>
+      <Box flexShrink={0} onClick={(e: any) => e.stopPropagation()}>
         <MenuRoot>
           {/* @ts-ignore */}
           <MenuTrigger asChild>
-            <Button size="xs" variant="ghost">
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={m.operation_row_actions()}
+            >
               <FiMoreHorizontal />
             </Button>
           </MenuTrigger>
@@ -387,20 +425,28 @@ const FileNode = ({
             <MenuItem value="info" onClick={showInfo}>
               <FiInfo />
               {/* @ts-ignore */}
-              <MenuItemText>Info</MenuItemText>
+              <MenuItemText>{m.snapshot_browser_info()}</MenuItemText>
             </MenuItem>
             {/* @ts-ignore */}
-            <MenuItem value="restore" onClick={restore}>
+            <MenuItem
+              value="restore"
+              onClick={restore}
+              data-testid="snapshot-restore"
+            >
               <FiRefreshCw />
               {/* @ts-ignore */}
-              <MenuItemText>Restore to path</MenuItemText>
+              <MenuItemText>{m.snapshot_browser_restore_to_path()}</MenuItemText>
             </MenuItem>
             {snapshotOpId ? (
               // @ts-ignore
-              <MenuItem value="download" onClick={doDownload}>
+              <MenuItem
+                value="download"
+                onClick={doDownload}
+                data-testid="snapshot-download"
+              >
                 <FiDownload />
                 {/* @ts-ignore */}
-                <MenuItemText>Download</MenuItemText>
+                <MenuItemText>{m.snapshot_browser_download()}</MenuItemText>
               </MenuItem>
             ) : null}
           </MenuContent>
@@ -410,7 +456,7 @@ const FileNode = ({
   );
 };
 
-const RestoreModal = ({
+export const RestoreModal = ({
   repoId,
   planId,
   snapshotId,
@@ -422,31 +468,14 @@ const RestoreModal = ({
   path: string;
 }) => {
   const showModal = useShowModal();
-  const [target, setTarget] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
   const defaultPath = useMemo(() => {
-    if (path === pathSeparator) {
-      return "";
-    }
-    return path + "-backrest-restore-" + normalizeSnapshotId(snapshotId);
-  }, [path]);
+    return formatRestoreTargetPath(path, snapshotId, isWindows);
+  }, [path, snapshotId, isWindows]);
+  const [target, setTarget] = useState(defaultPath);
 
   useEffect(() => {
     setTarget(defaultPath);
   }, [defaultPath]);
-
-  const handleValid = () => {
-    // Basic validation
-    if (target) {
-      let p = target;
-      if (p.endsWith(pathSeparator)) {
-        p = p.slice(0, -1);
-      }
-      const dirname = basename(p);
-    }
-    return true;
-  };
 
   const handleOk = async () => {
     try {
@@ -459,46 +488,43 @@ const RestoreModal = ({
           target,
         }),
       );
-      alerts.success("Restore started successfully.");
+      alerts.success(m.snapshot_browser_restore_started_successfully());
       showModal(null);
     } catch (e: any) {
-      alerts.error("Failed to restore: " + e.message);
+      alerts.error(m.snapshot_browser_failed_to_restore_message({ message: e.message }));
     }
   };
 
   return (
     <FormModal
-      title={"Restore " + path}
+      title={m.snapshot_browser_restore_path({ path: path })}
       isOpen={true}
       onClose={() => showModal(null)}
       footer={
         <>
           <Button variant="ghost" onClick={() => showModal(null)}>
-            Cancel
+            {m.button_cancel()}
           </Button>
           <ConfirmButton
             onClickAsync={handleOk}
-            confirmTitle="Confirm Restore?"
+            confirmTitle={m.snapshot_browser_confirm_restore()}
           >
-            Restore
+            {m.op_type_restore()}
           </ConfirmButton>
         </>
       }
     >
       <Stack gap={4}>
         <Text>
-          If restoring to a specific path, ensure that the path does not already
-          exist or that you are comfortable overwriting the data at that
-          location.
+          {m.snapshot_browser_if_restoring_to_a_specific_path_ensure_that_the_path_does_no()}
         </Text>
         <Text>
-          You may set the path to an empty string to restore to your Downloads
-          folder.
+          {m.snapshot_browser_you_may_set_the_path_to_an_empty_string_to_restore_to_your_d()}
         </Text>
 
-        <Field label="Restore to path" errorText={error}>
+        <Field label={m.snapshot_browser_restore_to_path()}>
           <URIAutocomplete
-            placeholder="Restoring to Downloads"
+            placeholder={m.snapshot_browser_restoring_to_downloads()}
             value={target}
             onChange={(val: string) => setTarget(val || "")}
           />
@@ -506,12 +532,4 @@ const RestoreModal = ({
       </Stack>
     </FormModal>
   );
-};
-
-const basename = (path: string) => {
-  const idx = path.lastIndexOf(pathSeparator);
-  if (idx === -1) {
-    return path;
-  }
-  return path.slice(0, idx + 1);
 };

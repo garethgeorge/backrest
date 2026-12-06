@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Box, Flex, Text, Portal } from "@chakra-ui/react";
+import { Box, Flex, Text, Portal, chakra } from "@chakra-ui/react";
 import {
   DialogBackdrop,
   DialogContent,
@@ -7,14 +7,11 @@ import {
   DialogRoot,
 } from "@chakra-ui/react";
 import { Button } from "../ui/button";
+import { CloseButton } from "../ui/close-button";
 import { IconType } from "react-icons";
-import {
-  FiAlertCircle,
-  FiCheck,
-  FiLoader,
-  FiX,
-} from "react-icons/fi";
+import { FiAlertCircle, FiCheck, FiLoader } from "react-icons/fi";
 
+import * as m from "../../paraglide/messages";
 // --- Section definition ---
 export interface SectionDef {
   id: string;
@@ -45,6 +42,19 @@ interface TwoPaneModalProps {
   onDiscard?: () => void;
   saving?: boolean;
   saveDisabled?: boolean;
+  /** data-testid applied to the default save-bar's Save button (for e2e tests). */
+  saveTestId?: string;
+
+  // Explicit-submit footer mode
+  footerMode?: "dirty" | "submit";
+  leftActions?: React.ReactNode;
+  extraActions?: React.ReactNode;
+  onSubmit?: () => void;
+  submitLabel?: string;
+  submitting?: boolean;
+  submitDisabled?: boolean;
+  submitTestId?: string;
+  hideSubmit?: boolean;
 
   // Footer override (if you don't want the default save bar)
   footer?: React.ReactNode;
@@ -68,6 +78,16 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   onDiscard,
   saving = false,
   saveDisabled = false,
+  saveTestId,
+  footerMode = "dirty",
+  leftActions,
+  extraActions,
+  onSubmit,
+  submitLabel,
+  submitting = false,
+  submitDisabled = false,
+  submitTestId,
+  hideSubmit = false,
   footer,
   width = "900px",
 }) => {
@@ -85,7 +105,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
       for (const s of sections) {
         const el = sectionRefs.current[s.id];
         if (!el) continue;
-        if (el.offsetTop - 80 <= top) current = s.id;
+        if (el.offsetTop - 40 <= top) current = s.id;
       }
       setActiveSection(current);
     };
@@ -94,16 +114,13 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
     return () => root.removeEventListener("scroll", onScroll);
   }, [sections]);
 
-  const scrollTo = useCallback(
-    (id: string) => {
-      const el = sectionRefs.current[id];
-      const root = scrollRef.current;
-      if (!el || !root) return;
-      root.scrollTo({ top: el.offsetTop - 56, behavior: "smooth" });
-      setActiveSection(id);
-    },
-    [],
-  );
+  const scrollTo = useCallback((id: string) => {
+    const el = sectionRefs.current[id];
+    const root = scrollRef.current;
+    if (!el || !root) return;
+    root.scrollTo({ top: Math.max(0, el.offsetTop - 16), behavior: "smooth" });
+    setActiveSection(id);
+  }, []);
 
   // Provide ref-registration function to children via context
   const registerRef = useCallback((id: string, el: HTMLElement | null) => {
@@ -179,47 +196,48 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   </Text>
                 )}
               </Box>
-              <Box
-                as="button"
+              <CloseButton
+                size="sm"
                 onClick={onClose}
-                bg="transparent"
-                border={0}
-                cursor="pointer"
-                color="fg.subtle"
-                p={1.5}
-                borderRadius="sm"
+                aria-label={m.button_close()}
                 flexShrink={0}
-                _hover={{ bg: "bg.muted" }}
-              >
-                <FiX size={16} />
-              </Box>
+              />
             </Flex>
 
             {/* Two-pane body */}
-            <Flex flex={1} minH={0}>
+            <Flex flex={1} minH={0} direction={{ base: "column", md: "row" }}>
               {/* Nav rail */}
               <Box
                 as="nav"
-                w="196px"
-                borderRightWidth="1px"
+                aria-label={title}
+                display="flex"
+                flexDirection={{ base: "row", md: "column" }}
+                gap={{ base: 1, md: 0 }}
+                w={{ base: "full", md: "196px" }}
+                borderRightWidth={{ base: 0, md: "1px" }}
+                borderBottomWidth={{ base: "1px", md: 0 }}
                 borderColor="border"
-                py={3}
+                py={{ base: 2, md: 3 }}
                 px={2}
                 flexShrink={0}
                 bg="bg.subtle"
-                overflowY="auto"
+                overflowX={{ base: "auto", md: "visible" }}
+                overflowY={{ base: "hidden", md: "auto" }}
               >
                 {sections.map((s) => {
                   const isActive = activeSection === s.id;
                   return (
-                    <Box
+                    <chakra.button
                       key={s.id}
-                      as="button"
+                      type="button"
                       onClick={() => scrollTo(s.id)}
+                      aria-current={isActive ? "step" : undefined}
                       display="flex"
                       alignItems="center"
                       gap={2}
-                      w="full"
+                      w={{ base: "auto", md: "full" }}
+                      flexShrink={0}
+                      whiteSpace={{ base: "nowrap", md: "normal" }}
                       py={1.5}
                       px={2.5}
                       bg={isActive ? "bg.muted" : "transparent"}
@@ -230,7 +248,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                       color="fg"
                       cursor="pointer"
                       textAlign="left"
-                      mb={0.5}
+                      mb={{ base: 0, md: 0.5 }}
                       _hover={{ bg: isActive ? "bg.muted" : "bg.emphasized" }}
                     >
                       <Box
@@ -244,7 +262,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                             })}
                       </Box>
                       <Text flex={1}>{s.label}</Text>
-                    </Box>
+                    </chakra.button>
                   );
                 })}
               </Box>
@@ -252,6 +270,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
               {/* Scrolling content */}
               <Box
                 ref={scrollRef}
+                position="relative"
                 flex={1}
                 overflowY="auto"
                 bg="bg.subtle"
@@ -275,6 +294,41 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
               >
                 {footer}
               </Box>
+            ) : footerMode === "submit" ? (
+              <Flex
+                align="center"
+                gap={2}
+                px={4}
+                py={2.5}
+                borderTopWidth="1px"
+                borderColor="border"
+                bg="bg.panel"
+                flexShrink={0}
+              >
+                <Box mr="auto">{leftActions}</Box>
+                <Flex gap={2} align="center">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onClose}
+                    disabled={submitting}
+                  >
+                    {m.button_cancel()}
+                  </Button>
+                  {extraActions}
+                  {!hideSubmit && (
+                    <Button
+                      size="sm"
+                      loading={submitting}
+                      disabled={submitDisabled}
+                      onClick={onSubmit}
+                      data-testid={submitTestId}
+                    >
+                      {submitLabel ?? m.add_plan_modal_button_submit()}
+                    </Button>
+                  )}
+                </Flex>
+              </Flex>
             ) : (
               <Flex
                 align="center"
@@ -298,7 +352,12 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                         bg="orange.400"
                         display="inline-block"
                       />
-                      <Text fontSize="sm" color="orange.800" _dark={{ color: "orange.200" }} fontWeight="medium">
+                      <Text
+                        fontSize="sm"
+                        color="orange.800"
+                        _dark={{ color: "orange.200" }}
+                        fontWeight="medium"
+                      >
                         {dirtyCount} unsaved{" "}
                         {dirtyCount === 1 ? "change" : "changes"}
                       </Text>
@@ -312,8 +371,8 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                           _dark={{ color: "red.300" }}
                         >
                           <FiAlertCircle size={12} />
-                          {errorCount} {errorCount === 1 ? "error" : "errors"} to
-                          fix
+                          {errorCount} {errorCount === 1 ? "error" : "errors"}{" "}
+                          {m.two_pane_modal_to_fix()}
                         </Flex>
                       )}
                     </>
@@ -323,13 +382,13 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                         <FiCheck size={13} />
                       </Box>
                       <Text fontSize="sm" color="fg.muted">
-                        All changes saved
+                        {m.two_pane_modal_all_changes_saved()}
                       </Text>
                     </>
                   )}
                 </Flex>
                 <Button variant="ghost" size="sm" onClick={onClose}>
-                  Cancel
+                  {m.button_cancel()}
                 </Button>
                 <Button
                   variant="outline"
@@ -338,10 +397,11 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   disabled={!dirty}
                   opacity={dirty ? 1 : 0.45}
                 >
-                  Discard changes
+                  {m.two_pane_modal_discard_changes()}
                 </Button>
                 <Button
                   size="sm"
+                  data-testid={saveTestId}
                   onClick={onSave}
                   disabled={!dirty || saveDisabled || errorCount > 0}
                   opacity={!dirty || saveDisabled || errorCount > 0 ? 0.5 : 1}
@@ -349,12 +409,12 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   {saving ? (
                     <>
                       <FiLoader size={12} className="spin" />
-                      Saving…
+                      {m.two_pane_modal_saving()}
                     </>
                   ) : (
                     <>
                       <FiCheck size={12} />
-                      Save changes
+                      {m.two_pane_modal_save_changes()}
                     </>
                   )}
                 </Button>

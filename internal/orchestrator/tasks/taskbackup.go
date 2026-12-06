@@ -59,7 +59,6 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		}
 		t.didRun = true
 		return ScheduledTask{
-			Task:  t,
 			RunAt: now,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationBackup{
@@ -108,7 +107,6 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 	}
 
 	return ScheduledTask{
-		Task:  t,
 		RunAt: nextRun,
 		Op: &v1.Operation{
 			Op: &v1.Operation_OperationBackup{
@@ -132,29 +130,39 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	}
 	op.Op = backupOp
 
-	// Helper to notify of errors during the setup phase
-	notifyError := func(err error) error {
-		return NotifyError(ctx, runner, t.Name(), err, v1.Hook_CONDITION_SNAPSHOT_ERROR)
+	// Helper to notify of errors during backup execution.
+	// Once snapshot start succeeds, also include CONDITION_SNAPSHOT_END so start/end hooks remain paired.
+	started := false
+	notifyError := func(err error, vars HookVars) error {
+		vars.Task = t.Name()
+		if started {
+			if vars.SnapshotStats == nil {
+				vars.SnapshotStats = &restic.BackupProgressEntry{}
+			}
+			return NotifyErrorWithVars(ctx, runner, vars, err, v1.Hook_CONDITION_SNAPSHOT_ERROR, v1.Hook_CONDITION_SNAPSHOT_END)
+		}
+		return NotifyErrorWithVars(ctx, runner, vars, err, v1.Hook_CONDITION_SNAPSHOT_ERROR)
 	}
 
 	repo, err := runner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
-		return notifyError(err)
+		return notifyError(err, HookVars{})
 	}
 
 	plan, err := runner.GetPlan(t.PlanID())
 	if err != nil {
-		return notifyError(err)
+		return notifyError(err, HookVars{})
 	}
 
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_SNAPSHOT_START,
 	}, HookVars{}); err != nil {
-		return notifyError(fmt.Errorf("snapshot start hook: %w", err))
+		return notifyError(fmt.Errorf("snapshot start hook: %w", err), HookVars{})
 	}
+	started = true
 
 	if err := repo.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
+		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})
 	}
 
 	var sendWg sync.WaitGroup
@@ -219,17 +227,10 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	var conditions []v1.Hook_Condition
 
 	if err != nil {
-		vars.Error = err.Error()
 		if !errors.Is(err, restic.ErrPartialBackup) {
-			runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-				v1.Hook_CONDITION_SNAPSHOT_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-				v1.Hook_CONDITION_SNAPSHOT_END,
-			}, vars)
-			return err
-		} else {
-			vars.Error = fmt.Sprintf("partial backup, %d files may not have been read completely.", len(backupOp.OperationBackup.Errors))
+			return notifyError(err, vars)
 		}
+		vars.Error = fmt.Sprintf("partial backup, %d files may not have been read completely.", len(backupOp.OperationBackup.Errors))
 		op.Status = v1.OperationStatus_STATUS_WARNING
 		op.DisplayMessage = "Partial backup, some files may not have been read completely."
 	}
@@ -237,7 +238,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	op.SnapshotId = summary.SnapshotId
 	backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(summary)
 	if backupOp.OperationBackup.LastStatus == nil {
-		return fmt.Errorf("expected a final backup progress entry, got nil")
+		return notifyError(fmt.Errorf("expected a final backup progress entry, got nil"), vars)
 	}
 
 	l.Info("backup complete", zap.String("plan", plan.Id), zap.Duration("duration", time.Since(startTime)), zap.Any("summary", backupOp.OperationBackup.LastStatus))
@@ -265,17 +266,20 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	if !skipFollowUpTasks {
 		// schedule followup tasks if a snapshot was added
 		at := time.Now()
-		// Skip per-plan forget if the repo has a scheduled forget policy
+		// Skip per-plan forget only if the repo has an *active* scheduled forget
+		// policy. A forgetPolicy with a disabled schedule (the WebUI's default for
+		// new repos) must not suppress per-plan retention, otherwise no forget
+		// runs at either level and snapshots are retained forever.
 		repoConfig, _ := runner.GetRepo(t.RepoID())
-		if repoConfig.GetForgetPolicy().GetSchedule() == nil {
-			if _, ok := plan.Retention.GetPolicy().(*v1.RetentionPolicy_PolicyKeepAll); plan.Retention != nil && !ok {
-				if err := runner.ScheduleTask(NewOneoffForgetTask(t.Repo(), t.PlanID(), op.FlowId, at), TaskPriorityForget); err != nil {
-					return fmt.Errorf("failed to schedule forget task: %w", err)
+		if !protoutil.ScheduleEnabled(repoConfig.GetForgetPolicy().GetSchedule()) {
+			if plan.Retention != nil && !protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
+				if schedErr := runner.ScheduleTask(NewOneoffForgetTask(t.Repo(), t.PlanID(), op.FlowId, at), TaskPriorityForget); schedErr != nil {
+					l.Error("failed to schedule forget task", zap.Error(schedErr))
 				}
 			}
 		}
-		if err := runner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), at), TaskPriorityIndexSnapshots); err != nil {
-			return fmt.Errorf("failed to schedule index snapshots task: %w", err)
+		if schedErr := runner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), at), TaskPriorityIndexSnapshots); schedErr != nil {
+			l.Error("failed to schedule index snapshots task", zap.Error(schedErr))
 		}
 	}
 
@@ -286,7 +290,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	}
 	conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_END)
 	if err := runner.ExecuteHooks(ctx, conditions, vars); err != nil {
-		return fmt.Errorf("snapshot end hook: %w", err)
+		return PostCompletionHookError(l, "snapshot end hook", err)
 	}
 
 	return nil

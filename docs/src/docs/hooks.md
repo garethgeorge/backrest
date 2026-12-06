@@ -46,15 +46,20 @@ Backrest supports multiple notification services for hook delivery:
 
 ### Healthchecks.io Integration
 
-The Healthchecks hook type is specifically designed to integrate with [Healthchecks.io](https://healthchecks.io/) or compatible self-hosted instances. 
+The Healthchecks hook type is specifically designed to integrate with [Healthchecks.io](https://healthchecks.io/) or compatible self-hosted instances (such as Watchgoose).
 
-When configured, Backrest automatically appends the correct status endpoint to your webhook URL based on the event type:
-- **Start events** (e.g., `CONDITION_SNAPSHOT_START`): Appends `/start` to the URL.
-- **Error events** (e.g., `CONDITION_SNAPSHOT_ERROR`): Appends `/fail` to the URL.
-- **Log events**: Appends `/log` to the URL.
-- **Success & Other events**: Pings the base URL directly.
+Enter the **plain ping URL** (for example, `https://hc-ping.com/<uuid>`) without appending `/start` or `/fail`. Backrest appends the appropriate endpoint path automatically based on the triggering hook condition, and preserves any query parameters on the URL (such as `?rid=<uuid>` or `?create=1`):
 
-It also sends the formatted template summary as the HTTP POST body in plain text, which Healthchecks.io captures as the "ping payload". This is particularly useful for reading error messages or backup statistics directly from the Healthchecks.io dashboard.
+- **Start events (`/start`)**: `CONDITION_SNAPSHOT_START`, `CONDITION_PRUNE_START`, `CONDITION_CHECK_START`, `CONDITION_FORGET_START` — appends `/start` to signal that the operation is running.
+- **Success & warning/skipped events (`/` — base ping URL)**: `CONDITION_SNAPSHOT_SUCCESS`, `CONDITION_PRUNE_SUCCESS`, `CONDITION_CHECK_SUCCESS`, `CONDITION_FORGET_SUCCESS`, as well as `CONDITION_SNAPSHOT_WARNING` and `CONDITION_SNAPSHOT_SKIPPED` — pings the configured base URL directly to mark the check **up**.
+- **Error events (`/fail`)**: `CONDITION_ANY_ERROR`, `CONDITION_SNAPSHOT_ERROR`, `CONDITION_PRUNE_ERROR`, `CONDITION_CHECK_ERROR`, `CONDITION_FORGET_ERROR` (and `CONDITION_UNKNOWN`) — appends `/fail` to mark the check **down**.
+- **Log events (`/log`)**: `CONDITION_SNAPSHOT_END` — appends `/log` to attach an informational log entry without changing the check's up/down status.
+
+::: tip Recommended Conditions
+For monitoring backups, configure `CONDITION_SNAPSHOT_START`, `CONDITION_SNAPSHOT_SUCCESS`, and `CONDITION_SNAPSHOT_ERROR` rather than `CONDITION_SNAPSHOT_END` alone. Because `CONDITION_SNAPSHOT_END` maps to `/log`, using it by itself logs the backup summary without ever marking the check as up.
+:::
+
+Backrest sends the formatted template summary as the HTTP POST body in plain text, which Healthchecks.io captures as the "ping payload". This is particularly useful for reading error messages or backup statistics directly from the Healthchecks.io dashboard.
 
 ## Error Handling
 
@@ -92,6 +97,14 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `.FormatSizeBytes` | Formats byte sizes              | <code v-pre>{{ .FormatSizeBytes 1048576 }}</code>    |
 | `.ShellEscape`     | Escapes strings for shell usage | <code v-pre>{{ .ShellEscape "my string" }}</code>    |
 | `.JsonMarshal`     | Converts value to JSON          | <code v-pre>{{ .JsonMarshal .SnapshotStats }}</code> |
+
+> **Command Hook Shell Escaping:** Command hook templates render raw field values by default without automatic shell quoting. Always wrap untrusted runtime fields (such as `.Error`, `.Task`, `.SnapshotId`, or `.Summary`) with <code v-pre>{{ .ShellEscape ... }}</code> when interpolating them into shell commands, and use <code v-pre>{{ .ShellEscape ... }}</code> **unquoted** (e.g., <code v-pre>echo {{ .ShellEscape .Error }}</code> or <code v-pre>echo {{ .ShellEscape .Summary }}</code>) rather than wrapping it in extra single or double quotes. `.ShellEscape` emits POSIX single-quoted tokens on Unix and PowerShell single-quoted tokens when running under `powershell` or `pwsh`.
+
+### Command Hook Shells & Windows PowerShell
+
+By default, command hooks run with `sh` on Unix/macOS and `powershell -NoLogo -NoProfile` on Windows. You can select another interpreter by starting the script with a `#!` shebang line (such as `#!/bin/bash`, `#!pwsh`, or `#!powershell`).
+
+When running under PowerShell (`powershell` or `pwsh`), Backrest writes the rendered script (UTF-8 with BOM) to a temporary `.ps1` file and executes it with `-ExecutionPolicy Bypass -File` (unless you pass an explicit non-stdin flag such as `-Command <inline>`, `-File <path>`, or `-EncodedCommand` in the shebang). This allows multi-line `if`/`else` blocks and multi-line strings such as <code v-pre>{{ .ShellEscape .Summary }}</code> to run cleanly without interactive prompt quirks.
 
 ## Default Summary Template
 

@@ -9,15 +9,14 @@ import { HeavyAccordion } from "../../components/common/HeavyAccordion";
 import {
   Button,
   GridItem,
-  Collapsible,
   Box,
   Flex,
   Text,
   Stack,
   SimpleGrid,
-  Heading,
   Code,
   IconButton,
+  Table,
 } from "@chakra-ui/react";
 import {
   MenuRoot,
@@ -25,15 +24,13 @@ import {
   MenuContent,
   MenuItem,
 } from "../../components/ui/menu";
-import { FiFileText, FiMoreVertical, FiTrash2, FiX } from "react-icons/fi";
-import { ProgressCircle } from "../../components/ui/progress-circle";
+import { FiFileText, FiMoreVertical, FiTrash2 } from "react-icons/fi";
 import { ProgressBar, ProgressRoot } from "../../components/ui/progress";
-import { toaster } from "../../components/ui/toaster";
 
 import {
   BackupProgressEntry,
+  BackupProgressEntrySchema,
   ResticSnapshot,
-  SnapshotSummary,
 } from "../../../gen/ts/v1/restic_pb";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
@@ -50,62 +47,51 @@ import {
   displayTypeToString,
   getTypeForDisplay,
   nameForStatus,
-  colorForStatus,
 } from "../../api/flowDisplayAggregator";
 import { OperationIcon } from "./OperationIcon";
 import { LogView } from "../../components/common/LogView";
+import {
+  pillToneForOpStatus,
+  StatusPill,
+} from "../../components/common/StatusPill";
 
-import { create } from "@bufbuild/protobuf";
-import { OperationListView } from "./OperationListView";
+import { create, toJsonString } from "@bufbuild/protobuf";
+import { useConfig, useReposByGuid } from "../../app/provider";
+import {
+  cancelOperation,
+  ConfirmMenuItem,
+  HookRunList,
+  OperationDisplayMessage,
+  showOperationLogsModal,
+} from "./HookRunList";
 import * as m from "../../paraglide/messages";
-import { FormModal } from "../../components/common/FormModal";
-
-const ConfirmMenuItem = ({
-  onConfirm,
-  confirmText,
-  children,
-  ...props
-}: {
-  onConfirm: () => void;
-  confirmText: React.ReactNode;
-  children: React.ReactNode;
-} & React.ComponentProps<typeof MenuItem>) => {
-  const [needsConfirm, setNeedsConfirm] = useState(false);
-
-  return (
-    <MenuItem
-      {...props}
-      closeOnSelect={needsConfirm}
-      onMouseLeave={() => setNeedsConfirm(false)}
-      onClick={(e) => {
-        if (!needsConfirm) {
-          e.preventDefault();
-          setNeedsConfirm(true);
-        } else {
-          onConfirm();
-        }
-      }}
-    >
-      {needsConfirm ? confirmText : children}
-    </MenuItem>
-  );
-};
 
 export const OperationRow = ({
   operation,
   showPlan,
   hookOperations,
   showDelete,
+  inFlowContext,
 }: React.PropsWithoutRef<{
   operation: Operation;
   alertApi?: any; // Toaster doesn't need passing, but keeping for compatibility for now
   showPlan?: boolean;
   hookOperations?: Operation[];
   showDelete?: boolean;
+  inFlowContext?: boolean;
 }>) => {
+  const [config] = useConfig();
   const showModal = useShowModal();
+  const reposByGuid = useReposByGuid();
   const displayType = getTypeForDisplay(operation);
   const setRefresh = useState(0)[1];
+
+  // The operation's repoId reflects the repo's name when the operation was
+  // recorded, which may be stale if the repo was removed and re-added under a
+  // different name. Resolve the current repoId from the stable repoGuid so that
+  // actions (e.g. browsing files, restoring) target the repo as it exists now.
+  const currentRepoId =
+    reposByGuid.get(operation.repoGuid)?.id ?? operation.repoId;
 
   useEffect(() => {
     if (operation.status === OperationStatus.STATUS_INPROGRESS) {
@@ -132,64 +118,27 @@ export const OperationRow = ({
     }
   };
 
-  const doCancel = async () => {
-    try {
-      await backrestService.cancel({ value: operation.id! });
-      alerts.success(m.op_row_cancel_success());
-    } catch (e: any) {
-      alerts.error(m.op_row_cancel_error() + e.message);
-    }
-  };
-
-  const doShowLogs = () => {
-    showModal(
-      <FormModal
-        size="large"
-        title={m.op_row_logs_title({
-          name: opName,
-          time: formatTime(Number(operation.unixTimeStartMs)),
-        })}
-        isOpen={true}
-        onClose={() => {
-          showModal(null);
-        }}
-        footer={null}
-      >
-        <LogView logref={operation.logref!} />
-      </FormModal>,
-    );
-  };
-
-  let details: string = "";
-  if (operation.status !== OperationStatus.STATUS_SUCCESS) {
-    details = nameForStatus(operation.status);
-  }
-  if (operation.unixTimeEndMs - operation.unixTimeStartMs > 100) {
-    details +=
-      " in " +
-      formatDuration(
-        Number(operation.unixTimeEndMs - operation.unixTimeStartMs),
-      );
-  }
-
-  const opName = displayTypeToString(getTypeForDisplay(operation));
-
-  const title: React.ReactNode[] = [
-    <div key="title">
-      {showPlan
-        ? operation.instanceId + " - " + operation.planId + " - "
-        : undefined}{" "}
-      {formatTime(Number(operation.unixTimeStartMs))} - {opName}{" "}
-      <span className="backrest operation-details">{details}</span>
-    </div>,
-  ];
+  const opName = displayTypeToString(displayType);
+  const statusName = nameForStatus(operation.status);
+  const durationMs = Number(
+    operation.unixTimeEndMs - operation.unixTimeStartMs,
+  );
+  const showInstance =
+    !!operation.instanceId &&
+    !!config &&
+    (!!config.multihost?.authorizedClients?.length ||
+      operation.instanceId !== config.instance);
 
   // --- Menu Items Logic ---
   const menuItems: React.ReactNode[] = [];
 
   if (operation.logref) {
     menuItems.push(
-      <MenuItem key="logs" value="logs" onClick={doShowLogs}>
+      <MenuItem
+        key="logs"
+        value="logs"
+        onClick={() => showOperationLogsModal(showModal, operation, opName)}
+      >
         <FiFileText /> {m.op_row_view_logs()}
       </MenuItem>,
     );
@@ -203,9 +152,10 @@ export const OperationRow = ({
       <ConfirmMenuItem
         key="cancel"
         value="cancel"
-        onConfirm={doCancel}
+        onConfirm={() => cancelOperation(operation.id!)}
         confirmText={m.op_row_confirm_cancel()}
         color="fg.error"
+        data-testid="operation-cancel"
       >
         {m.op_row_cancel_op()}
       </ConfirmMenuItem>,
@@ -224,10 +174,13 @@ export const OperationRow = ({
     );
   }
 
-  let displayMessage = operation.displayMessage;
-
-  const bodyItems: { key: string; label: string; children: React.ReactNode }[] =
-    [];
+  const bodyItems: {
+    key: string;
+    label: string;
+    badge?: React.ReactNode;
+    children: React.ReactNode;
+    testId?: string;
+  }[] = [];
   const expandedBodyItems: string[] = [];
 
   if (operation.op.case === "operationBackup") {
@@ -288,15 +241,19 @@ export const OperationRow = ({
         <SnapshotBrowser
           snapshotId={snapshotOp.snapshot!.id}
           snapshotOpId={operation.id}
-          repoId={operation.repoId}
-          repoGuid={operation.repoGuid}
+          repoId={currentRepoId}
           planId={operation.planId}
         />
       ),
     });
   } else if (operation.op.case === "operationForget") {
     const forgetOp = operation.op.value;
-    expandedBodyItems.push("forgot");
+    if (
+      (forgetOp.forget?.length || 0) > 0 ||
+      operation.status !== OperationStatus.STATUS_SUCCESS
+    ) {
+      expandedBodyItems.push("forgot");
+    }
     bodyItems.push({
       key: "forgot",
       label: m.op_row_removed_snapshots({
@@ -354,7 +311,6 @@ export const OperationRow = ({
       children: <RestoreOperationStatus operation={operation} />,
     });
   } else if (operation.op.case === "operationRunHook") {
-    const hook = operation.op.value;
     if (operation.logref) {
       if (operation.status === OperationStatus.STATUS_INPROGRESS) {
         expandedBodyItems.push("logref");
@@ -367,16 +323,30 @@ export const OperationRow = ({
     }
   }
 
-  if (hookOperations) {
+  if (hookOperations && hookOperations.length > 0) {
+    const failedCount = hookOperations.filter(
+      (op) =>
+        op.status === OperationStatus.STATUS_ERROR ||
+        op.status === OperationStatus.STATUS_WARNING,
+    ).length;
+
     bodyItems.push({
       key: "hookOperations",
       label: m.op_row_hooks_triggered(),
-      children: (
-        <OperationListView
-          useOperations={hookOperations}
-          displayHooksInline={true}
-        />
+      badge: (
+        <Flex align="center" gap={1.5}>
+          <StatusPill size="xs" tone="neutral">
+            {hookOperations.length}
+          </StatusPill>
+          {failedCount > 0 && (
+            <StatusPill size="xs" tone="error">
+              {m.hooks_summary_failed({ count: failedCount })}
+            </StatusPill>
+          )}
+        </Flex>
       ),
+      testId: "hooks-triggered",
+      children: <HookRunList operations={hookOperations} />,
     });
 
     for (const op of hookOperations) {
@@ -390,7 +360,9 @@ export const OperationRow = ({
   return (
     <Box
       className="backrest visible-on-hover"
-      mb={2}
+      data-testid="operation-row"
+      data-op-type={opName}
+      data-status={statusName}
       borderWidth="1px"
       borderRadius="md"
       bg="bg.panel"
@@ -399,15 +371,49 @@ export const OperationRow = ({
       <Box p={3}>
         <Flex align="center" gap={3}>
           <OperationIcon type={displayType} status={operation.status} />
-          <Box flex={1}>
-            <Flex wrap="wrap" align="baseline" gap={2}>
-              {title}
-            </Flex>
-          </Box>
+          <Flex align="center" gap={2} wrap="wrap" flex={1} minW={0}>
+            <Text fontSize="sm" fontWeight="semibold">
+              {opName}
+            </Text>
+            <StatusPill size="xs" tone={pillToneForOpStatus(operation.status)}>
+              {statusName}
+            </StatusPill>
+            {showPlan && (
+              <StatusPill size="xs" tone="mono">
+                {operation.planId === "_system_"
+                  ? m.resource_metadata_system()
+                  : operation.planId}
+              </StatusPill>
+            )}
+            {showPlan && showInstance && (
+              <StatusPill size="xs" tone="neutral">
+                {operation.instanceId}
+              </StatusPill>
+            )}
+            {!inFlowContext && (
+              <Text fontSize="xs" color="fg.muted">
+                {formatTime(Number(operation.unixTimeStartMs))}
+              </Text>
+            )}
+            {durationMs > 100 && (
+              <Text
+                fontSize="xs"
+                color="fg.muted"
+                fontVariantNumeric="tabular-nums"
+              >
+                {formatDuration(durationMs)}
+              </Text>
+            )}
+          </Flex>
           {menuItems.length > 0 && (
             <MenuRoot>
               <MenuTrigger asChild>
-                <IconButton variant="ghost" size="sm" aria-label="Actions">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={m.operation_row_actions()}
+                  data-testid="operation-row-actions"
+                >
                   <FiMoreVertical />
                 </IconButton>
               </MenuTrigger>
@@ -416,25 +422,10 @@ export const OperationRow = ({
           )}
         </Flex>
 
-        {operation.displayMessage && (
-          <Box mt={2}>
-            <Box
-              pl={3}
-              borderLeftWidth="4px"
-              borderLeftColor={colorForStatus(operation.status)}
-              py={1}
-            >
-              <Text fontSize="xs" whiteSpace="pre-wrap">
-                {operation.status !== OperationStatus.STATUS_SUCCESS && (
-                  <Text as="span" fontWeight="bold">
-                    {nameForStatus(operation.status)}:{" "}
-                  </Text>
-                )}
-                {operation.displayMessage}
-              </Text>
-            </Box>
-          </Box>
-        )}
+        <OperationDisplayMessage
+          message={operation.displayMessage}
+          status={operation.status}
+        />
 
         {bodyItems.length > 0 && (
           <Box mt={2} pl={2}>
@@ -449,69 +440,103 @@ export const OperationRow = ({
   );
 };
 
+const StatCell = ({
+  label,
+  value,
+}: {
+  label: React.ReactNode;
+  value: React.ReactNode;
+}) => (
+  <Box minW={0}>
+    <Text fontSize="xs" fontWeight="medium" color="fg.muted">
+      {label}
+    </Text>
+    <Text
+      fontSize="sm"
+      fontWeight="semibold"
+      fontVariantNumeric="tabular-nums"
+    >
+      {value}
+    </Text>
+  </Box>
+);
+
 const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
   const summary = snapshot.summary;
 
   return (
     <>
-      <Text>
-        <Text as="span" fontWeight="bold">
+      <Flex align="center" gap={2} wrap="wrap">
+        <Text fontSize="xs" fontWeight="medium" color="fg.muted">
           {m.op_row_snapshot_id()}
         </Text>
-        {normalizeSnapshotId(snapshot.id!)}
-      </Text>
-      <SimpleGrid columns={3} gap={4} mt={2}>
-        <GridItem colSpan={1}>
-          <Text fontWeight="bold">{m.op_row_user_host()}</Text>
-          <Text color="fg.muted">
+        <StatusPill size="xs" tone="mono">
+          {normalizeSnapshotId(snapshot.id!)}
+        </StatusPill>
+      </Flex>
+      <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4} mt={3}>
+        <GridItem colSpan={1} minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted">
+            {m.op_row_user_host()}
+          </Text>
+          <Text
+            fontSize="sm"
+            fontWeight="semibold"
+            minW={0}
+            overflowWrap="break-word"
+          >
             {snapshot.username}@{snapshot.hostname}
           </Text>
         </GridItem>
-        <GridItem colSpan={2}>
-          <Text fontWeight="bold">{m.op_row_tags()}</Text>
-          <Text color="fg.muted">{snapshot.tags.join(", ")}</Text>
+        <GridItem colSpan={{ base: 1, sm: 2 }} minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted" mb={1}>
+            {m.op_row_tags()}
+          </Text>
+          {snapshot.tags.length > 0 ? (
+            <Flex gap={1.5} wrap="wrap">
+              {snapshot.tags.map((tag, idx) => (
+                <StatusPill key={`${tag}-${idx}`} size="xs" tone="mono">
+                  {tag}
+                </StatusPill>
+              ))}
+            </Flex>
+          ) : (
+            <Text fontSize="sm" color="fg.muted">
+              —
+            </Text>
+          )}
         </GridItem>
       </SimpleGrid>
 
       {summary && (
         <>
-          <SimpleGrid columns={3} gap={4} mt={2}>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_files_added()}</Text>
-              <Text color="fg.muted">{summary.filesNew.toLocaleString()}</Text>
-            </Box>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_files_changed()}</Text>
-              <Text color="fg.muted">
-                {summary.filesChanged.toLocaleString()}
-              </Text>
-            </Box>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_files_unmodified()}</Text>
-              <Text color="fg.muted">
-                {summary.filesUnmodified.toLocaleString()}
-              </Text>
-            </Box>
+          <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4} mt={3}>
+            <StatCell
+              label={m.op_row_files_added()}
+              value={summary.filesNew.toLocaleString()}
+            />
+            <StatCell
+              label={m.op_row_files_changed()}
+              value={summary.filesChanged.toLocaleString()}
+            />
+            <StatCell
+              label={m.op_row_files_unmodified()}
+              value={summary.filesUnmodified.toLocaleString()}
+            />
           </SimpleGrid>
-          <SimpleGrid columns={3} gap={4}>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_bytes_added()}</Text>
-              <Text color="fg.muted">
-                {formatBytes(Number(summary.dataAdded))}
-              </Text>
-            </Box>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_total_bytes()}</Text>
-              <Text color="fg.muted">
-                {formatBytes(Number(summary.totalBytesProcessed))}
-              </Text>
-            </Box>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_total_files()}</Text>
-              <Text color="fg.muted">
-                {summary.totalFilesProcessed.toLocaleString()}
-              </Text>
-            </Box>
+          <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4} mt={3}>
+            <StatCell
+              label={m.op_row_bytes_added()}
+              value={formatBytes(Number(summary.dataAdded))}
+            />
+            <StatCell
+              label={m.op_row_total_bytes()}
+              value={formatBytes(Number(summary.totalBytesProcessed))}
+            />
+            <StatCell
+              label={m.op_row_total_files()}
+              value={summary.totalFilesProcessed.toLocaleString()}
+            />
           </SimpleGrid>
         </>
       )}
@@ -529,7 +554,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
     <>
       <Stack gap={4} mb={4}>
         <Box>
-          <Text fontWeight="bold" fontSize="xs" color="fg.muted" mb={1}>
+          <Text fontWeight="medium" fontSize="xs" color="fg.muted" mb={1}>
             {m.op_row_restore_source()}
           </Text>
           <Code
@@ -543,7 +568,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
           </Code>
         </Box>
         <Box>
-          <Text fontWeight="bold" fontSize="xs" color="fg.muted" mb={1}>
+          <Text fontWeight="medium" fontSize="xs" color="fg.muted" mb={1}>
             {m.op_row_restore_target()}
           </Text>
           <Code
@@ -585,29 +610,25 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
         </Box>
       ) : null}
 
-      <SimpleGrid columns={2} gap={4}>
-        <Box>
-          <Text fontWeight="bold">{m.op_row_snapshot_id()}</Text>
-          <Text fontFamily="mono">
-            {normalizeSnapshotId(operation.snapshotId!)}
+      <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4}>
+        <Box minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted" mb={1}>
+            {m.op_row_snapshot_id()}
           </Text>
+          <StatusPill size="xs" tone="mono">
+            {normalizeSnapshotId(operation.snapshotId!)}
+          </StatusPill>
         </Box>
         {lastStatus && (
           <>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_bytes_done_total()}</Text>
-              <Text color="fg.muted">
-                {formatBytes(Number(lastStatus.bytesRestored))}/
-                {formatBytes(Number(lastStatus.totalBytes))}
-              </Text>
-            </Box>
-            <Box>
-              <Text fontWeight="bold">{m.op_row_files_done_total()}</Text>
-              <Text color="fg.muted">
-                {Number(lastStatus.filesRestored)}/
-                {Number(lastStatus.totalFiles)}
-              </Text>
-            </Box>
+            <StatCell
+              label={m.op_row_bytes_done_total()}
+              value={`${formatBytes(Number(lastStatus.bytesRestored))}/${formatBytes(Number(lastStatus.totalBytes))}`}
+            />
+            <StatCell
+              label={m.op_row_files_done_total()}
+              value={`${Number(lastStatus.filesRestored)}/${Number(lastStatus.totalFiles)}`}
+            />
           </>
         )}
       </SimpleGrid>
@@ -637,25 +658,21 @@ const BackupOperationStatus = ({
         <ProgressRoot value={progress} max={100} size="sm" mb={4}>
           <ProgressBar />
         </ProgressRoot>
-        <SimpleGrid columns={2} gap={4}>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_bytes_done_total()}</Text>
-            <Text color="fg.muted">
-              {formatBytes(Number(st.bytesDone))} /{" "}
-              {formatBytes(Number(st.totalBytes))}
-            </Text>
-          </Box>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_files_done_total()}</Text>
-            <Text color="fg.muted">
-              {Number(st.filesDone).toLocaleString()} /{" "}
-              {Number(st.totalFiles).toLocaleString()}
-            </Text>
-          </Box>
+        <SimpleGrid columns={{ base: 1, sm: 2 }} gap={4}>
+          <StatCell
+            label={m.op_row_bytes_done_total()}
+            value={`${formatBytes(Number(st.bytesDone))} / ${formatBytes(Number(st.totalBytes))}`}
+          />
+          <StatCell
+            label={m.op_row_files_done_total()}
+            value={`${Number(st.filesDone).toLocaleString()} / ${Number(st.totalFiles).toLocaleString()}`}
+          />
         </SimpleGrid>
         {st.currentFile && st.currentFile.length > 0 && (
-          <Box mt={2}>
-            <Text fontWeight="bold">{m.op_row_current_files()}</Text>
+          <Box mt={3}>
+            <Text fontSize="xs" fontWeight="medium" color="fg.muted">
+              {m.op_row_current_files()}
+            </Text>
             <Code
               display="block"
               mt={1}
@@ -674,68 +691,62 @@ const BackupOperationStatus = ({
     const sum = status.entry.value;
     return (
       <>
-        <Text>
-          <Text as="span" fontWeight="bold">
+        <Flex align="center" gap={2} wrap="wrap">
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted">
             {m.op_row_snapshot_id()}
           </Text>
-          {sum.snapshotId !== "" && !dryRun
-            ? normalizeSnapshotId(sum.snapshotId!)
-            : m.op_row_no_snapshot()}
-        </Text>
-        <SimpleGrid columns={{ base: 1, md: 3 }} gap={4} mt={2}>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_files_added()}</Text>
-            <Text color="fg.muted">
-              {Number(sum.filesNew).toLocaleString()}
+          {sum.snapshotId !== "" && !dryRun ? (
+            <StatusPill size="xs" tone="mono">
+              {normalizeSnapshotId(sum.snapshotId!)}
+            </StatusPill>
+          ) : (
+            <Text fontSize="sm" fontWeight="semibold">
+              {m.op_row_no_snapshot()}
             </Text>
-          </Box>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_files_changed()}</Text>
-            <Text color="fg.muted">
-              {Number(sum.filesChanged).toLocaleString()}
-            </Text>
-          </Box>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_files_unmodified()}</Text>
-            <Text color="fg.muted">
-              {Number(sum.filesUnmodified).toLocaleString()}
-            </Text>
-          </Box>
+          )}
+        </Flex>
+        <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4} mt={3}>
+          <StatCell
+            label={m.op_row_files_added()}
+            value={Number(sum.filesNew).toLocaleString()}
+          />
+          <StatCell
+            label={m.op_row_files_changed()}
+            value={Number(sum.filesChanged).toLocaleString()}
+          />
+          <StatCell
+            label={m.op_row_files_unmodified()}
+            value={Number(sum.filesUnmodified).toLocaleString()}
+          />
         </SimpleGrid>
-        <SimpleGrid columns={{ base: 1, md: 3 }} gap={4} mt={2}>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_bytes_added()}</Text>
-            <Text color="fg.muted">{formatBytes(Number(sum.dataAdded))}</Text>
-          </Box>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_total_bytes()}</Text>
-            <Text color="fg.muted">
-              {formatBytes(Number(sum.totalBytesProcessed))}
-            </Text>
-          </Box>
-          <Box>
-            <Text fontWeight="bold">{m.op_row_total_files()}</Text>
-            <Text color="fg.muted">
-              {Number(sum.totalFilesProcessed).toLocaleString()}
-            </Text>
-          </Box>
+        <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4} mt={3}>
+          <StatCell
+            label={m.op_row_bytes_added()}
+            value={formatBytes(Number(sum.dataAdded))}
+          />
+          <StatCell
+            label={m.op_row_total_bytes()}
+            value={formatBytes(Number(sum.totalBytesProcessed))}
+          />
+          <StatCell
+            label={m.op_row_total_files()}
+            value={Number(sum.totalFilesProcessed).toLocaleString()}
+          />
         </SimpleGrid>
       </>
     );
   } else {
     console.error("GOT UNEXPECTED STATUS: ", status);
-    return <>{m.op_row_unexpected_status() + JSON.stringify(status)}</>;
+    // Serialize via the proto helper: BackupProgressEntry carries int64 fields that
+    // become BigInt, which raw JSON.stringify cannot serialize (it throws).
+    return (
+      <>
+        {m.op_row_unexpected_status() +
+          toJsonString(BackupProgressEntrySchema, status)}
+      </>
+    );
   }
 };
-
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableColumnHeader,
-  TableHeader,
-  TableRow,
-} from "@chakra-ui/react";
 
 const ForgetOperationDetails = ({
   forgetOp,

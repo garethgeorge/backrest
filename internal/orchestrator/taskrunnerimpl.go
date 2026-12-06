@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/hook"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
@@ -29,7 +30,7 @@ var _ tasks.TaskRunner = &taskRunnerImpl{}
 
 func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Operation) *taskRunnerImpl {
 	return &taskRunnerImpl{
-		config:       orchestrator.config,
+		config:       orchestrator.Config(),
 		orchestrator: orchestrator,
 		t:            task,
 		op:           op,
@@ -89,10 +90,17 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 
 	vars.CurTime = time.Now()
 
+	cfg := t.orchestrator.Config()
+	if cfg == nil {
+		cfg = t.Config()
+	}
+
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
 	var plan *v1.Plan
-	if repo := t.t.Repo(); repo != nil {
+	if repo, err := t.GetRepo(repoID); err == nil && repo != nil {
+		vars.Repo = repo
+	} else if repo := config.FindRepo(cfg, repoID); repo != nil {
 		vars.Repo = repo
 	}
 	if planID != "" {
@@ -105,7 +113,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 		}
 	}
 
-	hookTasks, err := hook.TasksTriggeredByEvent(t.Config(), repoID, planID, t.op, events, vars)
+	hookTasks, err := hook.TasksTriggeredByEvent(cfg, repoID, planID, t.op, events, vars)
 	if err != nil {
 		return err
 	}
@@ -133,10 +141,14 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 }
 
 func (t *taskRunnerImpl) GetRepo(repoID string) (*v1.Repo, error) {
-	if repoID == t.t.RepoID() {
+	r, err := t.orchestrator.GetRepo(repoID)
+	if err == nil {
+		return r, nil
+	}
+	if repoID == t.t.RepoID() && t.t.Repo() != nil {
 		return t.t.Repo(), nil
 	}
-	return t.orchestrator.GetRepo(repoID)
+	return nil, err
 }
 
 func (t *taskRunnerImpl) GetPlan(planID string) (*v1.Plan, error) {
@@ -151,7 +163,8 @@ func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestra
 }
 
 func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {
-	return t.orchestrator.ScheduleTask(task, priority)
+	_, err := t.orchestrator.ScheduleTask(task, priority)
+	return err
 }
 
 func (t *taskRunnerImpl) Config() *v1.Config {

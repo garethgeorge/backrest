@@ -6,10 +6,27 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/gitploy-io/cronexpr"
+	"github.com/hashicorp/cronexpr"
 )
 
 var ErrScheduleDisabled = errors.New("never")
+
+// ScheduleEnabled returns true if the schedule is set and will actually fire,
+// i.e. it is non-nil and its oneof case is not `disabled`. Use this (rather
+// than a nil check) anywhere behavior branches on whether a scheduled policy
+// is active: the WebUI serializes a {disabled: true} schedule for policies
+// the user has turned off, so a non-nil schedule may still never run.
+func ScheduleEnabled(sched *v1.Schedule) bool {
+	if sched == nil {
+		return false
+	}
+	switch sched.GetSchedule().(type) {
+	case *v1.Schedule_Disabled, nil:
+		return false
+	default:
+		return true
+	}
+}
 
 // ResolveSchedule resolves a schedule to the next time it should run based on last execution.
 // note that this is different from backup behavior which is always relative to the current time.
@@ -34,16 +51,58 @@ func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (
 	case *v1.Schedule_MaxFrequencyHours:
 		return t.Add(time.Duration(s.MaxFrequencyHours) * time.Hour), nil
 	case *v1.Schedule_Cron:
-		cron, err := cronexpr.ParseInLocation(s.Cron, time.Now().Location().String())
+		cron, err := cronexpr.Parse(s.Cron)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("parse cron %q: %w", s.Cron, err)
 		}
-		if cron.Next(t).IsZero() || cron.Next(t).Before(t) {
+		// Next evaluates the expression against t's own location, so the clock
+		// selection above (local / UTC / last run time) determines the zone the
+		// cron's wall-clock fields are interpreted in.
+		next := cron.Next(t)
+		if next.IsZero() || next.Before(t) {
 			return time.Time{}, fmt.Errorf("cron %q may be malformed, next scheduled time is in the past %v", s.Cron, t)
 		}
-		return cron.Next(t), nil
+		return next, nil
 	default:
 		return time.Time{}, fmt.Errorf("unknown schedule type: %T", s)
+	}
+}
+
+// cronPeriodSamples is the number of consecutive fire-to-fire gaps sampled to
+// estimate a cron schedule's nominal period; enough to span irregular patterns
+// like weekdays-only (whose widest gap is the weekend).
+const cronPeriodSamples = 8
+
+// NominalPeriod returns the largest expected gap between consecutive runs of the
+// schedule. It is a display-grade staleness bound, not a scheduling calculation.
+func NominalPeriod(sched *v1.Schedule, from time.Time) (time.Duration, error) {
+	switch s := sched.GetSchedule().(type) {
+	case *v1.Schedule_Disabled, nil:
+		return 0, ErrScheduleDisabled
+	case *v1.Schedule_MaxFrequencyDays:
+		return time.Duration(s.MaxFrequencyDays) * 24 * time.Hour, nil
+	case *v1.Schedule_MaxFrequencyHours:
+		return time.Duration(s.MaxFrequencyHours) * time.Hour, nil
+	case *v1.Schedule_Cron:
+		cron, err := cronexpr.Parse(s.Cron)
+		if err != nil {
+			return 0, fmt.Errorf("parse cron %q: %w", s.Cron, err)
+		}
+		var maxGap time.Duration
+		t := cron.Next(from)
+		for i := 0; i < cronPeriodSamples; i++ {
+			next := cron.Next(t)
+			if next.IsZero() || !next.After(t) {
+				return 0, fmt.Errorf("cron %q: could not compute consecutive run times", s.Cron)
+			}
+			if gap := next.Sub(t); gap > maxGap {
+				maxGap = gap
+			}
+			t = next
+		}
+		return maxGap, nil
+	default:
+		return 0, fmt.Errorf("unknown schedule type: %T", s)
 	}
 }
 
@@ -61,12 +120,15 @@ func ValidateSchedule(sched *v1.Schedule) error {
 		if s.Cron == "" {
 			return errors.New("empty cron expression")
 		}
-		cron, err := cronexpr.ParseInLocation(s.Cron, time.Now().Location().String())
+		cron, err := cronexpr.Parse(s.Cron)
 		if err != nil {
 			return fmt.Errorf("invalid cron %q: %w", s.Cron, err)
 		}
+		// A syntactically valid expression can still describe a date that never
+		// occurs (e.g. "0 0 30 2 *"); Next reports that as the zero time rather
+		// than an error, and such a schedule would silently never run.
 		if next := cron.Next(time.Now()); next.IsZero() || next.Year() < 2000 {
-			return fmt.Errorf("invalid cron %q: next scheduled time is invalid (check for DOW=7 usage)", s.Cron)
+			return fmt.Errorf("invalid cron %q: expression never matches a real date", s.Cron)
 		}
 	case nil:
 		return nil

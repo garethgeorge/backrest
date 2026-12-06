@@ -36,7 +36,6 @@ func (t *CheckTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 		}
 		t.didRun = true
 		return ScheduledTask{
-			Task:  t,
 			RunAt: now,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationCheck{},
@@ -85,7 +84,6 @@ func (t *CheckTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	}
 
 	return ScheduledTask{
-		Task:  t,
 		RunAt: runAt,
 		Op: &v1.Operation{
 			Op: &v1.Operation_OperationCheck{},
@@ -124,29 +122,22 @@ func (t *CheckTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 
 	liveID, writer, err := runner.LogrefWriter()
 	if err != nil {
-		return fmt.Errorf("create logref writer: %w", err)
+		return notifyError(fmt.Errorf("create logref writer: %w", err))
 	}
 	defer writer.Close()
 	opCheck.OperationCheck.OutputLogref = liveID
 
 	if err := runner.UpdateOperation(op); err != nil {
-		return fmt.Errorf("update operation: %w", err)
+		return notifyError(fmt.Errorf("update operation: %w", err))
 	}
 
 	err = repo.Check(ctx, writer)
 	if err != nil {
-		runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-			v1.Hook_CONDITION_CHECK_ERROR,
-			v1.Hook_CONDITION_ANY_ERROR,
-		}, HookVars{
-			Error: err.Error(),
-		})
-
-		return fmt.Errorf("check: %w", err)
+		return notifyError(fmt.Errorf("check: %w", err))
 	}
 
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("close logref writer: %w", err)
+		return notifyError(fmt.Errorf("close logref writer: %w", err))
 	}
 
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{

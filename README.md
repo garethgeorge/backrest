@@ -82,9 +82,26 @@ Flags go after `--`:
 # Bind to all interfaces (default: 127.0.0.1:9898)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --allow-remote-access
 
-# Uninstall (removes service, autostart entry, and /usr/local/bin/backrest)
+# Install the binary into a custom directory (or set BACKREST_BIN_DIR)
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --bin-dir "$HOME/.local/bin"
+
+# Uninstall (removes service, autostart entry, and installed binary)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
+
+### SteamOS / Read-Only `/usr`
+
+On systems where `/usr/local/bin` is read-only (such as SteamOS), pass `--bin-dir "$HOME/.local/bin"` (or set `BACKREST_BIN_DIR="$HOME/.local/bin"`) so the binary installs to your home directory:
+
+```sh
+# Rootless tray install (no sudo required):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --experimental-linux-tray --bin-dir "$HOME/.local/bin"
+
+# Or system service install (uses sudo only for systemd unit):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --no-tray --bin-dir "$HOME/.local/bin"
+```
+
+If `~/.local/bin` is not already in your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile (e.g. `~/.bashrc`).
 
 The service runs as your user by default (so config and data live under your `$HOME`). To install as `root` instead, pass `--root`. After install, access Backrest at `http://localhost:9898`.
 
@@ -97,12 +114,13 @@ The service runs as your user by default (so config and data live under your `$H
 
 ```sh
 brew tap garethgeorge/homebrew-backrest-tap
+brew trust garethgeorge/backrest-tap
 brew install backrest
 brew services start backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest`.
+> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
 
 ### Arch Linux (AUR)
 
@@ -200,7 +218,7 @@ All build dependencies are defined in `shell.nix` and can be activated automatic
 
 If you prefer not to use Nix, install the following manually:
 
-- [Go](https://go.dev/) 1.24 or greater
+- [Go](https://go.dev/) 1.26 or greater
 - [Node.js](https://nodejs.org/en) 20.x and [pnpm](https://pnpm.io/) 9
 - [goreleaser](https://github.com/goreleaser/goreleaser) `go install github.com/goreleaser/goreleaser/v2@latest`
 

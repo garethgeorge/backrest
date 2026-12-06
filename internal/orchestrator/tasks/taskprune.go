@@ -37,7 +37,6 @@ func (t *PruneTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 		}
 		t.didRun = true
 		return ScheduledTask{
-			Task:  t,
 			RunAt: now,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationPrune{},
@@ -85,7 +84,6 @@ func (t *PruneTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	}
 
 	return ScheduledTask{
-		Task:  t,
 		RunAt: runAt,
 		Op: &v1.Operation{
 			Op: &v1.Operation_OperationPrune{},
@@ -124,29 +122,22 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 
 	liveID, writer, err := runner.LogrefWriter()
 	if err != nil {
-		return fmt.Errorf("create logref writer: %w", err)
+		return notifyError(fmt.Errorf("create logref writer: %w", err))
 	}
 	defer writer.Close()
 	opPrune.OperationPrune.OutputLogref = liveID
 
 	if err := runner.UpdateOperation(op); err != nil {
-		return fmt.Errorf("update operation: %w", err)
+		return notifyError(fmt.Errorf("update operation: %w", err))
 	}
 
 	err = repo.Prune(ctx, writer)
 	if err != nil {
-		runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-			v1.Hook_CONDITION_PRUNE_ERROR,
-			v1.Hook_CONDITION_ANY_ERROR,
-		}, HookVars{
-			Error: err.Error(),
-		})
-
-		return fmt.Errorf("prune: %w", err)
+		return notifyError(fmt.Errorf("prune: %w", err))
 	}
 
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("close logref writer: %w", err)
+		return notifyError(fmt.Errorf("close logref writer: %w", err))
 	}
 
 	// Run a stats task after a successful prune
@@ -157,7 +148,7 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_PRUNE_SUCCESS,
 	}, HookVars{}); err != nil {
-		return fmt.Errorf("execute prune end hooks: %w", err)
+		return PostCompletionHookError(runner.Logger(ctx), "execute prune end hooks", err)
 	}
 
 	return nil

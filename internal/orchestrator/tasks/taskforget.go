@@ -20,18 +20,16 @@ import (
 // It applies the plan's retention policy scoped to snapshots tagged for that plan.
 func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at time.Time) Task {
 	return &GenericOneoffTask{
-		OneoffTask: OneoffTask{
-			BaseTask: BaseTask{
-				TaskType:   "forget",
-				TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
-				TaskRepo:   repoProto,
-				TaskPlanID: planID,
-			},
-			FlowID: flowID,
-			RunAt:  at,
-			ProtoOp: &v1.Operation{
-				Op: &v1.Operation_OperationForget{},
-			},
+		BaseTask: BaseTask{
+			TaskType:   "forget",
+			TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
+			TaskRepo:   repoProto,
+			TaskPlanID: planID,
+		},
+		FlowID: flowID,
+		RunAt:  at,
+		ProtoOp: &v1.Operation{
+			Op: &v1.Operation_OperationForget{},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 			if st.Op.GetOperationForget() == nil {
@@ -43,12 +41,16 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			plan, err := runner.GetPlan(t.PlanID())
 			if err != nil {
-				return fmt.Errorf("get plan %q: %w", t.PlanID(), err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get plan %q: %w", t.PlanID(), err), v1.Hook_CONDITION_FORGET_ERROR)
+			}
+
+			if protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
+				return forgetHelper(ctx, st, runner, plan.Retention)
 			}
 
 			tags := []string{repo.TagForPlan(t.PlanID())}
 			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID()); err != nil {
-				return fmt.Errorf("check legacy compat mode: %w", err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("check legacy compat mode: %w", err), v1.Hook_CONDITION_FORGET_ERROR)
 			} else if !compat {
 				tags = append(tags, repo.TagForInstance(runner.Config().Instance))
 			} else {
@@ -92,7 +94,6 @@ func (t *ScheduledForgetTask) Next(now time.Time, runner TaskRunner) (ScheduledT
 		}
 		t.didRun = true
 		return ScheduledTask{
-			Task:  t,
 			RunAt: now,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationForget{},
@@ -139,7 +140,6 @@ func (t *ScheduledForgetTask) Next(now time.Time, runner TaskRunner) (ScheduledT
 	}
 
 	return ScheduledTask{
-		Task:  t,
 		RunAt: runAt,
 		Op: &v1.Operation{
 			Op: &v1.Operation_OperationForget{},
@@ -147,78 +147,21 @@ func (t *ScheduledForgetTask) Next(now time.Time, runner TaskRunner) (ScheduledT
 	}, nil
 }
 
-// shouldSkip returns true if there are no new successful backups since the last scheduled forget.
-func (t *ScheduledForgetTask) shouldSkip(runner TaskRunner, repoProto *v1.Repo) bool {
-	var lastForgetEndMs int64
-	var hasNewBackup bool
-
-	_ = runner.QueryOperations(oplog.Query{}.
-		SetInstanceID(runner.InstanceID()).
-		SetRepoGUID(repoProto.GetGuid()).
-		SetPlanID(PlanForSystemTasks).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
-			return nil
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationForget); ok && op.UnixTimeEndMs != 0 {
-			lastForgetEndMs = op.UnixTimeEndMs
-			return oplog.ErrStopIteration
-		}
-		return nil
-	})
-
-	if lastForgetEndMs == 0 {
-		return false // no previous forget, don't skip
-	}
-
-	// Check if any backup completed after the last forget.
-	// Intentionally not scoped by instance ID: in a sync setup the server receives
-	// backup operations from remote clients. We want forget to run whenever new
-	// snapshots appear in the repo regardless of which instance created them.
-	_ = runner.QueryOperations(oplog.Query{}.
-		SetRepoGUID(repoProto.GetGuid()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.UnixTimeEndMs < lastForgetEndMs {
-			return oplog.ErrStopIteration // older than last forget, stop looking
-		}
-		if op.Status == v1.OperationStatus_STATUS_SUCCESS {
-			if _, ok := op.Op.(*v1.Operation_OperationBackup); ok {
-				hasNewBackup = true
-				return oplog.ErrStopIteration
-			}
-		}
-		return nil
-	})
-
-	return !hasNewBackup
-}
-
 func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	op := st.Op
-
 	repoProto, err := runner.GetRepo(t.RepoID())
 	if err != nil {
 		return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get repo %q: %w", t.RepoID(), err), v1.Hook_CONDITION_FORGET_ERROR)
 	}
 
-	// Skip if no new backups since last forget run.
-	// Mark as system-cancelled so it doesn't count as a successful run
-	// and the next schedule is computed from the last actual forget.
-	// Interactive (force) runs always execute.
-	if !t.force && t.shouldSkip(runner, repoProto) {
-		op.Op = &v1.Operation_OperationForget{
-			OperationForget: &v1.OperationForget{},
-		}
-		op.Status = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
-		op.DisplayMessage = "Skipped: no new backups since last forget"
-		return nil
+	policy := repoProto.GetForgetPolicy().GetRetention()
+	if err := forgetHelper(ctx, st, runner, policy,
+		restic.WithFlags("--group-by", "tags"),
+	); err != nil {
+		return err
 	}
 
-	err = forgetHelper(ctx, st, runner, repoProto.GetForgetPolicy().GetRetention(),
-		restic.WithFlags("--group-by", "tags"),
-	)
-	if err != nil {
-		return err
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		return nil
 	}
 
 	// Schedule a stats task after successful forget
@@ -234,6 +177,18 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...restic.GenericOption) error {
 	t := st.Task
 
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		if st.Op != nil {
+			st.Op.Op = &v1.Operation_OperationForget{
+				OperationForget: &v1.OperationForget{
+					Policy: policy,
+				},
+			}
+		}
+		runner.Logger(ctx).Debug("skipping forget, retention policy is keep-all")
+		return nil
+	}
+
 	notifyError := func(err error) error {
 		return NotifyError(ctx, runner, t.Name(), err, v1.Hook_CONDITION_FORGET_ERROR)
 	}
@@ -243,14 +198,14 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 		return notifyError(fmt.Errorf("get repo %q: %w", t.RepoID(), err))
 	}
 
-	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
-	}
-
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_START,
 	}, HookVars{}); err != nil {
 		return notifyError(fmt.Errorf("forget start hook: %w", err))
+	}
+
+	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
+		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
 	}
 
 	forgot, err := r.Forget(ctx, policy, opts...)
@@ -261,7 +216,9 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 			Policy: policy,
 		},
 	}
-	st.Op.Op = forgetOp
+	if st.Op != nil {
+		st.Op.Op = forgetOp
+	}
 
 	// Mark forgotten snapshots in the oplog
 	var ops []*v1.Operation
@@ -280,7 +237,10 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	l.Sugar().Debugf("found %v snapshots were forgotten, marking this in oplog", len(ops))
 
 	for _, op := range ops {
-		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok {
+		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok && !indexOp.OperationIndexSnapshot.GetForgot() {
+			if indexOp.OperationIndexSnapshot == nil {
+				indexOp.OperationIndexSnapshot = &v1.OperationIndexSnapshot{}
+			}
 			indexOp.OperationIndexSnapshot.Forgot = true
 			if e := runner.UpdateOperation(op); e != nil {
 				err = multierror.Append(err, fmt.Errorf("mark index snapshot %v as forgotten: %w", op.Id, e))
@@ -295,7 +255,7 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	if e := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_SUCCESS,
 	}, HookVars{}); e != nil {
-		return fmt.Errorf("forget end hook: %w", e)
+		return PostCompletionHookError(l, "forget end hook", e)
 	}
 
 	return nil

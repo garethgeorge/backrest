@@ -28,7 +28,10 @@ import {
   UserSchema,
   MultihostSchema,
   Multihost_PeerSchema,
+  Multihost_PermissionSchema,
   Multihost_Permission_Type,
+  Multihost_Permission_TypeSchema,
+  type Multihost_Permission,
 } from "../../../gen/ts/v1/config_pb";
 import { GeneratePairingTokenRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { useSyncStates } from "../../state/peerStates";
@@ -53,7 +56,65 @@ import {
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
+import { StatusBanner } from "../../components/common/StatusBanner";
 import { ToggleField } from "../../components/common/ToggleField";
+import { getAtPath, setAtPath } from "../../lib/util";
+
+interface PermissionFormItem {
+  type: string;
+  scopes?: string[];
+}
+
+const DEFAULT_PAIRING_TOKEN_PERMISSIONS: PermissionFormItem[] = [
+  {
+    type: "PERMISSION_RECEIVE_SHARED_REPOS",
+    scopes: ["*"],
+  },
+];
+
+const clonePermissionItems = (
+  items: PermissionFormItem[],
+): PermissionFormItem[] =>
+  items.map((p) => ({
+    type: p.type,
+    ...(p.scopes !== undefined ? { scopes: [...p.scopes] } : {}),
+  }));
+
+const permissionTypeLabel = (type: Multihost_Permission_Type | string): string => {
+  switch (type) {
+    case Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS:
+    case "PERMISSION_RECEIVE_SHARED_REPOS":
+      return m.settings_modal_push_shared_repos();
+    case Multihost_Permission_Type.PERMISSION_READ_OPERATIONS:
+    case "PERMISSION_READ_OPERATIONS":
+      return m.settings_permission_read_ops();
+    case Multihost_Permission_Type.PERMISSION_READ_CONFIG:
+    case "PERMISSION_READ_CONFIG":
+      return m.settings_permission_read_config();
+    case Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG:
+    case "PERMISSION_READ_WRITE_CONFIG":
+      return m.settings_permission_edit_config();
+    default:
+      return String(type);
+  }
+};
+
+const formatPermissionsSummary = (
+  perms: Multihost_Permission[] | undefined,
+): string => {
+  if (!perms || perms.length === 0) {
+    return m.settings_modal_pairing_token_no_permissions();
+  }
+  return perms
+    .map((perm) => {
+      const label = permissionTypeLabel(perm.type);
+      if (perm.scopes && perm.scopes.length > 0) {
+        return `${label} (${perm.scopes.join(", ")})`;
+      }
+      return label;
+    })
+    .join(", ");
+};
 
 export const SettingsModal = () => {
   const [config, setConfig] = useConfig();
@@ -67,12 +128,13 @@ export const SettingsModal = () => {
   const [tokenLabel, setTokenLabel] = useState("");
   const [tokenTtl, setTokenTtl] = useState("3600");
   const [tokenMaxUses, setTokenMaxUses] = useState(1);
-  const [generatedToken, setGeneratedToken] = useState("");
-  const [generateLoading, setGenerateLoading] = useState(false);
-  const [initialTokenCount] = useState(
-    () => config?.multihost?.pairingTokens?.length || 0,
+  const [tokenPermissions, setTokenPermissions] = useState<PermissionFormItem[]>(
+    () => clonePermissionItems(DEFAULT_PAIRING_TOKEN_PERMISSIONS),
   );
-
+  const [generatedTokens, setGeneratedTokens] = useState<
+    Record<string, string>
+  >({});
+  const [generateLoading, setGenerateLoading] = useState(false);
 
   // Local state initialized from config
   const [formData, setFormData] = useState<any>(() => {
@@ -108,18 +170,13 @@ export const SettingsModal = () => {
 
   const ttlOptions = createListCollection({
     items: [
-      { label: "15 minutes", value: "900" },
-      { label: "1 hour", value: "3600" },
-      { label: "24 hours", value: "86400" },
-      { label: "7 days", value: "604800" },
-      { label: "Forever", value: "0" },
+      { label: m.settings_modal_15_minutes(), value: "900" },
+      { label: m.settings_modal_1_hour(), value: "3600" },
+      { label: m.settings_modal_24_hours(), value: "86400" },
+      { label: m.settings_modal_7_days(), value: "604800" },
+      { label: m.settings_modal_forever(), value: "0" },
     ],
   });
-
-  const refreshConfig = async () => {
-    const freshConfig = await backrestService.getConfig({});
-    setConfig(freshConfig);
-  };
 
   const handleGenerateToken = async () => {
     setGenerateLoading(true);
@@ -129,21 +186,39 @@ export const SettingsModal = () => {
           label: tokenLabel,
           ttlSeconds: BigInt(parseInt(tokenTtl)),
           maxUses: tokenMaxUses,
-          // Newly paired clients receive only the right to be pushed shared
-          // repos. The host owner can edit the authorized_client entry after
-          // pairing to grant additional permissions if needed.
-          permissions: [
-            {
-              type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
-              scopes: ["*"],
-            },
-          ],
+          permissions: tokenPermissions.map((p) => {
+            const enumVal = Multihost_Permission_TypeSchema.values.find(
+              (v) => v.name === p.type,
+            );
+            return create(Multihost_PermissionSchema, {
+              type:
+                enumVal?.number ??
+                Multihost_Permission_Type.PERMISSION_UNKNOWN,
+              scopes: p.scopes ?? [],
+            });
+          }),
         }),
       );
-      setGeneratedToken(resp.token);
-      await refreshConfig();
+      const freshConfig = await backrestService.getConfig({});
+      const tokens = freshConfig.multihost?.pairingTokens || [];
+      const colonIdx = resp.token.indexOf(":");
+      const hashIdx = resp.token.indexOf("#");
+      const parsedSecret =
+        colonIdx !== -1 && hashIdx > colonIdx
+          ? resp.token.slice(colonIdx + 1, hashIdx)
+          : "";
+      const matchedToken =
+        (parsedSecret && tokens.find((t) => t.secret === parsedSecret)) ||
+        tokens[tokens.length - 1];
+      const tokenKey =
+        matchedToken?.secret || parsedSecret || String(tokens.length - 1);
+      if (tokenKey) {
+        setGeneratedTokens((prev) => ({ ...prev, [tokenKey]: resp.token }));
+      }
+      setConfig(freshConfig);
+      setShowGenerateForm(false);
     } catch (e: any) {
-      alerts.error(formatErrorAlert(e, "Failed to generate pairing token"));
+      alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_generate_pairing_token()));
     } finally {
       setGenerateLoading(false);
     }
@@ -152,41 +227,33 @@ export const SettingsModal = () => {
   const handleRemovePairingToken = async (index: number) => {
     if (!config) return;
     try {
+      const removedSecret = config.multihost?.pairingTokens?.[index]?.secret;
       const newConfig = clone(ConfigSchema, config);
       if (newConfig.multihost) {
         newConfig.multihost.pairingTokens.splice(index, 1);
       }
       setConfig(await backrestService.setConfig(newConfig));
-      alerts.success("Pairing token removed.");
+      if (removedSecret) {
+        setGeneratedTokens((prev) => {
+          if (!(removedSecret in prev)) return prev;
+          const next = { ...prev };
+          delete next[removedSecret];
+          return next;
+        });
+      }
+      alerts.success(m.settings_modal_pairing_token_removed());
     } catch (e: any) {
-      alerts.error(formatErrorAlert(e, "Failed to remove pairing token"));
+      alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_remove_pairing_token()));
     }
   };
-
 
   if (!config || !formData) return null;
 
-  const updateField = (path: string[], value: any) => {
-    setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        if (!curr[path[i]]) curr[path[i]] = {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
-    });
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
+  const getField = (path: string[]) => getAtPath(formData, path);
 
   const handleOk = async () => {
     setConfirmLoading(true);
@@ -213,11 +280,14 @@ export const SettingsModal = () => {
       newConfig.multihost = fromJson(MultihostSchema, workingData.multihost, {
         ignoreUnknownFields: false,
       });
+      newConfig.multihost.pairingTokens = config.multihost?.pairingTokens
+        ? [...config.multihost.pairingTokens]
+        : [];
       newConfig.instance = workingData.instance;
 
-      if (!newConfig.auth?.users && !newConfig.auth?.disabled) {
+      if (!newConfig.auth?.users?.length && !newConfig.auth?.disabled) {
         throw new Error(
-          "At least one user must be configured or authentication must be disabled",
+          m.settings_modal_at_least_one_user_must_be_configured_or_authentication_must(),
         );
       }
 
@@ -242,13 +312,13 @@ export const SettingsModal = () => {
   const users = getField(["auth", "users"]) || [];
 
   const sections: SectionDef[] = [
-    { id: "general", label: "General", icon: <FiSettings size={14} /> },
-    { id: "auth", label: "Authentication", icon: <FiLock size={14} /> },
+    { id: "general", label: m.settings_modal_general(), icon: <FiSettings size={14} /> },
+    { id: "auth", label: m.settings_modal_authentication(), icon: <FiLock size={14} /> },
     ...(isMultihostSyncEnabled
       ? [
           {
             id: "multihost",
-            label: "Multihost",
+            label: m.settings_modal_multihost(),
             icon: <FiGlobe size={14} />,
           } as SectionDef,
         ]
@@ -259,7 +329,7 @@ export const SettingsModal = () => {
     <TwoPaneModal
       isOpen={true}
       onClose={handleCancel}
-      title={m.settings_modal_title()}
+      title={m.app_menu_settings()}
       headerIcon={<FiSettings size={14} />}
       sections={sections}
       dirty={dirty}
@@ -269,33 +339,37 @@ export const SettingsModal = () => {
         setFormData(JSON.parse(initialFormData));
       }}
       saving={confirmLoading}
+      saveTestId="settings-submit"
     >
       {/* General Section */}
       <TwoPaneSection id="general">
         <SectionCard
           icon={<FiSettings size={16} />}
-          title="General"
-          description="Instance identity and display preferences."
+          title={m.settings_modal_general()}
+          description={m.settings_modal_instance_identity_and_display_preferences()}
         >
           <Stack gap={4}>
             {users.length === 0 && !getField(["auth", "disabled"]) && (
-              <Alert status="warning">
+              <StatusBanner status="warning">
                 <Stack gap={1}>
                   <strong>{m.settings_initial_setup_title()}</strong>
-                  <Text fontSize="sm">{m.settings_initial_setup_message()}</Text>
+                  <Text fontSize="sm">
+                    {m.settings_initial_setup_message()}
+                  </Text>
                   <Text fontSize="xs" fontStyle="italic">
                     {m.settings_initial_setup_hint()}
                   </Text>
                 </Stack>
-              </Alert>
+              </StatusBanner>
             )}
 
             <Field
-              label={m.settings_field_instance_id()}
+              label={m.settings_peer_instance_id()}
               helperText={m.settings_field_instance_id_tooltip()}
               required
             >
               <Input
+                data-testid="settings-instance-id"
                 value={getField(["instance"])}
                 onChange={(e) => updateField(["instance"], e.target.value)}
                 disabled={!!config.instance}
@@ -312,15 +386,16 @@ export const SettingsModal = () => {
       <TwoPaneSection id="auth">
         <SectionCard
           icon={<FiLock size={16} />}
-          title={m.settings_section_authentication()}
-          description="User accounts and access control."
+          title={m.settings_modal_authentication()}
+          description={m.settings_modal_user_accounts_and_access_control()}
         >
           <Stack gap={4}>
             <ToggleField
+              testId="settings-disable-auth"
               checked={getField(["auth", "disabled"]) || false}
               onChange={(v) => updateField(["auth", "disabled"], v)}
               label={m.settings_auth_disable()}
-              hint="When disabled, no login is required to access Backrest."
+              hint={m.settings_auth_disable_hint()}
             />
 
             <Field label={m.settings_auth_users()} required>
@@ -328,23 +403,30 @@ export const SettingsModal = () => {
                 {users.map((user: any, index: number) => (
                   <Flex key={index} gap={2} align="center" width="full">
                     <Input
-                      placeholder={m.settings_auth_username_placeholder()}
+                      placeholder={m.login_username_placeholder()}
                       value={user.name}
                       onChange={(e) => {
-                        const newUsers = [...users];
-                        newUsers[index].name = e.target.value;
+                        const newUsers = users.map((u: any, i: number) =>
+                          i === index ? { ...u, name: e.target.value } : u,
+                        );
                         updateField(["auth", "users"], newUsers);
                       }}
                       disabled={user.isExisting}
                       flex={1}
                     />
                     <PasswordInput
-                      placeholder={m.settings_auth_password_placeholder()}
+                      placeholder={m.login_password_placeholder()}
                       value={user.passwordBcrypt}
                       onChange={(e) => {
-                        const newUsers = [...users];
-                        newUsers[index].passwordBcrypt = e.target.value;
-                        newUsers[index].needsBcrypt = true;
+                        const newUsers = users.map((u: any, i: number) =>
+                          i === index
+                            ? {
+                                ...u,
+                                passwordBcrypt: e.target.value,
+                                needsBcrypt: true,
+                              }
+                            : u,
+                        );
                         updateField(["auth", "users"], newUsers);
                       }}
                       rootProps={{ flex: 1 }}
@@ -352,11 +434,12 @@ export const SettingsModal = () => {
                     <IconButton
                       size="sm"
                       variant="ghost"
-                      aria-label="Remove"
+                      aria-label={m.dynamic_list_remove()}
                       onClick={() => {
-                        const newUsers = [...users];
-                        newUsers.splice(index, 1);
-                        updateField(["auth", "users"], newUsers);
+                        updateField(
+                          ["auth", "users"],
+                          users.filter((_: any, i: number) => i !== index),
+                        );
                       }}
                     >
                       <Minus />
@@ -396,7 +479,7 @@ export const SettingsModal = () => {
           <SectionCard
             icon={<FiGlobe size={16} />}
             title={m.settings_section_multihost()}
-            description="Peer-to-peer synchronisation between Backrest instances."
+            description={m.settings_modal_peertopeer_synchronisation_between_backrest_instances()}
           >
             <Stack gap={4}>
               <Text fontStyle="italic" fontSize="sm">
@@ -406,16 +489,16 @@ export const SettingsModal = () => {
                 {m.settings_multihost_warning()}
               </Text>
               <Text fontSize="sm">
-                See the{" "}
+                {m.settings_modal_see_the()}{" "}
                 <a
                   href="https://garethgeorge.github.io/backrest/docs/multihost"
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{ textDecoration: "underline" }}
                 >
-                  multihost sync documentation
+                  {m.settings_modal_multihost_sync_documentation()}
                 </a>{" "}
-                for setup details.
+                {m.settings_modal_for_setup_details()}
               </Text>
 
               <Field
@@ -436,7 +519,7 @@ export const SettingsModal = () => {
                         getField(["multihost", "identity", "keyid"]) || "",
                       )
                     }
-                    aria-label="Copy"
+                    aria-label={m.settings_modal_copy()}
                   >
                     <Copy />
                   </IconButton>
@@ -447,48 +530,46 @@ export const SettingsModal = () => {
 
           <SectionCard
             icon={<FiLock size={16} />}
-            title="Pairing Tokens"
-            description="Tokens that can be shared with other Backrest instances to simplify peering."
+            title={m.settings_modal_pairing_tokens()}
+            description={m.settings_modal_tokens_that_can_be_shared_with_other_backrest_instances_to_s()}
           >
             <Stack gap={3} width="full">
-              {(config.multihost?.pairingTokens || []).map(
-                (token, index) => (
+              {(config.multihost?.pairingTokens || []).map((token, index) => {
+                const tokenKey = token.secret || String(index);
+                const generatedTokenString = generatedTokens[tokenKey];
+                return (
                   <PairingTokenItem
-                    key={index}
+                    key={token.secret || index}
                     token={token}
-                    isNew={index >= initialTokenCount}
-                    generatedTokenString={
-                      index >= initialTokenCount ? generatedToken : undefined
-                    }
+                    isNew={generatedTokenString !== undefined}
+                    generatedTokenString={generatedTokenString}
                     config={config}
                     onRemove={() => handleRemovePairingToken(index)}
                   />
-                ),
-              )}
+                );
+              })}
 
               {showGenerateForm && (
                 <Box p={4} borderWidth="1px" borderRadius="md">
                   <Stack gap={3}>
-                    <Field label="Label (optional)">
+                    <Field label={m.settings_modal_label_optional()}>
                       <Input
                         value={tokenLabel}
                         onChange={(e) => setTokenLabel(e.target.value)}
-                        placeholder="e.g. laptop-2"
+                        placeholder={m.settings_modal_eg_laptop2({ example: "laptop-2" })}
                         width="full"
                       />
                     </Field>
-                    <Field label="TTL">
+                    <Field label={m.settings_modal_ttl()}>
                       <SelectRoot
                         collection={ttlOptions}
                         value={[tokenTtl]}
-                        onValueChange={(e: any) =>
-                          setTokenTtl(e.value[0])
-                        }
+                        onValueChange={(e: any) => setTokenTtl(e.value[0])}
                       >
                         {/* @ts-ignore */}
                         <SelectTrigger>
                           {/* @ts-ignore */}
-                          <SelectValueText placeholder="Select TTL" />
+                          <SelectValueText placeholder={m.settings_modal_select_ttl()} />
                         </SelectTrigger>
                         {/* @ts-ignore */}
                         <SelectContent zIndex={2000}>
@@ -500,7 +581,7 @@ export const SettingsModal = () => {
                         </SelectContent>
                       </SelectRoot>
                     </Field>
-                    <Field label="Max Uses" helperText="0 = unlimited">
+                    <Field label={m.settings_modal_max_uses()} helperText={"0 = " + m.settings_modal_0_unlimited()}>
                       <Input
                         type="number"
                         value={tokenMaxUses}
@@ -511,23 +592,36 @@ export const SettingsModal = () => {
                         width="full"
                       />
                     </Field>
+                    <PeerPermissionsTile
+                      permissions={tokenPermissions}
+                      onUpdate={setTokenPermissions}
+                      config={config}
+                      peerType="authorizedClient"
+                    />
+                    <Text fontSize="xs" color="fg.muted">
+                      {m.settings_modal_pairing_token_permissions_hint()}
+                    </Text>
                     <Flex gap={2}>
                       <Button
                         size="sm"
                         onClick={handleGenerateToken}
                         loading={generateLoading}
                       >
-                        Generate
+                        {m.settings_modal_generate()}
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
                         onClick={() => {
                           setShowGenerateForm(false);
-                          setGeneratedToken("");
+                          setTokenPermissions(
+                            clonePermissionItems(
+                              DEFAULT_PAIRING_TOKEN_PERMISSIONS,
+                            ),
+                          );
                         }}
                       >
-                        Cancel
+                        {m.button_cancel()}
                       </Button>
                     </Flex>
                   </Stack>
@@ -540,14 +634,16 @@ export const SettingsModal = () => {
                   variant="outline"
                   onClick={() => {
                     setShowGenerateForm(true);
-                    setGeneratedToken("");
                     setTokenLabel("");
                     setTokenTtl("3600");
                     setTokenMaxUses(1);
+                    setTokenPermissions(
+                      clonePermissionItems(DEFAULT_PAIRING_TOKEN_PERMISSIONS),
+                    );
                   }}
                   width="full"
                 >
-                  <Plus /> Generate Pairing Token
+                  <Plus /> {m.settings_modal_generate_pairing_token()}
                 </Button>
               )}
             </Stack>
@@ -626,6 +722,8 @@ const PairingTokenItem = ({
         ? `Expired ${new Date(Number(token.expiresAtUnix) * 1000).toLocaleString()}`
         : `Expires ${new Date(Number(token.expiresAtUnix) * 1000).toLocaleString()}`;
 
+  const permissionsSummary = formatPermissionsSummary(token.permissions);
+
   return (
     <Box p={3} borderWidth="1px" borderRadius="md">
       <Flex justify="space-between" align="center" width="full">
@@ -633,8 +731,11 @@ const PairingTokenItem = ({
           <Text fontSize="sm" fontWeight="medium">
             {token.label || "(no label)"}
           </Text>
-          <Text fontSize="xs" color={isExpired ? "red.500" : "gray.500"}>
+          <Text fontSize="xs" color={isExpired ? "fg.error" : "fg.muted"}>
             {expiryText} -- {usesText}
+          </Text>
+          <Text fontSize="xs" color="fg.muted">
+            {permissionsSummary}
           </Text>
         </Stack>
         <Flex gap={1} align="center">
@@ -642,7 +743,7 @@ const PairingTokenItem = ({
             size="xs"
             variant="ghost"
             onClick={() => setShowToken(!showToken)}
-            aria-label={showToken ? "Hide token" : "Show token"}
+            aria-label={showToken ? m.settings_modal_hide_token() : m.settings_modal_show_token()}
           >
             {showToken ? <FiEyeOff size={14} /> : <FiEye size={14} />}
           </IconButton>
@@ -650,7 +751,7 @@ const PairingTokenItem = ({
             size="xs"
             variant="ghost"
             onClick={onRemove}
-            aria-label="Remove token"
+            aria-label={m.settings_modal_remove_token()}
           >
             <Minus />
           </IconButton>
@@ -663,7 +764,7 @@ const PairingTokenItem = ({
             size="sm"
             variant="outline"
             onClick={() => navigator.clipboard.writeText(fullTokenString)}
-            aria-label="Copy token"
+            aria-label={m.settings_modal_copy_token()}
           >
             <Copy />
           </IconButton>
@@ -675,12 +776,7 @@ const PairingTokenItem = ({
 
 // --- Known Hosts List (with integrated pairing) ---
 
-const KnownHostsList = ({
-  items,
-  onUpdate,
-  peerStates,
-  config,
-}: any) => {
+const KnownHostsList = ({ items, onUpdate, peerStates, config }: any) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [pairToken, setPairToken] = useState("");
   const [pairInstanceUrl, setPairInstanceUrl] = useState("");
@@ -727,7 +823,7 @@ const KnownHostsList = ({
       const colonIdx = pairToken.indexOf(":");
       if (hashIdx === -1 || colonIdx === -1 || colonIdx > hashIdx) {
         throw new Error(
-          'Invalid token format. Expected "<keyid>:<secret>#<instanceid>"',
+          m.settings_modal_invalid_token_format_expected_keyidsecretinstanceid({ expected: "<keyid>:<secret>#<instanceid>" }),
         );
       }
       const keyId = pairToken.substring(0, colonIdx);
@@ -735,10 +831,10 @@ const KnownHostsList = ({
       const instanceId = pairToken.substring(hashIdx + 1);
 
       if (!keyId || !secret || !instanceId) {
-        throw new Error("Token is missing required fields");
+        throw new Error(m.settings_modal_token_is_missing_required_fields());
       }
       if (!pairInstanceUrl) {
-        throw new Error("Instance URL is required");
+        throw new Error(m.settings_modal_instance_url_is_required());
       }
 
       onUpdate([
@@ -763,9 +859,9 @@ const KnownHostsList = ({
       setPairToken("");
       setPairInstanceUrl("");
       setShowAddForm(false);
-      alerts.success("Server added to known hosts. Save settings to apply.");
+      alerts.success(m.settings_modal_server_added_to_known_hosts_save_settings_to_apply());
     } catch (e: any) {
-      alerts.error(formatErrorAlert(e, "Failed to add known host"));
+      alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_add_known_host()));
     }
   };
 
@@ -786,23 +882,22 @@ const KnownHostsList = ({
       {showAddForm ? (
         <Box p={4} borderWidth="1px" borderRadius="md">
           <Stack gap={3}>
-            <Text fontSize="sm" color="gray.500">
-              Paste a pairing token from another Backrest server, or leave blank
-              to configure manually.
+            <Text fontSize="sm" color="fg.muted">
+              {m.settings_modal_paste_a_pairing_token_from_another_backrest_server_or_leave()}
             </Text>
-            <Field label="Pairing Token (optional)">
+            <Field label={m.settings_modal_pairing_token_optional()}>
               <Input
                 value={pairToken}
                 onChange={(e) => setPairToken(e.target.value)}
-                placeholder='<keyid>:<secret>#<instanceid>'
+                placeholder={m.settings_modal_keyidsecretinstanceid()}
                 width="full"
               />
             </Field>
-            <Field label="Instance URL" required>
+            <Field label={m.settings_peer_instance_url()} required>
               <Input
                 value={pairInstanceUrl}
                 onChange={(e) => setPairInstanceUrl(e.target.value)}
-                placeholder="e.g. http://server:9898"
+                placeholder={m.settings_modal_eg_laptop2({ example: "http://server:9898" })}
                 width="full"
               />
             </Field>
@@ -819,7 +914,7 @@ const KnownHostsList = ({
                   setPairInstanceUrl("");
                 }}
               >
-                Cancel
+                {m.button_cancel()}
               </Button>
             </Flex>
           </Stack>
@@ -867,8 +962,7 @@ const PeerFormList = ({
     <Stack gap={4} width="full">
       {items.length === 0 && (
         <Text fontSize="sm" color="fg.muted" fontStyle="italic">
-          No trusted peers yet. Generate a pairing token above and share it with
-          another instance to get started.
+          {m.settings_modal_no_trusted_peers_yet_generate_a_pairing_token_above_and_shar()}
         </Text>
       )}
       {items.map((item: any, index: number) => (
@@ -922,7 +1016,13 @@ const PeerFormListItem = ({
               placeholder={m.settings_peer_key_id_placeholder()}
             />
           </Field>
-          <Flex gap={1} align="center" alignSelf="flex-start" mt={1} flexShrink={0}>
+          <Flex
+            gap={1}
+            align="center"
+            alignSelf="flex-start"
+            mt={1}
+            flexShrink={0}
+          >
             {peerState && (
               <PeerStateConnectionStatusIcon peerState={peerState} />
             )}
@@ -930,7 +1030,7 @@ const PeerFormListItem = ({
               size="xs"
               variant="ghost"
               onClick={onRemove}
-              aria-label="Remove"
+              aria-label={m.dynamic_list_remove()}
             >
               <Minus />
             </IconButton>
@@ -958,18 +1058,84 @@ const PeerFormListItem = ({
   );
 };
 
-const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) => {
-  const isAuthorizedClient = peerType === "authorizedClient";
+interface ScopeOptionItem {
+  label: string;
+  value: string;
+}
 
-  const repoOptions = createListCollection({
-    items: [
-      { label: m.settings_permission_scope_all(), value: "*" },
-      ...(config.repos || []).map((repo: any) => ({
-        label: repo.id,
-        value: `repo:${repo.id}`,
-      })),
-    ],
+// Shared-repo grants only filter repos pushed from host to client, whereas
+// config and operation permissions apply to both repositories and plans.
+const buildScopeOptionGroups = (
+  permType: string,
+  config: any,
+  currentScopes: string[],
+) => {
+  const supportsPlanScopes = permType !== "PERMISSION_RECEIVE_SHARED_REPOS";
+  const allOption: ScopeOptionItem = {
+    label: supportsPlanScopes
+      ? m.settings_permission_scope_all_repos_and_plans()
+      : m.settings_permission_scope_all(),
+    value: "*",
+  };
+  const repoItems: ScopeOptionItem[] = (config?.repos || []).map(
+    (repo: any) => ({
+      label: supportsPlanScopes ? `repo:${repo.id}` : repo.id,
+      value: `repo:${repo.id}`,
+    }),
+  );
+  const planItems: ScopeOptionItem[] = supportsPlanScopes
+    ? (config?.plans || []).map((plan: any) => ({
+        label: `plan:${plan.id}`,
+        value: `plan:${plan.id}`,
+      }))
+    : [];
+
+  const knownValues = new Set<string>([
+    allOption.value,
+    ...repoItems.map((i) => i.value),
+    ...planItems.map((i) => i.value),
+  ]);
+  const extraItems: ScopeOptionItem[] = [];
+  for (const scope of currentScopes) {
+    if (!scope || knownValues.has(scope)) continue;
+    knownValues.add(scope);
+    extraItems.push({ label: scope, value: scope });
+  }
+
+  const collection = createListCollection({
+    items: [allOption, ...repoItems, ...planItems, ...extraItems],
   });
+
+  return {
+    supportsPlanScopes,
+    allOption,
+    repoItems,
+    planItems,
+    extraItems,
+    collection,
+  };
+};
+
+const isRepoOnlyConfigScope = (permType: string, scopes: string[]) => {
+  if (
+    permType !== "PERMISSION_READ_WRITE_CONFIG" &&
+    permType !== "PERMISSION_READ_CONFIG"
+  ) {
+    return false;
+  }
+  const hasWildcard = scopes.includes("*");
+  const hasRepo = scopes.some((s) => s.startsWith("repo:"));
+  const hasPlan = scopes.some((s) => s.startsWith("plan:"));
+  return hasRepo && !hasWildcard && !hasPlan;
+};
+
+const PeerPermissionsTile = ({
+  permissions,
+  onUpdate,
+  config,
+  peerType,
+}: any) => {
+  const isAuthorizedClient = peerType === "authorizedClient";
 
   // Allowed permission types depend on direction. See proto/v1/config.proto:
   //   - Known host (client → host): READ_OPERATIONS lets us push our ops up,
@@ -980,16 +1146,16 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
   //     supports per-repo scopes). The other enum values exist on the proto
   //     but are no-ops on the host, so we don't expose them in the UI.
   // Permission type values must match what toJson produces for enum fields (string names, not numbers).
-  const permissionTypeItems = isAuthorizedClient
+  const basePermissionTypeItems = isAuthorizedClient
     ? [
         {
-          label: "Push shared repos",
+          label: m.settings_modal_push_shared_repos(),
           value: "PERMISSION_RECEIVE_SHARED_REPOS",
         },
       ]
     : [
         {
-          label: m.settings_permission_edit_repo(),
+          label: m.settings_permission_edit_config(),
           value: "PERMISSION_READ_WRITE_CONFIG",
         },
         {
@@ -997,11 +1163,23 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
           value: "PERMISSION_READ_OPERATIONS",
         },
         {
-          label: "Receive shared repos",
+          label: m.settings_modal_receive_shared_repos(),
           value: "PERMISSION_RECEIVE_SHARED_REPOS",
         },
       ];
-  const permissionTypeOptions = createListCollection({ items: permissionTypeItems });
+  const permissionTypeItems = [...basePermissionTypeItems];
+  for (const perm of permissions as PermissionFormItem[]) {
+    const val = perm.type?.toString();
+    if (val && !permissionTypeItems.some((item) => item.value === val)) {
+      permissionTypeItems.push({
+        label: permissionTypeLabel(val),
+        value: val,
+      });
+    }
+  }
+  const permissionTypeOptions = createListCollection({
+    items: permissionTypeItems,
+  });
 
   // Hide the scope picker when scopes are meaningless for this direction:
   //   - On a known host, RECEIVE_SHARED_REPOS is evaluated scope-lessly by the
@@ -1015,7 +1193,7 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
     const defaultType = isAuthorizedClient
       ? "PERMISSION_RECEIVE_SHARED_REPOS"
       : "PERMISSION_READ_OPERATIONS";
-    const next: any = { type: defaultType };
+    const next: PermissionFormItem = { type: defaultType };
     if (showScopesFor(defaultType)) {
       next.scopes = ["*"];
     }
@@ -1030,7 +1208,15 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
 
   const handleUpdate = (index: number, field: string, val: any) => {
     const next = [...permissions];
-    next[index] = { ...next[index], [field]: val };
+    const updated: PermissionFormItem = { ...next[index], [field]: val };
+    if (field === "type") {
+      if (!showScopesFor(val)) {
+        delete updated.scopes;
+      } else if (!updated.scopes?.length) {
+        updated.scopes = ["*"];
+      }
+    }
+    next[index] = updated;
     onUpdate(next);
   };
 
@@ -1039,62 +1225,47 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
       <Text fontWeight="bold" fontSize="sm">
         {m.settings_peer_permissions()}
       </Text>
-      {permissions.map((perm: any, index: number) => (
-        <Box
-          key={index}
-          p={3}
-          borderWidth="1px"
-          borderRadius="sm"
-          bg="gray.50"
-          _dark={{ bg: "gray.800" }}
-        >
-          <Flex gap={2} align="flex-end">
-            <Field label={m.settings_peer_permission_type()} flex={1}>
-              <SelectRoot
-                collection={permissionTypeOptions}
-                value={[perm.type.toString()]}
-                onValueChange={(e: any) =>
-                  handleUpdate(index, "type", e.value[0])
-                }
-              >
-                {/* @ts-ignore */}
-                <SelectTrigger>
-                  {/* @ts-ignore */}
-                  <SelectValueText
-                    placeholder={m.settings_permission_type_placeholder()}
-                  />
-                </SelectTrigger>
-                {/* @ts-ignore */}
-                <SelectContent zIndex={2000}>
-                  {permissionTypeOptions.items.map((o: any) => (
-                    <SelectItem item={o} key={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </SelectRoot>
-            </Field>
-
-            {showScopesFor(perm.type) && (
-              <Field label={m.settings_peer_permission_scopes()} flex={1}>
+      {permissions.map((perm: any, index: number) => {
+        const currentScopes: string[] = perm.scopes || [];
+        const scopeGroups = buildScopeOptionGroups(
+          perm.type,
+          config,
+          currentScopes,
+        );
+        const showRepoOnlyPlanHint = isRepoOnlyConfigScope(
+          perm.type,
+          currentScopes,
+        );
+        return (
+          <Box
+            key={index}
+            p={3}
+            borderWidth="1px"
+            borderRadius="sm"
+            bg="bg.muted"
+          >
+            <Flex gap={2} align="flex-end">
+              <Field label={m.settings_peer_permission_type()} flex={1}>
                 <SelectRoot
-                  multiple
-                  collection={repoOptions}
-                  value={perm.scopes}
-                  onValueChange={(e: any) =>
-                    handleUpdate(index, "scopes", e.value)
-                  }
+                  collection={permissionTypeOptions}
+                  positioning={{ strategy: "fixed" }}
+                  value={[perm.type.toString()]}
+                  onValueChange={(e: any) => {
+                    if (e.value[0]) {
+                      handleUpdate(index, "type", e.value[0]);
+                    }
+                  }}
                 >
                   {/* @ts-ignore */}
                   <SelectTrigger>
                     {/* @ts-ignore */}
                     <SelectValueText
-                      placeholder={m.settings_permission_scope_placeholder()}
+                      placeholder={m.settings_permission_type_placeholder()}
                     />
                   </SelectTrigger>
                   {/* @ts-ignore */}
-                  <SelectContent zIndex={2000}>
-                    {repoOptions.items.map((o: any) => (
+                  <SelectContent portalled={false} zIndex={2000}>
+                    {permissionTypeOptions.items.map((o: any) => (
                       <SelectItem item={o} key={o.value}>
                         {o.label}
                       </SelectItem>
@@ -1102,19 +1273,116 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
                   </SelectContent>
                 </SelectRoot>
               </Field>
-            )}
 
-            <IconButton
-              size="sm"
-              variant="ghost"
-              onClick={() => handleRemove(index)}
-              aria-label="Remove Permission"
-            >
-              <Minus size={14} />
-            </IconButton>
-          </Flex>
-        </Box>
-      ))}
+              {showScopesFor(perm.type) && (
+                <Field label={m.settings_peer_permission_scopes()} flex={1}>
+                  <SelectRoot
+                    multiple
+                    collection={scopeGroups.collection}
+                    positioning={{ strategy: "fixed" }}
+                    value={currentScopes}
+                    onValueChange={(e: any) =>
+                      handleUpdate(index, "scopes", e.value)
+                    }
+                  >
+                    {/* @ts-ignore */}
+                    <SelectTrigger>
+                      {/* @ts-ignore */}
+                      <SelectValueText
+                        placeholder={
+                          scopeGroups.supportsPlanScopes
+                            ? m.settings_permission_scope_repos_and_plans_placeholder()
+                            : m.settings_permission_scope_placeholder()
+                        }
+                      />
+                    </SelectTrigger>
+                    {/* @ts-ignore */}
+                    <SelectContent portalled={false} zIndex={2000}>
+                      <SelectItem
+                        item={scopeGroups.allOption}
+                        key={scopeGroups.allOption.value}
+                      >
+                        {scopeGroups.allOption.label}
+                      </SelectItem>
+                      {scopeGroups.supportsPlanScopes ? (
+                        <>
+                          {scopeGroups.repoItems.length > 0 && (
+                            <>
+                              <Text
+                                fontSize="xs"
+                                fontWeight="bold"
+                                color="fg.muted"
+                                px={2}
+                                py={1}
+                                mt={1}
+                                borderTopWidth="1px"
+                                borderColor="border"
+                              >
+                                {m.app_menu_repos()}
+                              </Text>
+                              {scopeGroups.repoItems.map((o) => (
+                                <SelectItem item={o} key={o.value}>
+                                  {o.label}
+                                </SelectItem>
+                              ))}
+                            </>
+                          )}
+                          {scopeGroups.planItems.length > 0 && (
+                            <>
+                              <Text
+                                fontSize="xs"
+                                fontWeight="bold"
+                                color="fg.muted"
+                                px={2}
+                                py={1}
+                                mt={1}
+                                borderTopWidth="1px"
+                                borderColor="border"
+                              >
+                                {m.app_menu_plans()}
+                              </Text>
+                              {scopeGroups.planItems.map((o) => (
+                                <SelectItem item={o} key={o.value}>
+                                  {o.label}
+                                </SelectItem>
+                              ))}
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        scopeGroups.repoItems.map((o) => (
+                          <SelectItem item={o} key={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))
+                      )}
+                      {scopeGroups.extraItems.map((o) => (
+                        <SelectItem item={o} key={o.value}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
+                </Field>
+              )}
+
+              <IconButton
+                size="sm"
+                variant="ghost"
+                onClick={() => handleRemove(index)}
+                aria-label={m.settings_modal_remove_permission()}
+              >
+                <Minus size={14} />
+              </IconButton>
+            </Flex>
+            {showRepoOnlyPlanHint && (
+              <Text fontSize="xs" color="orange.fg" mt={2}>
+                {m.settings_permission_repo_only_plans_hint()}
+              </Text>
+            )}
+          </Box>
+        );
+      })}
       <Button
         size="xs"
         variant="ghost"
@@ -1127,22 +1395,12 @@ const PeerPermissionsTile = ({ permissions, onUpdate, config, peerType }: any) =
   );
 };
 
-const Alert = ({ status, children }: any) => (
-  <Box
-    p={4}
-    borderRadius="md"
-    bg={status === "warning" ? "orange.100" : "blue.100"}
-    color={status === "warning" ? "orange.800" : "blue.800"}
-    _dark={{ bg: "orange.900", color: "orange.200" }}
-  >
-    {children}
-  </Box>
-);
-
 const languageNames: Record<string, string> = {
   en: "English",
   de: "Deutsch",
-  zh: "中文",
+  zh: "简体中文",
+  "zh-TW": "繁體中文 (台灣)",
+  "zh-HK": "繁體中文 (香港)",
   hi: "हिन्दी",
   es: "Español",
   ar: "العربية",
@@ -1153,6 +1411,8 @@ const languageNames: Record<string, string> = {
   id: "Bahasa Indonesia",
   it: "Italiano",
   ja: "日本語",
+  ko: "한국어",
+  pl: "Polski",
 };
 
 const UserSettingsForm = () => {
@@ -1172,7 +1432,7 @@ const UserSettingsForm = () => {
         // @ts-ignore
         m.settings_field_language
           ? m.settings_field_language()
-          : "Display Language"
+          : m.settings_field_language()
       }
     >
       <SelectRoot
@@ -1183,7 +1443,7 @@ const UserSettingsForm = () => {
         {/* @ts-ignore */}
         <SelectTrigger>
           {/* @ts-ignore */}
-          <SelectValueText placeholder="Select language" />
+          <SelectValueText placeholder={m.settings_modal_select_language()} />
         </SelectTrigger>
         {/* @ts-ignore */}
         <SelectContent zIndex={2000}>

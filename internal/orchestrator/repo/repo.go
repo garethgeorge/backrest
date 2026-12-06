@@ -1,13 +1,17 @@
 package repo
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
+	"os/exec"
 	"path"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +20,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
+	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/google/shlex"
@@ -30,6 +35,79 @@ type RepoOrchestrator struct {
 	config     *v1.Config
 	repoConfig *v1.Repo
 	repo       *restic.Repo
+}
+
+// ErrMissingRepoPassword is returned when a repository has no password source
+// configured in its own config, flags, or the Backrest process environment.
+var ErrMissingRepoPassword = errors.New("missing repo password: provide a password, set RESTIC_PASSWORD, RESTIC_PASSWORD_FILE, or RESTIC_PASSWORD_COMMAND in the repo or process environment, or pass --insecure-no-password")
+
+var passwordEnvVars = []string{
+	"RESTIC_PASSWORD",
+	"RESTIC_PASSWORD_FILE",
+	"RESTIC_PASSWORD_COMMAND",
+}
+
+// ValidateRepoPassword checks that repoConfig has a repository password source
+// when executed by restic (an inline password, RESTIC_PASSWORD* in repo.Env or
+// the process environment, or a password/--insecure-no-password flag).
+func ValidateRepoPassword(repoConfig *v1.Repo) error {
+	if repoConfig == nil {
+		return errors.New("repo is required")
+	}
+
+	resolvedEnv := make(map[string]string, len(passwordEnvVars))
+	for _, key := range passwordEnvVars {
+		resolvedEnv[key] = os.Getenv(key)
+	}
+
+	if p := repoConfig.GetPassword(); p != "" {
+		resolvedEnv["RESTIC_PASSWORD"] = p
+		resolvedEnv["RESTIC_PASSWORD_FILE"] = ""
+		resolvedEnv["RESTIC_PASSWORD_COMMAND"] = ""
+	}
+
+	for _, e := range repoConfig.GetEnv() {
+		key, val, ok := strings.Cut(ExpandEnv(e), "=")
+		if !ok {
+			continue
+		}
+		if _, isPwVar := resolvedEnv[key]; isPwVar {
+			resolvedEnv[key] = val
+		}
+	}
+
+	for _, key := range passwordEnvVars {
+		if resolvedEnv[key] != "" {
+			return nil
+		}
+	}
+
+	flagArgs, err := parseResticFlags(repoConfig.GetFlags(), repoConfig.GetId())
+	if err != nil {
+		return err
+	}
+
+	for i := 0; i < len(flagArgs); i++ {
+		arg := flagArgs[i]
+		switch {
+		case arg == "--insecure-no-password":
+			return nil
+		case arg == "--password-file", arg == "-p", arg == "--password-command":
+			if i+1 < len(flagArgs) && flagArgs[i+1] != "" {
+				return nil
+			}
+		case strings.HasPrefix(arg, "--password-file=") && len(arg) > len("--password-file="):
+			return nil
+		case strings.HasPrefix(arg, "--password-command=") && len(arg) > len("--password-command="):
+			return nil
+		case strings.HasPrefix(arg, "-p=") && len(arg) > len("-p="):
+			return nil
+		case strings.HasPrefix(arg, "-p") && len(arg) > 2 && arg[2] != '=':
+			return nil
+		}
+	}
+
+	return ErrMissingRepoPassword
 }
 
 // NewRepoOrchestrator accepts a config and a repo that is configured with the properties of that config object.
@@ -59,12 +137,14 @@ func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath stri
 		}
 	}
 
-	for _, f := range repoConfig.GetFlags() {
-		args, err := shlex.Split(ExpandEnv(f))
-		if err != nil {
-			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoConfig.Id, err)
-		}
-		opts = append(opts, restic.WithFlags(args...))
+	expandedURI := ExpandEnv(repoConfig.GetUri())
+
+	flags, err := prepareResticFlags(expandedURI, repoConfig.Id, repoConfig.GetFlags())
+	if err != nil {
+		return nil, err
+	}
+	if len(flags) > 0 {
+		opts = append(opts, restic.WithFlags(flags...))
 	}
 
 	// Resolve command prefix
@@ -74,14 +154,7 @@ func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath stri
 		opts = append(opts, extraOpts...)
 	}
 
-	// Add BatchMode=yes to sftp.args if it's not already set.
-	if slices.IndexFunc(repoConfig.GetFlags(), func(a string) bool {
-		return strings.Contains(a, "sftp.args")
-	}) == -1 {
-		opts = append(opts, restic.WithFlags("-o", "sftp.args=-oBatchMode=yes"))
-	}
-
-	repo := restic.NewRepo(resticPath, ExpandEnv(repoConfig.GetUri()), opts...)
+	repo := restic.NewRepo(resticPath, expandedURI, opts...)
 
 	return &RepoOrchestrator{
 		config:     config,
@@ -98,6 +171,132 @@ func (r *RepoOrchestrator) Exists(ctx context.Context) error {
 	return r.repo.Exists(ctx)
 }
 
+// ProbeSFTPStderr invokes OpenSSH directly with stdin attached to /dev/null and
+// captures its stderr synchronously until ssh exits. This works around a race
+// in restic's sftp backend where restic can exit on stdout EOF before draining
+// ssh's stderr pipe. Returns ("", nil) if the repository is not a standard
+// ssh-backed sftp repository (e.g. non-sftp URI or custom sftp.command).
+func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) {
+	expandedURI := ExpandEnv(r.repoConfig.GetUri())
+	args, ok := sftpProbeArgs(expandedURI, r.repoConfig.GetId(), r.repoConfig.GetFlags())
+	if !ok {
+		return "", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, "ssh", args...)
+	platformutil.SetPlatformOptions(cmd)
+	cmd.Env = os.Environ()
+	for _, e := range r.repoConfig.GetEnv() {
+		cmd.Env = append(cmd.Env, ExpandEnv(e))
+	}
+	// cmd.Stdin left nil -> os.DevNull, so internal-sftp exits immediately on
+	// EOF if authentication succeeds rather than hanging.
+	cmd.Stdout = io.Discard
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	return stderr.String(), err
+}
+
+func sftpProbeArgs(uri, repoID string, rawFlags []string) ([]string, bool) {
+	if !strings.HasPrefix(uri, "sftp:") {
+		return nil, false
+	}
+
+	flags, err := prepareResticFlags(uri, repoID, rawFlags)
+	if err != nil {
+		return nil, false
+	}
+
+	hasSftpCommand := false
+	sftpArgs := ""
+	forEachResticOption(flags, func(opt string) string {
+		for _, seg := range splitResticCSVOptions(opt) {
+			trimmed := strings.TrimSpace(seg)
+			if strings.HasPrefix(trimmed, "sftp.command=") {
+				hasSftpCommand = true
+			}
+			if val, ok := strings.CutPrefix(trimmed, "sftp.args="); ok {
+				sftpArgs = val
+			}
+		}
+		return opt
+	})
+	if hasSftpCommand {
+		return nil, false
+	}
+
+	user, host, port, ok := parseSFTPUriTarget(uri)
+	if !ok || host == "" || strings.HasPrefix(host, "-") || strings.HasPrefix(user, "-") || strings.HasPrefix(port, "-") {
+		return nil, false
+	}
+
+	// Put -oBatchMode=yes first so OpenSSH first-match-wins keeps probing non-interactive.
+	args := []string{"-oBatchMode=yes"}
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	if user != "" {
+		args = append(args, "-l", user)
+	}
+	if sftpArgs != "" {
+		extra, err := shlex.Split(sftpArgs)
+		if err != nil {
+			return nil, false
+		}
+		if len(extra) > 0 && extra[0] == "-oBatchMode=yes" {
+			extra = extra[1:]
+		}
+		args = append(args, extra...)
+	}
+	args = append(args, "-s", "--", host, "sftp")
+	return args, true
+}
+
+func parseSFTPUriTarget(uri string) (user, host, port string, ok bool) {
+	switch {
+	case strings.HasPrefix(uri, "sftp://"):
+		u, err := url.Parse(uri)
+		if err != nil {
+			return "", "", "", false
+		}
+		if u.User != nil {
+			user = u.User.Username()
+		}
+		host = u.Hostname()
+		port = u.Port()
+		if host == "" {
+			return "", "", "", false
+		}
+		return user, host, port, true
+	case strings.HasPrefix(uri, "sftp:"):
+		rest := strings.TrimPrefix(uri, "sftp:")
+		hostPart, _, hasColon := strings.Cut(rest, ":")
+		if !hasColon || hostPart == "" {
+			return "", "", "", false
+		}
+		if at := strings.LastIndex(hostPart, "@"); at != -1 {
+			user = hostPart[:at]
+			host = hostPart[at+1:]
+		} else {
+			host = hostPart
+		}
+		if host == "" {
+			return "", "", "", false
+		}
+		return user, host, "", true
+	default:
+		return "", "", "", false
+	}
+}
+
 func (r *RepoOrchestrator) Init(ctx context.Context) error {
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
@@ -105,11 +304,15 @@ func (r *RepoOrchestrator) Init(ctx context.Context) error {
 	return r.repo.Init(ctx)
 }
 
+// Snapshots and SnapshotsForPlan use --no-lock unconditionally, matching
+// ListSnapshotFiles below, to avoid cancellation-orphaned listing locks and
+// allow snapshot browsing during repository maintenance.
+// See https://github.com/garethgeorge/backrest/pull/892#discussion_r2330841541.
 func (r *RepoOrchestrator) Snapshots(ctx context.Context) ([]*restic.Snapshot, error) {
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	snapshots, err := r.repo.Snapshots(ctx)
+	snapshots, err := r.repo.Snapshots(ctx, restic.WithFlags("--no-lock"))
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for repo %v: %w", r.repoConfig.Id, err)
 	}
@@ -126,7 +329,9 @@ func (r *RepoOrchestrator) SnapshotsForPlan(ctx context.Context, plan *v1.Plan) 
 		tags = append(tags, TagForInstance(r.config.Instance))
 	}
 
-	snapshots, err := r.repo.Snapshots(ctx, restic.WithFlags("--tag", strings.Join(tags, ",")))
+	snapshots, err := r.repo.Snapshots(ctx,
+		restic.WithFlags("--tag", strings.Join(tags, ",")),
+		restic.WithFlags("--no-lock"))
 	if err != nil {
 		return nil, fmt.Errorf("get snapshots for plan %q: %w", plan.Id, err)
 	}
@@ -214,17 +419,26 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 }
 
 func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...restic.GenericOption) ([]*v1.ResticSnapshot, error) {
+	if policy == nil {
+		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
+	}
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		r.logger(ctx).Debug("skipping forget, retention policy is keep-all")
+		return nil, nil
+	}
+
+	resticPolicy := protoutil.RetentionPolicyFromProto(policy)
+	if resticPolicy == nil {
+		return nil, fmt.Errorf("repo %q: forget called with invalid retention policy", r.repoConfig.Id)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	if policy == nil {
-		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)
-	}
-
 	result, err := r.repo.Forget(
-		ctx, protoutil.RetentionPolicyFromProto(policy),
+		ctx, resticPolicy,
 		opts...,
 	)
 	if err != nil {
@@ -315,6 +529,10 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
+	if runtime.GOOS == "windows" {
+		target = platformutil.DenormalizeWindowsPath(target)
+	}
+
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
 
 	var opts []restic.GenericOption
@@ -371,11 +589,11 @@ func (r *RepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 func (r *RepoOrchestrator) Unlock(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ctx, flush := forwardResticLogs(ctx)
+	defer flush()
 
 	r.logger(ctx).Debug("unlocking repo", zap.String("repo", r.repoConfig.Id))
-	r.repo.Unlock(ctx)
-
-	return nil
+	return r.repo.Unlock(ctx)
 }
 
 func (r *RepoOrchestrator) Stats(ctx context.Context) (*v1.RepoStats, error) {
@@ -456,7 +674,233 @@ var globEscapeReplacer = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[
 
 func escapeGlob(s string) string {
 	if runtime.GOOS == "windows" {
-		return s // escaping is not supported on Windows
+		// filepath.Match disables backslash escaping on Windows, but the
+		// character class "[[]" matches a literal '['. Outside a class, ']'
+		// is already literal ("[]]" is invalid). Do not substitute '?': that
+		// could restore and overwrite unselected siblings in the target.
+		return strings.ReplaceAll(s, "[", "[[]")
 	}
 	return globEscapeReplacer.Replace(s)
+}
+
+func parseResticFlags(rawFlags []string, repoID string) ([]string, error) {
+	var parsedFlags []string
+	for _, f := range rawFlags {
+		args, err := shlex.Split(ExpandEnv(f))
+		if err != nil {
+			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoID, err)
+		}
+		parsedFlags = append(parsedFlags, args...)
+	}
+	return parsedFlags, nil
+}
+
+func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error) {
+	parsedFlags, err := parseResticFlags(rawFlags, repoID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasSftpCommand := false
+	hasSftpArgs := false
+	forEachResticOption(parsedFlags, func(opt string) string {
+		if hasOptionKey(opt, "sftp.command") {
+			hasSftpCommand = true
+		}
+		if hasOptionKey(opt, "sftp.args") {
+			hasSftpArgs = true
+		}
+		return opt
+	})
+
+	if hasSftpArgs && !hasSftpCommand {
+		mapResticOptionSegments(parsedFlags, func(seg string) (string, bool) {
+			val, ok := strings.CutPrefix(strings.TrimSpace(seg), "sftp.args=")
+			if !ok {
+				return seg, false
+			}
+			val = sanitizeSftpArgsValue(val)
+			if !strings.Contains(strings.ToLower(val), "batchmode") {
+				if val == "" {
+					val = "-oBatchMode=yes"
+				} else {
+					val = "-oBatchMode=yes " + val
+				}
+			}
+			return "sftp.args=" + val, true
+		})
+	} else if !hasSftpArgs && !hasSftpCommand && strings.HasPrefix(uri, "sftp:") {
+		parsedFlags = append(parsedFlags, "-o", "sftp.args=-oBatchMode=yes")
+	}
+
+	return parsedFlags, nil
+}
+
+func forEachResticOption(args []string, fn func(opt string) string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if rest, ok := strings.CutPrefix(arg, "--option="); ok {
+			args[i] = "--option=" + fn(rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(arg, "-o"); ok && rest != "" {
+			args[i] = "-o" + fn(rest)
+			continue
+		}
+		if (arg == "-o" || arg == "--option") && i+1 < len(args) {
+			args[i+1] = fn(args[i+1])
+			i++
+		}
+	}
+}
+
+func mapResticOptionSegments(args []string, fn func(seg string) (string, bool)) {
+	forEachResticOption(args, func(opt string) string {
+		segments := splitResticCSVOptions(opt)
+		changed := false
+		for i, seg := range segments {
+			if updated, ok := fn(seg); ok {
+				segments[i] = updated
+				changed = true
+			}
+		}
+		if !changed {
+			return opt
+		}
+		for i, seg := range segments {
+			segments[i] = quoteResticCSVField(seg)
+		}
+		return strings.Join(segments, ",")
+	})
+}
+
+func splitResticCSVOptions(opt string) []string {
+	if opt == "" {
+		return []string{""}
+	}
+	r := csv.NewReader(strings.NewReader(opt))
+	r.FieldsPerRecord = -1
+	if fields, err := r.Read(); err == nil {
+		return fields
+	}
+	return splitCSVOptionsFallback(opt)
+}
+
+func splitCSVOptionsFallback(opt string) []string {
+	var segments []string
+	start := 0
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(opt); i++ {
+		c := opt[i]
+		switch {
+		case c == '\'' && !inDouble:
+			if inSingle || strings.IndexByte(opt[i+1:], '\'') != -1 {
+				inSingle = !inSingle
+			}
+		case c == '"' && !inSingle:
+			if inDouble || strings.IndexByte(opt[i+1:], '"') != -1 {
+				inDouble = !inDouble
+			}
+		case c == ',' && !inSingle && !inDouble:
+			segments = append(segments, opt[start:i])
+			start = i + 1
+		}
+	}
+	segments = append(segments, opt[start:])
+	return segments
+}
+
+func quoteResticCSVField(field string) string {
+	if strings.ContainsAny(field, `",`) {
+		return `"` + strings.ReplaceAll(field, `"`, `""`) + `"`
+	}
+	return field
+}
+
+func hasOptionKey(opt, key string) bool {
+	prefix := key + "="
+	for _, part := range splitResticCSVOptions(opt) {
+		if strings.HasPrefix(strings.TrimSpace(part), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeSftpArgsValue rewrites legacy double-quoted paths inside sftp.args
+// (which cause restic's CSV --option parser to fail with `bare " in non-quoted-field`)
+// without altering backslashes (preserving Windows paths). Standalone paths
+// with whitespace are wrapped in single quotes for restic's sftp splitter;
+// OpenSSH -oKey="path with spaces" options preserve inner double quotes inside
+// single quotes so OpenSSH does not split the option value on whitespace.
+func sanitizeSftpArgsValue(val string) string {
+	val = strings.ReplaceAll(val, "-i @", "-i ")
+	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' &&
+		strings.HasPrefix(val[1:], "-") && !strings.Contains(val[1:len(val)-1], `"`) {
+		val = val[1 : len(val)-1]
+	}
+	if !strings.Contains(val, `"`) {
+		return val
+	}
+
+	var out []string
+	var rawBuf strings.Builder
+	var unquotedBuf strings.Builder
+	hasDoubleQuote := false
+	hasSingleQuote := false
+	inSingle := false
+	inDouble := false
+
+	flush := func() {
+		if rawBuf.Len() == 0 && !hasDoubleQuote {
+			return
+		}
+		rawTok := rawBuf.String()
+		unquotedTok := unquotedBuf.String()
+		rawBuf.Reset()
+		unquotedBuf.Reset()
+
+		tok := unquotedTok
+		if hasDoubleQuote && strings.ContainsAny(unquotedTok, " \t") && !hasSingleQuote {
+			eqIdx := strings.IndexByte(unquotedTok, '=')
+			dqIdx := strings.IndexByte(rawTok, '"')
+			if eqIdx != -1 && dqIdx > eqIdx {
+				// OpenSSH option like -oUserKnownHostsFile="/path with space/kh":
+				// keep literal double quotes inside single quotes so ssh keeps the
+				// spaced path as one file instead of splitting on whitespace.
+				key := unquotedTok[:eqIdx]
+				valPart := unquotedTok[eqIdx+1:]
+				tok = "'" + key + `="` + valPart + `"` + "'"
+			} else {
+				tok = "'" + unquotedTok + "'"
+			}
+		} else if !hasDoubleQuote {
+			tok = rawTok
+		}
+		hasDoubleQuote = false
+		hasSingleQuote = false
+		out = append(out, tok)
+	}
+
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		switch {
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+			hasSingleQuote = true
+			rawBuf.WriteByte(c)
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+			hasDoubleQuote = true
+			rawBuf.WriteByte(c)
+		case (c == ' ' || c == '\t') && !inSingle && !inDouble:
+			flush()
+		default:
+			rawBuf.WriteByte(c)
+			unquotedBuf.WriteByte(c)
+		}
+	}
+	flush()
+	return strings.Join(out, " ")
 }

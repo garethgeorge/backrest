@@ -1,4 +1,8 @@
 .parcel-cache
 node_modules
-dist
+dist/*
+!dist/.gitkeep
 dist-windows
+e2e/.cache/
+playwright-report/
+test-results/
