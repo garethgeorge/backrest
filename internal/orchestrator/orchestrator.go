@@ -163,9 +163,11 @@ func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.
 			zap.Int("deleted_ops", len(toDelete)))
 	}
 
-	// initialize any uninitialized repos.
+	// initialize any uninitialized repos. A repo that can't be initialized (e.g.
+	// its backend is temporarily unreachable) must not prevent startup: it keeps
+	// AutoInitialize set and is retried on the next start.
 	if err := o.autoInitReposIfNeeded(resticBin); err != nil {
-		return nil, fmt.Errorf("auto-initialize repos: %w", err)
+		zap.L().Error("failed to auto-initialize some repos, will retry on next startup", zap.Error(err))
 	}
 
 	// apply starting configuration which also queues initial tasks.
@@ -279,6 +281,10 @@ func (o *Orchestrator) RefreshConfig() error {
 }
 
 func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error) {
+	if cfg == nil {
+		return nil, errors.New("config is nil")
+	}
+	cfg = withoutPendingRepos(cfg)
 	for _, repo := range cfg.Repos {
 		if repo.Guid == "" {
 			return nil, errors.New("guid is required for all repos")
@@ -295,6 +301,35 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error
 	o.mu.Unlock()
 
 	return o.scheduleDefaultTasksLocked(cfg)
+}
+
+// withoutPendingRepos returns a copy of cfg without the repos still waiting for
+// auto-initialization (no GUID yet) and the plans that use them. They stay in
+// the stored config and are picked up once a later startup or RefreshConfig
+// initializes them.
+func withoutPendingRepos(cfg *v1.Config) *v1.Config {
+	if cfg == nil {
+		return nil
+	}
+	pending := map[string]bool{}
+	for _, r := range cfg.Repos {
+		if r.Guid == "" && r.AutoInitialize {
+			pending[r.Id] = true
+		}
+	}
+	if len(pending) == 0 {
+		return cfg
+	}
+	cfg = proto.Clone(cfg).(*v1.Config)
+	cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool { return pending[r.Id] })
+	cfg.Plans = slices.DeleteFunc(cfg.Plans, func(p *v1.Plan) bool {
+		if pending[p.Repo] {
+			zap.L().Warn("skipping plan until its repo is initialized", zap.String("plan", p.Id), zap.String("repo", p.Repo))
+			return true
+		}
+		return false
+	})
+	return cfg
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
