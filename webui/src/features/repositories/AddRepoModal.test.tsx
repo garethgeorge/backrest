@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { create } from "@bufbuild/protobuf";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
@@ -498,12 +498,14 @@ describe("AddRepoModal", () => {
     );
   });
 
-  it("keeps URI disabled for remote-origin read-only repositories while keeping JSON Preview accessible", async () => {
+  it("keeps URI and custom toggles disabled for remote-origin read-only repositories while keeping JSON Preview accessible", async () => {
     const template = makeRepo({
       id: "remote-repo",
       uri: "/tmp/remote",
       password: "pw",
       originInstanceId: "peer-1",
+      autoUnlock: false,
+      shared: false,
     });
 
     const { user } = renderWithProviders(<AddRepoModal template={template} />, {
@@ -519,14 +521,48 @@ describe("AddRepoModal", () => {
       screen.queryByText(m.add_repo_modal_field_uri_edit_hint()),
     ).not.toBeInTheDocument();
 
+    const fieldset = nameInput.closest("fieldset") as HTMLFieldSetElement;
+    expect(fieldset).toBeDisabled();
+    expect(fieldset.style.pointerEvents).toBe("none");
+
+    // Verify custom ToggleField controls are disabled and synthetic clicks
+    // cannot mutate formData on read-only remote-origin repositories.
+    const autoUnlockLabel = screen
+      .getByText(m.add_repo_modal_field_auto_unlock())
+      .closest("label") as HTMLLabelElement;
+    const sharedLabel = screen
+      .getByText(m.add_repo_modal_shared())
+      .closest("label") as HTMLLabelElement;
+    const autoUnlockCheckbox = autoUnlockLabel.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    const sharedCheckbox = sharedLabel.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(autoUnlockCheckbox).toBeDisabled();
+    expect(sharedCheckbox).toBeDisabled();
+
+    fireEvent.click(autoUnlockLabel.firstElementChild as HTMLElement);
+    fireEvent.click(autoUnlockCheckbox);
+    fireEvent.click(sharedLabel.firstElementChild as HTMLElement);
+    fireEvent.click(sharedCheckbox);
+
+    expect(autoUnlockCheckbox).not.toBeChecked();
+    expect(sharedCheckbox).not.toBeChecked();
+    expect(
+      screen.queryByText(m.add_repo_modal_shared_forget_hint()),
+    ).not.toBeInTheDocument();
+
+    // JSON Preview lives outside the disabled fieldset so it remains clickable.
     const previewTrigger = screen.getByRole("button", {
       name: m.add_repo_modal_preview_json(),
     });
     expect(previewTrigger).toBeEnabled();
     await user.click(previewTrigger);
-    expect(
-      await screen.findByText(/"id": "remote-repo"/),
-    ).toBeInTheDocument();
+    const jsonPreview = await screen.findByText(/"id": "remote-repo"/);
+    expect(jsonPreview).toBeInTheDocument();
+    expect(jsonPreview).toHaveTextContent(/"autoUnlock": false/);
+    expect(jsonPreview).toHaveTextContent(/"shared": false/);
   });
 
   it("shows error when Test Configuration finds no repo at a changed URI in edit mode", async () => {
@@ -744,6 +780,41 @@ describe("SFTP helpers", () => {
       }),
     ).toEqual([
       `--option=sftp.args='-oBatchMode=yes -i "C:\\Users\\Alice Smith\\.ssh\\id_ed25519" -oUserKnownHostsFile="C:\\Users\\Alice Smith\\.ssh\\known_hosts"'`,
+    ]);
+
+    // Collapses duplicate sftp.args directives on update (across separate lines
+    // and when co-located on a single line with sibling flags).
+    expect(
+      applySftpConfigToFlags(
+        [
+          `--no-cache`,
+          `-o sftp.args="-F /config/.ssh/config"`,
+          `--option=sftp.args='-i /stale/key'`,
+        ],
+        {
+          identityFile: "/new/key",
+          port: 2222,
+          knownHostsPath: "",
+        },
+      ),
+    ).toEqual([
+      `--no-cache`,
+      `--option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -i /new/key -p 2222'`,
+    ]);
+
+    expect(
+      applySftpConfigToFlags(
+        [
+          `--no-cache -o sftp.args="-F /config/.ssh/config" --option=sftp.args='-i /stale/key' --verbose`,
+        ],
+        {
+          identityFile: "",
+          port: 2323,
+          knownHostsPath: "",
+        },
+      ),
+    ).toEqual([
+      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 2323' --verbose`,
     ]);
   });
 });

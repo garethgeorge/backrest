@@ -71,6 +71,7 @@ export const ToggleField: React.FC<ToggleFieldProps> = ({
       </Box>
       <input
         type="checkbox"
+        disabled={disabled}
         checked={checked}
         onChange={(e) => !disabled && onChange(e.target.checked)}
         style={{ display: "none" }}

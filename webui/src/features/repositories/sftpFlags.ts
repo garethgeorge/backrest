@@ -353,7 +353,7 @@ const replaceOptionInFlags = (
 
   const startLine = next[match.startFlagIndex] || "";
   const endLine = next[match.endFlagIndex] || "";
-  const newStart = startLine.slice(0, match.startOffset).trim();
+  const newStart = startLine.slice(0, match.startOffset).trimEnd();
   const afterEnd = endLine.slice(match.endOffset).trimStart();
   const newEnd = [replacement, afterEnd].filter(Boolean).join(" ");
 
@@ -431,6 +431,9 @@ export const applySftpConfigToFlags = (
   const flagStr = `--option=sftp.args='${sftpArgs}'`;
 
   if (firstMatch) {
+    for (let i = matches.length - 1; i >= 1; i--) {
+      flags = replaceOptionInFlags(flags, matches[i], null);
+    }
     return replaceOptionInFlags(flags, firstMatch, flagStr);
   }
   flags.push(flagStr);
