@@ -94,6 +94,25 @@ func TestEventEmitter_Emit_NoBlock(t *testing.T) {
 	}
 }
 
+func TestEventEmitter_SubscribeWithCapacity(t *testing.T) {
+	t.Parallel()
+	em := &EventEmitter[int]{}
+	ch := em.SubscribeWithCapacity(1)
+	defer em.Unsubscribe(ch)
+
+	// Emit before anyone is reading; buffered channel must retain the event.
+	em.Emit(7)
+
+	select {
+	case got := <-ch:
+		if got != 7 {
+			t.Fatalf("expected 7, got %d", got)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected buffered event to be retained")
+	}
+}
+
 func TestEventEmitter_Clear(t *testing.T) {
 	t.Parallel()
 	em := &EventEmitter[bool]{}

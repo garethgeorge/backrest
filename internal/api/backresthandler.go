@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +89,12 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 		return nil, fmt.Errorf("failed to update config: %w", err)
 	}
 
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after SetConfig: %v", err)
+		}
+	}
+
 	newConfig, err := s.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get newly set config: %w", err)
@@ -134,7 +142,7 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 		req.Msg.Repo.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
 	}
 
-	c, _, r, err := s.cloneConfigWithRepo(req.Msg.Repo)
+	c, oldRepo, r, err := s.cloneConfigWithRepo(req.Msg.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +174,16 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 			return connect.NewResponse(&v1.CheckRepoExistsResponse{HostKeyUntrusted: true}), nil
 		}
 		return nil, err
+	}
+	if oldRepo != nil && oldRepo.Uri != req.Msg.Repo.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
+		if guid, err := r.RepoGUID(); err == nil {
+			if err := validateRepoGUIDOnURIChange(oldRepo, req.Msg.Repo.Uri, guid); err != nil {
+				return connect.NewResponse(&v1.CheckRepoExistsResponse{
+					Exists: true,
+					Error:  err.Error(),
+				}), nil
+			}
+		}
 	}
 	return connect.NewResponse(&v1.CheckRepoExistsResponse{Exists: true}), nil
 }
@@ -209,7 +227,7 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// Ensure the Repo GUID is set to the correct value.
 	// This is derived from 'restic cat config' for local repos.
 	// For remote repos, the GUID is derived from the remote config's value for the repo.
-	c, _, r, err := s.cloneConfigWithRepo(newRepo)
+	c, oldRepoPre, r, err := s.cloneConfigWithRepo(newRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -228,14 +246,30 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
-	if err := r.Init(ctx); err != nil {
-		return nil, fmt.Errorf("failed to init repo: %w", err)
+	// When changing the URI of an already-initialized repo, verify an existing
+	// restic repository is reachable at the new URI rather than running Init
+	// (which would silently create a brand-new empty repo at a typoed/unmounted path).
+	if oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != "" {
+		if err := r.Exists(ctx); err != nil {
+			if errors.Is(err, restic.ErrRepoNotFound) {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepoPre.Guid, err))
+			}
+			return nil, fmt.Errorf("failed to access repo at new URI %q: %w", newRepo.Uri, err)
+		}
+	} else {
+		if err := r.Init(ctx); err != nil {
+			return nil, fmt.Errorf("failed to init repo: %w", err)
+		}
 	}
 
 	guid, err := r.RepoGUID()
 	zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repo config: %w", err)
+	}
+
+	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
+		return nil, err
 	}
 
 	newRepo.Guid = guid
@@ -251,6 +285,9 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		instanceID = cfg.Instance
 		if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
 			oldRepo = cfg.Repos[idx]
+			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, newRepo.Guid); err != nil {
+				return nil, err
+			}
 			cfg.Repos[idx] = newRepo
 		} else {
 			oldRepo = nil
@@ -284,6 +321,14 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		zap.S().Infof("updated GUID for repo %q from %q to %q, migrated %d operations to reference the new GUID", newRepo.Id, oldRepo.Guid, newRepo.Guid, migratedCount)
 	}
 
+	// Synchronously refresh the orchestrator before scheduling index snapshots or returning,
+	// so cached RepoOrchestrator instances holding an old URI are invalidated immediately.
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
+		}
+	}
+
 	// index snapshots for the newly added repository.
 	zap.L().Debug("scheduling index snapshots task")
 	s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)
@@ -294,6 +339,31 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	}
 	zap.L().Debug("done add repo")
 	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
+}
+
+// isLegacyPlaceholderGUID reports whether r.Guid equals the deterministic
+// sha256(r.Id) placeholder generated by migration 004 before real restic
+// config GUIDs were populated.
+func isLegacyPlaceholderGUID(r *v1.Repo) bool {
+	if r == nil || r.Guid == "" {
+		return false
+	}
+	h := sha256.New()
+	h.Write([]byte(r.Id))
+	return r.Guid == hex.EncodeToString(h.Sum(nil))
+}
+
+// validateRepoGUIDOnURIChange verifies that updating an existing repo's URI
+// resolves to the same restic repository GUID rather than silently rebinding
+// history and plans to a different repository.
+func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newGUID string) error {
+	if oldRepo == nil || oldRepo.Uri == newURI {
+		return nil
+	}
+	if oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) && newGUID != oldRepo.Guid {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repository at %q has GUID %s which does not match existing repo %q (GUID %s); updated URI must point to the same restic repository", newURI, newGUID, oldRepo.Id, oldRepo.Guid))
+	}
+	return nil
 }
 
 func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v1.RemoveRepoRequest]) (*connect.Response[v1.Config], error) {
@@ -326,6 +396,12 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 			return nil, fmt.Errorf("failed to delete operations: %w", err)
 		}
 		opIDs = opIDs[batchSize:]
+	}
+
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after RemoveRepo: %v", err)
+		}
 	}
 
 	newConfig, err := s.config.Get()

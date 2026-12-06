@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +35,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/testutil"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/hashicorp/go-multierror"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
@@ -3770,6 +3773,322 @@ func TestCheckRepoExistsAndAddRepo_Sftp(t *testing.T) {
 		}
 		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 {
 			t.Fatalf("unexpected repos after AddRepo: %+v", cfgResp.Msg.Repos)
+		}
+	})
+}
+
+func TestEditRepoURI(t *testing.T) {
+	t.Parallel()
+
+	t.Run("moves existing repo URI, preserves GUID and history, and invalidates cached orchestrator", func(t *testing.T) {
+		t.Parallel()
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+		defer cancel()
+		orchDone := make(chan struct{})
+		go func() {
+			defer close(orchDone)
+			sut.orch.Run(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-orchDone
+		})
+
+		baseDir := t.TempDir()
+		oldRepoDir := filepath.Join(baseDir, "repo-old")
+		newRepoDir := filepath.Join(baseDir, "repo-new")
+		backupDataDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(backupDataDir, "file1.txt"), []byte("hello"), 0644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+
+		// 1. Create the repository via AddRepo and add a plan targeting it.
+		addedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "local",
+				Uri:      oldRepoDir,
+				Password: "test-password",
+				Flags:    []string{"--no-cache"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(create) error = %v", err)
+		}
+		if len(addedCfg.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(addedCfg.Msg.Repos))
+		}
+		origRepo := addedCfg.Msg.Repos[0]
+		origGUID := origRepo.Guid
+		if len(origGUID) != 64 {
+			t.Fatalf("expected 64-char Guid, got %q", origGUID)
+		}
+
+		cfgToSet := proto.Clone(addedCfg.Msg).(*v1.Config)
+		cfgToSet.Plans = []*v1.Plan{
+			{
+				Id:       "plan1",
+				Repo:     "local",
+				Paths:    []string{backupDataDir},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		}
+		if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(cfgToSet)); err != nil {
+			t.Fatalf("SetConfig() error = %v", err)
+		}
+
+		// 2. Run an initial backup, wait for snapshot indexing, and list snapshots so the orchestrator caches oldRepoDir.
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "plan1"})); err != nil {
+			t.Fatalf("Backup(1) error = %v", err)
+		}
+		if err := testutil.Retry(t, ctx, func() error {
+			for _, op := range getOperations(t, sut.oplog) {
+				if op.GetOperationIndexSnapshot() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+					return nil
+				}
+			}
+			return errors.New("initial snapshot not indexed yet")
+		}); err != nil {
+			t.Fatalf("waiting for initial snapshot index: %v", err)
+		}
+		snapsBefore, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(before move) error = %v", err)
+		}
+		if len(snapsBefore.Msg.Snapshots) != 1 {
+			t.Fatalf("expected 1 snapshot before move, got %d", len(snapsBefore.Msg.Snapshots))
+		}
+		firstSnapshotID := snapsBefore.Msg.Snapshots[0].Id
+
+		// 3. Move the restic repo directory on disk so oldRepoDir no longer exists.
+		if err := os.Rename(oldRepoDir, newRepoDir); err != nil {
+			t.Fatalf("os.Rename() error = %v", err)
+		}
+
+		// CheckRepoExists against newRepoDir must succeed with no GUID mismatch error.
+		edited := proto.Clone(origRepo).(*v1.Repo)
+		edited.Uri = newRepoDir
+		checkResp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(edited).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists(moved) error = %v", err)
+		}
+		if !checkResp.Msg.Exists || checkResp.Msg.Error != "" {
+			t.Fatalf("CheckRepoExists(moved) = %+v, want Exists=true and empty Error", checkResp.Msg)
+		}
+
+		// 4. Update the repo URI via AddRepo.
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(edited).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(update URI) error = %v", err)
+		}
+		if updatedCfg.Msg.Repos[0].Uri != newRepoDir {
+			t.Fatalf("expected updated Uri %q, got %q", newRepoDir, updatedCfg.Msg.Repos[0].Uri)
+		}
+		if updatedCfg.Msg.Repos[0].Guid != origGUID {
+			t.Fatalf("expected Guid %q to be preserved, got %q", origGUID, updatedCfg.Msg.Repos[0].Guid)
+		}
+
+		// Orchestrator's cached RepoOrchestrator must immediately reflect newRepoDir.
+		rorch, err := sut.orch.GetRepoOrchestrator("local")
+		if err != nil {
+			t.Fatalf("GetRepoOrchestrator() error = %v", err)
+		}
+		if rorch.Config().GetUri() != newRepoDir {
+			t.Fatalf("expected RepoOrchestrator URI %q, got %q", newRepoDir, rorch.Config().GetUri())
+		}
+
+		snapsAfterMove, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(after move) error = %v", err)
+		}
+		if len(snapsAfterMove.Msg.Snapshots) != 1 || snapsAfterMove.Msg.Snapshots[0].Id != firstSnapshotID {
+			t.Fatalf("expected existing snapshot %q after move, got %v", firstSnapshotID, snapsAfterMove.Msg.Snapshots)
+		}
+
+		// 5. Subsequent backup uses newRepoDir and appends history under the same GUID.
+		if err := os.WriteFile(filepath.Join(backupDataDir, "file2.txt"), []byte("world"), 0644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "plan1"})); err != nil {
+			t.Fatalf("Backup(2) error = %v", err)
+		}
+
+		snapsAfterBackup2, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(after backup 2) error = %v", err)
+		}
+		if len(snapsAfterBackup2.Msg.Snapshots) != 2 {
+			t.Fatalf("expected 2 snapshots after post-move backup, got %d", len(snapsAfterBackup2.Msg.Snapshots))
+		}
+
+		// Verify oplog retained pre-move and post-move backup operations under origGUID.
+		opsResp, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{
+			Selector: &v1.OpSelector{
+				InstanceId: proto.String("test"),
+				RepoGuid:   proto.String(origGUID),
+			},
+		}))
+		if err != nil {
+			t.Fatalf("GetOperations() error = %v", err)
+		}
+		backupSuccessCount := 0
+		for _, op := range opsResp.Msg.Operations {
+			if op.GetOperationBackup() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				backupSuccessCount++
+			}
+		}
+		if backupSuccessCount != 2 {
+			t.Fatalf("expected 2 successful backup ops under Guid %q, got %d", origGUID, backupSuccessCount)
+		}
+
+		// 6. Reject updating URI to a different existing restic repository (mismatched GUID).
+		resticBin, err := resticinstaller.FindOrInstallResticBinary()
+		if err != nil {
+			t.Fatalf("FindOrInstallResticBinary() error = %v", err)
+		}
+		otherRepoDir := filepath.Join(baseDir, "other-repo")
+		otherRepo := restic.NewRepo(resticBin, otherRepoDir, restic.WithEnv("RESTIC_PASSWORD=test-password"), restic.WithFlags("--no-cache"))
+		if err := otherRepo.Init(ctx); err != nil {
+			t.Fatalf("otherRepo.Init() error = %v", err)
+		}
+
+		mismatchReq := proto.Clone(edited).(*v1.Repo)
+		mismatchReq.Uri = otherRepoDir
+		mismatchCheck, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(mismatchReq).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists(mismatch) error = %v", err)
+		}
+		if !mismatchCheck.Msg.Exists || !strings.Contains(mismatchCheck.Msg.Error, "does not match existing repo") {
+			t.Fatalf("expected Exists=true with GUID mismatch error, got %+v", mismatchCheck.Msg)
+		}
+
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(mismatchReq).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo(mismatch GUID) to fail")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo(mismatch GUID) code = %v, want %v (err=%v)", got, connect.CodeFailedPrecondition, err)
+		}
+		if !strings.Contains(err.Error(), "does not match existing repo") {
+			t.Fatalf("AddRepo(mismatch GUID) error = %q, expected mismatch details", err.Error())
+		}
+
+		// 7. Reject updating URI to a non-existent path without creating a new empty repo there.
+		missingRepoDir := filepath.Join(baseDir, "missing-repo")
+		missingReq := proto.Clone(edited).(*v1.Repo)
+		missingReq.Uri = missingRepoDir
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(missingReq).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo(missing target URI) to fail")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo(missing target URI) code = %v, want %v (err=%v)", got, connect.CodeFailedPrecondition, err)
+		}
+		if _, statErr := os.Stat(missingRepoDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %q not to be initialized on disk, stat err = %v", missingRepoDir, statErr)
+		}
+
+		// Config must remain intact at newRepoDir with origGUID.
+		cfgAfterErrors, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetConfig() error = %v", err)
+		}
+		if cfgAfterErrors.Msg.Repos[0].Uri != newRepoDir || cfgAfterErrors.Msg.Repos[0].Guid != origGUID {
+			t.Fatalf("config corrupted after rejected edits: got %+v", cfgAfterErrors.Msg.Repos[0])
+		}
+	})
+
+	t.Run("migrates legacy sha256(id) placeholder GUID when moving repo URI", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		resticBin, err := resticinstaller.FindOrInstallResticBinary()
+		if err != nil {
+			t.Fatalf("FindOrInstallResticBinary() error = %v", err)
+		}
+
+		baseDir := t.TempDir()
+		srcDir := filepath.Join(baseDir, "src")
+		dstDir := filepath.Join(baseDir, "dst")
+		r := restic.NewRepo(resticBin, srcDir, restic.WithEnv("RESTIC_PASSWORD=legacy-pw"), restic.WithFlags("--no-cache"))
+		if err := r.Init(ctx); err != nil {
+			t.Fatalf("r.Init() error = %v", err)
+		}
+		rcfg, err := r.Config(ctx)
+		if err != nil {
+			t.Fatalf("r.Config() error = %v", err)
+		}
+		wantRealGUID := cryptoutil.TruncateID(rcfg.Id, cryptoutil.DefaultIDBits)
+
+		sum := sha256.Sum256([]byte("legacy-repo"))
+		placeholderGUID := hex.EncodeToString(sum[:])
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+			Repos: []*v1.Repo{
+				{
+					Id:       "legacy-repo",
+					Guid:     placeholderGUID,
+					Uri:      srcDir,
+					Password: "legacy-pw",
+					Flags:    []string{"--no-cache"},
+				},
+			},
+		}))
+
+		if err := sut.oplog.Add(&v1.Operation{
+			InstanceId:      "test",
+			RepoId:          "legacy-repo",
+			RepoGuid:        placeholderGUID,
+			PlanId:          "legacy-plan",
+			FlowId:          1,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: time.Now().UnixMilli(),
+			UnixTimeEndMs:   time.Now().UnixMilli(),
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}); err != nil {
+			t.Fatalf("oplog.Add() error = %v", err)
+		}
+
+		if err := os.Rename(srcDir, dstDir); err != nil {
+			t.Fatalf("os.Rename() error = %v", err)
+		}
+
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "legacy-repo",
+				Guid:     placeholderGUID,
+				Uri:      dstDir,
+				Password: "legacy-pw",
+				Flags:    []string{"--no-cache"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(legacy URI move) error = %v", err)
+		}
+		if updatedCfg.Msg.Repos[0].Guid != wantRealGUID {
+			t.Fatalf("expected real GUID %q, got %q", wantRealGUID, updatedCfg.Msg.Repos[0].Guid)
+		}
+
+		ops := getOperations(t, sut.oplog)
+		if len(ops) != 1 || ops[0].RepoGuid != wantRealGUID {
+			t.Fatalf("expected historical operation migrated to real GUID %q, got %+v", wantRealGUID, ops)
 		}
 	})
 }

@@ -244,23 +244,51 @@ func (o *Orchestrator) curTime() time.Time {
 }
 
 func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
-	for _, repo := range cfg.Repos {
-		if repo.Guid == "" {
-			return errors.New("guid is required for all repos")
-		}
-	}
-
 	o.scheduleMu.Lock()
-	o.mu.Lock()
-	o.config = proto.Clone(cfg).(*v1.Config)
-	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
-	o.mu.Unlock()
-
-	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	discarded, err := o.applyConfigLocked(cfg)
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
 	return err
+}
+
+// RefreshConfig reloads the latest configuration from ConfigManager and applies
+// it to the orchestrator if it differs from the currently applied config.
+func (o *Orchestrator) RefreshConfig() error {
+	if o.configMgr == nil {
+		return nil
+	}
+
+	o.scheduleMu.Lock()
+	cfg, err := o.configMgr.Get()
+	if err != nil {
+		o.scheduleMu.Unlock()
+		return fmt.Errorf("get config: %w", err)
+	}
+	discarded, err := o.applyConfigLocked(cfg)
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks(discarded)
+	return err
+}
+
+func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error) {
+	for _, repo := range cfg.Repos {
+		if repo.Guid == "" {
+			return nil, errors.New("guid is required for all repos")
+		}
+	}
+
+	o.mu.Lock()
+	if o.config != nil && proto.Equal(o.config, cfg) {
+		o.mu.Unlock()
+		return nil, nil
+	}
+	o.config = proto.Clone(cfg).(*v1.Config)
+	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
+	o.mu.Unlock()
+
+	return o.scheduleDefaultTasksLocked(cfg)
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
@@ -589,9 +617,13 @@ func (o *Orchestrator) Run(ctx context.Context) {
 
 	defer o.shutdownQueue(ctx)
 
-	// Setup config watching
-	configCh := o.configMgr.OnChange.Subscribe()
+	// Setup config watching with a buffered channel so notifications emitted while
+	// applying an earlier config change are not dropped.
+	configCh := o.configMgr.OnChange.SubscribeWithCapacity(1)
 	defer o.configMgr.OnChange.Unsubscribe(configCh)
+	if err := o.RefreshConfig(); err != nil {
+		zap.S().Errorf("orchestrator failed to refresh config on run: %v", err)
+	}
 
 	// Start the config watcher goroutine
 	go o.watchConfigChanges(ctx, configCh)
@@ -671,12 +703,7 @@ func (o *Orchestrator) watchConfigChanges(ctx context.Context, configCh <-chan s
 		case <-ctx.Done():
 			return
 		case <-configCh:
-			cfg, err := o.configMgr.Get()
-			if err != nil {
-				zap.S().Errorf("orchestrator failed to refresh config after change notification: %v", err)
-				continue
-			}
-			if err := o.applyConfig(cfg); err != nil {
+			if err := o.RefreshConfig(); err != nil {
 				zap.S().Errorf("orchestrator failed to apply config: %v", err)
 			}
 		}

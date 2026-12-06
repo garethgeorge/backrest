@@ -56,7 +56,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from "../../components/ui/dialog";
-import { FiTag, FiLink, FiClock, FiZap, FiSliders } from "react-icons/fi";
+import { FiTag, FiLink, FiClock, FiZap, FiSliders, FiAlertTriangle } from "react-icons/fi";
 import {
   TwoPaneModal,
   TwoPaneSection,
@@ -950,6 +950,10 @@ export const AddRepoModal = ({
           alerts.success(
             m.add_repo_modal_test_success_existing({ uri: repo.uri }),
           );
+        } else if (template && repo.uri !== template.uri) {
+          alerts.error(
+            m.add_repo_modal_test_error_not_found_on_edit({ uri: repo.uri }),
+          );
         } else {
           alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
         }
@@ -1210,17 +1214,50 @@ export const AddRepoModal = ({
                           {m.add_repo_modal_field_uri_tooltip_info()}
                         </li>
                       </Box>
+                      {template && !isRemoteOrigin && (
+                        <Box mt={2} color="fg.muted">
+                          {m.add_repo_modal_field_uri_edit_hint()}
+                        </Box>
+                      )}
                     </>
                   }
                   required
                 >
                   <URIAutocomplete
-                    disabled={!!template}
+                    disabled={isRemoteOrigin}
                     value={getField(["uri"])}
                     onChange={(val: string) => updateField(["uri"], val)}
                     inputProps={{ "data-testid": "add-repo-uri" }}
                   />
                 </Field>
+
+                {!!template &&
+                  !isRemoteOrigin &&
+                  (getField(["uri"]) || "") !== template.uri && (
+                    <Box
+                      p={3}
+                      borderWidth={1}
+                      borderRadius="md"
+                      borderColor="orange.400"
+                      bg="orange.50"
+                      color="orange.800"
+                      _dark={{
+                        bg: "orange.950",
+                        borderColor: "orange.800",
+                        color: "orange.200",
+                      }}
+                      data-testid="add-repo-uri-change-warning"
+                    >
+                      <Flex align="flex-start" gap={2}>
+                        <Box mt={0.5} flexShrink={0} aria-hidden="true">
+                          <FiAlertTriangle />
+                        </Box>
+                        <CText fontSize="sm">
+                          {m.add_repo_modal_warning_uri_change()}
+                        </CText>
+                      </Flex>
+                    </Box>
+                  )}
 
                 {getField(["uri"])?.startsWith("sftp:") && (
                   <SftpConfigSection
