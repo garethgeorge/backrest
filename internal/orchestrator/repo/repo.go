@@ -458,11 +458,11 @@ func (r *RepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 func (r *RepoOrchestrator) Unlock(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ctx, flush := forwardResticLogs(ctx)
+	defer flush()
 
 	r.logger(ctx).Debug("unlocking repo", zap.String("repo", r.repoConfig.Id))
-	r.repo.Unlock(ctx)
-
-	return nil
+	return r.repo.Unlock(ctx)
 }
 
 func (r *RepoOrchestrator) Stats(ctx context.Context) (*v1.RepoStats, error) {

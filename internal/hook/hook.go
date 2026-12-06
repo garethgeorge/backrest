@@ -62,6 +62,9 @@ func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string
 	}
 
 	title = h.Name() + " hook " + title
+	if planID == "" {
+		planID = tasks.PlanForSystemTasks
+	}
 
 	return &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{

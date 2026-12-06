@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/hook"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
@@ -93,6 +94,8 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	planID := t.t.PlanID()
 	var plan *v1.Plan
 	if repo, err := t.GetRepo(repoID); err == nil && repo != nil {
+		vars.Repo = repo
+	} else if repo := config.FindRepo(t.Config(), repoID); repo != nil {
 		vars.Repo = repo
 	}
 	if planID != "" {
