@@ -70,7 +70,7 @@ Once installed, access Backrest at `http://localhost:9898` (default port). First
 
 ## Linux & macOS (Recommended)
 
-The install script downloads the latest release, drops the binary into `/usr/local/bin` (falling back to `~/.local/bin` if `/usr/local/bin` is on a read-only filesystem, e.g. SteamOS), and sets up the appropriate auto-start integration (systemd or OpenRC on Linux; launchd on macOS):
+The install script downloads the latest release, drops the binary into `/usr/local/bin`, and sets up the appropriate auto-start integration (systemd or OpenRC on Linux; launchd on macOS):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash
@@ -88,6 +88,20 @@ curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.
 # Uninstall (removes service, autostart entry, and installed binary)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
+
+### SteamOS / Read-Only `/usr`
+
+On systems where `/usr/local/bin` is read-only (such as SteamOS), pass `--bin-dir "$HOME/.local/bin"` (or set `BACKREST_BIN_DIR="$HOME/.local/bin"`) so the binary installs to your home directory:
+
+```sh
+# Rootless tray install (no sudo required):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --experimental-linux-tray --bin-dir "$HOME/.local/bin"
+
+# Or system service install (uses sudo only for systemd unit):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --no-tray --bin-dir "$HOME/.local/bin"
+```
+
+If `~/.local/bin` is not already in your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile (e.g. `~/.bashrc`).
 
 The service runs as your user by default (so config and data live under your `$HOME`). To install as `root` instead, pass `--root`. After install, access Backrest at `http://localhost:9898`.
 
