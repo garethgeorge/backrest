@@ -356,14 +356,13 @@ func TestRecovery_SkipsCorruptBackups_FallsBackToOlderGoodBackup(t *testing.T) {
 		t.Fatalf("expected 1 op from b1 (%q), got %v", b1, ops)
 	}
 
-	// Broken backups b2/b3/b4 should have been quarantined so they don't block future backups.
+	// Broken backups b2/b3/b4 should be skipped cleanly without being quarantined.
 	for _, broken := range []string{b2, b3, b4} {
-		if _, err := os.Stat(broken); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("expected broken backup %q to be quarantined", broken)
+		if _, err := os.Stat(broken); err != nil {
+			t.Errorf("expected broken backup %q to remain untouched: %v", broken, err)
 		}
-		q, _ := filepath.Glob(broken + ".corrupt.*")
-		if len(q) != 1 {
-			t.Errorf("expected quarantined copy of %q, got %v", broken, q)
+		if q, _ := filepath.Glob(broken + ".corrupt.*"); len(q) != 0 {
+			t.Errorf("expected broken backup %q not to be quarantined, got %v", broken, q)
 		}
 	}
 }
@@ -399,8 +398,8 @@ func TestRecovery_AllBackupsCorrupt_FallsBackToFreshDB(t *testing.T) {
 	}
 	defer recovered.Close()
 
-	if q, _ := filepath.Glob(b1 + ".corrupt.*"); len(q) != 1 {
-		t.Errorf("expected corrupt backup %q to be quarantined, got %v", b1, q)
+	if q, _ := filepath.Glob(b1 + ".corrupt.*"); len(q) != 0 {
+		t.Errorf("expected corrupt backup %q not to be quarantined, got %v", b1, q)
 	}
 
 	ops := queryAllOperations(t, recovered)
@@ -608,8 +607,11 @@ func TestOpenSqliteStoreWithMigration_PostOpenErrorPaths(t *testing.T) {
 			t.Fatalf("expected fallback to b1 with op1, got %v", ops)
 		}
 
-		if q, _ := filepath.Glob(b2 + ".corrupt.*"); len(q) != 1 {
-			t.Fatalf("expected failing backup b2 %q to be quarantined, got %v", b2, q)
+		if _, err := os.Stat(b2); err != nil {
+			t.Fatalf("expected skipped backup b2 %q to remain untouched: %v", b2, err)
+		}
+		if q, _ := filepath.Glob(b2 + ".corrupt.*"); len(q) != 0 {
+			t.Fatalf("expected failing backup b2 %q not to be quarantined, got %v", b2, q)
 		}
 	})
 
@@ -672,19 +674,14 @@ func TestSqliteStore_Close_ReleasesLock(t *testing.T) {
 	_ = lock.Unlock()
 }
 
-func TestUniquePathHelpers_ReturnErrorOnStatFailure(t *testing.T) {
+func TestPrepareBackup_ReturnsErrorOnInvalidParent(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	// Using a regular file as a parent directory causes os.Stat on child paths to
-	// fail with ENOTDIR (non-ErrNotExist), which must return immediately rather than spinning.
+	// Using a regular file as a parent directory causes backup creation to fail immediately.
 	notADir := filepath.Join(dir, "not-a-dir")
 	if err := os.WriteFile(notADir, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
-	}
-
-	if _, err := uniqueCorruptTimestamp([]string{filepath.Join(notADir, "oplog.sqlite")}); err == nil {
-		t.Fatal("expected error from uniqueCorruptTimestamp on non-directory parent")
 	}
 
 	store, err := NewSqliteStore(filepath.Join(dir, "ok.sqlite"))
@@ -693,8 +690,8 @@ func TestUniquePathHelpers_ReturnErrorOnStatFailure(t *testing.T) {
 	}
 	defer store.Close()
 
-	if _, _, err := store.prepareBackup(filepath.Join(notADir, "ok.sqlite"), 3, true); err == nil {
-		t.Fatal("expected error from prepareBackup on non-directory parent")
+	if err := store.backup(filepath.Join(notADir, "ok.sqlite"), 3, true); err == nil {
+		t.Fatal("expected error from backup on non-directory parent")
 	}
 }
 
