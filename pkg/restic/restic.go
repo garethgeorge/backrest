@@ -209,7 +209,7 @@ func (r *Repo) Exists(ctx context.Context, opts ...GenericOption) error {
 				err = ErrRepoNotFound
 			}
 			r.exists = errorCollector.AddCmdOutputToError(cmd, err)
-		} else if err := json.Unmarshal(output.Bytes(), &r.repoConfig); err != nil {
+		} else if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &r.repoConfig); err != nil {
 			r.exists = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 		} else {
 			r.exists = nil
@@ -237,7 +237,7 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 				r.initialized = errorCollector.AddCmdOutputToError(cmd, err)
 			}
 		} else {
-			if err := json.Unmarshal(output.Bytes(), &r.repoConfig); err != nil {
+			if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &r.repoConfig); err != nil {
 				r.initialized = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 			}
 			r.exists = r.initialized

@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"net"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/test/helpers"
@@ -742,4 +745,245 @@ func TestUnlockReturnsErrorOnInaccessibleRepo(t *testing.T) {
 	if err := orch.UnlockIfAutoEnabled(context.Background()); err == nil {
 		t.Fatal("expected UnlockIfAutoEnabled() to return error for inaccessible repo, got nil")
 	}
+}
+
+func TestPrepareResticFlags_Sftp(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		uri      string
+		rawFlags []string
+		want     []string
+	}{
+		{
+			name:     "non-sftp uri does not inject sftp.args",
+			uri:      "/tmp/local-repo",
+			rawFlags: []string{"--no-cache"},
+			want:     []string{"--no-cache"},
+		},
+		{
+			name:     "sftp uri without sftp.args injects BatchMode=yes",
+			uri:      "sftp:alias:/backups",
+			rawFlags: []string{"--no-cache"},
+			want:     []string{"--no-cache", "-o", "sftp.args=-oBatchMode=yes"},
+		},
+		{
+			name:     "sftp uri with custom -o sftp.args preserves flags and prepends BatchMode=yes without duplicate",
+			uri:      "sftp:storagebox:myDir1/myDir2",
+			rawFlags: []string{`-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`},
+			want:     []string{"-o", "sftp.args=-oBatchMode=yes -F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"},
+		},
+		{
+			name:     "sftp uri with explicit BatchMode=no does not force BatchMode=yes",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o sftp.args="-oBatchMode=no -i /path/key"`},
+			want:     []string{"-o", "sftp.args=-oBatchMode=no -i /path/key"},
+		},
+		{
+			name:     "sftp uri with sftp.command does not inject conflicting sftp.args",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o sftp.command="ssh -i /path/key -s sftp"`},
+			want:     []string{"-o", "sftp.command=ssh -i /path/key -s sftp"},
+		},
+		{
+			name:     "legacy double-quoted paths with spaces and Windows backslashes convert to single quotes",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`--option=sftp.args='-oBatchMode=yes -i "C:\Users\Alice Smith\.ssh\id_ed25519" -oUserKnownHostsFile="C:\Users\Alice Smith\.ssh\known_hosts"'`},
+			want:     []string{`--option="sftp.args=-oBatchMode=yes -i 'C:\Users\Alice Smith\.ssh\id_ed25519' '-oUserKnownHostsFile=""C:\Users\Alice Smith\.ssh\known_hosts""'"`},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := prepareResticFlags(tc.uri, "test-repo", tc.rawFlags)
+			if err != nil {
+				t.Fatalf("prepareResticFlags() error = %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("prepareResticFlags() = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func findTestSSHDBinary(t *testing.T) string {
+	t.Helper()
+	if p, err := exec.LookPath("sshd"); err == nil {
+		return p
+	}
+	for _, dir := range []string{"/etc/current-system-sw/bin", "/run/current-system/sw/bin", "/usr/sbin", "/sbin", "/usr/local/sbin"} {
+		candidate := filepath.Join(dir, "sshd")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	t.Skip("sshd binary not found; skipping SFTP integration test")
+	return ""
+}
+
+func TestSftpOnlyRepoEndToEnd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("OpenSSH daemon integration test requires Unix")
+	}
+	t.Parallel()
+
+	sshdBin := findTestSSHDBinary(t)
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen not found")
+	}
+
+	// Place keys/known_hosts in a directory containing spaces to verify quoting end-to-end.
+	root := t.TempDir()
+	spacedDir := filepath.Join(root, "ssh config dir")
+	if err := os.MkdirAll(spacedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	hostKey := filepath.Join(root, "host_key")
+	clientKey := filepath.Join(spacedDir, "client_key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen host_key: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", clientKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen client_key: %v (%s)", err, string(out))
+	}
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, err := os.ReadFile(clientKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authKeys := filepath.Join(root, "authorized_keys")
+	if err := os.WriteFile(authKeys, clientPub, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+
+	// ForceCommand internal-sftp enforces SFTP-only access (no interactive SSH shell).
+	// KexAlgorithms ecdh-sha2-nistp256 triggers OpenSSH's post-quantum stderr warning.
+	sshdCfg := filepath.Join(root, "sshd_config")
+	cfgLines := []string{
+		"Port " + port,
+		"ListenAddress 127.0.0.1",
+		"HostKey " + hostKey,
+		"PidFile none",
+		"PubkeyAuthentication yes",
+		"PasswordAuthentication no",
+		"KbdInteractiveAuthentication no",
+		"UsePAM no",
+		"StrictModes no",
+		"AuthorizedKeysFile " + authKeys,
+		"Subsystem sftp internal-sftp",
+		"ForceCommand internal-sftp",
+		"KexAlgorithms ecdh-sha2-nistp256",
+	}
+	if err := os.WriteFile(sshdCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshdBin, "-D", "-e", "-f", sshdCfg)
+	var sshdLogs bytes.Buffer
+	sshdCmd.Stdout = &sshdLogs
+	sshdCmd.Stderr = &sshdLogs
+	if err := sshdCmd.Start(); err != nil {
+		t.Fatalf("start sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sshdCmd.Process.Kill()
+		_ = sshdCmd.Wait()
+	})
+
+	ready := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sshd did not start:\n%s", sshdLogs.String())
+	}
+
+	knownHosts := filepath.Join(spacedDir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%s %s", port, string(hostPub))), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshUser := os.Getenv("USER")
+	if sshUser == "" {
+		sshUser = "nobody"
+	}
+	sshClientCfg := filepath.Join(root, "ssh_config")
+	clientCfgBody := fmt.Sprintf("Host storagebox-alias\n    HostName 127.0.0.1\n    User %s\n    Port %s\n    IdentityFile %q\n    UserKnownHostsFile %q\n",
+		sshUser, port, clientKey, knownHosts)
+	if err := os.WriteFile(sshClientCfg, []byte(clientCfgBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("ssh config alias with -o sftp.args=-F works without shell access", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-alias")
+		if err := os.MkdirAll(repoDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		r := &v1.Repo{
+			Id:       "sftp-alias",
+			Uri:      fmt.Sprintf("sftp:storagebox-alias:%s", repoDir),
+			Password: "test-password",
+			Flags: []string{
+				"--no-cache",
+				fmt.Sprintf(`-o sftp.args="-F %s"`, sshClientCfg),
+			},
+		}
+		orch, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+		if err != nil {
+			t.Fatalf("NewRepoOrchestrator() error = %v", err)
+		}
+		if err := orch.Init(context.Background()); err != nil {
+			t.Fatalf("Init() over SFTP-only sshd failed: %v", err)
+		}
+		if _, err := orch.Snapshots(context.Background()); err != nil {
+			t.Fatalf("Snapshots() over SFTP-only sshd failed: %v", err)
+		}
+	})
+
+	t.Run("sftp.args with spaces in identity and known_hosts paths works", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-spaced")
+		if err := os.MkdirAll(repoDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		r := &v1.Repo{
+			Id:       "sftp-spaced",
+			Uri:      fmt.Sprintf("sftp:%s@127.0.0.1:%s", sshUser, repoDir),
+			Password: "test-password",
+			Flags: []string{
+				"--no-cache",
+				fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -i "%s" -p %s -oUserKnownHostsFile="%s"'`, clientKey, port, knownHosts),
+			},
+		}
+		orch, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+		if err != nil {
+			t.Fatalf("NewRepoOrchestrator() error = %v", err)
+		}
+		if err := orch.Init(context.Background()); err != nil {
+			t.Fatalf("Init() with spaced paths failed: %v", err)
+		}
+		if err := orch.Exists(context.Background()); err != nil {
+			t.Fatalf("Exists() with spaced paths failed: %v", err)
+		}
+	})
 }

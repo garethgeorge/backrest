@@ -9,7 +9,7 @@ import {
 } from "@chakra-ui/react";
 import { EnumSelector, EnumOption } from "../../components/common/EnumSelector";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
   CommandPrefix_CPUNiceLevel,
@@ -126,14 +126,15 @@ interface ConfirmationState {
   title: string;
   content: React.ReactNode;
   onOk: () => void;
+  infoOnly?: boolean;
 }
 
 // parseSftpUri understands both restic sftp URI shapes:
 //   - scp-style:  sftp:[user@]host:/path            (cannot carry a port)
-//   - URL-style:  sftp://[user@]host[:port]/path
+//   - URL-style:  sftp://[user@]host[:port]/path    (supports IPv6 [::1]:port)
 // It returns whichever of user/host/port are present. host is "" if the URI
 // cannot be parsed.
-const parseSftpUri = (
+export const parseSftpUri = (
   uri: string,
 ): { user?: string; host: string; port?: number } => {
   let rest = uri.replace(/^sftp:/, "");
@@ -146,12 +147,27 @@ const parseSftpUri = (
     return { user: authority.slice(0, at), hostPart: authority.slice(at + 1) };
   };
 
+  const stripHostBrackets = (h: string): string =>
+    h.startsWith("[") && h.endsWith("]") ? h.slice(1, -1) : h;
+
   if (rest.startsWith("//")) {
     // URL-style: //[user@]host[:port]/path
     rest = rest.slice(2);
     const slash = rest.indexOf("/");
     const authority = slash === -1 ? rest : rest.slice(0, slash);
     const { user, hostPart } = splitUser(authority);
+    if (hostPart.startsWith("[")) {
+      const endBracket = hostPart.indexOf("]");
+      if (endBracket !== -1) {
+        const host = hostPart.slice(1, endBracket);
+        const tail = hostPart.slice(endBracket + 1);
+        if (tail.startsWith(":")) {
+          const port = parseInt(tail.slice(1), 10);
+          return { user, host, port: Number.isNaN(port) ? undefined : port };
+        }
+        return { user, host };
+      }
+    }
     const colon = hostPart.lastIndexOf(":");
     if (colon !== -1) {
       const port = parseInt(hostPart.slice(colon + 1), 10);
@@ -164,11 +180,252 @@ const parseSftpUri = (
     return { user, host: hostPart };
   }
 
-  // scp-style: [user@]host:/path — the first ':' delimits the path, no port.
-  const colon = rest.indexOf(":");
-  const authority = colon === -1 ? rest : rest.slice(0, colon);
+  // scp-style: [user@]host:/path — the first ':' delimits the path, no port
+  // (bracketed IPv6 like [::1]:/path is also supported).
+  let authority = rest;
+  if (rest.startsWith("[")) {
+    const endBracket = rest.indexOf("]");
+    if (endBracket !== -1) {
+      authority = rest.slice(0, endBracket + 1);
+    }
+  } else {
+    const colon = rest.indexOf(":");
+    authority = colon === -1 ? rest : rest.slice(0, colon);
+  }
   const { user, hostPart } = splitUser(authority);
-  return { user, host: hostPart };
+  return { user, host: stripHostBrackets(hostPart) };
+};
+
+// splitShellTokens splits a shell-style string into tokens while respecting
+// single and double quotes and keeping backslashes literal (for Windows paths).
+const splitShellTokens = (input: string): string[] => {
+  const tokens: string[] = [];
+  let buf = "";
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    if (c === "'" && !inDouble) {
+      inSingle = !inSingle;
+      hasToken = true;
+    } else if (c === '"' && !inSingle) {
+      inDouble = !inDouble;
+      hasToken = true;
+    } else if ((c === " " || c === "\t") && !inSingle && !inDouble) {
+      if (hasToken) {
+        tokens.push(buf);
+        buf = "";
+        hasToken = false;
+      }
+    } else {
+      buf += c;
+      hasToken = true;
+    }
+  }
+  if (hasToken) {
+    tokens.push(buf);
+  }
+  return tokens;
+};
+
+const unwrapMatchingQuotes = (s: string): string => {
+  if (
+    s.length >= 2 &&
+    ((s.startsWith("'") && s.endsWith("'")) ||
+      (s.startsWith('"') && s.endsWith('"')))
+  ) {
+    return s.slice(1, -1);
+  }
+  return s;
+};
+
+const extractOptionFlagValue = (flag: string, key: string): string | null => {
+  const trimmed = flag.trim();
+  for (const prefix of ["--option=", "-o ", "-o", "--option "]) {
+    if (!trimmed.startsWith(prefix)) continue;
+    const rawRest = unwrapMatchingQuotes(trimmed.slice(prefix.length).trim());
+    if (rawRest.startsWith(`${key}=`)) {
+      return unwrapMatchingQuotes(rawRest.slice(key.length + 1));
+    }
+  }
+  return null;
+};
+
+export const hasSftpCommandFlag = (flags: string[]): boolean =>
+  (flags || []).some(
+    (f) => f && extractOptionFlagValue(f, "sftp.command") !== null,
+  );
+
+const isSftpArgsFlag = (flag: string): boolean =>
+  !!flag && extractOptionFlagValue(flag, "sftp.args") !== null;
+
+export interface ParsedSftpArgs {
+  identityFile: string;
+  port: number | null;
+  knownHostsPath: string;
+  hasExplicitBatchMode: boolean;
+  extraTokens: string[];
+}
+
+export const parseSftpArgsFlag = (flag: string): ParsedSftpArgs | null => {
+  const val = extractOptionFlagValue(flag, "sftp.args");
+  if (val === null) return null;
+
+  const tokens = splitShellTokens(val);
+  let identityFile = "";
+  let port: number | null = null;
+  let knownHostsPath = "";
+  let hasExplicitBatchMode = false;
+  const extraTokens: string[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "-i" && i + 1 < tokens.length) {
+      identityFile = tokens[++i].replace(/^@/, "");
+    } else if (tok.startsWith("-i") && tok.length > 2) {
+      identityFile = tok.slice(2).replace(/^@/, "");
+    } else if (tok === "-p" && i + 1 < tokens.length) {
+      const parsed = parseInt(tokens[++i], 10);
+      if (!Number.isNaN(parsed)) port = parsed;
+    } else if (tok.startsWith("-p") && tok.length > 2 && /^\d+$/.test(tok.slice(2))) {
+      port = parseInt(tok.slice(2), 10);
+    } else if (tok.startsWith("-oUserKnownHostsFile=")) {
+      knownHostsPath = tok.slice("-oUserKnownHostsFile=".length);
+    } else if (
+      tok === "-o" &&
+      i + 1 < tokens.length &&
+      tokens[i + 1].startsWith("UserKnownHostsFile=")
+    ) {
+      knownHostsPath = tokens[++i].slice("UserKnownHostsFile=".length);
+    } else if (tok.toLowerCase().startsWith("-obatchmode=")) {
+      hasExplicitBatchMode = true;
+      if (!tok.toLowerCase().endsWith("=yes")) {
+        extraTokens.push(tok);
+      }
+    } else if (
+      tok === "-o" &&
+      i + 1 < tokens.length &&
+      tokens[i + 1].toLowerCase().startsWith("batchmode=")
+    ) {
+      hasExplicitBatchMode = true;
+      const next = tokens[++i];
+      if (!next.toLowerCase().endsWith("=yes")) {
+        extraTokens.push("-o", next);
+      }
+    } else {
+      extraTokens.push(tok);
+    }
+  }
+
+  return {
+    identityFile,
+    port,
+    knownHostsPath,
+    hasExplicitBatchMode,
+    extraTokens,
+  };
+};
+
+const formatSshArgValue = (val: string): string => {
+  const clean = val.replace(/"/g, "");
+  if (/\s/.test(clean)) {
+    return `"${clean}"`;
+  }
+  return clean;
+};
+
+const formatSshOption = (optionFlag: string, val: string): string => {
+  const clean = val.replace(/"/g, "");
+  if (/\s/.test(clean)) {
+    return `${optionFlag}="${clean}"`;
+  }
+  return `${optionFlag}=${clean}`;
+};
+
+const formatSshRawToken = (tok: string): string => {
+  if (/\s/.test(tok) && !tok.includes('"')) {
+    const eqIdx = tok.indexOf("=");
+    if (eqIdx !== -1) {
+      return `${tok.slice(0, eqIdx)}="${tok.slice(eqIdx + 1)}"`;
+    }
+    return `"${tok}"`;
+  }
+  return tok;
+};
+
+export interface SftpFieldsState {
+  identityFile: string;
+  port: number | null;
+  knownHostsPath: string;
+}
+
+export const applySftpConfigToFlags = (
+  currentFlags: string[],
+  fields: SftpFieldsState,
+): string[] => {
+  const flags = [...(currentFlags || [])];
+  if (hasSftpCommandFlag(flags)) {
+    return flags;
+  }
+
+  const existingIdx = flags.findIndex(isSftpArgsFlag);
+  const parsedExisting =
+    existingIdx !== -1 ? parseSftpArgsFlag(flags[existingIdx]) : null;
+  const extraTokens = parsedExisting?.extraTokens ?? [];
+
+  const cleanIdentity = fields.identityFile.startsWith("@")
+    ? fields.identityFile.slice(1)
+    : fields.identityFile;
+  const validPort =
+    fields.port != null &&
+    !Number.isNaN(fields.port) &&
+    fields.port > 0 &&
+    fields.port !== 22
+      ? fields.port
+      : null;
+  const knownHostsPath = fields.knownHostsPath;
+
+  const hasCustomExtra = extraTokens.length > 0;
+  if (!cleanIdentity && !validPort && !knownHostsPath && !hasCustomExtra) {
+    // Nothing custom to pass via sftp.args; leave flags clean so repo.go
+    // supplies -oBatchMode=yes at runtime and user custom flags never collide.
+    return flags.filter((f) => !isSftpArgsFlag(f));
+  }
+
+  const parts: string[] = [];
+  const hasExplicitBatchMode = extraTokens.some((t) =>
+    t.toLowerCase().includes("batchmode="),
+  );
+  if (!hasExplicitBatchMode) {
+    parts.push("-oBatchMode=yes");
+  }
+  for (const tok of extraTokens) {
+    parts.push(formatSshRawToken(tok));
+  }
+  if (cleanIdentity) {
+    parts.push("-i", formatSshArgValue(cleanIdentity));
+  }
+  if (validPort !== null) {
+    parts.push("-p", String(validPort));
+  }
+  if (knownHostsPath) {
+    parts.push(formatSshOption("-oUserKnownHostsFile", knownHostsPath));
+  }
+
+  // Outer single quotes keep Windows backslashes and inner double-quoted
+  // spaced paths literal through shlex.Split; repo.go rewrites inner quotes
+  // for restic's CSV --option parser at execution time.
+  const sftpArgs = parts.join(" ");
+  const flagStr = `--option=sftp.args='${sftpArgs}'`;
+
+  if (existingIdx !== -1) {
+    flags[existingIdx] = flagStr;
+    return flags;
+  }
+  flags.push(flagStr);
+  return flags;
 };
 
 // isHostKeyError detects ssh host-key verification failures in an error
@@ -185,34 +442,23 @@ const isHostKeyError = (message: string | undefined): boolean => {
   );
 };
 
-const hostKeyUntrustedContent = (
-  <>
-    {m.add_repo_modal_the_host_key_for_this_sftp_server_is_not_known_or_does_not_m()}
-    <br />
-    <br />
-    {m.add_repo_modal_to_proceed_manually_add_the_correct_host_key_to_your_known_h()}
-  </>
-);
-
 interface SftpConfigSectionProps {
   uri: string | undefined;
   identityFile: string;
-  onChangeIdentityFile: (path: string) => void;
   port: number | null;
-  onChangePort: (port: number | null) => void;
   knownHostsPath: string;
-  onChangeKnownHostsPath: (path: string) => void;
+  hasSftpCommand: boolean;
+  onUpdateSftpConfig: (updates: Partial<SftpFieldsState>) => void;
   isWindows: boolean;
 }
 
 const SftpConfigSection = ({
   uri,
   identityFile,
-  onChangeIdentityFile,
   port,
-  onChangePort,
   knownHostsPath,
-  onChangeKnownHostsPath,
+  hasSftpCommand,
+  onUpdateSftpConfig,
   isWindows,
 }: SftpConfigSectionProps) => {
   const [setupLoading, setSetupLoading] = useState(false);
@@ -221,8 +467,6 @@ const SftpConfigSection = ({
   );
   const [hostKeyWarning, setHostKeyWarning] = useState<string | null>(null);
   const [keyCopied, setKeyCopied] = useState(false);
-
-  if (isWindows) return null;
 
   const handleGenerateKey = async () => {
     setSetupLoading(true);
@@ -234,30 +478,41 @@ const SftpConfigSection = ({
       const { user, host, port: uriPort } = parseSftpUri(uri);
       if (!host) return;
 
-      // Precedence for the port used to keyscan the host: the explicit SFTP Port
-      // field wins, then a port carried in a URL-style URI, then ssh's default.
-      // When the URI supplies a port and the field is empty, prefill the field so
-      // the two stay in agreement.
-      if (uriPort != null && port == null) {
-        onChangePort(uriPort);
-      }
-      const effectivePort = port ?? uriPort ?? 22;
+      // Precedence for the port used to keyscan the host: explicit SFTP Port
+      // field wins, then a port carried in a URL-style URI, otherwise empty so
+      // the backend can respect Port from ~/.ssh/config before defaulting to 22.
+      const validFieldPort =
+        port != null && !Number.isNaN(port) && port > 0 ? port : undefined;
+      const effectivePort = validFieldPort ?? uriPort;
 
       const res = await backrestService.setupSftp({
         host,
-        port: effectivePort.toString(),
+        port: effectivePort !== undefined ? effectivePort.toString() : "",
         username: user ?? "",
       });
 
-      onChangeIdentityFile(res.keyPath);
-      onChangeKnownHostsPath(res.knownHostsPath);
+      const updates: Partial<SftpFieldsState> = {
+        identityFile: res.keyPath,
+      };
+      if (uriPort != null && validFieldPort === undefined) {
+        updates.port = uriPort;
+      }
+      if (res.knownHostsPath) {
+        updates.knownHostsPath = res.knownHostsPath;
+      }
+      onUpdateSftpConfig(updates);
+
       if (res.publicKey) {
         setGeneratedPublicKey(res.publicKey);
       }
       if (res.error) {
         setHostKeyWarning(res.error);
       }
-      alerts.success(m.add_repo_modal_generated_ssh_keypair_at_keyPath({ keyPath: res.keyPath }));
+      alerts.success(
+        m.add_repo_modal_generated_ssh_keypair_at_keyPath({
+          keyPath: res.keyPath,
+        }),
+      );
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.add_repo_modal_sftp_setup_failed()));
     } finally {
@@ -267,7 +522,22 @@ const SftpConfigSection = ({
 
   return (
     <Stack gap={4} ml={2} borderLeftWidth={2} pl={4}>
-      {!generatedPublicKey && !identityFile && (
+      {hasSftpCommand && (
+        <Box
+          p={3}
+          borderWidth={1}
+          borderRadius="md"
+          borderColor="blue.400"
+          bg="blue.subtle"
+          data-testid="add-repo-sftp-command-hint"
+        >
+          <CText fontSize="sm">
+            {m.add_repo_modal_sftp_command_active_hint()}
+          </CText>
+        </Box>
+      )}
+
+      {!isWindows && !generatedPublicKey && !identityFile && !hasSftpCommand && (
         <AccordionRoot collapsible variant="enclosed">
           <AccordionItem value="bootstrap">
             <AccordionItemTrigger>
@@ -276,7 +546,9 @@ const SftpConfigSection = ({
             <AccordionItemContent>
               <Stack gap={3} p={2}>
                 <CText fontSize="sm">
-                  {m.add_repo_modal_click_generate_key_to_create_an_ssh_key_pair_for_this_host_b()} <Code>{m.add_repo_modal_sshauthorized_keys()}</Code> {m.add_repo_modal_on_the_remote_server()}
+                  {m.add_repo_modal_click_generate_key_to_create_an_ssh_key_pair_for_this_host_b()}{" "}
+                  <Code>{m.add_repo_modal_sshauthorized_keys()}</Code>{" "}
+                  {m.add_repo_modal_on_the_remote_server()}
                 </CText>
                 <Button
                   size="sm"
@@ -292,7 +564,7 @@ const SftpConfigSection = ({
         </AccordionRoot>
       )}
 
-      {generatedPublicKey && (
+      {!isWindows && generatedPublicKey && (
         <Box p={4} borderWidth={1} borderRadius="md" bg="bg.subtle">
           <Stack gap={2}>
             <CText fontWeight="bold" color="green.500">
@@ -300,7 +572,8 @@ const SftpConfigSection = ({
             </CText>
             <CText fontSize="sm">
               {m.add_repo_modal_add_the_following_public_key_to()}{" "}
-              <Code>{m.add_repo_modal_sshauthorized_keys()}</Code> {m.add_repo_modal_on_the_remote_server_2()}
+              <Code>{m.add_repo_modal_sshauthorized_keys()}</Code>{" "}
+              {m.add_repo_modal_on_the_remote_server_2()}
             </CText>
             <Box position="relative">
               <Code
@@ -334,7 +607,8 @@ const SftpConfigSection = ({
                 bg="yellow.subtle"
               >
                 <CText fontSize="sm" color="yellow.700">
-                  <strong>{m.add_repo_modal_host_key_scan_failed()}</strong> {hostKeyWarning}
+                  <strong>{m.add_repo_modal_host_key_scan_failed()}</strong>{" "}
+                  {hostKeyWarning}
                 </CText>
               </Box>
             )}
@@ -348,20 +622,32 @@ const SftpConfigSection = ({
       >
         <Input
           data-testid="add-repo-sftp-identity"
-          placeholder="/home/user/.ssh/id_rsa"
+          placeholder={
+            isWindows
+              ? m.add_repo_modal_sftp_identity_placeholder_windows()
+              : "/home/user/.ssh/id_rsa"
+          }
           value={identityFile}
-          onChange={(e) => onChangeIdentityFile(e.target.value)}
+          disabled={hasSftpCommand}
+          onChange={(e) => onUpdateSftpConfig({ identityFile: e.target.value })}
         />
       </Field>
 
       <Field
         label={m.add_repo_modal_sftp_port()}
-        helperText={m.add_repo_modal_optional_specify_a_custom_port_for_sftp_connection_defaults({ port: 22 })}
+        helperText={m.add_repo_modal_optional_specify_a_custom_port_for_sftp_connection_defaults(
+          { port: 22 },
+        )}
       >
         <NumberInputField
           data-testid="add-repo-sftp-port"
-          value={port ? port.toString() : undefined}
-          onValueChange={(e) => onChangePort(e.valueAsNumber)}
+          value={port != null && !Number.isNaN(port) ? port.toString() : undefined}
+          disabled={hasSftpCommand}
+          onValueChange={(e) =>
+            onUpdateSftpConfig({
+              port: Number.isNaN(e.valueAsNumber) ? null : e.valueAsNumber,
+            })
+          }
           min={1}
           max={65535}
           defaultValue={"22"}
@@ -374,9 +660,16 @@ const SftpConfigSection = ({
       >
         <Input
           data-testid="add-repo-sftp-known-hosts"
-          placeholder={m.add_repo_modal_homeusersshknown_hosts()}
+          placeholder={
+            isWindows
+              ? m.add_repo_modal_sftp_known_hosts_placeholder_windows()
+              : m.add_repo_modal_homeusersshknown_hosts()
+          }
           value={knownHostsPath}
-          onChange={(e) => onChangeKnownHostsPath(e.target.value)}
+          disabled={hasSftpCommand}
+          onChange={(e) =>
+            onUpdateSftpConfig({ knownHostsPath: e.target.value })
+          }
         />
       </Field>
     </Stack>
@@ -405,14 +698,20 @@ export const AddRepoModal = ({
   const [sftpPort, setSftpPort] = useState<number | null>(null);
   const [sftpKnownHostsPath, setSftpKnownHostsPath] = useState("");
 
-  const flagsRef = useRef<string[]>([]);
-
   const [confirmation, setConfirmation] = useState<ConfirmationState>({
     open: false,
     title: "",
     content: null,
     onOk: () => {},
   });
+
+  const syncSftpStateFromFlags = (flags: string[]) => {
+    const sftpArgsFlag = (flags || []).find(isSftpArgsFlag);
+    const parsed = sftpArgsFlag ? parseSftpArgsFlag(sftpArgsFlag) : null;
+    setSftpIdentityFile(parsed?.identityFile ?? "");
+    setSftpPort(parsed?.port ?? null);
+    setSftpKnownHostsPath(parsed?.knownHostsPath ?? "");
+  };
 
   useEffect(() => {
     setFormData(
@@ -421,28 +720,12 @@ export const AddRepoModal = ({
         : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
     );
 
-    setSftpIdentityFile("");
-    setSftpPort(null);
-    setSftpKnownHostsPath("");
-
     if (template?.uri?.startsWith("sftp:")) {
-      const sftpArgsFlag = (template.flags || []).find(
-        (f) => f.includes("sftp.args") || f.includes("sftp.command"),
-      );
-      if (sftpArgsFlag) {
-        const argsMatch = sftpArgsFlag.match(/sftp\.args=['"]?(.+?)['"]?\s*$/);
-        if (argsMatch) {
-          const argsStr = argsMatch[1].replace(/^'|'$/g, "");
-          const identityMatch = argsStr.match(/-i\s+["']?([^\s"']+)["']?/);
-          if (identityMatch) setSftpIdentityFile(identityMatch[1]);
-          const portMatch = argsStr.match(/-p\s+(\d+)/);
-          if (portMatch) setSftpPort(parseInt(portMatch[1], 10));
-          const knownHostsMatch = argsStr.match(
-            /-oUserKnownHostsFile=["']?([^\s"']+)["']?/,
-          );
-          if (knownHostsMatch) setSftpKnownHostsPath(knownHostsMatch[1]);
-        }
-      }
+      syncSftpStateFromFlags(template.flags || []);
+    } else {
+      setSftpIdentityFile("");
+      setSftpPort(null);
+      setSftpKnownHostsPath("");
     }
   }, [template]);
 
@@ -468,49 +751,54 @@ export const AddRepoModal = ({
     return curr;
   };
 
-  flagsRef.current = (formData.flags as string[]) || [];
-
-  useEffect(() => {
-    const uri = getField(["uri"]);
-    if (!uri?.startsWith("sftp:")) {
-      return;
+  const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
+    const nextFields: SftpFieldsState = {
+      identityFile: updates.identityFile ?? sftpIdentityFile,
+      port: updates.port !== undefined ? updates.port : sftpPort,
+      knownHostsPath: updates.knownHostsPath ?? sftpKnownHostsPath,
+    };
+    if (updates.identityFile !== undefined) {
+      setSftpIdentityFile(updates.identityFile);
+    }
+    if (updates.port !== undefined) {
+      setSftpPort(updates.port);
+    }
+    if (updates.knownHostsPath !== undefined) {
+      setSftpKnownHostsPath(updates.knownHostsPath);
     }
 
-    const currentFlags = flagsRef.current;
-    const newFlags = currentFlags.filter(
-      (f: string) =>
-        f && !f.includes("sftp.args") && !f.includes("sftp.command"),
-    );
-
-    let sftpArgs = "-oBatchMode=yes";
-
-    if (sftpIdentityFile) {
-      let cleanPath = sftpIdentityFile;
-      if (cleanPath.startsWith("@")) {
-        cleanPath = cleanPath.substring(1);
-      }
-      sftpArgs += ` -i "${cleanPath}"`;
-    }
-
-    if (sftpPort && sftpPort !== 0 && sftpPort !== 22) {
-      sftpArgs += ` -p ${sftpPort}`;
-    }
-
-    if (sftpKnownHostsPath) {
-      sftpArgs += ` -oUserKnownHostsFile="${sftpKnownHostsPath}"`;
-    }
-
-    newFlags.push(`--option=sftp.args='${sftpArgs}'`);
-
-    const sortedCurrent = [...currentFlags].sort();
-    const sortedNew = [...newFlags].sort();
-
-    if (JSON.stringify(sortedCurrent) !== JSON.stringify(sortedNew)) {
-      updateField(["flags"], newFlags);
-    }
-  }, [getField(["uri"]), sftpIdentityFile, sftpPort, sftpKnownHostsPath]);
+    setFormData((prev: any) => {
+      if (!prev?.uri?.startsWith("sftp:")) return prev;
+      const nextFlags = applySftpConfigToFlags(prev.flags || [], nextFields);
+      return { ...prev, flags: nextFlags };
+    });
+  };
 
   if (!config) return null;
+
+  const hasCustomSftpCommand = hasSftpCommandFlag(
+    (getField(["flags"]) as string[]) || [],
+  );
+
+  const renderHostKeyUntrustedContent = () => {
+    let guidance: string;
+    if (isWindows) {
+      guidance = m.add_repo_modal_to_proceed_known_hosts_windows();
+    } else if (!sftpIdentityFile && !hasCustomSftpCommand) {
+      guidance =
+        m.add_repo_modal_to_proceed_manually_add_the_correct_host_key_to_your_known_h();
+    } else {
+      guidance = m.add_repo_modal_to_proceed_known_hosts_manual_unix();
+    }
+    return (
+      <>
+        {m.add_repo_modal_the_host_key_for_this_sftp_server_is_not_known_or_does_not_m()}
+        <br />
+        <br />
+        {guidance}
+      </>
+    );
+  };
 
   const validateLocal = async () => {
     const id = getField(["id"]);
@@ -608,7 +896,8 @@ export const AddRepoModal = ({
           setConfirmation({
             open: true,
             title: m.add_repo_modal_unknown_sftp_host_key(),
-            content: hostKeyUntrustedContent,
+            content: renderHostKeyUntrustedContent(),
+            infoOnly: true,
             onOk: () => {
               setConfirmation((prev) => ({ ...prev, open: false }));
             },
@@ -644,7 +933,8 @@ export const AddRepoModal = ({
           setConfirmation({
             open: true,
             title: m.add_repo_modal_unknown_sftp_host_key(),
-            content: hostKeyUntrustedContent,
+            content: renderHostKeyUntrustedContent(),
+            infoOnly: true,
             onOk: () => {
               setConfirmation((prev) => ({ ...prev, open: false }));
             },
@@ -780,10 +1070,18 @@ export const AddRepoModal = ({
           </DialogHeader>
           <DialogBody>{confirmation.content}</DialogBody>
           <DialogFooter>
-            <DialogActionTrigger asChild>
-              <Button variant="outline">{m.button_cancel()}</Button>
-            </DialogActionTrigger>
-            <Button onClick={confirmation.onOk}>{m.add_repo_modal_confirm()}</Button>
+            {confirmation.infoOnly ? (
+              <Button onClick={confirmation.onOk}>{m.button_close()}</Button>
+            ) : (
+              <>
+                <DialogActionTrigger asChild>
+                  <Button variant="outline">{m.button_cancel()}</Button>
+                </DialogActionTrigger>
+                <Button onClick={confirmation.onOk}>
+                  {m.add_repo_modal_confirm()}
+                </Button>
+              </>
+            )}
           </DialogFooter>
           <DialogCloseTrigger />
         </DialogContent>
@@ -928,11 +1226,10 @@ export const AddRepoModal = ({
                   <SftpConfigSection
                     uri={getField(["uri"])}
                     identityFile={sftpIdentityFile}
-                    onChangeIdentityFile={setSftpIdentityFile}
                     port={sftpPort}
-                    onChangePort={setSftpPort}
                     knownHostsPath={sftpKnownHostsPath}
-                    onChangeKnownHostsPath={setSftpKnownHostsPath}
+                    hasSftpCommand={hasCustomSftpCommand}
+                    onUpdateSftpConfig={handleUpdateSftpConfig}
                     isWindows={isWindows}
                   />
                 )}
@@ -1185,7 +1482,12 @@ export const AddRepoModal = ({
                 <DynamicList
                   label={m.add_repo_modal_field_flags()}
                   items={getField(["flags"]) || []}
-                  onUpdate={(items: string[]) => updateField(["flags"], items)}
+                  onUpdate={(items: string[]) => {
+                    updateField(["flags"], items);
+                    if (getField(["uri"])?.startsWith("sftp:")) {
+                      syncSftpStateFromFlags(items);
+                    }
+                  }}
                   placeholder="--flag"
                 />
               </Stack>
