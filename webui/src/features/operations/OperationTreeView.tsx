@@ -93,6 +93,9 @@ export const OperationTreeView = ({
   const [backups, setBackups] = useState<FlowDisplayInfo[]>([]);
   const [selectedBackupId, setSelectedBackupId] = useState<bigint | null>(null);
   const [loading, setLoading] = useState(true);
+  const [forgettingSnapshotIds, setForgettingSnapshotIds] = useState<
+    Set<string>
+  >(() => new Set());
 
   // track the screen width so we can switch between mobile and desktop layouts.
   useEffect(() => {
@@ -167,6 +170,41 @@ export const OperationTreeView = ({
     }
   }, []);
 
+  const handleForgetSnapshot = useCallback(
+    async (backup: FlowDisplayInfo, targetSnapshotId: string) => {
+      setForgettingSnapshotIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetSnapshotId);
+        return next;
+      });
+      try {
+        await backrestService.forget(
+          create(ForgetRequestSchema, {
+            planId: backup.planID!,
+            repoId: backup.repoID!,
+            snapshotId: targetSnapshotId,
+          }),
+        );
+        alerts.success(m.operation_tree_view_snapshot_forget_scheduled());
+      } catch (e: any) {
+        alerts.error(
+          formatErrorAlert(
+            e,
+            m.operation_tree_view_failed_to_forget_snapshot_e({ e: "" }),
+          ),
+        );
+      } finally {
+        setForgettingSnapshotIds((prev) => {
+          if (!prev.has(targetSnapshotId)) return prev;
+          const next = new Set(prev);
+          next.delete(targetSnapshotId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
   if (loading && backups.length === 0) {
     return (
       <Center height="100%">
@@ -235,12 +273,16 @@ export const OperationTreeView = ({
     );
   }
 
+  const selectedBackup =
+    selectedBackupId !== null
+      ? backups.find((b) => b.flowID === selectedBackupId)
+      : undefined;
+
   if (useMobileLayout) {
-    const backup = backups.find((b) => b.flowID === selectedBackupId);
     return (
       <>
         <DialogRoot
-          open={!!backup}
+          open={!!selectedBackup}
           onOpenChange={(e: { open: boolean }) => {
             if (!e.open) setSelectedBackupId(null);
           }}
@@ -249,7 +291,12 @@ export const OperationTreeView = ({
           <DialogContent>
             <DialogCloseTrigger />
             <DialogBody>
-              <BackupView backup={backup} />
+              <BackupView
+                key={selectedBackup ? selectedBackup.flowID.toString() : "empty"}
+                backup={selectedBackup}
+                forgettingSnapshotIds={forgettingSnapshotIds}
+                onForgetSnapshot={handleForgetSnapshot}
+              />
             </DialogBody>
           </DialogContent>
         </DialogRoot>
@@ -273,9 +320,14 @@ export const OperationTreeView = ({
         <SplitterPanel id="view">
           <Box paddingLeft="2" height="100%" overflow="hidden">
             <StickyPanel>
-              {selectedBackupId ? (
+              {selectedBackupId !== null ? (
                 <BackupView
-                  backup={backups.find((b) => b.flowID === selectedBackupId)}
+                  key={
+                    selectedBackup ? selectedBackup.flowID.toString() : "empty"
+                  }
+                  backup={selectedBackup}
+                  forgettingSnapshotIds={forgettingSnapshotIds}
+                  onForgetSnapshot={handleForgetSnapshot}
                 />
               ) : null}
             </StickyPanel>
@@ -593,7 +645,18 @@ const DisplayOperationTree = React.memo(
   },
 );
 
-const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
+const BackupView = ({
+  backup,
+  forgettingSnapshotIds,
+  onForgetSnapshot,
+}: {
+  backup?: FlowDisplayInfo;
+  forgettingSnapshotIds: Set<string>;
+  onForgetSnapshot: (
+    backup: FlowDisplayInfo,
+    targetSnapshotId: string,
+  ) => Promise<void>;
+}) => {
   if (!backup) {
     return (
       <EmptyState.Root>
@@ -605,41 +668,35 @@ const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
       (op) => op.op.case === "operationIndexSnapshot",
     );
     const snapshotId = snapshotInFlow ? getSnapshotIDForOp(snapshotInFlow) : "";
-
-    const doDeleteSnapshot = async () => {
-      try {
-        await backrestService.forget(
-          create(ForgetRequestSchema, {
-            planId: backup.planID!,
-            repoId: backup.repoID!,
-            snapshotId: backup.snapshotID || snapshotId,
-          }),
-        );
-        alerts.success(m.operation_tree_view_snapshot_forget_scheduled());
-      } catch (e: any) {
-        alerts.error(
-          formatErrorAlert(
-            e,
-            m.operation_tree_view_failed_to_forget_snapshot_e({ e: "" }),
-          ),
-        );
-      }
-    };
+    const targetSnapshotId = backup.snapshotID || snapshotId;
+    const isForgetting =
+      targetSnapshotId !== "" && forgettingSnapshotIds.has(targetSnapshotId);
 
     const deleteButton =
       snapshotInFlow && snapshotId ? (
         <ConfirmButton
+          key={targetSnapshotId || backup.flowID.toString()}
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_forget()}
           confirmTimeout={2000}
-          onClickAsync={doDeleteSnapshot}
+          onClickAsync={() => onForgetSnapshot(backup, targetSnapshotId)}
+          disabled={isForgetting}
+          aria-busy={isForgetting || undefined}
           colorPalette="red"
           data-testid="forget-snapshot"
         >
-          {m.operation_tree_view_forget_destructive()}
+          {isForgetting ? (
+            <>
+              <Spinner size="xs" />
+              {m.operation_tree_view_forget_destructive()}
+            </>
+          ) : (
+            m.operation_tree_view_forget_destructive()
+          )}
         </ConfirmButton>
       ) : (
         <ConfirmButton
+          key={`clear-${backup.flowID.toString()}`}
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_clear()}
           onClickAsync={async () => {
