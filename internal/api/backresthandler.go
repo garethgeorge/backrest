@@ -158,21 +158,11 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 	defer cancel()
 
 	if err := r.Exists(ctx); err != nil {
-		zap.S().Debugf("repo %q exists or not: %v", repoCfg.Id, err)
-		if errors.Is(err, restic.ErrRepoNotFound) {
-			zap.S().Debugf("repo %q does not exist", repoCfg.Id)
-			return connect.NewResponse(&v1.CheckRepoExistsResponse{Exists: false}), nil
+		resp, err := classifyCheckRepoExistsError(ctx, r, repoCfg.Id, err)
+		if err != nil {
+			return nil, err
 		}
-		// restic's sftp backend shells out to ssh; with an unknown or mismatched
-		// host key (and BatchMode=yes) ssh prints a host-key verification failure
-		// to stderr, which surfaces inside the wrapped restic error. Report this
-		// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
-		// of a generic error.
-		if isHostKeyVerificationError(err) {
-			zap.S().Debugf("repo %q host key untrusted", repoCfg.Id)
-			return connect.NewResponse(&v1.CheckRepoExistsResponse{HostKeyUntrusted: true}), nil
-		}
-		return nil, err
+		return connect.NewResponse(resp), nil
 	}
 	if oldRepo != nil && oldRepo.Uri != repoCfg.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
 		if guid, err := r.RepoGUID(); err == nil {
@@ -196,19 +186,60 @@ var hostKeyVerificationMarkers = []string{
 	"remote host identification has changed",
 }
 
+func classifyCheckRepoExistsError(ctx context.Context, r *repo.RepoOrchestrator, repoID string, err error) (*v1.CheckRepoExistsResponse, error) {
+	zap.S().Debugf("repo %q exists or not: %v", repoID, err)
+	if errors.Is(err, restic.ErrRepoNotFound) {
+		zap.S().Debugf("repo %q does not exist", repoID)
+		return &v1.CheckRepoExistsResponse{Exists: false}, nil
+	}
+	// restic's sftp backend shells out to ssh; with an unknown or mismatched
+	// host key (and BatchMode=yes) ssh prints a host-key verification failure
+	// to stderr, which surfaces inside the wrapped restic error. Report this
+	// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
+	// of a generic error.
+	if isHostKeyVerificationError(err) {
+		zap.S().Debugf("repo %q host key untrusted", repoID)
+		return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+	}
+	if r != nil && isSFTPStartupError(err) {
+		stderr, probeErr := r.ProbeSFTPStderr(ctx)
+		if probeErr != nil {
+			if isHostKeyVerificationMessage(stderr) {
+				zap.S().Debugf("repo %q host key untrusted (detected via ssh probe)", repoID)
+				return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+			}
+			if trimmed := strings.TrimSpace(stderr); trimmed != "" && !strings.Contains(err.Error(), "subprocess ") {
+				err = fmt.Errorf("%w\nssh stderr:\n%s", err, trimmed)
+			}
+		}
+	}
+	return nil, err
+}
+
+func isHostKeyVerificationMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, marker := range hostKeyVerificationMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // isHostKeyVerificationError reports whether err (anywhere in its chain of
 // wrapped messages) looks like an ssh host-key verification failure.
 func isHostKeyVerificationError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	for _, marker := range hostKeyVerificationMarkers {
-		if strings.Contains(msg, marker) {
-			return true
-		}
+	return isHostKeyVerificationMessage(err.Error())
+}
+
+func isSFTPStartupError(err error) bool {
+	if err == nil {
+		return false
 	}
-	return false
+	return strings.Contains(strings.ToLower(err.Error()), "unable to start the sftp session")
 }
 
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.

@@ -32,6 +32,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/testutil"
@@ -3970,6 +3971,69 @@ func TestCheckRepoExistsAndAddRepo_Sftp(t *testing.T) {
 		}
 		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 {
 			t.Fatalf("unexpected repos after AddRepo: %+v", cfgResp.Msg.Repos)
+		}
+	})
+
+	droppedErr := errors.New("Fatal: unable to open repository at sftp:user@host:/repo: unable to start the sftp session, error: error receiving version packet from server: server unexpectedly closed connection: unexpected EOF")
+	newProbeOrch := func(t *testing.T, id string, flags []string) *repo.RepoOrchestrator {
+		t.Helper()
+		r, err := repo.NewRepoOrchestrator(&v1.Config{Instance: "test"}, &v1.Repo{
+			Id:       id,
+			Uri:      fmt.Sprintf("sftp:%s@127.0.0.1:%s", sshUser, filepath.Join(root, id)),
+			Password: "test-password",
+			Flags:    flags,
+		}, "restic")
+		if err != nil {
+			t.Fatalf("NewRepoOrchestrator() error = %v", err)
+		}
+		return r
+	}
+
+	t.Run("dropped stderr with untrusted host key falls back to ssh probe", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-untrusted", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, badKH),
+		})
+		resp, err := classifyCheckRepoExistsError(ctx, r, "sftp-probe-untrusted", droppedErr)
+		if err != nil {
+			t.Fatalf("classifyCheckRepoExistsError() error = %v, want HostKeyUntrusted", err)
+		}
+		if resp == nil || !resp.HostKeyUntrusted {
+			t.Fatalf("expected HostKeyUntrusted=true, got %+v", resp)
+		}
+	})
+
+	t.Run("dropped stderr with auth failure enriches error with ssh stderr", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-auth-fail", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -oIdentitiesOnly=yes -i %s -p %s -oUserKnownHostsFile=%s'`, hostKey, port, goodKH),
+		})
+		resp, err := classifyCheckRepoExistsError(ctx, r, "sftp-probe-auth-fail", droppedErr)
+		if err == nil {
+			t.Fatalf("expected error on auth failure, got resp=%+v", resp)
+		}
+		if resp != nil {
+			t.Fatalf("expected nil response on error, got %+v", resp)
+		}
+		lowerErr := strings.ToLower(err.Error())
+		if !strings.Contains(lowerErr, "permission denied") || !strings.Contains(err.Error(), "ssh stderr:") {
+			t.Fatalf("expected enriched error with permission denied and ssh stderr, got: %v", err)
+		}
+	})
+
+	t.Run("dropped stderr probe does not hang when ssh succeeds", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-ok", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, goodKH),
+		})
+		probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+		defer probeCancel()
+		resp, err := classifyCheckRepoExistsError(probeCtx, r, "sftp-probe-ok", droppedErr)
+		if resp != nil {
+			t.Fatalf("expected nil response, got %+v", resp)
+		}
+		if !errors.Is(err, droppedErr) {
+			t.Fatalf("expected wrapped droppedErr, got %v", err)
 		}
 	})
 }

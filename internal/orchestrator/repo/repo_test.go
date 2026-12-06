@@ -1120,3 +1120,91 @@ func TestSnapshotListingTakesNoLock(t *testing.T) {
 		})
 	}
 }
+
+func TestSFTPProbeArgs(t *testing.T) {
+	t.Parallel()
+
+	tcs := []struct {
+		name     string
+		uri      string
+		rawFlags []string
+		wantArgs []string
+		wantOK   bool
+	}{
+		{
+			name:     "sftp url with user and port",
+			uri:      "sftp://alice@example.com:2222//backups",
+			wantArgs: []string{"-oBatchMode=yes", "-p", "2222", "-l", "alice", "-s", "--", "example.com", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name:     "sftp url with ipv6 host and port",
+			uri:      "sftp://[2001:db8::1]:2222/backups",
+			wantArgs: []string{"-oBatchMode=yes", "-p", "2222", "-s", "--", "2001:db8::1", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name: "sftp colon form with --option=sftp.args",
+			uri:  "sftp:alice@127.0.0.1:/tmp/repo",
+			rawFlags: []string{
+				`--option=sftp.args='-oBatchMode=yes -i /tmp/k -p 2222 -oUserKnownHostsFile=/tmp/kh'`,
+			},
+			wantArgs: []string{"-oBatchMode=yes", "-l", "alice", "-i", "/tmp/k", "-p", "2222", "-oUserKnownHostsFile=/tmp/kh", "-s", "--", "127.0.0.1", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name:     "username containing at-sign",
+			uri:      "sftp:alice@corp@bastion:/repo",
+			wantArgs: []string{"-oBatchMode=yes", "-l", "alice@corp", "-s", "--", "bastion", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name:     "ssh config alias with -o sftp.args=-F",
+			uri:      "sftp:sftp-alias:my/dir",
+			rawFlags: []string{`-o sftp.args="-F /cfg"`},
+			wantArgs: []string{"-oBatchMode=yes", "-F", "/cfg", "-s", "--", "sftp-alias", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name:     "CSV option with quoted spaced path inside sftp.args",
+			uri:      "sftp:alice@host:/repo",
+			rawFlags: []string{`-o cache.dir=/tmp,sftp.args='-i "/path with space/key"'`},
+			wantArgs: []string{"-oBatchMode=yes", "-l", "alice", "-i", "/path with space/key", "-s", "--", "host", "sftp"},
+			wantOK:   true,
+		},
+		{
+			name:     "custom sftp.command disables ssh probe",
+			uri:      "sftp:alice@host:/repo",
+			rawFlags: []string{`-o sftp.command="ssh -s sftp"`},
+			wantOK:   false,
+		},
+		{
+			name:   "non-sftp uri disables ssh probe",
+			uri:    "/tmp/repo",
+			wantOK: false,
+		},
+		{
+			name:   "malformed sftp uri without colon",
+			uri:    "sftp:nocolon",
+			wantOK: false,
+		},
+		{
+			name:   "leading-dash host rejected to prevent option injection",
+			uri:    "sftp:-oProxyCommand=bad:/repo",
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotArgs, gotOK := sftpProbeArgs(tc.uri, "test-repo", tc.rawFlags)
+			if gotOK != tc.wantOK {
+				t.Fatalf("sftpProbeArgs(%q, %v) ok = %v, want %v (args=%q)", tc.uri, tc.rawFlags, gotOK, tc.wantOK, gotArgs)
+			}
+			if !slices.Equal(gotArgs, tc.wantArgs) {
+				t.Fatalf("sftpProbeArgs(%q, %v) args = %q, want %q", tc.uri, tc.rawFlags, gotArgs, tc.wantArgs)
+			}
+		})
+	}
+}
