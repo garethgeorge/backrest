@@ -15,7 +15,12 @@ import { FiCheck, FiDatabase, FiRefreshCw, FiServer } from "react-icons/fi";
 import { LuTriangle, LuX } from "react-icons/lu";
 import { useNavigate } from "react-router";
 import { toJsonString } from "@bufbuild/protobuf";
-import { ConfigSchema, Multihost } from "../../../gen/ts/v1/config_pb";
+import {
+  ConfigSchema,
+  Multihost,
+  Repo,
+  RetentionPolicy,
+} from "../../../gen/ts/v1/config_pb";
 import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import {
   GetOperationsRequestSchema,
@@ -94,30 +99,55 @@ function scheduleText(maxFrequencyHours?: number): string | null {
   return m.dashboard_schedule_every_hours({ count: maxFrequencyHours });
 }
 
-function retentionText(r: {
-  hourly: number;
-  daily: number;
-  weekly: number;
-  monthly: number;
-  yearly: number;
-}): string | null {
-  const buckets: [number, (p: { count: number }) => string][] = [
-    [r.hourly, m.dashboard_retention_hourly],
-    [r.daily, m.dashboard_retention_daily],
-    [r.weekly, m.dashboard_retention_weekly],
-    [r.monthly, m.dashboard_retention_monthly],
-    [r.yearly, m.dashboard_retention_yearly],
-  ];
-  const parts = buckets
-    .filter(([count]) => count > 0)
-    .map(([count, fmt]) => fmt({ count }));
-  return parts.length
-    ? m.dashboard_card_retention({ parts: parts.join(", ") })
-    : null;
+function hasScheduledForget(repoCfg?: Repo): boolean {
+  return (
+    !!repoCfg?.forgetPolicy?.schedule &&
+    repoCfg.forgetPolicy.schedule.schedule.case !== undefined &&
+    repoCfg.forgetPolicy.schedule.schedule.case !== "disabled"
+  );
+}
+
+function retentionText(policy?: RetentionPolicy): string | null {
+  if (!policy) return null;
+  switch (policy.policy.case) {
+    case "policyTimeBucketed": {
+      const r = policy.policy.value;
+      const buckets: [number, (p: { count: number }) => string][] = [
+        [r.hourly, m.dashboard_retention_hourly],
+        [r.daily, m.dashboard_retention_daily],
+        [r.weekly, m.dashboard_retention_weekly],
+        [r.monthly, m.dashboard_retention_monthly],
+        [r.yearly, m.dashboard_retention_yearly],
+        [r.keepLastN, m.dashboard_retention_latest],
+      ];
+      const parts = buckets
+        .filter(([count]) => count > 0)
+        .map(([count, fmt]) => fmt({ count }));
+      return parts.length
+        ? m.dashboard_card_retention({ parts: parts.join(", ") })
+        : null;
+    }
+    case "policyKeepLastN":
+      if (policy.policy.value <= 0) return null;
+      return policy.policy.value === 1
+        ? m.dashboard_retention_keep_last_one()
+        : m.dashboard_retention_keep_last_n({ count: policy.policy.value });
+    case "policyKeepAll":
+      return policy.policy.value ? m.dashboard_retention_keep_all() : null;
+    default:
+      return null;
+  }
 }
 
 // Derived state for one plan card
-type PlanState = "ok" | "warn" | "err" | "run" | "idle";
+type PlanState =
+  | "ok"
+  | "warn"
+  | "err"
+  | "run"
+  | "idle"
+  | "noSnapshots"
+  | "external";
 
 function planState(
   latestStatus: OperationStatus | undefined,
@@ -140,6 +170,8 @@ const STATE_COLORS: Record<PlanState, string> = {
   err: "red.500",
   run: "blue.500",
   idle: "gray.400",
+  noSnapshots: "gray.400",
+  external: "blue.fg",
 };
 
 const STATE_BG: Record<PlanState, string> = {
@@ -148,15 +180,19 @@ const STATE_BG: Record<PlanState, string> = {
   err: "red.subtle",
   run: "blue.subtle",
   idle: "bg.muted",
+  noSnapshots: "bg.muted",
+  external: "blue.subtle",
 };
 
 // Worst-wins ordering used to derive the hero state across all plans.
 const STATE_SEVERITY: Record<PlanState, number> = {
-  err: 3,
-  warn: 2,
-  run: 1,
-  ok: 0,
+  err: 4,
+  warn: 3,
+  run: 2,
+  ok: 1,
+  noSnapshots: 0,
   idle: -1,
+  external: -2,
 };
 
 const STATE_LABEL: Record<PlanState, () => string> = {
@@ -165,10 +201,12 @@ const STATE_LABEL: Record<PlanState, () => string> = {
   err: m.dashboard_state_label_err,
   run: m.dashboard_state_label_run,
   idle: m.dashboard_state_label_idle,
+  noSnapshots: m.dashboard_state_label_no_snapshots,
+  external: m.dashboard_state_label_external,
 };
 
 // Status fields shared by plan cards, repo cards, and the hero banner,
-// derived from a summary's most recent backup.
+// derived from a summary's most recent backup and active snapshot counts.
 interface SummaryStatus {
   latestTs: number;
   running: boolean;
@@ -185,7 +223,25 @@ function summaryStatus(
   const running =
     latestStatus === OperationStatus.STATUS_INPROGRESS ||
     latestStatus === OperationStatus.STATUS_PENDING;
-  const state = planState(latestStatus, running);
+  const hasNoBackups = !rb || rb.timestampMs.length === 0;
+  const hasActiveData =
+    Number(summary.protectedBytes) > 0 || Number(summary.totalSnapshots) > 0;
+
+  let state: PlanState;
+  if (running) {
+    state = "run";
+  } else if (hasNoBackups && hasActiveData) {
+    state = "external";
+  } else if (
+    (latestStatus === OperationStatus.STATUS_SUCCESS ||
+      latestStatus === OperationStatus.STATUS_WARNING) &&
+    !hasActiveData
+  ) {
+    state = "noSnapshots";
+  } else {
+    state = planState(latestStatus, running);
+  }
+
   return { latestTs, running, state, color: STATE_COLORS[state] };
 }
 
@@ -215,6 +271,8 @@ const HERO_ICON: Record<PlanState, React.ReactNode> = {
   warn: <LuTriangle strokeWidth={2.4} />,
   err: <LuX strokeWidth={2.4} />,
   idle: <FiDatabase strokeWidth={2.4} />,
+  noSnapshots: <FiDatabase strokeWidth={2.4} />,
+  external: <FiServer strokeWidth={2.4} />,
 };
 
 const HERO_TITLE: Record<PlanState, () => string> = {
@@ -223,6 +281,8 @@ const HERO_TITLE: Record<PlanState, () => string> = {
   warn: m.dashboard_hero_warn,
   err: m.dashboard_hero_err,
   idle: m.dashboard_hero_idle,
+  noSnapshots: m.dashboard_hero_no_snapshots,
+  external: m.dashboard_hero_external,
 };
 
 interface HeroStats {
@@ -234,7 +294,7 @@ interface HeroStats {
 // Worst state across all plans (a running backup takes over the hero), the
 // newest backup time, and the soonest upcoming backup time.
 function heroStats(plans: SummaryDashboardResponse_Summary[]): HeroStats {
-  let state: PlanState = "idle";
+  let state: PlanState | undefined;
   let newestMs = 0;
   let nextMs: number | null = null;
   let anyRunning = false;
@@ -243,15 +303,21 @@ function heroStats(plans: SummaryDashboardResponse_Summary[]): HeroStats {
     const status = summaryStatus(summary);
     anyRunning ||= status.running;
     newestMs = Math.max(newestMs, status.latestTs);
-    if (STATE_SEVERITY[status.state] > STATE_SEVERITY[state]) {
+    if (
+      state === undefined ||
+      STATE_SEVERITY[status.state] > STATE_SEVERITY[state]
+    ) {
       state = status.state;
     }
     const next = Number(summary.nextBackupTimeMs ?? 0);
     if (next > 0 && (nextMs === null || next < nextMs)) nextMs = next;
   }
 
-  if (anyRunning) state = "run";
-  return { state, newestMs, nextMs };
+  return {
+    state: anyRunning ? "run" : (state ?? "idle"),
+    newestMs,
+    nextMs,
+  };
 }
 
 const HeroBanner = ({ state, newestMs, nextMs }: HeroStats) => {
@@ -455,6 +521,20 @@ const MetaItem = ({
   </Box>
 );
 
+const RetentionFooter = ({ text }: { text: string | null }) =>
+  text ? (
+    <Box
+      mt={3}
+      pt={3}
+      borderTop="1px solid"
+      borderColor="border.subtle"
+      fontSize="12px"
+      color="fg.muted"
+    >
+      {text}
+    </Box>
+  ) : null;
+
 // ─── Plan card ────────────────────────────────────────────────────────────────
 
 const PlanCard = ({
@@ -475,6 +555,10 @@ const PlanCard = ({
     () => config?.plans.find((p) => p.id === summary.id),
     [config, summary.id],
   );
+  const repoCfg = useMemo(
+    () => config?.repos.find((r) => r.id === planCfg?.repo),
+    [config, planCfg?.repo],
+  );
   const schedLine = scheduleText(
     planCfg?.schedule?.schedule.case === "maxFrequencyHours"
       ? planCfg.schedule.schedule.value
@@ -485,10 +569,16 @@ const PlanCard = ({
   const protectedBytes = Number(summary.protectedBytes);
   const lastUploadBytes = Number(summary.recentBackups?.bytesAdded[0] ?? 0);
 
-  let retLine: string | null = null;
-  if (planCfg?.retention?.policy.case === "policyTimeBucketed") {
-    retLine = retentionText(planCfg.retention.policy.value);
-  }
+  const repoHasScheduledForget = hasScheduledForget(repoCfg);
+  const rawRetLine = retentionText(
+    repoHasScheduledForget
+      ? repoCfg?.forgetPolicy?.retention
+      : planCfg?.retention,
+  );
+  const retLine =
+    rawRetLine && repoHasScheduledForget
+      ? m.dashboard_card_retention_repo({ policy: rawRetLine })
+      : rawRetLine;
 
   return (
     <Card.Root
@@ -566,18 +656,7 @@ const PlanCard = ({
         <HistoryStrip buckets={summary.historyLast30days} />
 
         {/* Retention footer */}
-        {retLine && (
-          <Box
-            mt={3}
-            pt={3}
-            borderTop="1px solid"
-            borderColor="border.subtle"
-            fontSize="12px"
-            color="fg.muted"
-          >
-            {retLine}
-          </Box>
-        )}
+        <RetentionFooter text={retLine} />
       </Card.Body>
     </Card.Root>
   );
@@ -590,9 +669,19 @@ const RepoCard = ({
 }: {
   summary: SummaryDashboardResponse_Summary;
 }) => {
+  const [config] = useConfig();
   const status = summaryStatus(summary);
   const protectedBytes = Number(summary.protectedBytes);
+  const totalSnapshots = Number(summary.totalSnapshots);
   const bytesAdded30d = Number(summary.bytesAddedLast30days);
+
+  const repoCfg = useMemo(
+    () => config?.repos.find((r) => r.id === summary.id),
+    [config, summary.id],
+  );
+  const retLine = hasScheduledForget(repoCfg)
+    ? retentionText(repoCfg?.forgetPolicy?.retention)
+    : null;
 
   return (
     <Card.Root borderRadius="2xl" shadow="sm">
@@ -640,6 +729,11 @@ const RepoCard = ({
               {formatBytes(protectedBytes)}
             </MetaItem>
           )}
+          {totalSnapshots > 0 && (
+            <MetaItem label={m.dashboard_card_snapshots()}>
+              {totalSnapshots}
+            </MetaItem>
+          )}
           {bytesAdded30d > 0 && (
             <MetaItem label={m.dashboard_repo_added()}>
               {formatBytes(bytesAdded30d)}
@@ -649,6 +743,9 @@ const RepoCard = ({
 
         {/* 30-day history strip */}
         <HistoryStrip buckets={summary.historyLast30days} />
+
+        {/* Repo-level retention footer */}
+        <RetentionFooter text={retLine} />
       </Card.Body>
     </Card.Root>
   );

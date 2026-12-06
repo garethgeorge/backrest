@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -140,7 +141,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 	t.Run("ignores pre-window pending ops and dry-run protected_bytes", func(t *testing.T) {
 		acc := newSummaryAcc(cutoff)
 		// In-window dry run (5 days ago): recorded in chart, does not set protected_bytes.
-		acc.observe(&v1.Operation{
+		acc.observeBackup(&v1.Operation{
 			FlowId:          1,
 			Status:          v1.OperationStatus_STATUS_SUCCESS,
 			UnixTimeStartMs: now.AddDate(0, 0, -5).UnixMilli(),
@@ -152,13 +153,13 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 			}},
 		})
 		// Stale pre-window pending op (35 days ago): ignored completely.
-		acc.observe(&v1.Operation{
+		acc.observeBackup(&v1.Operation{
 			FlowId:          2,
 			Status:          v1.OperationStatus_STATUS_PENDING,
 			UnixTimeStartMs: now.AddDate(0, 0, -35).UnixMilli(),
 		}, &v1.OperationBackup{})
 		// Real pre-window OK backup (45 days ago): sets protected_bytes and appears in recent_backups.
-		acc.observe(&v1.Operation{
+		acc.observeBackup(&v1.Operation{
 			FlowId:          3,
 			Status:          v1.OperationStatus_STATUS_SUCCESS,
 			UnixTimeStartMs: now.AddDate(0, 0, -45).UnixMilli(),
@@ -168,6 +169,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 4200, DataAdded: 123},
 			}},
 		})
+		acc.resolve(nil)
 
 		s := acc.finalize("plan", now, 0)
 		if s.NextBackupTimeMs != 0 {
@@ -185,13 +187,14 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 		acc := newSummaryAcc(cutoff)
 		for i := 0; i < summaryChartBackups+10; i++ {
 			ts := now.AddDate(0, 0, -(40 + i)).UnixMilli()
-			acc.observe(&v1.Operation{
+			acc.observeBackup(&v1.Operation{
 				FlowId:          int64(i + 1),
 				Status:          v1.OperationStatus_STATUS_SUCCESS,
 				UnixTimeStartMs: ts,
 				UnixTimeEndMs:   ts + 1000,
 			}, &v1.OperationBackup{})
 		}
+		acc.resolve(nil)
 		s := acc.finalize("plan", now, 0)
 		if len(s.RecentBackups.TimestampMs) != summaryChartBackups {
 			t.Errorf("expected %d recent_backups, got %d", summaryChartBackups, len(s.RecentBackups.TimestampMs))
@@ -203,7 +206,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 		// Simulate 10 daily backups (newest-first), where days 7..9 ago have SnapshotForgot=true.
 		for daysAgo := 0; daysAgo < 10; daysAgo++ {
 			ts := localMidnight(now).AddDate(0, 0, -daysAgo).Add(2 * time.Hour).UnixMilli()
-			acc.observe(&v1.Operation{
+			acc.observeBackup(&v1.Operation{
 				FlowId:          int64(10 - daysAgo),
 				Status:          v1.OperationStatus_STATUS_SUCCESS,
 				UnixTimeStartMs: ts,
@@ -215,6 +218,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 				}},
 			})
 		}
+		acc.resolve(nil)
 
 		s := acc.finalize("daily-plan", now, 30*time.Hour)
 		if s.BackupsSuccessLast_30Days != 10 {
@@ -238,7 +242,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 		// 5 days * 24 hourly backups = 120 backups, oldest 96 with SnapshotForgot=true.
 		for h := 0; h < 120; h++ {
 			ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
-			acc.observe(&v1.Operation{
+			acc.observeBackup(&v1.Operation{
 				FlowId:          int64(120 - h),
 				Status:          v1.OperationStatus_STATUS_SUCCESS,
 				UnixTimeStartMs: ts,
@@ -247,6 +251,7 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 				SnapshotForgot: h >= 24,
 			})
 		}
+		acc.resolve(nil)
 
 		s := acc.finalize("hourly-plan", now, 75*time.Minute)
 		if s.BackupsSuccessLast_30Days != 120 {
@@ -589,6 +594,615 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 			if b.Overdue || len(b.StatusCounts) != 0 {
 				t.Errorf("%s rolled-over bucket: expected empty non-overdue bucket, got Overdue=%v StatusCounts=%+v", s.Id, b.Overdue, b.StatusCounts)
 			}
+		}
+	}
+}
+
+func TestSummaryIndexedSnapshotFallback(t *testing.T) {
+	day := func(n int) time.Time {
+		return time.Date(2026, 7, 16+n, 0, 0, 0, 0, time.Local)
+	}
+	atNoon := func(n int) time.Time { return day(n).Add(12 * time.Hour) }
+
+	t.Run("deduplicates matched snapshots, preserves unmatched, ignores forgotten, and does not mutate on finalize", func(t *testing.T) {
+		acc := newSummaryAcc(day(0))
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        101,
+			UnixTimeEndMs: atNoon(1).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "existing-backup",
+				UnixTimeMs: atNoon(1).UnixMilli(),
+			},
+		})
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "test-plan",
+			FlowId:          101,
+			SnapshotId:      "existing-backup",
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: atNoon(1).UnixMilli(),
+			UnixTimeEndMs:   atNoon(1).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationBackup{})
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        100,
+			UnixTimeEndMs: atNoon(0).Add(2 * time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "fallback-snapshot",
+				UnixTimeMs: atNoon(0).UnixMilli(),
+				Summary: &v1.SnapshotSummary{
+					DataAdded:           25,
+					TotalBytesProcessed: 250,
+				},
+			},
+		})
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId: "test-plan",
+		}, &v1.OperationIndexSnapshot{
+			Forgot: true,
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "forgotten-snapshot",
+				UnixTimeMs: atNoon(2).UnixMilli(),
+			},
+		})
+		acc.resolve(nil)
+
+		summary := acc.finalize("test", atNoon(2), 0)
+		history := summary.HistoryLast_30Days
+		statusCount := func(dayIndex int, status v1.OperationStatus) int64 {
+			for _, sc := range history[dayIndex].StatusCounts {
+				if sc.Status == status {
+					return sc.Count
+				}
+			}
+			return 0
+		}
+
+		if got := statusCount(0, v1.OperationStatus_STATUS_SUCCESS); got != 1 {
+			t.Errorf("fallback day success count = %d, want 1", got)
+		}
+		if history[0].BytesAdded != 25 || history[0].BytesScanned != 250 {
+			t.Errorf("fallback day bytes = (%d, %d), want (25, 250)",
+				history[0].BytesAdded, history[0].BytesScanned)
+		}
+		if got := statusCount(1, v1.OperationStatus_STATUS_SUCCESS); got != 1 {
+			t.Errorf("deduplicated day success count = %d, want 1", got)
+		}
+		if got := statusCount(2, v1.OperationStatus_STATUS_SUCCESS); got != 0 {
+			t.Errorf("forgotten snapshot success count = %d, want 0", got)
+		}
+		if summary.BackupsSuccessLast_30Days != 2 {
+			t.Errorf("success count = %d, want 2", summary.BackupsSuccessLast_30Days)
+		}
+		if summary.BytesAddedLast_30Days != 25 || summary.BytesScannedLast_30Days != 250 {
+			t.Errorf("summary bytes = (%d, %d), want (25, 250)",
+				summary.BytesAddedLast_30Days, summary.BytesScannedLast_30Days)
+		}
+		if summary.BytesAddedAvg != 12 || summary.BytesScannedAvg != 125 {
+			t.Errorf("average bytes = (%d, %d), want (12, 125)",
+				summary.BytesAddedAvg, summary.BytesScannedAvg)
+		}
+		if summary.ProtectedBytes != 250 {
+			t.Errorf("protected bytes = %d, want 250", summary.ProtectedBytes)
+		}
+		if summary.TotalSnapshots != 2 {
+			t.Errorf("total snapshots = %d, want 2", summary.TotalSnapshots)
+		}
+		if len(summary.RecentBackups.Status) != 2 ||
+			summary.RecentBackups.Status[1] != v1.OperationStatus_STATUS_SUCCESS ||
+			summary.RecentBackups.FlowId[1] != 100 ||
+			summary.RecentBackups.BytesAdded[1] != 25 {
+			t.Errorf("fallback chart entry = %+v, want successful flow 100 with 25 bytes added",
+				summary.RecentBackups)
+		}
+
+		again := acc.finalize("test", atNoon(2), 0)
+		if !reflect.DeepEqual(summary, again) {
+			t.Error("finalize mutated the accumulator")
+		}
+	})
+
+	t.Run("retains multiple unmatched snapshots per plan across failed backups and keeps newest-first order", func(t *testing.T) {
+		acc := newSummaryAcc(day(0))
+
+		// Failed backup with empty SnapshotId must NOT drop unmatched snapshots on the same plan.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "test-plan",
+			FlowId:          3,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: atNoon(3).UnixMilli(),
+			UnixTimeEndMs:   atNoon(3).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationBackup{})
+		// Older unmatched snapshot observed before newer unmatched snapshot (order-independent).
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        1,
+			UnixTimeEndMs: atNoon(1).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "ext-older",
+				UnixTimeMs: atNoon(1).UnixMilli(),
+				Summary:    &v1.SnapshotSummary{DataAdded: 10, TotalBytesProcessed: 100},
+			},
+		})
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        4,
+			UnixTimeEndMs: atNoon(4).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "ext-newer",
+				UnixTimeMs: atNoon(4).UnixMilli(),
+				Summary:    &v1.SnapshotSummary{DataAdded: 20, TotalBytesProcessed: 400},
+			},
+		})
+		// Duplicate index op for ext-newer must not double count.
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        40,
+			UnixTimeEndMs: atNoon(4).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "ext-newer",
+				UnixTimeMs: atNoon(4).UnixMilli(),
+			},
+		})
+		acc.resolve(nil)
+
+		summary := acc.finalize("test", atNoon(4), 0)
+		if summary.BackupsSuccessLast_30Days != 2 || summary.BackupsFailed_30Days != 1 {
+			t.Errorf("got success=%d failed=%d, want 2/1",
+				summary.BackupsSuccessLast_30Days, summary.BackupsFailed_30Days)
+		}
+		if summary.TotalSnapshots != 2 || summary.ProtectedBytes != 400 {
+			t.Errorf("got totalSnapshots=%d protectedBytes=%d, want 2/400",
+				summary.TotalSnapshots, summary.ProtectedBytes)
+		}
+		if !reflect.DeepEqual(summary.RecentBackups.FlowId, []int64{4, 3, 1}) {
+			t.Errorf("recent_backups flow order = %v, want [4 3 1]", summary.RecentBackups.FlowId)
+		}
+	})
+
+	t.Run("caps recent_backups at summaryChartBackups and sorts newest-first with newer external snapshot", func(t *testing.T) {
+		acc := newSummaryAcc(day(0))
+		for i := 0; i < summaryChartBackups; i++ {
+			ts := atNoon(2).Add(-time.Duration(i+1) * time.Hour).UnixMilli()
+			acc.observeBackup(&v1.Operation{
+				PlanId:          "test-plan",
+				FlowId:          int64(i + 1),
+				SnapshotId:      fmt.Sprintf("b-%d", i+1),
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 1000,
+			}, &v1.OperationBackup{})
+		}
+		// External snapshot is newer than all 60 Backrest backups.
+		extTS := atNoon(5).UnixMilli()
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        999,
+			UnixTimeEndMs: extTS + 1000,
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "ext-newest",
+				UnixTimeMs: extTS,
+				Summary:    &v1.SnapshotSummary{TotalBytesProcessed: 777},
+			},
+		})
+		acc.resolve(nil)
+
+		s := acc.finalize("test", atNoon(5), 0)
+		if len(s.RecentBackups.FlowId) != summaryChartBackups {
+			t.Fatalf("expected %d chart entries, got %d", summaryChartBackups, len(s.RecentBackups.FlowId))
+		}
+		if s.RecentBackups.FlowId[0] != 999 || s.RecentBackups.TimestampMs[0] != extTS {
+			t.Errorf("expected newest external snapshot first in RecentBackups, got flow=%d ts=%d",
+				s.RecentBackups.FlowId[0], s.RecentBackups.TimestampMs[0])
+		}
+		if s.ProtectedBytes != 777 {
+			t.Errorf("expected ProtectedBytes=777, got %d", s.ProtectedBytes)
+		}
+	})
+
+	t.Run("tracks pre-window unmatched snapshot as newest staleness anchor regardless of order", func(t *testing.T) {
+		cutoff := day(0)
+		acc := newSummaryAcc(cutoff)
+		// Pre-window Backrest backup at day(-10), observed first.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "test-plan",
+			FlowId:          1,
+			SnapshotId:      "old-b",
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: atNoon(-10).UnixMilli(),
+			UnixTimeEndMs:   atNoon(-10).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 100},
+			}},
+		})
+		// Newer pre-window external snapshot at day(-2).
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId:        "test-plan",
+			FlowId:        2,
+			UnixTimeEndMs: atNoon(-2).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "pre-ext",
+				UnixTimeMs: atNoon(-2).UnixMilli(),
+				Summary:    &v1.SnapshotSummary{TotalBytesProcessed: 555},
+			},
+		})
+		acc.resolve(nil)
+
+		// At day(0) 12:00, day(-2) 12:00 is 48h old -> within 72h allowed staleness, whereas day(-10) would be overdue.
+		s := acc.finalize("test", atNoon(0), 72*time.Hour)
+		if !acc.reachedCutoff {
+			t.Fatal("expected reachedCutoff=true")
+		}
+		if s.ProtectedBytes != 555 {
+			t.Errorf("expected ProtectedBytes=555 from newer pre-window snapshot, got %d", s.ProtectedBytes)
+		}
+		if s.HistoryLast_30Days[0].Overdue {
+			t.Error("expected day(0) not overdue because newer pre-window snapshot at day(-2) is within 72h")
+		}
+	})
+}
+
+func TestSummaryAllSnapshotsForgottenZeroesProtectedBytes(t *testing.T) {
+	now := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
+	cutoff := localMidnight(now).AddDate(0, 0, -(summaryHistoryDays - 1))
+
+	t.Run("all indexed snapshots forgotten zeroes ProtectedBytes and TotalSnapshots without resurrecting stats", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		for i, snapID := range []string{"s2", "s1"} {
+			ts := now.AddDate(0, 0, -i).UnixMilli()
+			acc.observeBackup(&v1.Operation{
+				PlanId:          "p1",
+				FlowId:          int64(2 - i),
+				SnapshotId:      snapID,
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 1000,
+			}, &v1.OperationBackup{
+				LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+					Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 8192, DataAdded: 512},
+				}},
+			})
+			acc.observeIndexedSnapshot(&v1.Operation{
+				PlanId:     "p1",
+				SnapshotId: snapID,
+			}, &v1.OperationIndexSnapshot{
+				Forgot:   true,
+				Snapshot: &v1.ResticSnapshot{Id: snapID, UnixTimeMs: ts},
+			})
+		}
+		// Pass non-nil stale repoStats to verify it is NOT resurrected when all snapshots were forgotten.
+		acc.resolve(&v1.RepoStats{TotalSize: 999999, SnapshotCount: 9})
+
+		s := acc.finalize("repo1", now, 0)
+		if s.ProtectedBytes != 0 {
+			t.Errorf("ProtectedBytes = %d, want 0 when all snapshots are forgotten", s.ProtectedBytes)
+		}
+		if s.TotalSnapshots != 0 {
+			t.Errorf("TotalSnapshots = %d, want 0 when all snapshots are forgotten", s.TotalSnapshots)
+		}
+		if s.BackupsSuccessLast_30Days != 2 {
+			t.Errorf("BackupsSuccessLast_30Days = %d, want 2 (history preserved)", s.BackupsSuccessLast_30Days)
+		}
+		if len(s.RecentBackups.GetTimestampMs()) != 2 {
+			t.Errorf("RecentBackups len = %d, want 2 (recent backups preserved)", len(s.RecentBackups.GetTimestampMs()))
+		}
+		if len(s.HistoryLast_30Days) != 2 {
+			t.Errorf("HistoryLast_30Days len = %d, want 2", len(s.HistoryLast_30Days))
+		}
+	})
+
+	t.Run("newest backup forgotten falls back to newest active snapshot for ProtectedBytes", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		// Newer backup (today): forgotten.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "p1",
+			FlowId:          2,
+			SnapshotId:      "snap-new",
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.UnixMilli(),
+			UnixTimeEndMs:   now.UnixMilli() + 1000,
+		}, &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 9000},
+			}},
+		})
+		acc.observeIndexedSnapshot(&v1.Operation{PlanId: "p1"}, &v1.OperationIndexSnapshot{
+			Forgot:   true,
+			Snapshot: &v1.ResticSnapshot{Id: "snap-new", UnixTimeMs: now.UnixMilli()},
+		})
+		// Duplicate non-forgotten index entry for the forgotten snap-new must remain forgotten.
+		acc.observeIndexedSnapshot(&v1.Operation{PlanId: "p1"}, &v1.OperationIndexSnapshot{
+			Forgot:   false,
+			Snapshot: &v1.ResticSnapshot{Id: "snap-new", UnixTimeMs: now.UnixMilli()},
+		})
+
+		// Older backup (yesterday): still active.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "p1",
+			FlowId:          1,
+			SnapshotId:      "snap-old",
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.AddDate(0, 0, -1).UnixMilli(),
+			UnixTimeEndMs:   now.AddDate(0, 0, -1).UnixMilli() + 1000,
+		}, &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 4500},
+			}},
+		})
+		acc.observeIndexedSnapshot(&v1.Operation{PlanId: "p1"}, &v1.OperationIndexSnapshot{
+			Forgot:   false,
+			Snapshot: &v1.ResticSnapshot{Id: "snap-old", UnixTimeMs: now.AddDate(0, 0, -1).UnixMilli()},
+		})
+		acc.resolve(nil)
+
+		s := acc.finalize("p1", now, 0)
+		if s.TotalSnapshots != 1 {
+			t.Errorf("TotalSnapshots = %d, want 1", s.TotalSnapshots)
+		}
+		if s.ProtectedBytes != 4500 {
+			t.Errorf("ProtectedBytes = %d, want 4500 from newest active snapshot", s.ProtectedBytes)
+		}
+	})
+
+	t.Run("active indexed snapshots without summary bytes fall back to repo stats TotalSize", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		acc.observeIndexedSnapshot(&v1.Operation{
+			PlanId: "_unassociated_",
+			FlowId: 1,
+		}, &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         "legacy-ext-snap",
+				UnixTimeMs: now.UnixMilli(),
+			},
+		})
+		acc.resolve(&v1.RepoStats{TotalSize: 123456, SnapshotCount: 99})
+
+		s := acc.finalize("repo1", now, 0)
+		if s.TotalSnapshots != 1 {
+			t.Errorf("TotalSnapshots = %d, want 1 from active indexed snapshots", s.TotalSnapshots)
+		}
+		if s.ProtectedBytes != 123456 {
+			t.Errorf("ProtectedBytes = %d, want 123456 from repo stats fallback", s.ProtectedBytes)
+		}
+	})
+}
+
+func TestGetSummaryDashboardExternalStatsForgottenAndUnmatchedIntegration(t *testing.T) {
+	t.Parallel()
+
+	extRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	mixedRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	prunedRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{Id: "external-only", Guid: extRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "mixed-repo", Guid: mixedRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "pruned-repo", Guid: prunedRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{Id: "active-plan", Repo: "mixed-repo", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+			{Id: "pruned-plan", Repo: "pruned-repo", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+		},
+	}))
+
+	now := time.Now()
+	midnight := localMidnight(now)
+
+	// 1. external-only (#1257): older successful stats (5MB, 42 snaps), followed by a newer failed stats op,
+	// plus check/prune/forget ops. Only the newest successful stats op should be used, and maintenance ops
+	// must NOT populate 30d backup history.
+	addOp := func(op *v1.Operation) {
+		t.Helper()
+		if err := sut.oplog.Add(op); err != nil {
+			t.Fatalf("oplog.Add() error = %v", err)
+		}
+	}
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "external-only",
+		RepoGuid:        extRepoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-2 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-2*time.Hour + 5*time.Second).UnixMilli(),
+		Op: &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{
+			Stats: &v1.RepoStats{TotalSize: 5_000_000, SnapshotCount: 42},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "external-only",
+		RepoGuid:        extRepoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: now.Add(-1 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-1*time.Hour + 5*time.Second).UnixMilli(),
+		Op: &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{
+			Stats: &v1.RepoStats{TotalSize: 1, SnapshotCount: 1},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "external-only",
+		RepoGuid:        extRepoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-30 * time.Minute).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-29 * time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationCheck{OperationCheck: &v1.OperationCheck{}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "external-only",
+		RepoGuid:        extRepoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-20 * time.Minute).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-19 * time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationPrune{OperationPrune: &v1.OperationPrune{}},
+	})
+
+	// 2. mixed-repo (#1307): Backrest backup for active-plan + untagged external snapshot on mixed-repo.
+	planSnap1 := fmt.Sprintf("%064x", 1)
+	extSnap2 := fmt.Sprintf("%064x", 2)
+	prunedSnap := fmt.Sprintf("%064x", 3)
+
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "mixed-repo",
+		RepoGuid:        mixedRepoGUID,
+		PlanId:          "active-plan",
+		FlowId:          10,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: midnight.Add(-22 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   midnight.Add(-22*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      planSnap1,
+		Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{SnapshotId: planSnap1, TotalBytesProcessed: 2000, DataAdded: 200},
+			}},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "mixed-repo",
+		RepoGuid:        mixedRepoGUID,
+		PlanId:          "active-plan",
+		FlowId:          10,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: midnight.Add(-22 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   midnight.Add(-22*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      planSnap1,
+		Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{Id: planSnap1, UnixTimeMs: midnight.Add(-22 * time.Hour).UnixMilli()},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "mixed-repo",
+		RepoGuid:        mixedRepoGUID,
+		PlanId:          "_unassociated_",
+		FlowId:          11,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: midnight.Add(3 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   midnight.Add(3*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      extSnap2,
+		Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{
+				Id:         extSnap2,
+				UnixTimeMs: midnight.Add(3 * time.Hour).UnixMilli(),
+				Summary:    &v1.SnapshotSummary{TotalBytesProcessed: 3500, DataAdded: 350},
+			},
+		}},
+	})
+
+	// 3. pruned-repo / pruned-plan (#1379): backup + forgotten index op + stale stats op.
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "pruned-repo",
+		RepoGuid:        prunedRepoGUID,
+		PlanId:          "pruned-plan",
+		FlowId:          20,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-3 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-3*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      prunedSnap,
+		Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{SnapshotId: prunedSnap, TotalBytesProcessed: 9000, DataAdded: 900},
+			}},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "pruned-repo",
+		RepoGuid:        prunedRepoGUID,
+		PlanId:          "pruned-plan",
+		FlowId:          20,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-2 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-2 * time.Hour).UnixMilli(),
+		SnapshotId:      prunedSnap,
+		Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+			Forgot:   true,
+			Snapshot: &v1.ResticSnapshot{Id: prunedSnap, UnixTimeMs: now.Add(-3 * time.Hour).UnixMilli()},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "pruned-repo",
+		RepoGuid:        prunedRepoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-1 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-1 * time.Hour).UnixMilli(),
+		Op: &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{
+			Stats: &v1.RepoStats{TotalSize: 9000, SnapshotCount: 1},
+		}},
+	})
+
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	findSummary := func(list []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range list {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("missing summary %q", id)
+		return nil
+	}
+
+	extRepo := findSummary(resp.Msg.RepoSummaries, "external-only")
+	if extRepo.ProtectedBytes != 5_000_000 || extRepo.TotalSnapshots != 42 {
+		t.Errorf("external-only: got ProtectedBytes=%d TotalSnapshots=%d, want 5000000/42",
+			extRepo.ProtectedBytes, extRepo.TotalSnapshots)
+	}
+	if len(extRepo.RecentBackups.GetTimestampMs()) != 0 {
+		t.Errorf("external-only: expected 0 RecentBackups, got %d", len(extRepo.RecentBackups.GetTimestampMs()))
+	}
+	for i, b := range extRepo.HistoryLast_30Days {
+		if len(b.StatusCounts) != 0 {
+			t.Errorf("external-only day %d: maintenance ops must not populate status counts, got %+v", i, b.StatusCounts)
+		}
+	}
+
+	mixedRepo := findSummary(resp.Msg.RepoSummaries, "mixed-repo")
+	if mixedRepo.BackupsSuccessLast_30Days != 2 || mixedRepo.TotalSnapshots != 2 || mixedRepo.ProtectedBytes != 3500 {
+		t.Errorf("mixed-repo: got success=%d snaps=%d protected=%d, want 2/2/3500",
+			mixedRepo.BackupsSuccessLast_30Days, mixedRepo.TotalSnapshots, mixedRepo.ProtectedBytes)
+	}
+	activePlan := findSummary(resp.Msg.PlanSummaries, "active-plan")
+	if activePlan.BackupsSuccessLast_30Days != 1 || activePlan.TotalSnapshots != 1 || activePlan.ProtectedBytes != 2000 {
+		t.Errorf("active-plan: got success=%d snaps=%d protected=%d, want 1/1/2000",
+			activePlan.BackupsSuccessLast_30Days, activePlan.TotalSnapshots, activePlan.ProtectedBytes)
+	}
+
+	for _, s := range []*v1.SummaryDashboardResponse_Summary{
+		findSummary(resp.Msg.PlanSummaries, "pruned-plan"),
+		findSummary(resp.Msg.RepoSummaries, "pruned-repo"),
+	} {
+		if s.ProtectedBytes != 0 || s.TotalSnapshots != 0 {
+			t.Errorf("%s: got ProtectedBytes=%d TotalSnapshots=%d, want 0/0", s.Id, s.ProtectedBytes, s.TotalSnapshots)
+		}
+		if s.BackupsSuccessLast_30Days != 1 || len(s.RecentBackups.GetTimestampMs()) != 1 {
+			t.Errorf("%s: expected 1 30d success and 1 recent backup preserved, got %d/%d",
+				s.Id, s.BackupsSuccessLast_30Days, len(s.RecentBackups.GetTimestampMs()))
 		}
 	}
 }
