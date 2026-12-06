@@ -1735,65 +1735,64 @@ func getOperations(t *testing.T, log *oplog.OpLog) []*v1.Operation {
 	return operations
 }
 
-func TestSanitizeRepoFlags(t *testing.T) {
+func TestAddRepo_SanitizesSftpFlags(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
-		name  string
-		flags []string
-		want  []string
+		name      string
+		flags     []string
+		wantFlags []string
 	}{
 		{
-			name:  "strip double quotes from sftp.args",
-			flags: []string{`--option=sftp.args='-oBatchMode=yes -i "/root/.ssh/id_ed25519" -p 23 -oUserKnownHostsFile="/root/.ssh/known_hosts"'`},
-			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519 -p 23 -oUserKnownHostsFile=/root/.ssh/known_hosts'`},
+			name:      "space-separated --option sftp.args with -i @ and spaced path",
+			flags:     []string{"--no-cache", `--option sftp.args='-oBatchMode=yes -i @"/tmp/my keys/id_ed25519"'`},
+			wantFlags: []string{"--no-cache", `--option sftp.args="-oBatchMode=yes -i '/tmp/my keys/id_ed25519'"`},
 		},
 		{
-			name:  "strip double quotes with -i @ workaround",
-			flags: []string{`--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
-			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519'`},
+			name:      "equals --option=sftp.args with -i @ and unspaced double quote",
+			flags:     []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
+			wantFlags: []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519'`},
 		},
 		{
-			name:  "no sftp.args flags unchanged",
-			flags: []string{`--option=some.other=value`},
-			want:  []string{`--option=some.other=value`},
-		},
-		{
-			name:  "sftp.args without double quotes unchanged",
-			flags: []string{`--option=sftp.args=-oBatchMode=yes`},
-			want:  []string{`--option=sftp.args=-oBatchMode=yes`},
-		},
-		{
-			name:  "mixed flags only sftp.args modified",
-			flags: []string{`--option=other=val`, `--option=sftp.args='-i "/path/key"'`},
-			want:  []string{`--option=other=val`, `--option=sftp.args='-i /path/key'`},
-		},
-		{
-			name:  "preserve outer double quotes on user sftp.args",
-			flags: []string{`--option=sftp.args="-i /path/key -p 2222"`},
-			want:  []string{`--option=sftp.args="-i /path/key -p 2222"`},
-		},
-		{
-			name:  "preserve single-quoted paths inside outer double-quoted option",
-			flags: []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
-			want:  []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
-		},
-		{
-			name:  "strip inner double quotes on -o sftp.args with single outer quotes",
-			flags: []string{`-o sftp.args='-i "/path/key"'`},
-			want:  []string{`-o sftp.args='-i /path/key'`},
+			name:      "short -o sftp.args with inner double quotes",
+			flags:     []string{"--no-cache", `-o sftp.args='-i "/path/key"'`},
+			wantFlags: []string{"--no-cache", `-o sftp.args='-i /path/key'`},
 		},
 	}
 
 	for _, tt := range tests {
+		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &v1.Repo{Flags: tt.flags}
-			sanitizeRepoFlags(repo)
-			if len(repo.Flags) != len(tt.want) {
-				t.Fatalf("got %d flags, want %d", len(repo.Flags), len(tt.want))
+			t.Parallel()
+
+			sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+				Modno:    1,
+				Instance: "test",
+			}))
+
+			repoDir := filepath.Join(t.TempDir(), "repo")
+			reqRepo := &v1.Repo{
+				Id:       "sftp-flags-repo",
+				Uri:      repoDir,
+				Password: "secret",
+				Flags:    slices.Clone(tt.flags),
 			}
-			for i, got := range repo.Flags {
-				if got != tt.want[i] {
-					t.Errorf("flags[%d] = %q, want %q", i, got, tt.want[i])
-				}
+			origRepo := proto.Clone(reqRepo).(*v1.Repo)
+
+			cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+				Repo: reqRepo,
+			}))
+			if err != nil {
+				t.Fatalf("AddRepo() error = %v", err)
+			}
+			if len(cfgResp.Msg.Repos) != 1 {
+				t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+			}
+			if !slices.Equal(cfgResp.Msg.Repos[0].Flags, tt.wantFlags) {
+				t.Fatalf("saved Flags = %#v, want %#v", cfgResp.Msg.Repos[0].Flags, tt.wantFlags)
+			}
+			if !proto.Equal(reqRepo, origRepo) {
+				t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", reqRepo, origRepo)
 			}
 		})
 	}
@@ -3435,6 +3434,205 @@ func TestAddRepo_PreValidationPreventsInit(t *testing.T) {
 	}
 	if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
 		t.Fatalf("expected repoDir %s not to be initialized when validation fails (statErr=%v)", repoDir, statErr)
+	}
+}
+
+func TestAddRepo_AutoInitializeAndNoMutation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AutoInitialize true succeeds, clears AutoInitialize, and does not mutate request", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		})
+		sut := createSystemUnderTest(t, cfgMgr)
+
+		repoDir := filepath.Join(t.TempDir(), "auto-init-repo")
+		checkReqRepo := &v1.Repo{
+			Id:             "auto-init-repo",
+			Uri:            repoDir,
+			Password:       "secret",
+			AutoInitialize: true,
+			Env:            []string{"Z_VAR=2", "A_VAR=1"},
+			Flags:          []string{"--no-cache", `--option sftp.args='-i "/tmp/key"'`},
+		}
+		origCheckReq := proto.Clone(checkReqRepo).(*v1.Repo)
+
+		existsResp, err := sut.handler.CheckRepoExists(context.Background(), connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: checkReqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() error = %v", err)
+		}
+		if existsResp.Msg.Exists {
+			t.Fatalf("expected Exists=false before init")
+		}
+		if !proto.Equal(checkReqRepo, origCheckReq) {
+			t.Fatalf("CheckRepoExists mutated caller req.Msg.Repo: got %+v, want %+v", checkReqRepo, origCheckReq)
+		}
+
+		addReqRepo := proto.Clone(origCheckReq).(*v1.Repo)
+		cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: addReqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if !proto.Equal(addReqRepo, origCheckReq) {
+			t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", addReqRepo, origCheckReq)
+		}
+		if len(cfgResp.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+		}
+		saved := cfgResp.Msg.Repos[0]
+		if len(saved.Guid) != 64 {
+			t.Fatalf("expected 64-char Guid, got %q", saved.Guid)
+		}
+		if saved.AutoInitialize {
+			t.Fatalf("expected saved AutoInitialize=false, got true")
+		}
+
+		persisted, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatalf("cfgMgr.Get() error = %v", err)
+		}
+		if err := config.ValidateConfig(proto.Clone(persisted).(*v1.Config)); err != nil {
+			t.Fatalf("persisted config failed ValidateConfig: %v", err)
+		}
+	})
+
+	t.Run("AutoInitialize true with non-empty Guid fails pre-validation before init", func(t *testing.T) {
+		t.Parallel()
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := filepath.Join(t.TempDir(), "should-not-init")
+		_, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:             "bad-auto-init",
+				Uri:            repoDir,
+				Password:       "secret",
+				Guid:           strings.Repeat("a", 64),
+				AutoInitialize: true,
+				Flags:          []string{"--no-cache"},
+			},
+		}))
+		if err == nil {
+			t.Fatal("expected AddRepo to fail when both Guid and AutoInitialize are set")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("expected CodeInvalidArgument, got %v (err=%v)", got, err)
+		}
+		if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected repoDir %s not to be initialized (statErr=%v)", repoDir, statErr)
+		}
+	})
+
+	t.Run("handles nil orchestrator safely and edits pending AutoInitialize repo cleanly", func(t *testing.T) {
+		t.Parallel()
+
+		baseDir := t.TempDir()
+		oldDir := filepath.Join(baseDir, "old-uninit")
+		newDir := filepath.Join(baseDir, "new-init")
+
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+			Repos: []*v1.Repo{
+				{
+					Id:             "pending-repo",
+					Uri:            oldDir,
+					Password:       "secret",
+					AutoInitialize: true,
+					Flags:          []string{"--no-cache"},
+				},
+			},
+		})
+		handler := NewBackrestHandler(cfgMgr, syncapi.NewInMemoryPeerStateManager(), nil, nil, nil)
+
+		reqRepo := &v1.Repo{
+			Id:             "pending-repo",
+			Uri:            newDir,
+			Password:       "secret",
+			AutoInitialize: true,
+			Flags:          []string{"--no-cache"},
+		}
+		origReq := proto.Clone(reqRepo).(*v1.Repo)
+
+		cfgResp, err := handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: reqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() with nil orchestrator error = %v", err)
+		}
+		if !proto.Equal(reqRepo, origReq) {
+			t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", reqRepo, origReq)
+		}
+		if len(cfgResp.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+		}
+		saved := cfgResp.Msg.Repos[0]
+		if saved.Uri != newDir || len(saved.Guid) != 64 || saved.AutoInitialize {
+			t.Fatalf("unexpected saved repo: %+v", saved)
+		}
+		if _, statErr := os.Stat(oldDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected oldDir %s not to be initialized (statErr=%v)", oldDir, statErr)
+		}
+	})
+}
+
+func TestSetupSftp_RejectsInvalidHostPortBeforeKeyGen(t *testing.T) {
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	root := t.TempDir()
+	fakeHome := filepath.Join(root, "home")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv(env.EnvVarConfigPath, filepath.Join(root, "config", "config.json"))
+
+	cases := []struct {
+		name string
+		host string
+		port string
+	}{
+		{name: "empty host", host: "", port: "22"},
+		{name: "whitespace-only host", host: "   ", port: "22"},
+		{name: "whitespace in host", host: "bad host", port: "22"},
+		{name: "flag injection host", host: "-oProxyCommand=id", port: "22"},
+		{name: "control char in host", host: "bad\nhost", port: "22"},
+		{name: "port zero", host: "example.com", port: "0"},
+		{name: "port out of range", host: "example.com", port: "65536"},
+		{name: "negative port", host: "example.com", port: "-1"},
+		{name: "non-numeric port", host: "example.com", port: "ssh"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+				Host: tc.host,
+				Port: tc.port,
+			}))
+			if err == nil {
+				t.Fatalf("SetupSftp(%q, %q) expected error, got nil", tc.host, tc.port)
+			}
+			if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+				t.Fatalf("SetupSftp(%q, %q) code = %v, want %v (err=%v)", tc.host, tc.port, got, connect.CodeInvalidArgument, err)
+			}
+			entries, readErr := os.ReadDir(env.SSHDir())
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("ReadDir(%s) unexpected error = %v", env.SSHDir(), readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("expected no files created in %s on invalid input, found %d", env.SSHDir(), len(entries))
+			}
+		})
 	}
 }
 

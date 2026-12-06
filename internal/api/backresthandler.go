@@ -111,7 +111,7 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		return nil, nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
-	sanitizeRepoFlags(r)
+	r.Flags = repo.SanitizeRepoFlags(r.Flags)
 
 	cfg = proto.Clone(cfg).(*v1.Config)
 	if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == r.Id }); idx != -1 {
@@ -135,14 +135,15 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 }
 
 func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
-	if req.Msg.Repo == nil {
+	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
-	if req.Msg.Repo.Guid == "" {
-		req.Msg.Repo.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	repoCfg := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
+	if repoCfg.Guid == "" && !repoCfg.AutoInitialize {
+		repoCfg.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
 	}
 
-	c, oldRepo, r, err := s.cloneConfigWithRepo(req.Msg.Repo)
+	c, oldRepo, r, err := s.cloneConfigWithRepo(repoCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +152,7 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
-	if err := repo.ValidateRepoPassword(req.Msg.Repo); err != nil {
+	if err := repo.ValidateRepoPassword(repoCfg); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
@@ -159,9 +160,9 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 	defer cancel()
 
 	if err := r.Exists(ctx); err != nil {
-		zap.S().Debugf("repo %q exists or not: %v", req.Msg.Repo.Id, err)
+		zap.S().Debugf("repo %q exists or not: %v", repoCfg.Id, err)
 		if errors.Is(err, restic.ErrRepoNotFound) {
-			zap.S().Debugf("repo %q does not exist", req.Msg.Repo.Id)
+			zap.S().Debugf("repo %q does not exist", repoCfg.Id)
 			return connect.NewResponse(&v1.CheckRepoExistsResponse{Exists: false}), nil
 		}
 		// restic's sftp backend shells out to ssh; with an unknown or mismatched
@@ -170,14 +171,14 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 		// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
 		// of a generic error.
 		if isHostKeyVerificationError(err) {
-			zap.S().Debugf("repo %q host key untrusted", req.Msg.Repo.Id)
+			zap.S().Debugf("repo %q host key untrusted", repoCfg.Id)
 			return connect.NewResponse(&v1.CheckRepoExistsResponse{HostKeyUntrusted: true}), nil
 		}
 		return nil, err
 	}
-	if oldRepo != nil && oldRepo.Uri != req.Msg.Repo.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
+	if oldRepo != nil && oldRepo.Uri != repoCfg.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
 		if guid, err := r.RepoGUID(); err == nil {
-			if err := validateRepoGUIDOnURIChange(oldRepo, req.Msg.Repo.Uri, guid); err != nil {
+			if err := validateRepoGUIDOnURIChange(oldRepo, repoCfg.Uri, guid); err != nil {
 				return connect.NewResponse(&v1.CheckRepoExistsResponse{
 					Exists: true,
 					Error:  err.Error(),
@@ -214,10 +215,10 @@ func isHostKeyVerificationError(err error) bool {
 
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
-	newRepo := req.Msg.Repo
-	if newRepo == nil {
+	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
+	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
 
 	// Perform all of the (slow) restic I/O against a candidate config BEFORE
 	// committing any config mutation. This avoids clobbering a concurrent
@@ -239,8 +240,9 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// Pre-validate config fields before running restic init so invalid configs
 	// do not create an orphaned repository on the remote server.
 	validationCfg := proto.Clone(c).(*v1.Config)
-	if idx := slices.IndexFunc(validationCfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 && validationCfg.Repos[idx].Guid == "" && !validationCfg.Repos[idx].AutoInitialize {
+	if idx := slices.IndexFunc(validationCfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 && validationCfg.Repos[idx].Guid == "" {
 		validationCfg.Repos[idx].Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+		validationCfg.Repos[idx].AutoInitialize = false
 	}
 	if err := config.ValidateConfig(validationCfg); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
@@ -273,6 +275,7 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	}
 
 	newRepo.Guid = guid
+	newRepo.AutoInitialize = false
 
 	// Commit the config mutation atomically. Re-upsert the GUID-stamped repo into
 	// the CURRENT config (not the pre-I/O snapshot) so a concurrent update during
@@ -302,7 +305,7 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	}
 
 	// If the GUID has changed, and we just successfully updated the config in storage, then we need to migrate the oplog.
-	if oldRepo != nil && newRepo.Guid != oldRepo.Guid {
+	if oldRepo != nil && newRepo.Guid != oldRepo.Guid && s.oplog != nil {
 		migratedCount := 0
 
 		q := oplog.Query{}.
@@ -327,11 +330,11 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		if err := s.orchestrator.RefreshConfig(); err != nil {
 			zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
 		}
-	}
 
-	// index snapshots for the newly added repository.
-	zap.L().Debug("scheduling index snapshots task")
-	s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)
+		// index snapshots for the newly added repository.
+		zap.L().Debug("scheduling index snapshots task")
+		s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)
+	}
 
 	newConfig, err := s.config.Get()
 	if err != nil {
@@ -413,11 +416,11 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 
 // SetupSftp implements SetupSftp RPC
 func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1.SetupSftpRequest]) (*connect.Response[v1.SetupSftpResponse], error) {
-	host := strings.TrimSpace(req.Msg.Host)
-	if host == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("host is required"))
+	host := req.Msg.GetHost()
+	port := req.Msg.GetPort()
+	if err := sftputil.ValidateHostPort(host, port); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-	port := strings.TrimSpace(req.Msg.Port)
 
 	if runtime.GOOS == "windows" {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("automated SFTP setup is not supported on Windows"))
@@ -1056,55 +1059,4 @@ func withLookupCode(err error) error {
 		return connect.NewError(connect.CodeNotFound, err)
 	}
 	return err
-}
-
-func sanitizeRepoFlags(repo *v1.Repo) {
-	for i, flag := range repo.Flags {
-		for _, prefix := range []string{"--option=sftp.args=", "-osftp.args=", "-o sftp.args="} {
-			if strings.HasPrefix(flag, prefix) {
-				val := strings.TrimPrefix(flag, prefix)
-				// Preserve user-supplied double-quoted values such as
-				// `--option=sftp.args="-i /path/key -p 2222"`, because stripping
-				// the outer quotes would break shlex.Split on whitespace.
-				if strings.HasPrefix(val, `"`) && strings.HasSuffix(val, `"`) && len(val) >= 2 {
-					flag = prefix + strings.ReplaceAll(val, "-i @", "-i ")
-				} else {
-					// Legacy WebUI format wraps paths in double quotes inside single
-					// quotes (e.g. --option=sftp.args='-i "/path/to/key"').
-					// Strip double quotes around non-spaced paths so restic's CSV
-					// option parser stays happy, while preserving quotes around
-					// spaced paths (which NewRepoOrchestrator converts safely).
-					flag = prefix + stripUnspacedDoubleQuotes(strings.ReplaceAll(val, "-i @", "-i "))
-				}
-				repo.Flags[i] = flag
-				break
-			}
-		}
-	}
-}
-
-func stripUnspacedDoubleQuotes(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '"' {
-			end := strings.IndexByte(s[i+1:], '"')
-			if end == -1 {
-				// Unmatched quote (e.g. legacy -i @/path"): drop it.
-				i++
-				continue
-			}
-			inner := s[i+1 : i+1+end]
-			if strings.ContainsAny(inner, " \t") {
-				b.WriteString(s[i : i+end+2])
-			} else {
-				b.WriteString(inner)
-			}
-			i += end + 2
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
 }
