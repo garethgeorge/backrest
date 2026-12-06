@@ -1735,28 +1735,24 @@ func getOperations(t *testing.T, log *oplog.OpLog) []*v1.Operation {
 	return operations
 }
 
-func TestAddRepo_SanitizesSftpFlags(t *testing.T) {
+func TestAddRepo_PreservesRepoFlags(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name      string
-		flags     []string
-		wantFlags []string
+		name  string
+		flags []string
 	}{
 		{
-			name:      "space-separated --option sftp.args with -i @ and spaced path",
-			flags:     []string{"--no-cache", `--option sftp.args='-oBatchMode=yes -i @"/tmp/my keys/id_ed25519"'`},
-			wantFlags: []string{"--no-cache", `--option sftp.args="-oBatchMode=yes -i '/tmp/my keys/id_ed25519'"`},
+			name:  "space-separated --option sftp.args with -i @ and spaced path",
+			flags: []string{"--no-cache", `--option sftp.args='-oBatchMode=yes -i @"/tmp/my keys/id_ed25519"'`},
 		},
 		{
-			name:      "equals --option=sftp.args with -i @ and unspaced double quote",
-			flags:     []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
-			wantFlags: []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519'`},
+			name:  "equals --option=sftp.args with -i @ and unspaced double quote",
+			flags: []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
 		},
 		{
-			name:      "short -o sftp.args with inner double quotes",
-			flags:     []string{"--no-cache", `-o sftp.args='-i "/path/key"'`},
-			wantFlags: []string{"--no-cache", `-o sftp.args='-i /path/key'`},
+			name:  "short -o sftp.args with inner double quotes",
+			flags: []string{"--no-cache", `-o sftp.args='-i "/path/key"'`},
 		},
 	}
 
@@ -1788,8 +1784,8 @@ func TestAddRepo_SanitizesSftpFlags(t *testing.T) {
 			if len(cfgResp.Msg.Repos) != 1 {
 				t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
 			}
-			if !slices.Equal(cfgResp.Msg.Repos[0].Flags, tt.wantFlags) {
-				t.Fatalf("saved Flags = %#v, want %#v", cfgResp.Msg.Repos[0].Flags, tt.wantFlags)
+			if !slices.Equal(cfgResp.Msg.Repos[0].Flags, tt.flags) {
+				t.Fatalf("saved Flags = %#v, want %#v", cfgResp.Msg.Repos[0].Flags, tt.flags)
 			}
 			if !proto.Equal(reqRepo, origRepo) {
 				t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", reqRepo, origRepo)

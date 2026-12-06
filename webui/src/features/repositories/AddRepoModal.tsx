@@ -80,7 +80,7 @@ import { isWindows } from "../../state/buildcfg";
 import {
   applySftpConfigToFlags,
   extractSftpFieldsFromFlags,
-  hasSftpCommandFlag,
+  hasCustomSftpFlags,
   isHostKeyError,
   splitShellTokens,
   type SftpFieldsState,
@@ -226,7 +226,7 @@ export const AddRepoModal = ({
 
   if (!config) return null;
 
-  const hasCustomSftpCommand = hasSftpCommandFlag(
+  const hasCustomSftp = hasCustomSftpFlags(
     (getField(["flags"]) as string[]) || [],
   );
 
@@ -234,7 +234,7 @@ export const AddRepoModal = ({
     let guidance: string;
     if (isWindows) {
       guidance = m.add_repo_modal_to_proceed_known_hosts_windows();
-    } else if (!sftpIdentityFile && !hasCustomSftpCommand) {
+    } else if (!sftpIdentityFile && !hasCustomSftp) {
       guidance =
         m.add_repo_modal_to_proceed_manually_add_the_correct_host_key_to_your_known_h();
     } else {
@@ -656,7 +656,7 @@ export const AddRepoModal = ({
                     identityFile={sftpIdentityFile}
                     port={sftpPort}
                     knownHostsPath={sftpKnownHostsPath}
-                    hasSftpCommand={hasCustomSftpCommand}
+                    hasCustomSftpFlags={hasCustomSftp}
                     onUpdateSftpConfig={handleUpdateSftpConfig}
                     isWindows={isWindows}
                   />

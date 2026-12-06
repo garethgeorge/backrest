@@ -20,7 +20,7 @@ export interface SftpConfigSectionProps {
   identityFile: string;
   port: number | null;
   knownHostsPath: string;
-  hasSftpCommand: boolean;
+  hasCustomSftpFlags: boolean;
   onUpdateSftpConfig: (updates: Partial<SftpFieldsState>) => void;
   isWindows: boolean;
 }
@@ -30,7 +30,7 @@ export const SftpConfigSection: React.FC<SftpConfigSectionProps> = ({
   identityFile,
   port,
   knownHostsPath,
-  hasSftpCommand,
+  hasCustomSftpFlags,
   onUpdateSftpConfig,
   isWindows,
 }) => {
@@ -106,13 +106,16 @@ export const SftpConfigSection: React.FC<SftpConfigSectionProps> = ({
 
   return (
     <Stack gap={4} ml={2} borderLeftWidth={2} pl={4}>
-      {hasSftpCommand && (
-        <StatusBanner status="info" data-testid="add-repo-sftp-command-hint">
-          <CText>{m.add_repo_modal_sftp_command_active_hint()}</CText>
+      {hasCustomSftpFlags && (
+        <StatusBanner
+          status="info"
+          data-testid="add-repo-sftp-custom-flags-hint"
+        >
+          <CText>{m.add_repo_modal_sftp_custom_flags_hint()}</CText>
         </StatusBanner>
       )}
 
-      {!isWindows && !generatedPublicKey && !identityFile && !hasSftpCommand && (
+      {!isWindows && !generatedPublicKey && !identityFile && !hasCustomSftpFlags && (
         <AccordionRoot collapsible variant="enclosed">
           <AccordionItem value="bootstrap">
             <AccordionItemTrigger>
@@ -204,7 +207,7 @@ export const SftpConfigSection: React.FC<SftpConfigSectionProps> = ({
               : "/home/user/.ssh/id_rsa"
           }
           value={identityFile}
-          disabled={hasSftpCommand}
+          disabled={hasCustomSftpFlags}
           onChange={(e) => onUpdateSftpConfig({ identityFile: e.target.value })}
         />
       </Field>
@@ -217,7 +220,7 @@ export const SftpConfigSection: React.FC<SftpConfigSectionProps> = ({
         data-testid="add-repo-sftp-port"
         value={port != null && !Number.isNaN(port) ? port.toString() : ""}
         placeholder="22"
-        disabled={hasSftpCommand}
+        disabled={hasCustomSftpFlags}
         onValueChange={(e) =>
           onUpdateSftpConfig({
             port: Number.isNaN(e.valueAsNumber) ? null : e.valueAsNumber,
@@ -239,7 +242,7 @@ export const SftpConfigSection: React.FC<SftpConfigSectionProps> = ({
               : m.add_repo_modal_homeusersshknown_hosts()
           }
           value={knownHostsPath}
-          disabled={hasSftpCommand}
+          disabled={hasCustomSftpFlags}
           onChange={(e) =>
             onUpdateSftpConfig({ knownHostsPath: e.target.value })
           }

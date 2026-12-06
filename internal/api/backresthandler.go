@@ -111,8 +111,6 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		return nil, nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
-	r.Flags = repo.SanitizeRepoFlags(r.Flags)
-
 	cfg = proto.Clone(cfg).(*v1.Config)
 	if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == r.Id }); idx != -1 {
 		oldRepo = cfg.Repos[idx]
