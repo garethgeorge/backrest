@@ -53,6 +53,14 @@ var gcSettings = map[reflect.Type]gcSettingsForType{
 		keepMin: 1,
 		keepMax: 30,
 	},
+	reflect.TypeOf(&v1.Operation_OperationBackup{}): {
+		// Retain backup records across the 30-day dashboard window (with a 1-day
+		// buffer for timezone/DST edges) regardless of cadence, while keeping at
+		// least the newest backup for pre-window dashboard history.
+		maxAge:  31 * 24 * time.Hour,
+		keepMin: 1,
+		keepMax: 0, // no count limit; bounded by maxAge
+	},
 }
 
 var defaultGcSettings = gcSettingsForType{
@@ -103,11 +111,19 @@ func (t *CollectGarbageTask) Run(ctx context.Context, st ScheduledTask, runner T
 }
 
 func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
-	// snapshotForgottenForFlow returns whether the snapshot associated with the flow is forgotten
+	// snapshotForgottenForFlow records whether all indexed snapshots associated
+	// with a flow have been forgotten.
 	snapshotForgottenForFlow := make(map[int64]bool)
 	if err := runner.QueryOperations(oplog.SelectAll, func(op *v1.Operation) error {
+		if op.FlowId == 0 {
+			return nil
+		}
 		if snapshotOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok {
-			snapshotForgottenForFlow[op.FlowId] = snapshotOp.OperationIndexSnapshot.Forgot
+			if prev, exists := snapshotForgottenForFlow[op.FlowId]; !exists {
+				snapshotForgottenForFlow[op.FlowId] = snapshotOp.OperationIndexSnapshot.Forgot
+			} else {
+				snapshotForgottenForFlow[op.FlowId] = prev && snapshotOp.OperationIndexSnapshot.Forgot
+			}
 		}
 		return nil
 	}); err != nil {
@@ -126,11 +142,12 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 	// keep track of IDs that are still valid and of the IDs that are being forgotten
 	validIDs := make(map[int64]struct{})
 	forgetIDs := []int64{}
+	var updateOps []*v1.Operation
 	curTime := time.Now().UnixMilli()
 
 	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid int
 	deletedByType := make(map[string]int)
-	stats := make(map[groupByKey]gcSettingsForType)
+	counts := make(map[groupByKey]int)
 
 	if err := runner.QueryOperations(oplog.Query{}.SetReversed(true), func(op *v1.Operation) error {
 		validIDs[op.Id] = struct{}{}
@@ -146,14 +163,16 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 			}
 		}
 
-		forgot, ok := snapshotForgottenForFlow[op.FlowId]
-		if ok {
-			if forgot {
-				// snapshot is forgotten; this operation is eligible for gc
-				forgetIDs = append(forgetIDs, op.Id)
-				deletedByForgottenSnapshot++
-				deletedByType[reflect.TypeOf(op.Op).String()]++
-			}
+		forgot, hasSnapshot := snapshotForgottenForFlow[op.FlowId]
+		_, isIndexSnapshot := op.Op.(*v1.Operation_OperationIndexSnapshot)
+
+		// Delete forgotten snapshot metadata immediately, while allowing backup
+		// operations (and non-snapshot flow siblings) to age out per type-based GC so
+		// the 30-day dashboard retains accurate backup history.
+		if hasSnapshot && forgot && isIndexSnapshot {
+			forgetIDs = append(forgetIDs, op.Id)
+			deletedByForgottenSnapshot++
+			deletedByType[reflect.TypeOf(op.Op).String()]++
 			return nil
 		}
 
@@ -165,34 +184,43 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 			Type:       reflect.TypeOf(op.Op),
 		}
 
-		st, ok := stats[key]
+		st, ok := gcSettings[key.Type]
 		if !ok {
-			gcSettings, ok := gcSettings[reflect.TypeOf(op.Op)]
-			if !ok {
-				st = defaultGcSettings
-			} else {
-				st = gcSettings
+			st = defaultGcSettings
+		}
+
+		counts[key]++
+		count := counts[key]
+
+		// Never delete operations belonging to a flow with an active (unforgotten)
+		// snapshot; counting above ensures keepMin still applies across active and
+		// forgotten backups alike.
+		if hasSnapshot && !forgot {
+			return nil
+		}
+
+		deleted := false
+		if count > st.keepMin {
+			if st.keepMax > 0 && count > st.keepMax {
+				forgetIDs = append(forgetIDs, op.Id)
+				deletedByMaxCount++
+				deletedByType[key.Type.String()]++
+				deleted = true
+			} else if curTime-op.UnixTimeStartMs > st.maxAge.Milliseconds() {
+				forgetIDs = append(forgetIDs, op.Id)
+				deletedByMaxAge++
+				deletedByType[key.Type.String()]++
+				deleted = true
 			}
 		}
 
-		st.keepMax--    // decrement the max retention, when this < 0 operation must be gc'd
-		st.keepMin--    // decrement the min retention, when this < 0 we can start gc'ing
-		stats[key] = st // update the stats
-
-		if st.keepMin >= 0 {
-			// can't delete if within min retention period
-			return nil
-		}
-		if st.keepMax < 0 {
-			// max retention reached; this operation must be gc'd.
-			forgetIDs = append(forgetIDs, op.Id)
-			deletedByMaxCount++
-			deletedByType[key.Type.String()]++
-		} else if curTime-op.UnixTimeStartMs > st.maxAge.Milliseconds() {
-			// operation is old enough to be gc'd
-			forgetIDs = append(forgetIDs, op.Id)
-			deletedByMaxAge++
-			deletedByType[key.Type.String()]++
+		// Preserve hidden status in the tree view after the forgotten
+		// OperationIndexSnapshot is removed.
+		if !deleted && hasSnapshot && forgot {
+			if backupOp := op.GetOperationBackup(); backupOp != nil && !backupOp.SnapshotForgot {
+				backupOp.SnapshotForgot = true
+				updateOps = append(updateOps, op)
+			}
 		}
 
 		return nil
@@ -200,11 +228,21 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		return fmt.Errorf("identifying gc eligible operations: %w", err)
 	}
 
-	if err := runner.DeleteOperation(forgetIDs...); err != nil {
-		return fmt.Errorf("removing gc eligible operations: %w", err)
+	// Update surviving backups before deleting OperationIndexSnapshot so live
+	// subscribers never observe a forgotten flow without either flag set.
+	if len(updateOps) > 0 {
+		if err := runner.UpdateOperation(updateOps...); err != nil {
+			return fmt.Errorf("updating operations for forgotten snapshots: %w", err)
+		}
 	}
-	for _, id := range forgetIDs { // update validIDs with respect to the just deleted operations
-		delete(validIDs, id)
+
+	if len(forgetIDs) > 0 {
+		if err := runner.DeleteOperation(forgetIDs...); err != nil {
+			return fmt.Errorf("removing gc eligible operations: %w", err)
+		}
+		for _, id := range forgetIDs { // update validIDs with respect to the just deleted operations
+			delete(validIDs, id)
+		}
 	}
 
 	zap.L().Info("collecting garbage operations",
@@ -216,6 +254,9 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		zap.Any("removed_by_unknown_peer_keyid", deletedByUnknownPeerKeyid))
 
 	// cleaning up logstore
+	if t.logstore == nil {
+		return nil
+	}
 	toDelete := make(map[string]int64)
 	if err := t.logstore.SelectAll(func(id string, parentID int64) {
 		if parentID == 0 {

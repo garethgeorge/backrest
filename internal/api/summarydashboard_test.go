@@ -184,4 +184,65 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 			t.Errorf("expected %d recent_backups, got %d", summaryChartBackups, len(s.RecentBackups.TimestampMs))
 		}
 	})
+
+	t.Run("retains day status and prevents overdue flags for forgotten-snapshot backups", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		// Simulate 10 daily backups (newest-first), where days 7..9 ago have SnapshotForgot=true.
+		for daysAgo := 0; daysAgo < 10; daysAgo++ {
+			ts := localMidnight(now).AddDate(0, 0, -daysAgo).Add(2 * time.Hour).UnixMilli()
+			acc.observe(&v1.Operation{
+				FlowId:          int64(10 - daysAgo),
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 60_000,
+			}, &v1.OperationBackup{
+				SnapshotForgot: daysAgo >= 7,
+				LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+					Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 4096, DataAdded: 100},
+				}},
+			})
+		}
+
+		s := acc.finalize("daily-plan", now, 30*time.Hour)
+		if s.BackupsSuccessLast_30Days != 10 {
+			t.Errorf("expected BackupsSuccessLast_30Days=10, got %d", s.BackupsSuccessLast_30Days)
+		}
+		if len(s.HistoryLast_30Days) != 10 {
+			t.Fatalf("expected 10 history buckets, got %d", len(s.HistoryLast_30Days))
+		}
+		for i, b := range s.HistoryLast_30Days {
+			if b.Overdue {
+				t.Errorf("day %d: expected Overdue=false, got true", i)
+			}
+			if len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS || b.StatusCounts[0].Count != 1 {
+				t.Errorf("day %d: expected 1 STATUS_SUCCESS, got %+v", i, b.StatusCounts)
+			}
+		}
+	})
+
+	t.Run("multiple hourly backups within 30 days trigger no false overdue flags", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		// 5 days * 24 hourly backups = 120 backups, oldest 96 with SnapshotForgot=true.
+		for h := 0; h < 120; h++ {
+			ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
+			acc.observe(&v1.Operation{
+				FlowId:          int64(120 - h),
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 1000,
+			}, &v1.OperationBackup{
+				SnapshotForgot: h >= 24,
+			})
+		}
+
+		s := acc.finalize("hourly-plan", now, 75*time.Minute)
+		if s.BackupsSuccessLast_30Days != 120 {
+			t.Errorf("expected BackupsSuccessLast_30Days=120, got %d", s.BackupsSuccessLast_30Days)
+		}
+		for i, b := range s.HistoryLast_30Days {
+			if b.Overdue {
+				t.Errorf("day %d: unexpected Overdue=true for hourly plan", i)
+			}
+		}
+	})
 }
