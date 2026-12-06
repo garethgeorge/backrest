@@ -280,6 +280,111 @@ const PlanViewContainer = () => {
   );
 };
 
+const SidebarNavRow = ({
+  pl = 9,
+  icon,
+  typeLabel,
+  label,
+  subtitle,
+  tooltipContent,
+  active,
+  onClick,
+  onEdit,
+  editLabel,
+  testId,
+}: {
+  pl?: number;
+  icon: React.ReactNode;
+  typeLabel?: string;
+  label: string;
+  subtitle?: string;
+  tooltipContent?: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+  onEdit?: (e: React.MouseEvent) => void;
+  editLabel?: string;
+  testId?: string;
+}) => {
+  const labelContent = (
+    <Box flex="1" minW={0} overflow="hidden" userSelect="none">
+      <Text
+        fontSize={typeLabel ? "sm" : undefined}
+        overflow="hidden"
+        textOverflow="ellipsis"
+        whiteSpace="nowrap"
+        title={label}
+      >
+        {label}
+      </Text>
+      {subtitle && (
+        <Text
+          fontSize="xs"
+          color="fg.muted"
+          overflow="hidden"
+          textOverflow="ellipsis"
+          whiteSpace="nowrap"
+          title={subtitle}
+        >
+          {subtitle}
+        </Text>
+      )}
+    </Box>
+  );
+
+  return (
+    <Flex
+      align="center"
+      w="full"
+      minW={0}
+      pl={pl}
+      pr={2}
+      py={1}
+      bg={active ? "bg.emphasized" : undefined}
+      _hover={{ bg: "bg.muted" }}
+      cursor="pointer"
+      onClick={onClick}
+      className="group"
+      data-testid={testId}
+    >
+      <Box flexShrink={0} mr={2}>
+        {icon}
+      </Box>
+      {typeLabel && (
+        <Text color="fg.muted" fontSize="xs" flexShrink={0} mr={1}>
+          {typeLabel}
+        </Text>
+      )}
+      {tooltipContent ? (
+        <Tooltip content={tooltipContent}>{labelContent}</Tooltip>
+      ) : (
+        labelContent
+      )}
+      {onEdit && (
+        <Box
+          flexShrink={0}
+          opacity={0}
+          _groupHover={{ opacity: 1 }}
+          _focusWithin={{ opacity: 1 }}
+          transition="opacity 0.2s"
+        >
+          <IconButton
+            size="xs"
+            variant="ghost"
+            aria-label={editLabel}
+            title={editLabel}
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              onEdit(e);
+            }}
+          >
+            <FiEdit2 />
+          </IconButton>
+        </Box>
+      )}
+    </Flex>
+  );
+};
+
 const PeerNavItem = ({
   icon,
   typeLabel,
@@ -287,6 +392,7 @@ const PeerNavItem = ({
   active,
   onClick,
   onEdit,
+  editLabel,
 }: {
   icon: React.ReactNode;
   typeLabel: string;
@@ -294,42 +400,19 @@ const PeerNavItem = ({
   active: boolean;
   onClick: () => void;
   onEdit?: (e: React.MouseEvent) => void;
+  editLabel?: string;
 }) => (
-  <Flex
-    align="center"
+  <SidebarNavRow
     pl={14}
-    pr={2}
-    py={1}
-    bg={active ? "bg.emphasized" : undefined}
-    _hover={{ bg: "bg.muted" }}
-    cursor="pointer"
-    className="group"
+    icon={icon}
+    typeLabel={typeLabel}
+    label={name}
+    tooltipContent={name}
+    active={active}
     onClick={onClick}
-  >
-    <Box flexShrink={0} mr={2}>
-      {icon}
-    </Box>
-    <Text color="fg.muted" fontSize="xs" flexShrink={0} mr={1}>
-      {typeLabel}
-    </Text>
-    <Text fontSize="sm" flex="1" wordBreak="break-word">
-      {name}
-    </Text>
-    {onEdit && (
-      <Box opacity={0} _groupHover={{ opacity: 1 }} transition="opacity 0.2s">
-        <IconButton
-          size="xs"
-          variant="ghost"
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation();
-            onEdit(e);
-          }}
-        >
-          <FiEdit2 />
-        </IconButton>
-      </Box>
-    )}
-  </Flex>
+    onEdit={onEdit}
+    editLabel={editLabel}
+  />
 );
 
 const PeerInstanceSection = ({
@@ -355,6 +438,8 @@ const PeerInstanceSection = ({
     <Box mb={2}>
       <Flex
         align="center"
+        w="full"
+        minW={0}
         pl={9}
         pr={2}
         py={1}
@@ -375,7 +460,16 @@ const PeerInstanceSection = ({
         <Box flexShrink={0} mr={2}>
           <IconForResource selector={sel} />
         </Box>
-        <Text fontWeight="bold" fontSize="sm">
+        <Text
+          fontWeight="bold"
+          fontSize="sm"
+          flex="1"
+          minW={0}
+          overflow="hidden"
+          textOverflow="ellipsis"
+          whiteSpace="nowrap"
+          title={peerState.peerInstanceId}
+        >
           {peerState.peerInstanceId}
         </Text>
       </Flex>
@@ -407,6 +501,7 @@ const PeerInstanceSection = ({
                     ? () => handleRemoteRepoEdit(editableRepo)
                     : undefined
                 }
+                editLabel={m.app_menu_edit_repo()}
               />
             );
           })}
@@ -436,6 +531,7 @@ const PeerInstanceSection = ({
                     ? () => handleRemotePlanEdit(editablePlan)
                     : undefined
                 }
+                editLabel={m.app_menu_edit_plan()}
               />
             );
           })}
@@ -470,45 +566,16 @@ const SidebarPlanItem = React.memo(
     );
     const planPath = `/plan/${plan.id}`;
     return (
-      <Flex
-        align="center"
-        pl={9}
-        pr={2}
-        py={1}
-        bg={active ? "bg.emphasized" : undefined}
-        _hover={{ bg: "bg.muted" }}
-        className="group"
-        data-testid={`sidebar-item-plan-${plan.id}`}
-      >
-        <Box flexShrink={0} mr={2}>
-          <IconForResource selector={sel} />
-        </Box>
-        <Tooltip content={plan.id}>
-          <Box
-            flex="1"
-            minW="0"
-            cursor="pointer"
-            onClick={() => onNav(planPath)}
-            userSelect="none"
-          >
-            <Text overflow="hidden" textOverflow="ellipsis" whiteSpace="nowrap">
-              {plan.id}
-            </Text>
-          </Box>
-        </Tooltip>
-        <Box opacity={0} _groupHover={{ opacity: 1 }} transition="opacity 0.2s">
-          <IconButton
-            size="xs"
-            variant="ghost"
-            onClick={(e: React.MouseEvent) => {
-              e.stopPropagation();
-              onEdit(plan);
-            }}
-          >
-            <FiEdit2 />
-          </IconButton>
-        </Box>
-      </Flex>
+      <SidebarNavRow
+        icon={<IconForResource selector={sel} />}
+        label={plan.id}
+        tooltipContent={plan.id}
+        active={active}
+        onClick={() => onNav(planPath)}
+        onEdit={() => onEdit(plan)}
+        editLabel={m.app_menu_edit_plan()}
+        testId={`sidebar-item-plan-${plan.id}`}
+      />
     );
   },
 );
@@ -537,61 +604,22 @@ const SidebarRepoItem = React.memo(
     );
     const repoPath = `/repo/${repo.id}`;
     return (
-      <Flex
-        align="center"
-        pl={9}
-        pr={2}
-        py={1}
-        bg={active ? "bg.emphasized" : undefined}
-        _hover={{ bg: "bg.muted" }}
-        className="group"
-        data-testid={`sidebar-item-repo-${repo.id}`}
-      >
-        <Box flexShrink={0} mr={2}>
-          <IconForResource selector={sel} />
-        </Box>
-        <Tooltip content={repo.uri}>
-          <Box
-            flex="1"
-            minW="0"
-            cursor="pointer"
-            onClick={() => onNav(repoPath)}
-            userSelect="none"
-          >
-            <Text overflow="hidden" textOverflow="ellipsis" whiteSpace="nowrap">
-              {repo.id}
-            </Text>
-            {repo.originInstanceId && (
-              <Text
-                fontSize="xs"
-                color="fg.muted"
-                overflow="hidden"
-                textOverflow="ellipsis"
-                whiteSpace="nowrap"
-              >
-                {repo.originInstanceId}
-              </Text>
-            )}
-          </Box>
-        </Tooltip>
-        <Box opacity={0} _groupHover={{ opacity: 1 }} transition="opacity 0.2s">
-          <IconButton
-            size="xs"
-            variant="ghost"
-            onClick={(e: React.MouseEvent) => {
-              e.stopPropagation();
-              onEdit(repo);
-            }}
-          >
-            <FiEdit2 />
-          </IconButton>
-        </Box>
-      </Flex>
+      <SidebarNavRow
+        icon={<IconForResource selector={sel} />}
+        label={repo.id}
+        subtitle={repo.originInstanceId || undefined}
+        tooltipContent={repo.uri}
+        active={active}
+        onClick={() => onNav(repoPath)}
+        onEdit={() => onEdit(repo)}
+        editLabel={m.app_menu_edit_repo()}
+        testId={`sidebar-item-repo-${repo.id}`}
+      />
     );
   },
 );
 
-const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
+export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
   const [config] = useConfig();
   const peerStates = useSyncStates();
   const showModal = useShowModal();
@@ -619,20 +647,19 @@ const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
 
   return (
     <Box
-      minW="300px"
-      maxW="400px"
-      bg="bg.panel"
-      borderRightWidth="1px"
-      borderColor="border"
+      w="full"
+      minW={0}
       h="full"
       overflowY="auto"
-      flexShrink={0}
+      overflowX="hidden"
+      data-testid="sidebar-content"
     >
       <AccordionRoot
         multiple
         defaultValue={["plans", "repos", "authorized-clients"]}
         variant="plain"
         lazyMount
+        w="full"
       >
         {/* DASHBOARD */}
         <Box
@@ -865,7 +892,7 @@ const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
   );
 };
 
-const Sidebar = () => {
+export const Sidebar = () => {
   return (
     <Box
       minW="300px"
@@ -874,9 +901,10 @@ const Sidebar = () => {
       borderRightWidth="1px"
       borderColor="border"
       h="full"
-      overflowY="auto"
+      overflow="hidden"
       flexShrink={0}
       display={{ base: "none", lg: "block" }}
+      data-testid="sidebar"
     >
       <SidebarContent />
     </Box>
@@ -953,7 +981,7 @@ export const App: React.FC = () => {
         <Sidebar />
 
         {/* CONTENT AREA */}
-        <Box flex="1" overflowY="auto" bg="bg.canvas">
+        <Box flex="1" minW={0} overflowY="auto" bg="bg.canvas">
           <AuthenticationBoundary>
             <Suspense
               fallback={
@@ -1033,7 +1061,7 @@ const MobileNavTrigger = () => {
           <DrawerTitle>{m.app_menu()}</DrawerTitle>
           <DrawerCloseTrigger />
         </DrawerHeader>
-        <DrawerBody p={0}>
+        <DrawerBody p={0} overflow="hidden">
           <SidebarContent onClose={() => setOpen(false)} />
         </DrawerBody>
       </DrawerContent>

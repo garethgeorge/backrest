@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
 import { PlanView } from "./PlanView";
@@ -40,13 +40,59 @@ const openMenu = async (
 };
 
 describe("PlanView", () => {
-  it("renders the plan heading and backup button", async () => {
+  it("renders the plan heading, Edit Plan button, and backup button", async () => {
     renderWithProviders(<PlanView plan={plan} />, { config });
 
     expect(await screen.findByText("test-plan")).toBeInTheDocument();
     expect(
+      screen.getByRole("button", { name: m.app_menu_edit_plan() }),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: m.plan_button_backup() }),
     ).toBeInTheDocument();
+  });
+
+  it("opens AddPlanModal in edit mode when Edit Plan is clicked", async () => {
+    const { user } = renderWithProviders(<PlanView plan={plan} />, { config });
+
+    const editButton = await screen.findByRole("button", {
+      name: m.app_menu_edit_plan(),
+    });
+    await user.click(editButton);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(m.add_plan_modal_title_update()),
+    ).toBeInTheDocument();
+    const nameInput = within(dialog).getByTestId("add-plan-name");
+    expect(nameInput).toHaveValue("test-plan");
+    expect(nameInput).toBeDisabled();
+  });
+
+  it("allows editing the plan even if its target repo is missing", async () => {
+    const orphanPlan = makePlan({ id: "orphan-plan", repo: "deleted-repo" });
+    const { user } = renderWithProviders(<PlanView plan={orphanPlan} />, {
+      config,
+    });
+
+    expect(
+      await screen.findByText(
+        m.plan_repo_not_found({ repo: "deleted-repo", planId: "orphan-plan" }),
+      ),
+    ).toBeInTheDocument();
+
+    const editButton = screen.getByRole("button", {
+      name: m.app_menu_edit_plan(),
+    });
+    await user.click(editButton);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(m.add_plan_modal_title_update()),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByTestId("add-plan-name")).toHaveValue(
+      "orphan-plan",
+    );
   });
 
   it("triggers a backup and shows a success toast when Backup Now is clicked", async () => {
