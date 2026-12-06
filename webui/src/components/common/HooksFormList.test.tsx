@@ -89,16 +89,16 @@ describe("HooksFormList", () => {
     // SelectTrigger), so locate it by role/name.
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const conditionsTrigger = screen.getByRole("combobox", {
-      name: m.repo_hooks_command_runs_when(),
+      name: m.hooks_field_conditions(),
     });
     await user.click(conditionsTrigger);
 
-    // Each option's accessible name is its enum label plus description text
-    // concatenated ("CONDITION_SNAPSHOT_SUCCESS- Triggered when..."), so
-    // match on a name prefix rather than an exact string.
+    // Each option's accessible name includes its human label plus raw enum name
+    // and description ("Snapshot Success - CONDITION_SNAPSHOT_SUCCESS · ..."),
+    // so match on the enum name substring rather than a prefix.
     await user.click(
       await screen.findByRole("option", {
-        name: /^CONDITION_SNAPSHOT_SUCCESS/,
+        name: /CONDITION_SNAPSHOT_SUCCESS/,
       }),
     );
 

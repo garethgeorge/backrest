@@ -35,7 +35,6 @@ const expectTruncatedSidebarRow = (
   options?: { hidden?: boolean },
 ) => {
   const textEl = within(row).getByText(fullText);
-  expect(textEl).toHaveAttribute("title", fullText);
   const textStyle = getComputedStyle(textEl);
   expect(textStyle.overflow).toBe("hidden");
   expect(textStyle.textOverflow).toBe("ellipsis");
@@ -131,14 +130,14 @@ describe("Sidebar navigation items", () => {
     expect(repoNameInput).toBeDisabled();
   });
 
-  it("constrains desktop Sidebar rail without locking SidebarContent to 300px-400px", async () => {
+  it("constrains desktop Sidebar rail to 280px without locking SidebarContent width", async () => {
     const config = makeLongConfig();
     renderWithProviders(<Sidebar />, { config });
 
     const sidebar = await screen.findByTestId("sidebar");
     const sidebarStyle = getComputedStyle(sidebar);
-    expect(sidebarStyle.minWidth).toBe("300px");
-    expect(sidebarStyle.maxWidth).toBe("400px");
+    expect(sidebarStyle.minWidth).toBe("280px");
+    expect(sidebarStyle.maxWidth).toBe("280px");
     expect(sidebarStyle.overflow).toBe("hidden");
 
     const contentRoot = within(sidebar).getByTestId("sidebar-content");
@@ -146,6 +145,7 @@ describe("Sidebar navigation items", () => {
     expect(contentStyle.width).toMatch(/^(100%|var\(--chakra-sizes-full\))$/);
     expect(contentStyle.minWidth).toMatch(/^0(px)?$/);
     expect(contentStyle.maxWidth).not.toBe("400px");
+    expect(contentStyle.maxWidth).not.toBe("280px");
     expect(contentStyle.overflowX).toBe("hidden");
 
     const planRow = within(sidebar).getByTestId(

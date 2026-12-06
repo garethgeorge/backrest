@@ -14,8 +14,6 @@ import {
   FiAlertTriangle,
   FiSettings,
   FiLoader,
-  FiRadio,
-  FiActivity, // Added as a placeholder/guess for ActivityBar if needed, or stick to component
   FiServer,
   FiEdit2,
   FiMenu,
@@ -27,10 +25,8 @@ import {
   Box,
   Flex,
   Button,
-  Heading,
   Text,
   Spinner,
-  Separator,
   IconButton,
   chakra,
 } from "@chakra-ui/react";
@@ -53,7 +49,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "../components/ui/drawer";
-import { Config, Multihost_Peer, Plan, Repo } from "../../gen/ts/v1/config_pb";
+import { Config, Plan, Repo } from "../../gen/ts/v1/config_pb";
 import { alerts } from "../components/common/Alerts";
 import { useShowModal } from "../components/common/ModalManager";
 import { StatusBanner } from "../components/common/StatusBanner";
@@ -129,7 +125,7 @@ const SelectorView = React.lazy(() =>
 // Wrappers for consistent views with breadcrumbs and error handling
 const RepoViewContainer = () => {
   const { repoId } = useParams();
-  const [config, setConfig] = useConfig();
+  const [config] = useConfig();
 
   if (!config) {
     return (
@@ -244,7 +240,7 @@ const RemotePlanViewContainer = () => {
 
 const PlanViewContainer = () => {
   const { planId } = useParams();
-  const [config, setConfig] = useConfig();
+  const [config] = useConfig();
 
   if (!config) {
     return (
@@ -269,8 +265,21 @@ const PlanViewContainer = () => {
   );
 };
 
+const SidebarIconSlot = ({ children }: { children: React.ReactNode }) => (
+  <Box
+    as="span"
+    display="inline-flex"
+    alignItems="center"
+    justifyContent="center"
+    w="18px"
+    flexShrink={0}
+  >
+    {children}
+  </Box>
+);
+
 const SidebarNavRow = ({
-  pl = 9,
+  pl = 6,
   icon,
   typeLabel,
   label,
@@ -297,11 +306,12 @@ const SidebarNavRow = ({
   const labelContent = (
     <Box flex="1" minW={0} overflow="hidden" userSelect="none">
       <Text
-        fontSize={typeLabel ? "sm" : undefined}
+        fontSize="sm"
+        fontWeight={active ? "semibold" : "normal"}
         overflow="hidden"
         textOverflow="ellipsis"
         whiteSpace="nowrap"
-        title={label}
+        title={tooltipContent ? undefined : label}
       >
         {label}
       </Text>
@@ -312,7 +322,7 @@ const SidebarNavRow = ({
           overflow="hidden"
           textOverflow="ellipsis"
           whiteSpace="nowrap"
-          title={subtitle}
+          title={tooltipContent ? undefined : subtitle}
         >
           {subtitle}
         </Text>
@@ -326,9 +336,12 @@ const SidebarNavRow = ({
       w="full"
       minW={0}
       pl={pl}
-      pr={2}
-      bg={active ? "bg.emphasized" : undefined}
-      _hover={{ bg: "bg.muted" }}
+      pr={3}
+      gap={1}
+      borderLeftWidth="3px"
+      borderLeftColor={active ? "blue.500" : "transparent"}
+      bg={active ? "bg.emphasized" : "transparent"}
+      _hover={{ bg: active ? "bg.emphasized" : "bg.muted" }}
       className="group"
       data-testid={testId}
     >
@@ -336,9 +349,10 @@ const SidebarNavRow = ({
         type="button"
         display="flex"
         alignItems="center"
+        gap={2}
         flex="1"
         minW={0}
-        py={1}
+        py={1.5}
         bg="transparent"
         border={0}
         textAlign="left"
@@ -346,11 +360,9 @@ const SidebarNavRow = ({
         onClick={onClick}
         aria-current={active ? "page" : undefined}
       >
-        <Box flexShrink={0} mr={2}>
-          {icon}
-        </Box>
+        <SidebarIconSlot>{icon}</SidebarIconSlot>
         {typeLabel && (
-          <Text color="fg.muted" fontSize="xs" flexShrink={0} mr={1}>
+          <Text color="fg.muted" fontSize="xs" flexShrink={0}>
             {typeLabel}
           </Text>
         )}
@@ -403,7 +415,7 @@ const PeerNavItem = ({
   testId?: string;
 }) => (
   <SidebarNavRow
-    pl={14}
+    pl={10}
     icon={icon}
     typeLabel={typeLabel}
     label={name}
@@ -442,13 +454,16 @@ const PeerInstanceSection = ({
         aria-expanded={expanded}
         display="flex"
         alignItems="center"
+        gap={2}
         w="full"
         minW={0}
-        pl={9}
-        pr={2}
-        py={1}
-        bg="transparent"
+        pl={6}
+        pr={3}
+        py={1.5}
         border={0}
+        borderLeftWidth="3px"
+        borderLeftColor="transparent"
+        bg="transparent"
         textAlign="left"
         cursor="pointer"
         _hover={{ bg: "bg.muted" }}
@@ -459,16 +474,15 @@ const PeerInstanceSection = ({
           transition="transform 0.2s"
           display="inline-flex"
           alignItems="center"
-          mr={2}
           flexShrink={0}
         >
           <FiChevronRight size={14} />
         </Box>
-        <Box flexShrink={0} mr={2}>
+        <SidebarIconSlot>
           <IconForResource selector={sel} />
-        </Box>
+        </SidebarIconSlot>
         <Text
-          fontWeight="bold"
+          fontWeight="medium"
           fontSize="sm"
           flex="1"
           minW={0}
@@ -661,262 +675,360 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
   );
 
   return (
-    <Box
+    <Flex
+      direction="column"
       w="full"
       minW={0}
       h="full"
-      overflowY="auto"
+      overflow="hidden"
       overflowX="hidden"
       data-testid="sidebar-content"
     >
-      <AccordionRoot
-        multiple
-        defaultValue={["plans", "repos", "authorized-clients"]}
-        variant="plain"
-        lazyMount
-        w="full"
-      >
-        {/* DASHBOARD */}
-        <chakra.button
-          type="button"
+      <Box flex="1" minW={0} overflowY="auto" overflowX="hidden" py={2}>
+        <AccordionRoot
+          multiple
+          defaultValue={["plans", "repos", "authorized-clients"]}
+          variant="plain"
+          lazyMount
           w="full"
-          textAlign="left"
-          border={0}
-          cursor="pointer"
-          onClick={() => handleNav("/")}
-          aria-current={isActive("/") ? "page" : undefined}
-          px={4}
-          py={2}
-          bg={isActive("/") ? "bg.muted" : "transparent"}
-          _hover={{ bg: "bg.muted" }}
-          userSelect="none"
         >
-          <Flex align="center" gap={2}>
-            <FiHome />
-            <Text fontWeight="medium">{m.app_menu_dashboard()}</Text>
-          </Flex>
-        </chakra.button>
-
-        {/* PLANS SECTION */}
-        <AccordionItem value="plans">
-          <AccordionItemTrigger px={4} py={2} _hover={{ bg: "bg.muted" }}>
-            <Flex align="center" gap={2}>
-              <FiCalendar />
-              <Text fontWeight="medium">{m.app_menu_plans()}</Text>
-            </Flex>
-          </AccordionItemTrigger>
-          <AccordionItemContent pb={2}>
-            <Button
-              variant="ghost"
-              size="sm"
-              width="full"
-              justifyContent="flex-start"
-              _hover={{ bg: "bg.muted" }}
-              onClick={async () => {
-                const { AddPlanModal } =
-                  await import("../features/plans/AddPlanModal");
-                showModal(<AddPlanModal template={null} />);
-                onClose?.();
-              }}
-              pl={9}
-              mb={1}
-              data-testid="sidebar-add-plan"
+          {/* DASHBOARD */}
+          <chakra.button
+            type="button"
+            w="full"
+            display="flex"
+            alignItems="center"
+            gap={2}
+            textAlign="left"
+            border={0}
+            borderLeftWidth="3px"
+            borderLeftColor={isActive("/") ? "blue.500" : "transparent"}
+            cursor="pointer"
+            onClick={() => handleNav("/")}
+            aria-current={isActive("/") ? "page" : undefined}
+            px={3}
+            py={2}
+            bg={isActive("/") ? "bg.emphasized" : "transparent"}
+            fontSize="sm"
+            fontWeight={isActive("/") ? "semibold" : "normal"}
+            _hover={{ bg: isActive("/") ? "bg.emphasized" : "bg.muted" }}
+            userSelect="none"
+          >
+            <SidebarIconSlot>
+              <FiHome />
+            </SidebarIconSlot>
+            <Text
+              fontSize="sm"
+              fontWeight={isActive("/") ? "semibold" : "normal"}
             >
-              <FiPlus /> {m.app_menu_add_plan()}
-            </Button>
-            {configPlans.map((plan) => (
-              <SidebarPlanItem
-                key={plan.id}
-                plan={plan}
-                repoGuid={reposById[plan.repo]?.guid}
-                active={isActive(`/plan/${plan.id}`)}
-                onNav={handleNav}
-                onEdit={async (plan) => {
-                  const { AddPlanModal } =
-                    await import("../features/plans/AddPlanModal");
-                  showModal(<AddPlanModal template={plan} />);
-                  onClose?.();
-                }}
-              />
-            ))}
-          </AccordionItemContent>
-        </AccordionItem>
+              {m.app_menu_dashboard()}
+            </Text>
+          </chakra.button>
 
-        {/* REPOS SECTION */}
-        <AccordionItem value="repos">
-          <AccordionItemTrigger px={4} py={2} _hover={{ bg: "bg.muted" }}>
-            <Flex align="center" gap={2}>
-              <FiDatabase />
-              <Text fontWeight="medium">{m.app_menu_repos()}</Text>
-            </Flex>
-          </AccordionItemTrigger>
-          <AccordionItemContent pb={2}>
-            <Button
-              variant="ghost"
-              size="sm"
-              width="full"
-              justifyContent="flex-start"
+          {/* PLANS SECTION */}
+          <AccordionItem value="plans">
+            <AccordionItemTrigger
+              px={3}
+              py={2}
+              borderLeftWidth="3px"
+              borderLeftColor="transparent"
               _hover={{ bg: "bg.muted" }}
-              onClick={async () => {
-                const { AddRepoModal } =
-                  await import("../features/repositories/AddRepoModal");
-                showModal(<AddRepoModal template={null} />);
-                onClose?.();
-              }}
-              pl={9}
-              mb={1}
-              data-testid="sidebar-add-repo"
             >
-              <FiPlus /> {m.app_menu_add_repo()}
-            </Button>
-            {localRepos.map((repo) => (
-              <SidebarRepoItem
-                key={repo.id}
-                repo={repo}
-                instanceId={config.instance}
-                active={isActive(`/repo/${repo.id}`)}
-                onNav={handleNav}
-                onEdit={async (repo) => {
-                  const { AddRepoModal } =
-                    await import("../features/repositories/AddRepoModal");
-                  showModal(<AddRepoModal template={repo} />);
-                  onClose?.();
-                }}
-              />
-            ))}
-            {remoteRepos.length > 0 && (
-              <>
+              <Flex align="center" gap={2} color="fg.muted">
+                <SidebarIconSlot>
+                  <FiCalendar />
+                </SidebarIconSlot>
                 <Text
                   fontSize="xs"
-                  fontWeight="bold"
-                  color="fg.muted"
-                  pl={9}
-                  pt={2}
-                  pb={1}
+                  fontWeight="semibold"
+                  textTransform="uppercase"
+                  letterSpacing="wider"
                 >
-                  {m.app_remote()}
+                  {m.app_menu_plans()}
                 </Text>
-                {remoteRepos.map((repo) => (
-                  <SidebarRepoItem
-                    key={repo.id}
-                    repo={repo}
-                    instanceId={config.instance}
-                    active={isActive(`/repo/${repo.id}`)}
-                    onNav={handleNav}
-                    onEdit={async (repo) => {
-                      const { AddRepoModal } =
-                        await import("../features/repositories/AddRepoModal");
-                      showModal(<AddRepoModal template={repo} />);
-                      onClose?.();
-                    }}
-                  />
-                ))}
-              </>
-            )}
-          </AccordionItemContent>
-        </AccordionItem>
-
-        {/* REMOTE INSTANCES / AUTHORIZED CLIENTS */}
-        {config.multihost?.authorizedClients?.length ? (
-          <AccordionItem value="authorized-clients">
-            <AccordionItemTrigger px={4} py={2} _hover={{ bg: "bg.muted" }}>
-              <Flex align="center" gap={2}>
-                <FiServer />
-                <Text fontWeight="medium">{m.app_menu_remote_instances()}</Text>
               </Flex>
             </AccordionItemTrigger>
             <AccordionItemContent pb={2}>
-              {authorizedPeerStates.map((peerState) => {
-                const sel = create(OpSelectorSchema, {
-                  originalInstanceKeyid: peerState.peerKeyid,
-                });
-
-                const remoteConfig = peerState.remoteConfig;
-
-                const handleRemoteRepoEdit = async (repo: Repo) => {
-                  const { AddRepoModal } =
-                    await import("../features/repositories/AddRepoModal");
-                  showModal(
-                    <AddRepoModal
-                      template={repo}
-                      onSaveOverride={async (updatedRepo) => {
-                        await syncStateService.setRemoteClientConfig(
-                          create(SetRemoteClientConfigRequestSchema, {
-                            peerKeyid: peerState.peerKeyid,
-                            repos: [updatedRepo],
-                          }),
-                        );
-                        alerts.success(m.app_remote_repo_updated());
-                      }}
-                    />,
-                  );
-                  onClose?.();
-                };
-
-                const handleRemotePlanEdit = async (plan: Plan) => {
+              <Button
+                variant="ghost"
+                size="sm"
+                width="full"
+                justifyContent="flex-start"
+                gap={2}
+                pl={6}
+                pr={3}
+                mb={1}
+                borderRadius={0}
+                borderLeftWidth="3px"
+                borderLeftColor="transparent"
+                fontSize="sm"
+                fontWeight="normal"
+                _hover={{ bg: "bg.muted" }}
+                onClick={async () => {
                   const { AddPlanModal } =
                     await import("../features/plans/AddPlanModal");
-                  showModal(
-                    <AddPlanModal
-                      template={plan}
-                      onSaveOverride={async (updatedPlan) => {
-                        await syncStateService.setRemoteClientConfig(
-                          create(SetRemoteClientConfigRequestSchema, {
-                            peerKeyid: peerState.peerKeyid,
-                            plans: [updatedPlan],
-                          }),
-                        );
-                        alerts.success(m.app_remote_plan_updated());
-                      }}
-                    />,
-                  );
+                  showModal(<AddPlanModal template={null} />);
                   onClose?.();
-                };
-
-                return (
-                  <PeerInstanceSection
-                    key={peerState.peerKeyid}
-                    peerState={peerState}
-                    sel={sel}
-                    remoteConfig={remoteConfig}
-                    isActive={isActive}
-                    handleNav={handleNav}
-                    handleRemoteRepoEdit={handleRemoteRepoEdit}
-                    handleRemotePlanEdit={handleRemotePlanEdit}
-                  />
-                );
-              })}
+                }}
+                data-testid="sidebar-add-plan"
+              >
+                <SidebarIconSlot>
+                  <FiPlus />
+                </SidebarIconSlot>
+                <Text as="span" fontSize="sm">
+                  {m.app_menu_add_plan()}
+                </Text>
+              </Button>
+              {configPlans.map((plan) => (
+                <SidebarPlanItem
+                  key={plan.id}
+                  plan={plan}
+                  repoGuid={reposById[plan.repo]?.guid}
+                  active={isActive(`/plan/${plan.id}`)}
+                  onNav={handleNav}
+                  onEdit={async (plan) => {
+                    const { AddPlanModal } =
+                      await import("../features/plans/AddPlanModal");
+                    showModal(<AddPlanModal template={plan} />);
+                    onClose?.();
+                  }}
+                />
+              ))}
             </AccordionItemContent>
           </AccordionItem>
-        ) : null}
 
-        {/* SETTINGS */}
-        <Box mt={4} mx={4}>
-          <Button
-            variant="outline"
-            size="sm"
-            width="full"
-            justifyContent="flex-start"
-            onClick={async () => {
-              const { SettingsModal } =
-                await import("../features/settings/SettingsModal");
-              showModal(<SettingsModal />);
-              onClose?.();
-            }}
-          >
-            <FiSettings /> {m.app_menu_settings()}
-          </Button>
-        </Box>
-      </AccordionRoot>
-    </Box>
+          {/* REPOS SECTION */}
+          <AccordionItem value="repos">
+            <AccordionItemTrigger
+              px={3}
+              py={2}
+              borderLeftWidth="3px"
+              borderLeftColor="transparent"
+              _hover={{ bg: "bg.muted" }}
+            >
+              <Flex align="center" gap={2} color="fg.muted">
+                <SidebarIconSlot>
+                  <FiDatabase />
+                </SidebarIconSlot>
+                <Text
+                  fontSize="xs"
+                  fontWeight="semibold"
+                  textTransform="uppercase"
+                  letterSpacing="wider"
+                >
+                  {m.app_menu_repos()}
+                </Text>
+              </Flex>
+            </AccordionItemTrigger>
+            <AccordionItemContent pb={2}>
+              <Button
+                variant="ghost"
+                size="sm"
+                width="full"
+                justifyContent="flex-start"
+                gap={2}
+                pl={6}
+                pr={3}
+                mb={1}
+                borderRadius={0}
+                borderLeftWidth="3px"
+                borderLeftColor="transparent"
+                fontSize="sm"
+                fontWeight="normal"
+                _hover={{ bg: "bg.muted" }}
+                onClick={async () => {
+                  const { AddRepoModal } =
+                    await import("../features/repositories/AddRepoModal");
+                  showModal(<AddRepoModal template={null} />);
+                  onClose?.();
+                }}
+                data-testid="sidebar-add-repo"
+              >
+                <SidebarIconSlot>
+                  <FiPlus />
+                </SidebarIconSlot>
+                <Text as="span" fontSize="sm">
+                  {m.app_menu_add_repo()}
+                </Text>
+              </Button>
+              {localRepos.map((repo) => (
+                <SidebarRepoItem
+                  key={repo.id}
+                  repo={repo}
+                  instanceId={config.instance}
+                  active={isActive(`/repo/${repo.id}`)}
+                  onNav={handleNav}
+                  onEdit={async (repo) => {
+                    const { AddRepoModal } =
+                      await import("../features/repositories/AddRepoModal");
+                    showModal(<AddRepoModal template={repo} />);
+                    onClose?.();
+                  }}
+                />
+              ))}
+              {remoteRepos.length > 0 && (
+                <>
+                  <Text
+                    fontSize="xs"
+                    fontWeight="semibold"
+                    textTransform="uppercase"
+                    letterSpacing="wider"
+                    color="fg.muted"
+                    pl={6}
+                    pr={3}
+                    pt={2}
+                    pb={1}
+                  >
+                    {m.app_remote()}
+                  </Text>
+                  {remoteRepos.map((repo) => (
+                    <SidebarRepoItem
+                      key={repo.id}
+                      repo={repo}
+                      instanceId={config.instance}
+                      active={isActive(`/repo/${repo.id}`)}
+                      onNav={handleNav}
+                      onEdit={async (repo) => {
+                        const { AddRepoModal } =
+                          await import("../features/repositories/AddRepoModal");
+                        showModal(<AddRepoModal template={repo} />);
+                        onClose?.();
+                      }}
+                    />
+                  ))}
+                </>
+              )}
+            </AccordionItemContent>
+          </AccordionItem>
+
+          {/* REMOTE INSTANCES / AUTHORIZED CLIENTS */}
+          {config.multihost?.authorizedClients?.length ? (
+            <AccordionItem value="authorized-clients">
+              <AccordionItemTrigger
+                px={3}
+                py={2}
+                borderLeftWidth="3px"
+                borderLeftColor="transparent"
+                _hover={{ bg: "bg.muted" }}
+              >
+                <Flex align="center" gap={2} color="fg.muted">
+                  <SidebarIconSlot>
+                    <FiServer />
+                  </SidebarIconSlot>
+                  <Text
+                    fontSize="xs"
+                    fontWeight="semibold"
+                    textTransform="uppercase"
+                    letterSpacing="wider"
+                  >
+                    {m.app_menu_remote_instances()}
+                  </Text>
+                </Flex>
+              </AccordionItemTrigger>
+              <AccordionItemContent pb={2}>
+                {authorizedPeerStates.map((peerState) => {
+                  const sel = create(OpSelectorSchema, {
+                    originalInstanceKeyid: peerState.peerKeyid,
+                  });
+
+                  const remoteConfig = peerState.remoteConfig;
+
+                  const handleRemoteRepoEdit = async (repo: Repo) => {
+                    const { AddRepoModal } =
+                      await import("../features/repositories/AddRepoModal");
+                    showModal(
+                      <AddRepoModal
+                        template={repo}
+                        onSaveOverride={async (updatedRepo) => {
+                          await syncStateService.setRemoteClientConfig(
+                            create(SetRemoteClientConfigRequestSchema, {
+                              peerKeyid: peerState.peerKeyid,
+                              repos: [updatedRepo],
+                            }),
+                          );
+                          alerts.success(m.app_remote_repo_updated());
+                        }}
+                      />,
+                    );
+                    onClose?.();
+                  };
+
+                  const handleRemotePlanEdit = async (plan: Plan) => {
+                    const { AddPlanModal } =
+                      await import("../features/plans/AddPlanModal");
+                    showModal(
+                      <AddPlanModal
+                        template={plan}
+                        onSaveOverride={async (updatedPlan) => {
+                          await syncStateService.setRemoteClientConfig(
+                            create(SetRemoteClientConfigRequestSchema, {
+                              peerKeyid: peerState.peerKeyid,
+                              plans: [updatedPlan],
+                            }),
+                          );
+                          alerts.success(m.app_remote_plan_updated());
+                        }}
+                      />,
+                    );
+                    onClose?.();
+                  };
+
+                  return (
+                    <PeerInstanceSection
+                      key={peerState.peerKeyid}
+                      peerState={peerState}
+                      sel={sel}
+                      remoteConfig={remoteConfig}
+                      isActive={isActive}
+                      handleNav={handleNav}
+                      handleRemoteRepoEdit={handleRemoteRepoEdit}
+                      handleRemotePlanEdit={handleRemotePlanEdit}
+                    />
+                  );
+                })}
+              </AccordionItemContent>
+            </AccordionItem>
+          ) : null}
+        </AccordionRoot>
+      </Box>
+
+      {/* PINNED SETTINGS FOOTER */}
+      <Box flexShrink={0} borderTopWidth="1px" borderColor="border" py={1.5}>
+        <Button
+          variant="ghost"
+          size="sm"
+          width="full"
+          justifyContent="flex-start"
+          px={3}
+          borderLeftWidth="3px"
+          borderLeftColor="transparent"
+          borderRadius={0}
+          gap={2}
+          fontSize="sm"
+          fontWeight="normal"
+          onClick={async () => {
+            const { SettingsModal } =
+              await import("../features/settings/SettingsModal");
+            showModal(<SettingsModal />);
+            onClose?.();
+          }}
+        >
+          <SidebarIconSlot>
+            <FiSettings />
+          </SidebarIconSlot>
+          {m.app_menu_settings()}
+        </Button>
+      </Box>
+    </Flex>
   );
 };
 
 export const Sidebar = () => {
   return (
     <Box
-      minW="300px"
-      maxW="400px"
+      w="280px"
+      minW="280px"
+      maxW="280px"
       bg="bg.panel"
       borderRightWidth="1px"
       borderColor="border"
@@ -933,7 +1045,7 @@ export const Sidebar = () => {
 
 export const App: React.FC = () => {
   const navigate = useNavigate();
-  const [config, setConfig] = useConfig();
+  const [config] = useConfig();
 
   return (
     <Flex direction="column" h="100vh">
@@ -952,6 +1064,8 @@ export const App: React.FC = () => {
         </Box>
         <chakra.button
           type="button"
+          display="inline-flex"
+          alignItems="center"
           bg="transparent"
           border={0}
           p={0}
@@ -962,21 +1076,21 @@ export const App: React.FC = () => {
           <img
             src={LogoSvg}
             alt="Backrest"
-            style={{ height: "30px", marginBottom: "-4px" }}
+            style={{ height: "28px", display: "block" }}
           />
         </chakra.button>
 
-        <Flex align="baseline" gap={4}>
+        <Flex align="center" gap={4} minW={0}>
           <Link
             href="https://github.com/garethgeorge/backrest"
             target="_blank"
-            color="whiteAlpha.700"
+            color="whiteAlpha.800"
             fontSize="xs"
             display={{ base: "none", lg: "block" }}
           >
             {uiBuildVersion}
           </Link>
-          <Box fontSize="xs">
+          <Box fontSize="xs" minW={0}>
             <ActivityBar />
           </Box>
         </Flex>
@@ -984,7 +1098,7 @@ export const App: React.FC = () => {
         <Flex ml="auto" align="center" gap={4}>
           <Text
             fontSize="xs"
-            color="whiteAlpha.600"
+            color="whiteAlpha.700"
             display={{ base: "none", lg: "block" }}
           >
             {config && config.instance ? config.instance : undefined}
@@ -1089,9 +1203,17 @@ const MobileNavTrigger = () => {
         </IconButton>
       </DrawerTrigger>
       <DrawerContent>
-        <DrawerHeader>
+        <DrawerHeader
+          display="flex"
+          alignItems="center"
+          justifyContent="space-between"
+          borderBottomWidth="1px"
+          borderColor="border"
+          px={4}
+          py={3}
+        >
           <DrawerTitle>{m.app_menu()}</DrawerTitle>
-          <DrawerCloseTrigger />
+          <DrawerCloseTrigger position="static" />
         </DrawerHeader>
         <DrawerBody p={0} overflow="hidden">
           <SidebarContent onClose={() => setOpen(false)} />

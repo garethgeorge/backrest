@@ -41,11 +41,29 @@ export const ToggleField: React.FC<ToggleFieldProps> = ({
         transition="background 120ms linear"
         flexShrink={0}
         mt="2px"
-        onClick={(e) => {
-          e.preventDefault();
-          if (!disabled) onChange(!checked);
+        _focusWithin={{
+          outline: "2px solid",
+          outlineColor: "blue.500",
+          outlineOffset: "2px",
         }}
       >
+        <input
+          type="checkbox"
+          disabled={disabled}
+          checked={checked}
+          onChange={(e) => !disabled && onChange(e.target.checked)}
+          style={{
+            position: "absolute",
+            width: "1px",
+            height: "1px",
+            padding: 0,
+            margin: "-1px",
+            overflow: "hidden",
+            clip: "rect(0, 0, 0, 0)",
+            whiteSpace: "nowrap",
+            border: 0,
+          }}
+        />
         {/* Thumb */}
         <Box
           position="absolute"
@@ -69,13 +87,6 @@ export const ToggleField: React.FC<ToggleFieldProps> = ({
           </Text>
         )}
       </Box>
-      <input
-        type="checkbox"
-        disabled={disabled}
-        checked={checked}
-        onChange={(e) => !disabled && onChange(e.target.checked)}
-        style={{ display: "none" }}
-      />
     </Flex>
   );
 };

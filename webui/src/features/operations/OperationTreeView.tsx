@@ -38,7 +38,9 @@ import {
   formatMonth,
   formatTime,
   localISOTime,
+  normalizeSnapshotId,
 } from "../../lib/formatting";
+import { FiAlertCircle } from "react-icons/fi";
 import {
   LuFileQuestion,
   LuInfo,
@@ -46,7 +48,7 @@ import {
   LuFile,
   LuChevronRight,
 } from "react-icons/lu";
-import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
+import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { OperationListView } from "./OperationListView";
 import {
@@ -64,7 +66,12 @@ import {
   displayInfoForFlow,
   displayTypeToString,
   getSnapshotIDForOp,
+  nameForStatus,
 } from "../../api/flowDisplayAggregator";
+import {
+  pillToneForOpStatus,
+  StatusPill,
+} from "../../components/common/StatusPill";
 import { OperationIcon } from "./OperationIcon";
 import { shouldHideOperation } from "../../api/oplog";
 import { StickyPanel } from "../../components/common/StickyPanel";
@@ -79,6 +86,11 @@ interface OpTreeNode {
   backup?: FlowDisplayInfo;
   icon?: React.ReactNode;
 }
+
+const TREE_SPLITTER_PANELS = [
+  { id: "tree", minSize: 20, maxSize: 70 },
+  { id: "view", minSize: 30 },
+];
 
 export const OperationTreeView = ({
   req,
@@ -95,6 +107,13 @@ export const OperationTreeView = ({
   const [forgettingSnapshotIds, setForgettingSnapshotIds] = useState<
     Set<string>
   >(() => new Set());
+  const [panelSizes, setPanelSizes] = useState<number[]>([42, 58]);
+  const handleSplitterResize = useCallback(
+    (details: { size: number[] }) => {
+      setPanelSizes(details.size);
+    },
+    [],
+  );
 
   // track the screen width so we can switch between mobile and desktop layouts.
   useEffect(() => {
@@ -308,9 +327,11 @@ export const OperationTreeView = ({
   return (
     <Flex direction="column" gap="4" height="100%">
       <Splitter
-        panels={[{ id: "tree", minSize: 20, maxSize: 70 }, { id: "view" }]}
+        panels={TREE_SPLITTER_PANELS}
+        size={panelSizes}
+        onResize={handleSplitterResize}
       >
-        <SplitterPanel id="tree">
+        <SplitterPanel id="tree" pr={3}>
           <Box overflowY="auto" height="100%">
             {allTrees}
           </Box>
@@ -359,14 +380,15 @@ const DisplayOperationTree = React.memo(
           icon = (
             <Box
               as="span"
-              fontWeight="bold"
+              display="inline-flex"
+              alignItems="center"
               color={
                 b.status === OperationStatus.STATUS_ERROR
                   ? "fg.error"
                   : "fg.warning"
               }
             >
-              !
+              <FiAlertCircle />
             </Box>
           );
         } else {
@@ -644,6 +666,25 @@ const DisplayOperationTree = React.memo(
   },
 );
 
+const opSortRank = (op: Operation): number => {
+  switch (op.op.case) {
+    case "operationIndexSnapshot":
+      return 0;
+    case "operationBackup":
+      return 1;
+    case "operationRestore":
+    case "operationPrune":
+    case "operationCheck":
+    case "operationStats":
+    case "operationRunCommand":
+      return 2;
+    case "operationForget":
+      return 4;
+    default:
+      return 3;
+  }
+};
+
 const BackupView = ({
   backup,
   forgettingSnapshotIds,
@@ -716,26 +757,45 @@ const BackupView = ({
         </ConfirmButton>
       );
 
+    const orderedOps = [...backup.operations].sort((a, b) => {
+      const rankDiff = opSortRank(a) - opSortRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return Number(a.id - b.id);
+    });
+
     return (
       <Box width="100%">
         <Flex
-          alignItems="center"
-          direction="row"
-          width="100%"
-          height="60px"
-          position="relative"
+          align="center"
+          justify="space-between"
+          gap={3}
+          pb={3}
+          mb={3}
+          borderBottomWidth="1px"
+          borderColor="border"
+          wrap="wrap"
         >
-          <Heading size="md">{formatTime(backup.displayTime)}</Heading>
-          <Box position="absolute" right="20px">
-            {backup.status !== OperationStatus.STATUS_PENDING &&
-            backup.status !== OperationStatus.STATUS_INPROGRESS
-              ? deleteButton
-              : null}
-          </Box>
+          <Flex align="center" gap={2} wrap="wrap">
+            <Heading size="md">{formatTime(backup.displayTime)}</Heading>
+            <StatusPill tone={pillToneForOpStatus(backup.status)}>
+              {nameForStatus(backup.status)}
+            </StatusPill>
+            {targetSnapshotId && (
+              <StatusPill tone="mono">
+                {normalizeSnapshotId(targetSnapshotId)}
+              </StatusPill>
+            )}
+          </Flex>
+          {backup.status !== OperationStatus.STATUS_PENDING &&
+          backup.status !== OperationStatus.STATUS_INPROGRESS
+            ? deleteButton
+            : null}
         </Flex>
         <OperationListView
           key={backup.flowID}
-          useOperations={backup.operations}
+          useOperations={orderedOps}
+          inFlowContext={true}
+          preserveOrder={true}
         />
       </Box>
     );

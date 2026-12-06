@@ -1,6 +1,7 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Heading } from "@chakra-ui/react";
+import { Box, Code } from "@chakra-ui/react";
+import { FiEdit2 } from "react-icons/fi";
 import {
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
@@ -12,7 +13,9 @@ import { useConfig } from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
-import { MenuItem } from "../../components/ui/menu";
+import { StatusPill } from "../../components/common/StatusPill";
+import { Button } from "../../components/ui/button";
+import { MenuItem, MenuSeparator } from "../../components/ui/menu";
 import {
   TabsContent,
   TabsList,
@@ -24,6 +27,7 @@ import * as m from "../../paraglide/messages";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
+import { formatScheduleSummary } from "../plans/PlanView";
 
 const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
 
@@ -134,12 +138,82 @@ export const RepoView = ({
   }
   repo = repoInConfig;
 
+  const handleEditRepo = async () => {
+    const { AddRepoModal } = await import("./AddRepoModal");
+    showModal(<AddRepoModal template={repoInConfig} />);
+  };
+
+  const linkedPlansCount =
+    config?.plans.filter((p) => p.repo === repoInConfig.id).length ?? 0;
+  const pruneSchedule = formatScheduleSummary(
+    repoInConfig.prunePolicy?.schedule,
+  );
+  const checkSchedule = formatScheduleSummary(
+    repoInConfig.checkPolicy?.schedule,
+  );
+  const forgetSchedule =
+    repoInConfig.forgetPolicy?.schedule?.schedule.case &&
+    repoInConfig.forgetPolicy.schedule.schedule.case !== "disabled"
+      ? formatScheduleSummary(repoInConfig.forgetPolicy.schedule)
+      : null;
+  const hookCount = repoInConfig.hooks?.length ?? 0;
+
   return (
     <Box>
       <ResourceActionHeader
-        title={repo.id}
+        title={repoInConfig.id}
+        secondaryAction={
+          <Button
+            variant="outline"
+            onClick={handleEditRepo}
+            data-testid="repo-edit"
+          >
+            <FiEdit2 />
+            {m.app_menu_edit_repo()}
+          </Button>
+        }
         primaryLabel={m.repo_button_index()}
         onPrimaryClick={handleIndexNow}
+        metadata={
+          <>
+            <Code
+              fontSize="xs"
+              maxW="320px"
+              minW={0}
+              truncate
+              title={repoInConfig.uri}
+            >
+              {repoInConfig.uri}
+            </Code>
+            <StatusPill size="xs" tone="neutral">
+              {linkedPlansCount === 1
+                ? m.repo_metadata_plan_one()
+                : m.repo_metadata_plans({ count: linkedPlansCount })}
+            </StatusPill>
+            {pruneSchedule && (
+              <StatusPill size="xs" tone="neutral">
+                {m.repo_metadata_prune({ schedule: pruneSchedule })}
+              </StatusPill>
+            )}
+            {checkSchedule && (
+              <StatusPill size="xs" tone="neutral">
+                {m.repo_metadata_check({ schedule: checkSchedule })}
+              </StatusPill>
+            )}
+            {forgetSchedule && (
+              <StatusPill size="xs" tone="neutral">
+                {m.repo_metadata_forget({ schedule: forgetSchedule })}
+              </StatusPill>
+            )}
+            {hookCount > 0 && (
+              <StatusPill size="xs" tone="neutral">
+                {hookCount === 1
+                  ? m.resource_metadata_hook_one()
+                  : m.resource_metadata_hooks({ count: hookCount })}
+              </StatusPill>
+            )}
+          </>
+        }
         menuItems={
           <>
             <MenuItem
@@ -158,22 +232,29 @@ export const RepoView = ({
             <MenuItem value="prune" onClick={handlePruneNow}>
               {m.repo_button_prune()}
             </MenuItem>
-            {repoInConfig.forgetPolicy && (
-              <MenuItem value="forget" onClick={handleForgetNow}>
-                {m.repo_button_forget()}
-              </MenuItem>
-            )}
             <MenuItem value="check" onClick={handleCheckNow}>
               {m.repo_button_check()}
             </MenuItem>
             <MenuItem value="stats" onClick={handleStatsNow}>
               {m.repo_button_stats()}
             </MenuItem>
+            {repoInConfig.forgetPolicy && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  value="forget"
+                  onClick={handleForgetNow}
+                  color="fg.error"
+                >
+                  {m.repo_button_forget()}
+                </MenuItem>
+              </>
+            )}
           </>
         }
       />
 
-      <TabsRoot defaultValue="tree" lazyMount>
+      <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>
           <TabsTrigger value="tree" data-testid="view-tab-tree">
             {m.repo_tab_tree()}
@@ -191,9 +272,6 @@ export const RepoView = ({
         </TabsContent>
 
         <TabsContent value="list">
-          <Heading size="md" mb={4}>
-            {m.repo_history_title()}
-          </Heading>
           <OperationListView
             req={operationsReq}
             showPlan={true}
