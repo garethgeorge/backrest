@@ -20,6 +20,7 @@ interface FormModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   closable?: boolean;
+  closeOnInteractOutside?: boolean;
   size?:
     | "xs"
     | "sm"
@@ -43,6 +44,7 @@ export const FormModal: React.FC<FormModalProps> = ({
   children,
   footer,
   closable = true,
+  closeOnInteractOutside = false,
   size = "default",
 }) => {
   // Map size "default" to "md" and "large" to "xl" or "2xl"
@@ -62,7 +64,7 @@ export const FormModal: React.FC<FormModalProps> = ({
     <DialogRoot
       open={isOpen}
       onOpenChange={(e: { open: boolean }) => closable && !e.open && onClose()}
-      closeOnInteractOutside={false}
+      closeOnInteractOutside={closable && closeOnInteractOutside}
       closeOnEscape={closable}
       size={rootSize}
       scrollBehavior="inside"
