@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -43,45 +42,30 @@ func IsCorruptionError(err error) bool {
 		return false
 	}
 
+	if errors.Is(err, ErrCorrupt) {
+		return true
+	}
+
 	var extCode sqlite3.ExtendedErrorCode
 	if errors.As(err, &extCode) {
 		switch extCode {
-		case sqlite3.IOERR_ACCESS,
-			sqlite3.IOERR_LOCK,
-			sqlite3.IOERR_RDLOCK,
-			sqlite3.IOERR_UNLOCK,
-			sqlite3.IOERR_SHMLOCK,
-			sqlite3.IOERR_BLOCKED,
-			sqlite3.IOERR_CHECKRESERVEDLOCK,
-			sqlite3.IOERR_NOMEM,
-			sqlite3.IOERR_AUTH,
-			sqlite3.IOERR_GETTEMPPATH:
+		case sqlite3.IOERR_READ,
+			sqlite3.IOERR_SHORT_READ,
+			sqlite3.IOERR_DATA,
+			sqlite3.IOERR_CORRUPTFS,
+			sqlite3.IOERR_IN_PAGE,
+			sqlite3.ExtendedErrorCode(sqlite3.IOERR):
+			return true
+		}
+		switch extCode.Code() {
+		case sqlite3.CORRUPT, sqlite3.NOTADB:
+			return true
+		default:
+			// All other SQLite codes (e.g. IOERR_WRITE, IOERR_FSYNC, IOERR_DELETE,
+			// IOERR_LOCK, BUSY, PERM, FULL, READONLY) are operational/filesystem
+			// errors rather than database corruption.
 			return false
 		}
-	}
-
-	var errCode sqlite3.ErrorCode
-	if errors.As(err, &errCode) {
-		switch errCode {
-		case sqlite3.PERM,
-			sqlite3.BUSY,
-			sqlite3.LOCKED,
-			sqlite3.READONLY,
-			sqlite3.FULL,
-			sqlite3.NOMEM,
-			sqlite3.CANTOPEN,
-			sqlite3.AUTH,
-			sqlite3.INTERRUPT,
-			sqlite3.ABORT:
-			return false
-		}
-	}
-
-	if errors.Is(err, ErrCorrupt) ||
-		errors.Is(err, sqlite3.CORRUPT) ||
-		errors.Is(err, sqlite3.NOTADB) ||
-		errors.Is(err, sqlite3.IOERR) {
-		return true
 	}
 
 	msg := err.Error()
@@ -125,6 +109,13 @@ func CheckIntegrity(dbpool *sql.DB) error {
 // quarantining corrupt files to *.corrupt.<ts> and restoring from the newest
 // valid .backup file (or initializing a fresh database if none are valid).
 func OpenSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error) (*SqliteStore, error) {
+	return openSqliteStoreWithMigration(db, postOpen, zap.L())
+}
+
+func openSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error, logger *zap.Logger) (*SqliteStore, error) {
+	if logger == nil {
+		logger = zap.L()
+	}
 	if err := os.MkdirAll(filepath.Dir(db), 0700); err != nil {
 		return nil, fmt.Errorf("create sqlite db directory: %w", err)
 	}
@@ -148,7 +139,7 @@ func OpenSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error) 
 		}
 	}()
 
-	store, err := openAndValidateStore(db, dblock, true, postOpen)
+	store, err := openAndValidateStore(db, dblock, true, postOpen, logger)
 	if err == nil {
 		unlockOnErr = false
 		return store, nil
@@ -157,28 +148,28 @@ func OpenSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error) 
 		return nil, err
 	}
 
-	zap.L().Error("detected sqlite operation log corruption, attempting automatic recovery",
+	logger.Error("detected sqlite operation log corruption, attempting automatic recovery",
 		zap.String("oplog_file", db),
 		zap.Error(err),
 	)
 
-	quarantined, qErr := quarantineSqliteFiles(db)
+	quarantined, qErr := quarantinePaths(sqliteCompanionPaths(db))
 	if qErr != nil {
 		return nil, fmt.Errorf("quarantine corrupt sqlite db (%v): %w", err, qErr)
 	}
 
-	restoredStore, restoredFrom, err := restoreFromBackups(db, dblock, postOpen, &quarantined)
+	restoredStore, restoredFrom, err := restoreFromBackups(db, dblock, postOpen, &quarantined, logger)
 	if err != nil {
 		return nil, err
 	}
 	if restoredStore != nil {
 		if bErr := restoredStore.backup(db, 3, false); bErr != nil {
-			zap.L().Warn("failed to create backup after sqlite recovery",
+			logger.Warn("failed to create backup after sqlite recovery",
 				zap.String("oplog_file", db),
 				zap.Error(bErr),
 			)
 		}
-		zap.L().Warn("recovered sqlite operation log from backup after corruption; recent operations since that backup may need re-indexing, your restic repository backups are safe",
+		logger.Warn("recovered sqlite operation log from backup after corruption; recent operations since that backup may need re-indexing, your restic repository backups are safe",
 			zap.String("oplog_file", db),
 			zap.String("restored_backup", restoredFrom),
 			zap.Strings("quarantined_files", quarantined),
@@ -190,12 +181,12 @@ func OpenSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error) 
 	if rmErr := removeSqliteFiles(db); rmErr != nil {
 		return nil, fmt.Errorf("clean up before fresh sqlite db init: %w", rmErr)
 	}
-	freshStore, err := openAndValidateStore(db, dblock, true, postOpen)
+	freshStore, err := openAndValidateStore(db, dblock, true, postOpen, logger)
 	if err != nil {
 		return nil, fmt.Errorf("initialize fresh sqlite db after corruption recovery: %w", err)
 	}
 
-	zap.L().Warn("initialized fresh sqlite operation log after corruption because no valid backup was available; your backups stored in your restic repositories are safe and snapshots can be re-indexed from the UI",
+	logger.Warn("initialized fresh sqlite operation log after corruption because no valid backup was available; your backups stored in your restic repositories are safe and snapshots can be re-indexed from the UI",
 		zap.String("oplog_file", db),
 		zap.Strings("quarantined_files", quarantined),
 	)
@@ -203,10 +194,10 @@ func OpenSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error) 
 	return freshStore, nil
 }
 
-func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, postOpen func(*SqliteStore) error) (*SqliteStore, error) {
+func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, postOpen func(*SqliteStore) error, logger *zap.Logger) (*SqliteStore, error) {
 	if info, err := os.Stat(db); err == nil {
 		if info.Size() == 0 {
-			backups, _ := listBackupFiles(db)
+			backups, _ := listBackupFiles(db, false)
 			if len(backups) > 0 {
 				return nil, fmt.Errorf("%w: database file %q is truncated (0 bytes)", ErrCorrupt, db)
 			}
@@ -232,20 +223,8 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 		}
 	}()
 
-	if vfs.SupportsSharedMemory {
-		_, err = dbpool.ExecContext(context.Background(), `
-			PRAGMA journal_mode = WAL;
-			PRAGMA synchronous = NORMAL;
-		`)
-		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %w", err)
-		}
-	}
-	if runtime.GOOS == "darwin" {
-		_, err = dbpool.ExecContext(context.Background(), "PRAGMA checkpoint_fullfsync = 1")
-		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %w", err)
-		}
+	if err := kvstore.ConfigureSqlitePool(dbpool); err != nil {
+		return nil, err
 	}
 
 	if err := CheckIntegrity(dbpool); err != nil {
@@ -265,38 +244,27 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 		kvstore:   kvs,
 	}
 
-	var createdBackup string
-	var toDelete []string
-	if allowBackup {
-		createdBackup, toDelete, err = store.prepareBackup(db, 3, false)
-		if err != nil {
-			return nil, fmt.Errorf("backup sqlite db: %w", err)
-		}
-	}
-
-	removeCreatedBackup := func() {
-		if createdBackup != "" {
-			_ = os.Remove(createdBackup)
-		}
-	}
-
 	if err := store.init(); err != nil {
-		removeCreatedBackup()
 		return nil, err
 	}
 	if postOpen != nil {
 		if err := postOpen(store); err != nil {
-			removeCreatedBackup()
 			return nil, err
 		}
 	}
 
-	for _, oldBackup := range toDelete {
-		if err := os.Remove(oldBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
-			zap.L().Warn("failed to delete old backup",
-				zap.String("backup_file", oldBackup),
-				zap.Error(err),
-			)
+	if allowBackup {
+		_, toDelete, err := store.prepareBackup(db, 3, false)
+		if err != nil {
+			return nil, fmt.Errorf("backup sqlite db: %w", err)
+		}
+		for _, oldBackup := range toDelete {
+			if err := os.Remove(oldBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
+				logger.Warn("failed to delete old backup",
+					zap.String("backup_file", oldBackup),
+					zap.Error(err),
+				)
+			}
 		}
 	}
 
@@ -304,8 +272,8 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 	return store, nil
 }
 
-func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteStore) error, quarantined *[]string) (*SqliteStore, string, error) {
-	backups, err := listBackupFiles(db)
+func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteStore) error, quarantined *[]string, logger *zap.Logger) (*SqliteStore, string, error) {
+	backups, err := listBackupFiles(db, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("list backup files: %w", err)
 	}
@@ -315,10 +283,10 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 			if !IsCorruptionError(err) {
 				return nil, "", err
 			}
-			if qPath, qErr := quarantineSingleFile(backupPath); qErr == nil && qPath != "" {
-				*quarantined = append(*quarantined, qPath)
+			if qPaths, qErr := quarantinePaths([]string{backupPath}); qErr == nil {
+				*quarantined = append(*quarantined, qPaths...)
 			}
-			zap.L().Warn("skipping invalid sqlite backup candidate",
+			logger.Warn("skipping invalid sqlite backup candidate",
 				zap.String("backup_file", backupPath),
 				zap.Error(err),
 			)
@@ -332,7 +300,7 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 			return nil, "", fmt.Errorf("restore backup %q to %q: %w", backupPath, db, err)
 		}
 
-		store, err := openAndValidateStore(db, dblock, false, postOpen)
+		store, err := openAndValidateStore(db, dblock, false, postOpen, logger)
 		if err == nil {
 			return store, backupPath, nil
 		}
@@ -342,10 +310,10 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 			return nil, "", err
 		}
 
-		if qPath, qErr := quarantineSingleFile(backupPath); qErr == nil && qPath != "" {
-			*quarantined = append(*quarantined, qPath)
+		if qPaths, qErr := quarantinePaths([]string{backupPath}); qErr == nil {
+			*quarantined = append(*quarantined, qPaths...)
 		}
-		zap.L().Warn("skipping corrupt sqlite backup candidate",
+		logger.Warn("skipping corrupt sqlite backup candidate",
 			zap.String("backup_file", backupPath),
 			zap.Error(err),
 		)
@@ -354,7 +322,7 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 	return nil, "", nil
 }
 
-func globBackupFilesAscending(db string) ([]string, error) {
+func listBackupFiles(db string, descending bool) ([]string, error) {
 	dir := filepath.Dir(db)
 	base := filepath.Base(db)
 	matches, err := filepath.Glob(filepath.Join(dir, fmt.Sprintf("%s-*.backup", base)))
@@ -362,15 +330,9 @@ func globBackupFilesAscending(db string) ([]string, error) {
 		return nil, err
 	}
 	slices.Sort(matches)
-	return matches, nil
-}
-
-func listBackupFiles(db string) ([]string, error) {
-	matches, err := globBackupFilesAscending(db)
-	if err != nil {
-		return nil, err
+	if descending {
+		slices.Reverse(matches)
 	}
-	slices.Reverse(matches)
 	return matches, nil
 }
 
@@ -407,18 +369,6 @@ func sqliteCompanionPaths(db string) []string {
 	}
 }
 
-func quarantineSqliteFiles(db string) ([]string, error) {
-	return quarantinePaths(sqliteCompanionPaths(db))
-}
-
-func quarantineSingleFile(path string) (string, error) {
-	quarantined, err := quarantinePaths([]string{path})
-	if err != nil || len(quarantined) == 0 {
-		return "", err
-	}
-	return quarantined[0], nil
-}
-
 func quarantinePaths(paths []string) ([]string, error) {
 	ts, err := uniqueCorruptTimestamp(paths)
 	if err != nil {
@@ -441,28 +391,39 @@ func quarantinePaths(paths []string) ([]string, error) {
 }
 
 func uniqueCorruptTimestamp(paths []string) (string, error) {
+	return allocateUniqueTimestamp(func(ts string) []string {
+		candidates := make([]string, len(paths))
+		for i, p := range paths {
+			candidates[i] = fmt.Sprintf("%s.corrupt.%s", p, ts)
+		}
+		return candidates
+	})
+}
+
+// allocateUniqueTimestamp returns a timestamp string (with zero-padded .NNNN
+// disambiguator if needed) for which none of pathFn(ts) already exist.
+func allocateUniqueTimestamp(pathFn func(ts string) []string) (string, error) {
 	const maxUniqueAttempts = 10000
-	ts := time.Now().Format("20060102.150405.000")
-	suffix := ts
+	base := time.Now().Format("20060102.150405.000")
+	ts := base
 	for i := 1; i <= maxUniqueAttempts; i++ {
 		conflict := false
-		for _, p := range paths {
-			dst := fmt.Sprintf("%s.corrupt.%s", p, suffix)
-			_, err := os.Stat(dst)
+		for _, candidate := range pathFn(ts) {
+			_, err := os.Stat(candidate)
 			if err == nil {
 				conflict = true
 				break
 			}
 			if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("stat quarantine path %q: %w", dst, err)
+				return "", fmt.Errorf("stat path %q: %w", candidate, err)
 			}
 		}
 		if !conflict {
-			return suffix, nil
+			return ts, nil
 		}
-		suffix = fmt.Sprintf("%s.%d", ts, i)
+		ts = fmt.Sprintf("%s.%04d", base, i)
 	}
-	return "", fmt.Errorf("could not allocate unique quarantine suffix for %v", paths)
+	return "", fmt.Errorf("could not allocate unique timestamp after %d attempts", maxUniqueAttempts)
 }
 
 func removeSqliteFiles(db string) error {

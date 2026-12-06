@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -21,28 +20,21 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-func observeZapLogs(t *testing.T) *observer.ObservedLogs {
-	t.Helper()
+func observeZapLogs() (*zap.Logger, *observer.ObservedLogs) {
 	core, logs := observer.New(zap.DebugLevel)
-	prev := zap.L()
-	zap.ReplaceGlobals(zap.New(core))
-	t.Cleanup(func() {
-		zap.ReplaceGlobals(prev)
-	})
-	return logs
+	return zap.New(core), logs
 }
 
 func makeBackupFromStore(t *testing.T, store *SqliteStore, dbPath string) string {
 	t.Helper()
-	time.Sleep(10 * time.Millisecond)
 	if err := store.backup(dbPath, 20, true); err != nil {
 		t.Fatalf("create backup: %v", err)
 	}
-	matches, err := listBackupFiles(dbPath)
+	matches, err := listBackupFiles(dbPath, true)
 	if err != nil || len(matches) == 0 {
 		t.Fatalf("expected backup file, got %v (err=%v)", matches, err)
 	}
-	return matches[0] // listBackupFiles returns newest first
+	return matches[0] // listBackupFiles returns newest first when descending=true
 }
 
 func addTestOp(t *testing.T, store *SqliteStore, msg string) *v1.Operation {
@@ -75,6 +67,14 @@ func TestIsCorruptionError(t *testing.T) {
 		{name: "IOERR_SHORT_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_SHORT_READ), want: true},
 		{name: "IOERR_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_READ), want: true},
 		{name: "IOERR_DATA", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DATA), want: true},
+		{name: "IOERR_CORRUPTFS", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_CORRUPTFS), want: true},
+		{name: "IOERR_IN_PAGE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_IN_PAGE), want: true},
+		{name: "IOERR_WRITE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_WRITE), want: false},
+		{name: "IOERR_FSYNC", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_FSYNC), want: false},
+		{name: "IOERR_DIR_FSYNC", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DIR_FSYNC), want: false},
+		{name: "IOERR_DELETE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DELETE), want: false},
+		{name: "IOERR_TRUNCATE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_TRUNCATE), want: false},
+		{name: "IOERR_SHMOPEN", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_SHMOPEN), want: false},
 		{name: "os.ErrPermission", err: fmt.Errorf("open: %w", os.ErrPermission), want: false},
 		{name: "EACCES", err: fmt.Errorf("open: %w", syscall.EACCES), want: false},
 		{name: "EPERM", err: fmt.Errorf("open: %w", syscall.EPERM), want: false},
@@ -113,7 +113,8 @@ func TestIsCorruptionError(t *testing.T) {
 }
 
 func TestRecovery_CorruptMainDB_WithoutBackup_StartsFresh(t *testing.T) {
-	logs := observeZapLogs(t)
+	t.Parallel()
+	logger, logs := observeZapLogs()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "oplog.sqlite")
 
@@ -130,7 +131,7 @@ func TestRecovery_CorruptMainDB_WithoutBackup_StartsFresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := NewSqliteStore(dbPath)
+	store, err := openSqliteStoreWithMigration(dbPath, nil, logger)
 	if err != nil {
 		t.Fatalf("expected graceful recovery, got error: %v", err)
 	}
@@ -184,7 +185,8 @@ func TestRecovery_CorruptMainDB_WithoutBackup_StartsFresh(t *testing.T) {
 }
 
 func TestRecovery_ShmRenamedToMainDB_WithWalSidecar_RestoresBackup(t *testing.T) {
-	logs := observeZapLogs(t)
+	t.Parallel()
+	logger, logs := observeZapLogs()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "oplog.sqlite")
 
@@ -215,7 +217,7 @@ func TestRecovery_ShmRenamedToMainDB_WithWalSidecar_RestoresBackup(t *testing.T)
 		t.Fatal(err)
 	}
 
-	recovered, err := NewSqliteStore(dbPath)
+	recovered, err := openSqliteStoreWithMigration(dbPath, nil, logger)
 	if err != nil {
 		t.Fatalf("expected recovery from backup, got error: %v", err)
 	}
@@ -315,7 +317,7 @@ func TestRecovery_SkipsCorruptBackups_FallsBackToOlderGoodBackup(t *testing.T) {
 	}
 
 	// Remove the initial empty backup created by NewSqliteStore so only b1..b4 remain.
-	allBackups, _ := listBackupFiles(dbPath)
+	allBackups, _ := listBackupFiles(dbPath, true)
 	for _, b := range allBackups {
 		if b != b1 && b != b2 && b != b3 && b != b4 {
 			_ = os.Remove(b)
@@ -384,7 +386,7 @@ func TestRecovery_AllBackupsCorrupt_FallsBackToFreshDB(t *testing.T) {
 	if err := os.WriteFile(dbPath, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	backups, _ := listBackupFiles(dbPath)
+	backups, _ := listBackupFiles(dbPath, true)
 	for _, b := range backups {
 		if err := os.WriteFile(b, []byte("corrupt backup"), 0600); err != nil {
 			t.Fatal(err)
@@ -695,5 +697,57 @@ func TestRestoreFromBackups_PermissionErrorDoesNotQuarantineBackup(t *testing.T)
 	}
 	if q, _ := filepath.Glob(b1 + ".corrupt.*"); len(q) != 0 {
 		t.Fatalf("expected unreadable backup %q not to be quarantined, got %v", b1, q)
+	}
+}
+
+func TestOpenSqliteStoreWithMigration_PeriodicBackupIncludesPostOpenMigrations(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "oplog.sqlite")
+
+	// Initial open creates DB + initial backup; remove backups and simulate a pre-migration state.
+	store, err := NewSqliteStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	existingBackups, _ := listBackupFiles(dbPath, false)
+	for _, b := range existingBackups {
+		_ = os.Remove(b)
+	}
+
+	// Reopen with a postOpen migration that writes an operation; backup must run AFTER postOpen
+	// so the backup captures the post-migration state and uses oplog.CurrentVersion in its suffix.
+	migratedStore, err := OpenSqliteStoreWithMigration(dbPath, func(s *SqliteStore) error {
+		addTestOp(t, s, "post-migration-op")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migratedStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	backups, err := listBackupFiles(dbPath, true)
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 backup after migration, got %v (err=%v)", backups, err)
+	}
+	wantSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, oplog.CurrentVersion)
+	if !strings.HasSuffix(backups[0], wantSuffix) {
+		t.Fatalf("expected backup %q to end with %q", backups[0], wantSuffix)
+	}
+
+	// Open the backup directly to prove it already includes post-migration-op.
+	backupStore, err := NewSqliteStore(backups[0])
+	if err != nil {
+		t.Fatalf("open backup: %v", err)
+	}
+	defer backupStore.Close()
+	ops := queryAllOperations(t, backupStore)
+	if len(ops) != 1 || ops[0].DisplayMessage != "post-migration-op" {
+		t.Fatalf("expected post-migration-op inside backup, got %v", ops)
 	}
 }

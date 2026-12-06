@@ -13,7 +13,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -131,12 +130,12 @@ func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
 // prepareBackup creates a backup if needed and returns the newly created backup path
 // along with any older backup paths eligible for pruning once validation succeeds.
 func (m *SqliteStore) prepareBackup(to string, keepCount int, force bool) (string, []string, error) {
-	matches, err := globBackupFilesAscending(to)
+	matches, err := listBackupFiles(to, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("glob for old backups: %w", err)
 	}
 
-	backupSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, migrations.CurrentVersion)
+	backupSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, oplog.CurrentVersion)
 	if !force && len(matches) > 0 {
 		latestBackup := matches[len(matches)-1]
 		info, err := os.Stat(latestBackup)
@@ -150,22 +149,13 @@ func (m *SqliteStore) prepareBackup(to string, keepCount int, force bool) (strin
 	}
 
 	// Create the backup using VACUUM INTO, avoiding collisions within the same millisecond.
-	const maxUniqueBackupAttempts = 10000
-	ts := time.Now().Format("20060102.150405.000")
-	backupPath := fmt.Sprintf("%s-%s-%s", to, ts, backupSuffix)
-	for i := 1; i <= maxUniqueBackupAttempts; i++ {
-		_, statErr := os.Stat(backupPath)
-		if errors.Is(statErr, os.ErrNotExist) {
-			break
-		}
-		if statErr != nil {
-			return "", nil, fmt.Errorf("stat backup path %q: %w", backupPath, statErr)
-		}
-		if i == maxUniqueBackupAttempts {
-			return "", nil, fmt.Errorf("could not allocate unique backup path for %q", to)
-		}
-		backupPath = fmt.Sprintf("%s-%s.%d-%s", to, ts, i, backupSuffix)
+	ts, err := allocateUniqueTimestamp(func(ts string) []string {
+		return []string{fmt.Sprintf("%s-%s-%s", to, ts, backupSuffix)}
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("could not allocate unique backup path for %q: %w", to, err)
 	}
+	backupPath := fmt.Sprintf("%s-%s-%s", to, ts, backupSuffix)
 
 	if _, err = m.dbpool.ExecContext(context.Background(), "VACUUM INTO ?", backupPath); err != nil {
 		_ = os.Remove(backupPath)
