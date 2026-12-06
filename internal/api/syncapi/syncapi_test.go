@@ -2,9 +2,11 @@ package syncapi
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -848,6 +850,7 @@ func tryExpectConfigFromHost(t *testing.T, ctx context.Context, peer *peerUnderT
 }
 
 func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTest, hostPeer *v1.Multihost_Peer, wantState v1sync.ConnectionState) {
+	t.Helper()
 	ctx, cancel := testutil.WithDeadlineFromTest(t, ctx)
 	defer cancel()
 
@@ -855,13 +858,13 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 	onStateChanged := peer.manager.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 	defer peer.manager.peerStateManager.OnStateChanged().Unsubscribe(onStateChanged)
 
-	// First check if the peer is already connected.
+	// First check if the peer is already in the expected state.
 	state := peer.manager.peerStateManager.GetPeerState(hostPeer.Keyid)
-	if state != nil && state.ConnectionState == v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
-		return // Already connected, nothing to do
+	if state != nil && state.ConnectionState == wantState {
+		return
 	}
 
-	// If not connected, wait for a connection event
+	// Wait for the peer connection state to transition to wantState.
 	var lastState *PeerState
 	stop := false
 	for !stop {
@@ -873,7 +876,7 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 			}
 			if state.KeyID == hostPeer.Keyid && state.InstanceID == hostPeer.InstanceId {
 				lastState = state
-				if state.ConnectionState == v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				if state.ConnectionState == wantState {
 					stop = true
 					continue
 				}
@@ -884,9 +887,9 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 		}
 	}
 	if lastState == nil {
-		t.Fatalf("timeout waiting for connection to host peer %s", hostPeer.InstanceId)
-	} else if lastState.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
-		t.Fatalf("expected connection state to be CONNECTED, got %v (reason: %q)", lastState.ConnectionState, lastState.ConnectionStateMessage)
+		t.Fatalf("timeout waiting for connection state %v for host peer %s", wantState, hostPeer.InstanceId)
+	} else if lastState.ConnectionState != wantState {
+		t.Fatalf("expected connection state to be %v, got %v (reason: %q)", wantState, lastState.ConnectionState, lastState.ConnectionStateMessage)
 	}
 }
 
@@ -935,6 +938,18 @@ func startRunningSyncAPI(t *testing.T, peer *peerUnderTest, bindAddr string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go runSyncAPIWithCtx(ctx, peer, bindAddr)
+}
+
+func newH2CClient() *http.Client {
+	return &http.Client{
+		Transport: &http2.Transport{
+			AllowHTTP: true,
+			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
+			},
+		},
+	}
 }
 
 type peerUnderTest struct {
