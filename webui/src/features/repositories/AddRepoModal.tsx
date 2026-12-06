@@ -523,6 +523,7 @@ export const AddRepoModal = ({
             margin: 0,
             minWidth: 0,
             opacity: isRemoteOrigin ? 0.7 : 1,
+            pointerEvents: isRemoteOrigin ? "none" : undefined,
           }}
         >
           {/* Identity Section */}
@@ -569,6 +570,7 @@ export const AddRepoModal = ({
                   onChange={(v) => updateField(["autoUnlock"], v)}
                   label={m.add_repo_modal_field_auto_unlock()}
                   hint={m.add_repo_modal_field_auto_unlock_tooltip()}
+                  disabled={isRemoteOrigin}
                 />
 
                 <ToggleField
@@ -576,6 +578,7 @@ export const AddRepoModal = ({
                   onChange={(v) => updateField(["shared"], v)}
                   label={m.add_repo_modal_shared()}
                   hint="If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
+                  disabled={isRemoteOrigin}
                 />
                 {getField(["shared"]) && (
                   <CText fontSize="sm" color="fg.warning">
