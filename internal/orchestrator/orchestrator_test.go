@@ -169,8 +169,17 @@ func TestAutoInitializeReposPartialFailurePersistsSuccess(t *testing.T) {
 		t.Fatalf("failed to find or install restic binary: %v", err)
 	}
 
-	if _, err := NewOrchestrator(resticBin, configMgr, nil, nil); err == nil {
-		t.Fatalf("expected NewOrchestrator to fail when second repo fails to auto-initialize")
+	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("expected NewOrchestrator to succeed despite second repo failing to auto-initialize, got: %v", err)
+	}
+
+	applied := orch.Config()
+	if config.FindRepo(applied, "repo-ok") == nil {
+		t.Fatalf("expected repo-ok to be active in orchestrator config")
+	}
+	if config.FindRepo(applied, "repo-bad") != nil {
+		t.Fatalf("expected pending repo-bad to be omitted from orchestrator config")
 	}
 
 	updated, err := configMgr.Get()
@@ -353,5 +362,135 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 	}
 	if _, err := opLog.Get(st.Op.Id); !errors.Is(err, oplog.ErrNotExist) {
 		t.Fatalf("expected forget_snapshot op %d to be deleted from oplog, got err=%v", st.Op.Id, err)
+	}
+}
+
+func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
+	t.Parallel()
+
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			// Stands in for a backend that is down: restic init fails on it.
+			{Id: "broken", Uri: "nosuchbackend:repo", Flags: flags, AutoInitialize: true},
+			{Id: "ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+		},
+		Plans: []*v1.Plan{
+			{Id: "plan-broken", Repo: "broken", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
+			{Id: "plan-ok", Repo: "ok", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
+		},
+	}
+	configMgr := &config.ConfigManager{
+		Store: &config.MemoryStore{Config: cfg},
+	}
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil)
+	if err != nil {
+		t.Fatalf("expected orchestrator to start despite a failing repo, got: %v", err)
+	}
+
+	newConfig, _ := configMgr.Get()
+	broken, ok := newConfig.Repos[0], newConfig.Repos[1]
+	if ok.Guid == "" || ok.AutoInitialize {
+		t.Fatalf("expected repo %q to be initialized, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
+	}
+	if broken.Guid != "" || !broken.AutoInitialize {
+		t.Fatalf("expected repo %q to stay pending, got guid=%q autoInitialize=%v", broken.Id, broken.Guid, broken.AutoInitialize)
+	}
+
+	applied := orch.Config()
+	if config.FindRepo(applied, "ok") == nil || config.FindPlan(applied, "plan-ok") == nil {
+		t.Fatalf("expected initialized repo/plan to be present in applied config")
+	}
+	if config.FindRepo(applied, "broken") != nil || config.FindPlan(applied, "plan-broken") != nil {
+		t.Fatalf("expected pending repo/plan to be excluded from applied config")
+	}
+
+	// Only plan-ok should have a scheduled backup task initially.
+	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
+		for _, c := range o.taskQueue.GetAll() {
+			if c.Task.Type() == "backup" && c.Task.PlanID() == planID {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasQueuedBackup(orch, "plan-ok") || hasQueuedBackup(orch, "plan-broken") {
+		t.Fatalf("expected only plan-ok backup queued initially (ok=%v broken=%v)",
+			hasQueuedBackup(orch, "plan-ok"), hasQueuedBackup(orch, "plan-broken"))
+	}
+
+	// Unrelated RefreshConfig while broken is still pending must succeed as a no-op.
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatalf("RefreshConfig while repo pending failed: %v", err)
+	}
+
+	// Simulate the pending repo becoming reachable on a subsequent startup.
+	reachableDir := t.TempDir()
+	if err := configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		c.Repos[0].Uri = reachableDir
+		c.Modno++
+		return c, nil
+	}); err != nil {
+		t.Fatalf("configMgr.Transform: %v", err)
+	}
+
+	restartedOpLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog(restarted): %v", err)
+	}
+	restarted, err := NewOrchestrator(resticBin, configMgr, restartedOpLog, nil)
+	if err != nil {
+		t.Fatalf("NewOrchestrator on recovery startup failed: %v", err)
+	}
+	recoveredConfig, _ := configMgr.Get()
+	recoveredBroken := config.FindRepo(recoveredConfig, "broken")
+	if recoveredBroken == nil || recoveredBroken.Guid == "" || recoveredBroken.AutoInitialize {
+		t.Fatalf("expected pending repo to initialize once reachable, got %+v", recoveredBroken)
+	}
+	if config.FindRepo(restarted.Config(), "broken") == nil || config.FindPlan(restarted.Config(), "plan-broken") == nil {
+		t.Fatalf("expected recovered repo and plan in restarted orchestrator config")
+	}
+
+	// Verify RefreshConfig on the original orchestrator picks up the newly initialized repo and schedules its plan.
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatalf("RefreshConfig after pending repo initialized failed: %v", err)
+	}
+	if got := config.FindRepo(orch.Config(), "broken"); got == nil || got.Guid != recoveredBroken.Guid {
+		t.Fatalf("expected RefreshConfig to pick up initialized repo with guid %q, got %+v", recoveredBroken.Guid, got)
+	}
+	if config.FindPlan(orch.Config(), "plan-broken") == nil {
+		t.Fatalf("expected RefreshConfig to pick up plan-broken once repo was initialized")
+	}
+	if !hasQueuedBackup(orch, "plan-broken") {
+		t.Fatalf("expected RefreshConfig to schedule backup task for newly initialized plan-broken")
+	}
+}
+
+func TestApplyConfigRejectsMissingGUIDWithoutAutoInitialize(t *testing.T) {
+	t.Parallel()
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{Id: "missing-guid", Uri: t.TempDir()},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	if _, err := NewOrchestrator("", configMgr, nil, nil); err == nil {
+		t.Fatalf("expected NewOrchestrator to reject repo without GUID and without AutoInitialize")
 	}
 }
