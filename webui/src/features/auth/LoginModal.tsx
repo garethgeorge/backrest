@@ -60,7 +60,8 @@ export const LoginModal = () => {
   return (
     <FormModal
       isOpen={true}
-      onClose={() => {}} // Non-closable
+      onClose={() => {}}
+      closable={false}
       title={m.login_title()}
       size="2xl"
       footer={

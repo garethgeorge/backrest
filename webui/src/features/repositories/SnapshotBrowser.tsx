@@ -2,10 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ListSnapshotFilesRequestSchema,
   ListSnapshotFilesResponse,
-  ListSnapshotFilesResponseSchema,
   LsEntry,
   LsEntrySchema,
-  RestoreSnapshotRequest,
   RestoreSnapshotRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
 import {
@@ -43,10 +41,8 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchIndicator,
   TreeViewBranchContent,
   TreeViewBranch,
-  TreeViewNodeProvider,
 } from "../../components/ui/tree-view";
 import {
   MenuRoot,
@@ -179,15 +175,6 @@ export const SnapshotBrowser = ({
   }, [repoId, snapshotId]);
 
   const loadData = async (key: string) => {
-    // Check if node exists first
-    let exists = false;
-    for (const node of treeData) {
-      if (findInTree(node, key)) {
-        exists = true;
-        break;
-      }
-    }
-
     let path = key;
     if (!path.endsWith("/")) {
       path += "/";
@@ -384,7 +371,11 @@ const FileNode = ({
         <MenuRoot>
           {/* @ts-ignore */}
           <MenuTrigger asChild>
-            <Button size="xs" variant="ghost">
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={m.operation_row_actions()}
+            >
               <FiMoreHorizontal />
             </Button>
           </MenuTrigger>
@@ -441,7 +432,6 @@ export const RestoreModal = ({
     return formatRestoreTargetPath(path, snapshotId, isWindows);
   }, [path, snapshotId, isWindows]);
   const [target, setTarget] = useState(defaultPath);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setTarget(defaultPath);
@@ -492,7 +482,7 @@ export const RestoreModal = ({
           {m.snapshot_browser_you_may_set_the_path_to_an_empty_string_to_restore_to_your_d()}
         </Text>
 
-        <Field label={m.snapshot_browser_restore_to_path()} errorText={error}>
+        <Field label={m.snapshot_browser_restore_to_path()}>
           <URIAutocomplete
             placeholder={m.snapshot_browser_restoring_to_downloads()}
             value={target}

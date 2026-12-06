@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -31,6 +32,7 @@ import {
   Spinner,
   Separator,
   IconButton,
+  chakra,
 } from "@chakra-ui/react";
 import { Tooltip } from "../components/ui/tooltip";
 import { keyframes } from "@emotion/react";
@@ -54,6 +56,7 @@ import {
 import { Config, Multihost_Peer, Plan, Repo } from "../../gen/ts/v1/config_pb";
 import { alerts } from "../components/common/Alerts";
 import { useShowModal } from "../components/common/ModalManager";
+import { StatusBanner } from "../components/common/StatusBanner";
 import { uiBuildVersion } from "../state/buildcfg";
 import { ActivityBar } from "../components/layout/ActivityBar";
 import { OperationStatus } from "../../gen/ts/v1/operations_pb";
@@ -146,21 +149,7 @@ const RepoViewContainer = () => {
       {repo ? (
         <>
           {repo.originInstanceId && (
-            <Box
-              p={3}
-              mb={4}
-              borderRadius="md"
-              bg="blue.50"
-              borderWidth="1px"
-              borderColor="blue.200"
-              fontSize="sm"
-              color="blue.800"
-              _dark={{
-                bg: "blue.950",
-                borderColor: "blue.800",
-                color: "blue.200",
-              }}
-            >
+            <StatusBanner status="info" mb={4}>
               {(() => {
                 const origin = repo.originInstanceId;
                 const text = m.app_remote_repo_info({ origin }) as string;
@@ -173,7 +162,7 @@ const RepoViewContainer = () => {
                   </>
                 );
               })()}
-            </Box>
+            </StatusBanner>
           )}
           <RepoView repo={repo} />
         </>
@@ -338,31 +327,43 @@ const SidebarNavRow = ({
       minW={0}
       pl={pl}
       pr={2}
-      py={1}
       bg={active ? "bg.emphasized" : undefined}
       _hover={{ bg: "bg.muted" }}
-      cursor="pointer"
-      onClick={onClick}
       className="group"
       data-testid={testId}
     >
-      <Box flexShrink={0} mr={2}>
-        {icon}
-      </Box>
-      {typeLabel && (
-        <Text color="fg.muted" fontSize="xs" flexShrink={0} mr={1}>
-          {typeLabel}
-        </Text>
-      )}
-      {tooltipContent ? (
-        <Tooltip content={tooltipContent}>{labelContent}</Tooltip>
-      ) : (
-        labelContent
-      )}
+      <chakra.button
+        type="button"
+        display="flex"
+        alignItems="center"
+        flex="1"
+        minW={0}
+        py={1}
+        bg="transparent"
+        border={0}
+        textAlign="left"
+        cursor="pointer"
+        onClick={onClick}
+        aria-current={active ? "page" : undefined}
+      >
+        <Box flexShrink={0} mr={2}>
+          {icon}
+        </Box>
+        {typeLabel && (
+          <Text color="fg.muted" fontSize="xs" flexShrink={0} mr={1}>
+            {typeLabel}
+          </Text>
+        )}
+        {tooltipContent ? (
+          <Tooltip content={tooltipContent}>{labelContent}</Tooltip>
+        ) : (
+          labelContent
+        )}
+      </chakra.button>
       {onEdit && (
         <Box
           flexShrink={0}
-          opacity={0}
+          opacity={{ base: 0.75, lg: 0 }}
           _groupHover={{ opacity: 1 }}
           _focusWithin={{ opacity: 1 }}
           transition="opacity 0.2s"
@@ -372,10 +373,7 @@ const SidebarNavRow = ({
             variant="ghost"
             aria-label={editLabel}
             title={editLabel}
-            onClick={(e: React.MouseEvent) => {
-              e.stopPropagation();
-              onEdit(e);
-            }}
+            onClick={onEdit}
           >
             <FiEdit2 />
           </IconButton>
@@ -393,6 +391,7 @@ const PeerNavItem = ({
   onClick,
   onEdit,
   editLabel,
+  testId,
 }: {
   icon: React.ReactNode;
   typeLabel: string;
@@ -401,6 +400,7 @@ const PeerNavItem = ({
   onClick: () => void;
   onEdit?: (e: React.MouseEvent) => void;
   editLabel?: string;
+  testId?: string;
 }) => (
   <SidebarNavRow
     pl={14}
@@ -412,6 +412,7 @@ const PeerNavItem = ({
     onClick={onClick}
     onEdit={onEdit}
     editLabel={editLabel}
+    testId={testId}
   />
 );
 
@@ -436,13 +437,19 @@ const PeerInstanceSection = ({
 
   return (
     <Box mb={2}>
-      <Flex
-        align="center"
+      <chakra.button
+        type="button"
+        aria-expanded={expanded}
+        display="flex"
+        alignItems="center"
         w="full"
         minW={0}
         pl={9}
         pr={2}
         py={1}
+        bg="transparent"
+        border={0}
+        textAlign="left"
         cursor="pointer"
         _hover={{ bg: "bg.muted" }}
         onClick={() => setExpanded((prev) => !prev)}
@@ -472,7 +479,7 @@ const PeerInstanceSection = ({
         >
           {peerState.peerInstanceId}
         </Text>
-      </Flex>
+      </chakra.button>
 
       {expanded && (
         <>
@@ -502,6 +509,7 @@ const PeerInstanceSection = ({
                     : undefined
                 }
                 editLabel={m.app_menu_edit_repo()}
+                testId={`sidebar-item-peer-${peerState.peerInstanceId}-repo-${repo.id}`}
               />
             );
           })}
@@ -532,6 +540,7 @@ const PeerInstanceSection = ({
                     : undefined
                 }
                 editLabel={m.app_menu_edit_plan()}
+                testId={`sidebar-item-peer-${peerState.peerInstanceId}-plan-${planMeta.id}`}
               />
             );
           })}
@@ -662,12 +671,17 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
         w="full"
       >
         {/* DASHBOARD */}
-        <Box
+        <chakra.button
+          type="button"
+          w="full"
+          textAlign="left"
+          border={0}
           cursor="pointer"
           onClick={() => handleNav("/")}
+          aria-current={isActive("/") ? "page" : undefined}
           px={4}
           py={2}
-          bg={isActive("/") ? "bg.muted" : undefined}
+          bg={isActive("/") ? "bg.muted" : "transparent"}
           _hover={{ bg: "bg.muted" }}
           userSelect="none"
         >
@@ -675,7 +689,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
             <FiHome />
             <Text fontWeight="medium">{m.app_menu_dashboard()}</Text>
           </Flex>
-        </Box>
+        </chakra.button>
 
         {/* PLANS SECTION */}
         <AccordionItem value="plans">
@@ -930,9 +944,21 @@ export const App: React.FC = () => {
         <Box display={{ base: "block", lg: "none" }} mr={2}>
           <MobileNavTrigger />
         </Box>
-        <Box as="a" cursor="pointer" onClick={() => navigate("/")} mr={4}>
-          <img src={LogoSvg} style={{ height: "30px", marginBottom: "-4px" }} />
-        </Box>
+        <chakra.button
+          type="button"
+          bg="transparent"
+          border={0}
+          p={0}
+          cursor="pointer"
+          onClick={() => navigate("/")}
+          mr={4}
+        >
+          <img
+            src={LogoSvg}
+            alt="Backrest"
+            style={{ height: "30px", marginBottom: "-4px" }}
+          />
+        </chakra.button>
 
         <Flex align="baseline" gap={4}>
           <Link
@@ -1078,36 +1104,49 @@ export const AuthenticationBoundary = ({
   const showModal = useShowModal();
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   // Load the config, retrying transient failures with backoff before giving up.
   // A single slow response — the backend busy during a backup, a backgrounded
   // tab throttling timers, a momentary connection stall — shouldn't drop the
   // whole UI to an error screen that only a full reload recovers from.
   const loadConfig = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const { signal } = controller;
+
     setIsLoading(true);
     setError(null);
 
     const maxAttempts = 4;
     let lastErr: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (signal.aborted) return;
+      const attemptController = new AbortController();
+      const onParentAbort = () => attemptController.abort();
+      signal.addEventListener("abort", onParentAbort, { once: true });
+
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
       try {
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(
-            () =>
-              reject(
-                new Error(m.app_request_timed_out_backend_may_be_unavailable()),
-              ),
-            10000,
-          ),
-        );
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            attemptController.abort();
+            reject(
+              new Error(m.app_request_timed_out_backend_may_be_unavailable()),
+            );
+          }, 10000);
+        });
         const config = (await Promise.race([
-          backrestService.getConfig({}),
+          backrestService.getConfig({}, { signal: attemptController.signal }),
           timeoutPromise,
         ])) as Config;
+        if (signal.aborted) return;
         setConfig(config);
         if (shouldShowSettings(config)) {
           const { SettingsModal } =
             await import("../features/settings/SettingsModal");
+          if (signal.aborted) return;
           showModal(<SettingsModal />);
         } else {
           showModal(null);
@@ -1115,6 +1154,7 @@ export const AuthenticationBoundary = ({
         setIsLoading(false);
         return;
       } catch (err: any) {
+        if (signal.aborted) return;
         lastErr = err;
         if (err.code === Code.Unauthenticated) {
           setIsLoading(false);
@@ -1127,11 +1167,26 @@ export const AuthenticationBoundary = ({
           err.code === Code.DeadlineExceeded;
         if (!transient) break;
         if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) return resolve();
+            const onAbort = () => {
+              clearTimeout(backoffTimer);
+              resolve();
+            };
+            const backoffTimer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, 1000 * 2 ** attempt);
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
         }
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        signal.removeEventListener("abort", onParentAbort);
       }
     }
 
+    if (signal.aborted) return;
     setIsLoading(false);
     const msg = lastErr?.message || m.app_error_initial_config();
     setError(msg);
@@ -1139,7 +1194,10 @@ export const AuthenticationBoundary = ({
   }, [setConfig, showModal]);
 
   useEffect(() => {
-    loadConfig();
+    void loadConfig();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadConfig]);
 
   if (isLoading) {

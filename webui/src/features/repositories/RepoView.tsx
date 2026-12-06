@@ -1,28 +1,6 @@
-import React, { Suspense, useContext, useEffect, useState } from "react";
-import { Repo } from "../../../gen/ts/v1/config_pb";
-import { Button } from "../../components/ui/button";
-import { Flex, Heading, Box, Group, IconButton } from "@chakra-ui/react";
-import { FiChevronDown } from "react-icons/fi";
-import {
-  Tabs,
-  TabsRoot,
-  TabsList,
-  TabsTrigger,
-  TabsContent,
-} from "../../components/ui/tabs";
-import {
-  MenuContent,
-  MenuItem,
-  MenuRoot,
-  MenuTrigger,
-} from "../../components/ui/menu";
-import { Tooltip } from "../../components/ui/tooltip";
-import { OperationListView } from "../operations/OperationListView";
-import { OperationTreeView } from "../operations/OperationTreeView";
-import {
-  MAX_OPERATION_HISTORY,
-  STATS_OPERATION_HISTORY,
-} from "../../constants";
+import React, { Suspense } from "react";
+import { create } from "@bufbuild/protobuf";
+import { Box, Heading } from "@chakra-ui/react";
 import {
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
@@ -30,23 +8,31 @@ import {
   OpSelectorSchema,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { SpinButton } from "../../components/common/SpinButton";
 import { useConfig } from "../../app/provider";
-import { formatErrorAlert, alerts } from "../../components/common/Alerts";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
-import { create } from "@bufbuild/protobuf";
-import { RepoProps } from "../../state/peerStates";
+import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { MenuItem } from "../../components/ui/menu";
+import {
+  TabsContent,
+  TabsList,
+  TabsRoot,
+  TabsTrigger,
+} from "../../components/ui/tabs";
+import { MAX_OPERATION_HISTORY } from "../../constants";
 import * as m from "../../paraglide/messages";
+import { RepoProps } from "../../state/peerStates";
+import { OperationListView } from "../operations/OperationListView";
+import { OperationTreeView } from "../operations/OperationTreeView";
 
 const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
 
 export const RepoView = ({
   repo,
 }: React.PropsWithChildren<{ repo: RepoProps }>) => {
-  const [config, _] = useConfig();
+  const [config] = useConfig();
   const showModal = useShowModal();
 
-  // Task handlers
   const handleIndexNow = async () => {
     try {
       await backrestService.doRepoTask(
@@ -71,7 +57,7 @@ export const RepoView = ({
       );
       alerts.success(m.repo_success_unlocked());
     } catch (e: any) {
-      alerts.error(m.repo_error_unlock() + e.message);
+      alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }
   };
 
@@ -127,13 +113,13 @@ export const RepoView = ({
     }
   };
 
-  // Gracefully handle deletions by checking if the plan is still in the config.
+  // Gracefully handle deletions by checking if the repo is still in the config.
   const repoInConfig = config?.repos?.find((r) => r.id === repo.id);
   if (!repoInConfig) {
     return (
       <Box>
         {m.repo_deleted_message()}
-        <Box as="pre" p={2} bg="gray.100" borderRadius="md" overflowX="auto">
+        <Box as="pre" p={2} bg="bg.muted" borderRadius="md" overflowX="auto">
           {JSON.stringify(config, null, 2)}
         </Box>
       </Box>
@@ -143,56 +129,42 @@ export const RepoView = ({
 
   return (
     <Box>
-      <Flex gap={4} align="center" wrap="wrap" mb={4}>
-        <Heading size="xl">{repo.id}</Heading>
-        <Box flex="1" />
-
-        <Group attached>
-          <SpinButton type="primary" onClickAsync={handleIndexNow}>
-            {m.repo_button_index()}
-          </SpinButton>
-          <MenuRoot>
-            <MenuTrigger asChild>
-              <IconButton
-                variant="subtle"
-                colorPalette="blue"
-                aria-label={m.plan_view_more_actions()}
-              >
-                <FiChevronDown />
-              </IconButton>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuItem
-                value="run-command"
-                onClick={async () => {
-                  const { RunCommandModal } =
-                    await import("../operations/RunCommandModal");
-                  showModal(<RunCommandModal repo={repo} />);
-                }}
-              >
-                {m.op_type_run_command()}
+      <ResourceActionHeader
+        title={repo.id}
+        primaryLabel={m.repo_button_index()}
+        onPrimaryClick={handleIndexNow}
+        menuItems={
+          <>
+            <MenuItem
+              value="run-command"
+              onClick={async () => {
+                const { RunCommandModal } =
+                  await import("../operations/RunCommandModal");
+                showModal(<RunCommandModal repo={repo} />);
+              }}
+            >
+              {m.op_type_run_command()}
+            </MenuItem>
+            <MenuItem value="unlock" onClick={handleUnlockNow}>
+              {m.repo_button_unlock()}
+            </MenuItem>
+            <MenuItem value="prune" onClick={handlePruneNow}>
+              {m.repo_button_prune()}
+            </MenuItem>
+            {repoInConfig.forgetPolicy && (
+              <MenuItem value="forget" onClick={handleForgetNow}>
+                {m.repo_button_forget()}
               </MenuItem>
-              <MenuItem value="unlock" onClick={handleUnlockNow}>
-                {m.repo_button_unlock()}
-              </MenuItem>
-              <MenuItem value="prune" onClick={handlePruneNow}>
-                {m.repo_button_prune()}
-              </MenuItem>
-              {repoInConfig.forgetPolicy && (
-                <MenuItem value="forget" onClick={handleForgetNow}>
-                  {m.repo_button_forget()}
-                </MenuItem>
-              )}
-              <MenuItem value="check" onClick={handleCheckNow}>
-                {m.repo_button_check()}
-              </MenuItem>
-              <MenuItem value="stats" onClick={handleStatsNow}>
-                {m.repo_button_stats()}
-              </MenuItem>
-            </MenuContent>
-          </MenuRoot>
-        </Group>
-      </Flex>
+            )}
+            <MenuItem value="check" onClick={handleCheckNow}>
+              {m.repo_button_check()}
+            </MenuItem>
+            <MenuItem value="stats" onClick={handleStatsNow}>
+              {m.repo_button_stats()}
+            </MenuItem>
+          </>
+        }
+      />
 
       <TabsRoot defaultValue="tree" lazyMount>
         <TabsList>

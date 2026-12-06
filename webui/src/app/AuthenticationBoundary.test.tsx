@@ -1,3 +1,4 @@
+import React from "react";
 import { act, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as m from "../paraglide/messages";
@@ -138,6 +139,37 @@ describe("AuthenticationBoundary", () => {
       expect(screen.getByTestId("content")).toBeInTheDocument();
       // 3 attempts: fail, fail, succeed.
       expect(backrestService.getConfig).toHaveBeenCalledTimes(3);
+    });
+
+    it("aborts pending retries and timers on unmount (StrictMode safe)", async () => {
+      vi.useFakeTimers();
+      vi.mocked(backrestService.getConfig).mockRejectedValue(
+        connectError(Code.Unavailable),
+      );
+
+      const { unmount } = renderWithProviders(
+        <React.StrictMode>
+          <AuthenticationBoundary>
+            <Child />
+          </AuthenticationBoundary>
+        </React.StrictMode>,
+        { statefulConfig: true },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const callsBeforeUnmount = vi.mocked(backrestService.getConfig).mock.calls
+        .length;
+      unmount();
+
+      // Advancing past all retry windows must not trigger further attempts or error toasts.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(backrestService.getConfig).toHaveBeenCalledTimes(
+        callsBeforeUnmount,
+      );
     });
   });
 });

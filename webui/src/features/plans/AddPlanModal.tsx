@@ -34,7 +34,7 @@ import {
   FiSliders,
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { namePattern } from "../../lib/util";
+import { getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { useConfig } from "../../app/provider";
 import { backrestService } from "../../api/client";
@@ -113,27 +113,11 @@ export const AddPlanModal = ({
     );
   }, [template]);
 
-  const updateField = (path: string[], value: any) => {
-    setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        curr[path[i]] = curr[path[i]] ? { ...curr[path[i]] } : {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
-    });
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
+  const getField = (path: string[]) => getAtPath(formData, path);
 
   if (!config) return null;
 

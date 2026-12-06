@@ -132,8 +132,10 @@ function summaryText(cells: DayCell[]): string {
   const issues = active.filter(
     (c) => c.kind === "warn" || c.kind === "err",
   ).length;
-  const hasBackups = active.some(
-    (c) => (c.bucket?.statusCounts?.length ?? 0) > 0,
+  const hasBackups = active.some((c) =>
+    (c.bucket?.statusCounts ?? []).some(
+      (sc) => STATUS_CAT[sc.status] !== null,
+    ),
   );
   if (missed === 0 && issues === 0) {
     if (!hasBackups) {
@@ -247,6 +249,24 @@ const DayTooltip = ({ cell }: { cell: DayCell }) => {
   );
 };
 
+function cellAriaLabel(cell: DayCell): string {
+  switch (cell.kind) {
+    case "beforeStart":
+      return `${cell.label}: ${m.dashboard_history_tooltip_before_start()}`;
+    case "overdue":
+      return `${cell.label}: ${m.dashboard_history_tooltip_overdue()}`;
+    case "ok":
+      return `${cell.label}: ${m.dashboard_state_label_ok()}`;
+    case "warn":
+    case "err":
+      return `${cell.label}: ${m.dashboard_history_legend_issue()}`;
+    case "inprogress":
+      return `${cell.label}: ${m.dashboard_history_legend_inprogress()}`;
+    default:
+      return `${cell.label}: ${m.dashboard_history_tooltip_on_schedule()}`;
+  }
+}
+
 export const HistoryStrip = ({
   buckets,
 }: {
@@ -273,6 +293,8 @@ export const HistoryStrip = ({
               closeDelay={60}
             >
               <Box
+                tabIndex={0}
+                aria-label={cellAriaLabel(c)}
                 flexGrow={1}
                 flexShrink={1}
                 flexBasis={0}

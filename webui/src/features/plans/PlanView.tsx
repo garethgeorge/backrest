@@ -1,42 +1,35 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
+import { create } from "@bufbuild/protobuf";
+import { Box, Flex, Heading } from "@chakra-ui/react";
+import { FiEdit2 } from "react-icons/fi";
 import { Plan } from "../../../gen/ts/v1/config_pb";
-import { Button } from "../../components/ui/button";
-import { Flex, Heading, Text, Box, Group, IconButton } from "@chakra-ui/react";
-import { FiChevronDown, FiEdit2 } from "react-icons/fi";
 import {
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TabsContent,
-  TabsRoot,
-} from "../../components/ui/tabs";
-import {
-  MenuContent,
-  MenuItem,
-  MenuRoot,
-  MenuTrigger,
-} from "../../components/ui/menu";
-import { Tooltip } from "../../components/ui/tooltip";
-import { alerts } from "../../components/common/Alerts";
-import { MAX_OPERATION_HISTORY } from "../../constants";
-import { backrestService } from "../../api/client";
-import {
+  BackupRequestSchema,
   ClearHistoryRequestSchema,
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
   GetOperationsRequestSchema,
-  BackupRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
-import { SpinButton } from "../../components/common/SpinButton";
-import { useShowModal } from "../../components/common/ModalManager";
-import { create } from "@bufbuild/protobuf";
+import { backrestService } from "../../api/client";
 import { useConfig } from "../../app/provider";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { useShowModal } from "../../components/common/ModalManager";
+import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { Button } from "../../components/ui/button";
+import { MenuItem } from "../../components/ui/menu";
+import {
+  TabsContent,
+  TabsList,
+  TabsRoot,
+  TabsTrigger,
+} from "../../components/ui/tabs";
+import { MAX_OPERATION_HISTORY } from "../../constants";
+import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
-import * as m from "../../paraglide/messages";
 
 export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
-  const [config, _] = useConfig();
+  const [config] = useConfig();
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
 
@@ -47,7 +40,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_backup_scheduled());
     } catch (e: any) {
-      alerts.error(m.plan_error_backup() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_error_backup()));
     }
   };
 
@@ -58,7 +51,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_dry_run_scheduled());
     } catch (e: any) {
-      alerts.error(m.plan_dry_run_error() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_dry_run_error()));
     }
   };
 
@@ -73,7 +66,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.repo_success_unlocked());
     } catch (e: any) {
-      alerts.error(m.repo_error_unlock() + e.message);
+      alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }
   };
 
@@ -92,7 +85,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_history_cleared());
     } catch (e: any) {
-      alerts.error(m.plan_error_clear_history() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_error_clear_history()));
     }
   };
 
@@ -104,7 +97,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   if (!repo) {
     return (
       <Flex gap={4} align="center" wrap="wrap">
-        <Heading size="lg" color="red.500" minW={0} overflowWrap="anywhere">
+        <Heading size="lg" color="fg.error" minW={0} overflowWrap="anywhere">
           {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
         </Heading>
         <Button
@@ -121,13 +114,9 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
 
   return (
     <Box>
-      <Flex gap={4} align="center" wrap="wrap" mb={4}>
-        <Heading size="xl" minW={0} overflowWrap="anywhere">
-          {plan.id}
-        </Heading>
-        <Box flex="1" />
-
-        <Flex gap={2} align="center" wrap="wrap">
+      <ResourceActionHeader
+        title={plan.id}
+        secondaryAction={
           <Button
             variant="outline"
             onClick={handleEditPlan}
@@ -136,53 +125,34 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
             <FiEdit2 />
             {m.app_menu_edit_plan()}
           </Button>
-
-          <Group attached>
-            <SpinButton
-              type="primary"
-              onClickAsync={handleBackupNow}
-              data-testid="plan-backup-now"
+        }
+        primaryLabel={m.plan_button_backup()}
+        onPrimaryClick={handleBackupNow}
+        primaryTestId="plan-backup-now"
+        menuItems={
+          <>
+            <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
+              {m.op_type_dry_run_backup()}
+            </MenuItem>
+            <MenuItem
+              value="run-command"
+              onClick={async () => {
+                const { RunCommandModal } =
+                  await import("../operations/RunCommandModal");
+                showModal(<RunCommandModal repo={repo} />);
+              }}
             >
-              {m.plan_button_backup()}
-            </SpinButton>
-            <MenuRoot>
-              <MenuTrigger asChild>
-                <IconButton
-                  variant="subtle"
-                  colorPalette="blue"
-                  aria-label={m.plan_view_more_actions()}
-                >
-                  <FiChevronDown />
-                </IconButton>
-              </MenuTrigger>
-              <MenuContent>
-                <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
-                  {m.op_type_dry_run_backup()}
-                </MenuItem>
-                <MenuItem
-                  value="run-command"
-                  onClick={async () => {
-                    const { RunCommandModal } =
-                      await import("../operations/RunCommandModal");
-                    showModal(<RunCommandModal repo={repo} />);
-                  }}
-                >
-                  {m.op_type_run_command()}
-                </MenuItem>
-                <MenuItem value="unlock" onClick={handleUnlockNow}>
-                  {m.repo_button_unlock()}
-                </MenuItem>
-                <MenuItem
-                  value="clear-history"
-                  onClick={handleClearErrorHistory}
-                >
-                  {m.plan_button_clear_history()}
-                </MenuItem>
-              </MenuContent>
-            </MenuRoot>
-          </Group>
-        </Flex>
-      </Flex>
+              {m.op_type_run_command()}
+            </MenuItem>
+            <MenuItem value="unlock" onClick={handleUnlockNow}>
+              {m.repo_button_unlock()}
+            </MenuItem>
+            <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
+              {m.plan_button_clear_history()}
+            </MenuItem>
+          </>
+        }
+      />
 
       <TabsRoot defaultValue="tree" lazyMount>
         <TabsList>

@@ -1,8 +1,6 @@
 import React from "react";
 import {
-  Dialog,
   DialogBody,
-  DialogCloseTrigger,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -12,7 +10,8 @@ import {
   DialogPositioner,
   Portal,
 } from "@chakra-ui/react";
-import { Button } from "../ui/button";
+import { DialogCloseTrigger } from "../ui/dialog";
+import * as m from "../../paraglide/messages";
 
 interface FormModalProps {
   isOpen: boolean;
@@ -20,6 +19,7 @@ interface FormModalProps {
   title: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  closable?: boolean;
   size?:
     | "xs"
     | "sm"
@@ -42,6 +42,7 @@ export const FormModal: React.FC<FormModalProps> = ({
   title,
   children,
   footer,
+  closable = true,
   size = "default",
 }) => {
   // Map size "default" to "md" and "large" to "xl" or "2xl"
@@ -60,8 +61,9 @@ export const FormModal: React.FC<FormModalProps> = ({
   return (
     <DialogRoot
       open={isOpen}
-      onOpenChange={(e: { open: boolean }) => !e.open && onClose()}
+      onOpenChange={(e: { open: boolean }) => closable && !e.open && onClose()}
       closeOnInteractOutside={false}
+      closeOnEscape={closable}
       size={rootSize}
       scrollBehavior="inside"
     >
@@ -72,7 +74,7 @@ export const FormModal: React.FC<FormModalProps> = ({
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
             </DialogHeader>
-            <DialogCloseTrigger />
+            {closable && <DialogCloseTrigger aria-label={m.button_close()} />}
 
             <DialogBody>{children}</DialogBody>
 

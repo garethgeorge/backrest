@@ -167,11 +167,19 @@ export const DynamicList = ({
 
   const [ids, setIds] = useState<string[]>(() => items.map(() => uid()));
 
-  // Sync IDs if items length changes externally (e.g. reset/template load)
+  // Sync IDs via setIds when items length changes externally (e.g. reset/template load)
   useEffect(() => {
-    while (ids.length < items.length) ids.push(uid());
-    while (ids.length > items.length) ids.pop();
-  }, [items]);
+    setIds((prev) => {
+      if (prev.length === items.length) return prev;
+      if (prev.length < items.length) {
+        return [
+          ...prev,
+          ...Array.from({ length: items.length - prev.length }, uid),
+        ];
+      }
+      return prev.slice(0, items.length);
+    });
+  }, [items.length]);
 
   const handleChange = (index: number, val: string) => {
     const newItems = [...items];
@@ -209,7 +217,13 @@ export const DynamicList = ({
   };
 
   return (
-    <Stack gap={1.5} width="full" data-testid={testId}>
+    <Stack
+      gap={1.5}
+      width="full"
+      data-testid={testId}
+      role={label ? "group" : undefined}
+      aria-label={label || undefined}
+    >
       {label && (
         <CText fontSize="sm" fontWeight="medium">
           {label}{" "}

@@ -251,14 +251,18 @@ class TabStreamImpl<T> implements TabStream<T> {
   }
 
   subscribe(sub: StreamSubscriber<T>): () => void {
+    const wasRunning = this.run !== null;
     this.subscribers.add(sub);
     if (!this.run) {
       this.run = new AbortController();
       this.eligibility = new Eligibility(this.opts.name, this.hiddenGraceMs);
       void this.main(this.run.signal, this.eligibility);
     }
-    // A late joiner missed everything so far; have it load initial state now.
-    this.fireConnectOrResync(sub);
+    // Fire directly for late joiners or when the initial loop parked while
+    // ineligible; an eligible fresh loop fires deliverConnectOrResync() synchronously.
+    if (wasRunning || !this.eligibility?.eligible) {
+      this.fireConnectOrResync(sub);
+    }
     return () => {
       this.subscribers.delete(sub);
       if (this.subscribers.size === 0) {
@@ -330,13 +334,25 @@ class TabStreamImpl<T> implements TabStream<T> {
 
       // Parked, torn down, or aborted by an eligibility change: the top of the
       // loop parks or paces the next attempt. Otherwise the stream itself
-      // ended or errored, so back off before reconnecting.
+      // ended or errored, so back off before reconnecting (waking immediately on
+      // any eligibility change such as pageshow/focus/reclaim).
       if (signal.aborted || !eligibility.eligible || conn.signal.aborted) {
         continue;
       }
-      await abortableDelay(this.backoffMs, signal);
-      lastConnectAt = 0;
-      rapidReconnects = 0;
+      const backoffAbort = new AbortController();
+      const abortBackoff = () => backoffAbort.abort();
+      signal.addEventListener("abort", abortBackoff, { once: true });
+      eligibility.onChange = abortBackoff;
+      try {
+        await abortableDelay(this.backoffMs, backoffAbort.signal);
+      } finally {
+        eligibility.onChange = null;
+        signal.removeEventListener("abort", abortBackoff);
+      }
+      if (!backoffAbort.signal.aborted) {
+        lastConnectAt = 0;
+        rapidReconnects = 0;
+      }
     }
   }
 

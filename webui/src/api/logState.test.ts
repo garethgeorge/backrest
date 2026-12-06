@@ -90,4 +90,15 @@ describe("OplogState", () => {
     expect(state.getByID(5n)).toBeUndefined();
     expect(state.getByFlowID(5n)).toBeUndefined();
   });
+
+  it("does not notify subscribers when removeIDs matches nothing", () => {
+    const state = new OplogState();
+    let calls = 0;
+    state.subscribe(() => {
+      calls++;
+    });
+
+    state.removeIDs(999n);
+    expect(calls).toBe(0);
+  });
 });

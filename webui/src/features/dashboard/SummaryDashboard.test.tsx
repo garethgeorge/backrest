@@ -1,13 +1,20 @@
 import { create } from "@bufbuild/protobuf";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
+import {
+  OperationEvent,
+  OperationEventSchema,
+  OperationListSchema,
+  OperationSchema,
+  OperationStatus,
+} from "../../../gen/ts/v1/operations_pb";
 import {
   SummaryDashboardResponseSchema,
   SummaryDashboardResponse_DayStatusBucket,
   SummaryDashboardResponse_DayStatusBucketSchema,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
+import { makeEventStream } from "../../test/mocks/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
@@ -279,5 +286,172 @@ describe("SummaryDashboard", () => {
     expect(
       screen.getByText(m.dashboard_repo_ok({ count: 1 })),
     ).toBeInTheDocument();
+  });
+
+  it("refreshes summary and clears live scanning state when an in-progress backup finishes", async () => {
+    const nowMs = Date.now();
+    const today = new Date(nowMs);
+    today.setHours(0, 0, 0, 0);
+    const config = makeConfig({
+      repos: [makeRepo({ id: "live-repo", guid: "live-repo-guid" })],
+      plans: [makePlan({ id: "live-plan", repo: "live-repo" })],
+    });
+
+    const stream = makeEventStream<OperationEvent>();
+    vi.mocked(backrestService.getOperationEvents).mockReturnValue(stream.stream);
+    vi.mocked(backrestService.getOperations).mockResolvedValue(
+      create(OperationListSchema, {
+        operations: [
+          create(OperationSchema, {
+            id: 1n,
+            flowId: 1n,
+            planId: "live-plan",
+            repoId: "live-repo",
+            status: OperationStatus.STATUS_INPROGRESS,
+            op: { case: "operationBackup", value: {} },
+          }),
+        ],
+      }),
+    );
+
+    vi.mocked(backrestService.getSummaryDashboard)
+      .mockResolvedValueOnce(
+        create(SummaryDashboardResponseSchema, {
+          configPath: "/etc/backrest/config.json",
+          dataPath: "/var/lib/backrest",
+          planSummaries: [
+            {
+              id: "live-plan",
+              recentBackups: {
+                flowId: [1n],
+                timestampMs: [BigInt(nowMs - 1000)],
+                durationMs: [0n],
+                status: [OperationStatus.STATUS_INPROGRESS],
+                bytesAdded: [0n],
+              },
+              historyLast30days: [
+                create(SummaryDashboardResponse_DayStatusBucketSchema, {
+                  timestampMs: BigInt(today.getTime()),
+                  statusCounts: [
+                    { status: OperationStatus.STATUS_INPROGRESS, count: 1n },
+                  ],
+                }),
+              ],
+            },
+          ],
+          repoSummaries: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        create(SummaryDashboardResponseSchema, {
+          configPath: "/etc/backrest/config.json",
+          dataPath: "/var/lib/backrest",
+          planSummaries: [
+            {
+              id: "live-plan",
+              backupsSuccessLast30days: 1n,
+              recentBackups: {
+                flowId: [1n],
+                timestampMs: [BigInt(nowMs)],
+                durationMs: [1000n],
+                status: [OperationStatus.STATUS_SUCCESS],
+                bytesAdded: [512n],
+              },
+              historyLast30days: [
+                create(SummaryDashboardResponse_DayStatusBucketSchema, {
+                  timestampMs: BigInt(today.getTime()),
+                  statusCounts: [
+                    { status: OperationStatus.STATUS_SUCCESS, count: 1n },
+                  ],
+                }),
+              ],
+            },
+          ],
+          repoSummaries: [],
+        }),
+      );
+
+    renderWithProviders(<SummaryDashboard />, { config });
+
+    expect(
+      await screen.findByText(m.dashboard_card_progress_scanning()),
+    ).toBeInTheDocument();
+
+    stream.emit(
+      create(OperationEventSchema, {
+        event: {
+          case: "updatedOperations",
+          value: {
+            operations: [
+              create(OperationSchema, {
+                id: 1n,
+                flowId: 1n,
+                planId: "live-plan",
+                repoId: "live-repo",
+                status: OperationStatus.STATUS_SUCCESS,
+                op: { case: "operationBackup", value: {} },
+              }),
+            ],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.getSummaryDashboard).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      (await screen.findAllByText(m.dashboard_state_label_ok())).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.queryByText(m.dashboard_card_progress_scanning()),
+    ).not.toBeInTheDocument();
+
+    stream.end();
+  });
+
+  it("does not count STATUS_PENDING-only buckets as completed backups and makes history cells keyboard-accessible", async () => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const config = makeConfig({
+      repos: [makeRepo({ id: "pending-repo", guid: "pending-repo-guid" })],
+      plans: [makePlan({ id: "pending-plan", repo: "pending-repo" })],
+    });
+
+    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+      create(SummaryDashboardResponseSchema, {
+        configPath: "/etc/backrest/config.json",
+        dataPath: "/var/lib/backrest",
+        planSummaries: [
+          {
+            id: "pending-plan",
+            historyLast30days: [
+              create(SummaryDashboardResponse_DayStatusBucketSchema, {
+                timestampMs: BigInt(today.getTime()),
+                statusCounts: [
+                  { status: OperationStatus.STATUS_PENDING, count: 1n },
+                ],
+              }),
+            ],
+          },
+        ],
+        repoSummaries: [],
+      }),
+    );
+
+    renderWithProviders(<SummaryDashboard />, { config });
+
+    expect(
+      await screen.findByText(m.dashboard_history_no_data()),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(m.dashboard_history_all_backed_up()),
+    ).not.toBeInTheDocument();
+
+    const todayLabel = today.toLocaleDateString();
+    const todayCell = screen.getByLabelText(
+      new RegExp(`^${todayLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`),
+    );
+    expect(todayCell).toHaveAttribute("tabindex", "0");
   });
 });

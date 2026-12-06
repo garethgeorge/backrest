@@ -56,7 +56,9 @@ import {
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
+import { StatusBanner } from "../../components/common/StatusBanner";
 import { ToggleField } from "../../components/common/ToggleField";
+import { getAtPath, setAtPath } from "../../lib/util";
 
 interface PermissionFormItem {
   type: string;
@@ -129,11 +131,10 @@ export const SettingsModal = () => {
   const [tokenPermissions, setTokenPermissions] = useState<PermissionFormItem[]>(
     () => clonePermissionItems(DEFAULT_PAIRING_TOKEN_PERMISSIONS),
   );
-  const [generatedToken, setGeneratedToken] = useState("");
+  const [generatedTokens, setGeneratedTokens] = useState<
+    Record<string, string>
+  >({});
   const [generateLoading, setGenerateLoading] = useState(false);
-  const [initialTokenCount] = useState(
-    () => config?.multihost?.pairingTokens?.length || 0,
-  );
 
   // Local state initialized from config
   const [formData, setFormData] = useState<any>(() => {
@@ -177,11 +178,6 @@ export const SettingsModal = () => {
     ],
   });
 
-  const refreshConfig = async () => {
-    const freshConfig = await backrestService.getConfig({});
-    setConfig(freshConfig);
-  };
-
   const handleGenerateToken = async () => {
     setGenerateLoading(true);
     try {
@@ -203,8 +199,23 @@ export const SettingsModal = () => {
           }),
         }),
       );
-      setGeneratedToken(resp.token);
-      await refreshConfig();
+      const freshConfig = await backrestService.getConfig({});
+      const tokens = freshConfig.multihost?.pairingTokens || [];
+      const colonIdx = resp.token.indexOf(":");
+      const hashIdx = resp.token.indexOf("#");
+      const parsedSecret =
+        colonIdx !== -1 && hashIdx > colonIdx
+          ? resp.token.slice(colonIdx + 1, hashIdx)
+          : "";
+      const matchedToken =
+        (parsedSecret && tokens.find((t) => t.secret === parsedSecret)) ||
+        tokens[tokens.length - 1];
+      const tokenKey =
+        matchedToken?.secret || parsedSecret || String(tokens.length - 1);
+      if (tokenKey) {
+        setGeneratedTokens((prev) => ({ ...prev, [tokenKey]: resp.token }));
+      }
+      setConfig(freshConfig);
       setShowGenerateForm(false);
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_generate_pairing_token()));
@@ -216,11 +227,20 @@ export const SettingsModal = () => {
   const handleRemovePairingToken = async (index: number) => {
     if (!config) return;
     try {
+      const removedSecret = config.multihost?.pairingTokens?.[index]?.secret;
       const newConfig = clone(ConfigSchema, config);
       if (newConfig.multihost) {
         newConfig.multihost.pairingTokens.splice(index, 1);
       }
       setConfig(await backrestService.setConfig(newConfig));
+      if (removedSecret) {
+        setGeneratedTokens((prev) => {
+          if (!(removedSecret in prev)) return prev;
+          const next = { ...prev };
+          delete next[removedSecret];
+          return next;
+        });
+      }
       alerts.success(m.settings_modal_pairing_token_removed());
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_remove_pairing_token()));
@@ -229,27 +249,11 @@ export const SettingsModal = () => {
 
   if (!config || !formData) return null;
 
-  const updateField = (path: string[], value: any) => {
-    setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        if (!curr[path[i]]) curr[path[i]] = {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
-    });
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
+  const getField = (path: string[]) => getAtPath(formData, path);
 
   const handleOk = async () => {
     setConfirmLoading(true);
@@ -278,7 +282,7 @@ export const SettingsModal = () => {
       });
       newConfig.instance = workingData.instance;
 
-      if (!newConfig.auth?.users && !newConfig.auth?.disabled) {
+      if (!newConfig.auth?.users?.length && !newConfig.auth?.disabled) {
         throw new Error(
           m.settings_modal_at_least_one_user_must_be_configured_or_authentication_must(),
         );
@@ -343,7 +347,7 @@ export const SettingsModal = () => {
         >
           <Stack gap={4}>
             {users.length === 0 && !getField(["auth", "disabled"]) && (
-              <Alert status="warning">
+              <StatusBanner status="warning">
                 <Stack gap={1}>
                   <strong>{m.settings_initial_setup_title()}</strong>
                   <Text fontSize="sm">
@@ -353,7 +357,7 @@ export const SettingsModal = () => {
                     {m.settings_initial_setup_hint()}
                   </Text>
                 </Stack>
-              </Alert>
+              </StatusBanner>
             )}
 
             <Field
@@ -399,8 +403,9 @@ export const SettingsModal = () => {
                       placeholder={m.login_username_placeholder()}
                       value={user.name}
                       onChange={(e) => {
-                        const newUsers = [...users];
-                        newUsers[index].name = e.target.value;
+                        const newUsers = users.map((u: any, i: number) =>
+                          i === index ? { ...u, name: e.target.value } : u,
+                        );
                         updateField(["auth", "users"], newUsers);
                       }}
                       disabled={user.isExisting}
@@ -410,9 +415,15 @@ export const SettingsModal = () => {
                       placeholder={m.login_password_placeholder()}
                       value={user.passwordBcrypt}
                       onChange={(e) => {
-                        const newUsers = [...users];
-                        newUsers[index].passwordBcrypt = e.target.value;
-                        newUsers[index].needsBcrypt = true;
+                        const newUsers = users.map((u: any, i: number) =>
+                          i === index
+                            ? {
+                                ...u,
+                                passwordBcrypt: e.target.value,
+                                needsBcrypt: true,
+                              }
+                            : u,
+                        );
                         updateField(["auth", "users"], newUsers);
                       }}
                       rootProps={{ flex: 1 }}
@@ -422,9 +433,10 @@ export const SettingsModal = () => {
                       variant="ghost"
                       aria-label={m.dynamic_list_remove()}
                       onClick={() => {
-                        const newUsers = [...users];
-                        newUsers.splice(index, 1);
-                        updateField(["auth", "users"], newUsers);
+                        updateField(
+                          ["auth", "users"],
+                          users.filter((_: any, i: number) => i !== index),
+                        );
                       }}
                     >
                       <Minus />
@@ -519,18 +531,20 @@ export const SettingsModal = () => {
             description={m.settings_modal_tokens_that_can_be_shared_with_other_backrest_instances_to_s()}
           >
             <Stack gap={3} width="full">
-              {(config.multihost?.pairingTokens || []).map((token, index) => (
-                <PairingTokenItem
-                  key={index}
-                  token={token}
-                  isNew={index >= initialTokenCount}
-                  generatedTokenString={
-                    index >= initialTokenCount ? generatedToken : undefined
-                  }
-                  config={config}
-                  onRemove={() => handleRemovePairingToken(index)}
-                />
-              ))}
+              {(config.multihost?.pairingTokens || []).map((token, index) => {
+                const tokenKey = token.secret || String(index);
+                const generatedTokenString = generatedTokens[tokenKey];
+                return (
+                  <PairingTokenItem
+                    key={token.secret || index}
+                    token={token}
+                    isNew={generatedTokenString !== undefined}
+                    generatedTokenString={generatedTokenString}
+                    config={config}
+                    onRemove={() => handleRemovePairingToken(index)}
+                  />
+                );
+              })}
 
               {showGenerateForm && (
                 <Box p={4} borderWidth="1px" borderRadius="md">
@@ -597,7 +611,6 @@ export const SettingsModal = () => {
                         variant="outline"
                         onClick={() => {
                           setShowGenerateForm(false);
-                          setGeneratedToken("");
                           setTokenPermissions(
                             clonePermissionItems(
                               DEFAULT_PAIRING_TOKEN_PERMISSIONS,
@@ -618,7 +631,6 @@ export const SettingsModal = () => {
                   variant="outline"
                   onClick={() => {
                     setShowGenerateForm(true);
-                    setGeneratedToken("");
                     setTokenLabel("");
                     setTokenTtl("3600");
                     setTokenMaxUses(1);
@@ -716,7 +728,7 @@ const PairingTokenItem = ({
           <Text fontSize="sm" fontWeight="medium">
             {token.label || "(no label)"}
           </Text>
-          <Text fontSize="xs" color={isExpired ? "red.500" : "gray.500"}>
+          <Text fontSize="xs" color={isExpired ? "fg.error" : "fg.muted"}>
             {expiryText} -- {usesText}
           </Text>
           <Text fontSize="xs" color="fg.muted">
@@ -867,7 +879,7 @@ const KnownHostsList = ({ items, onUpdate, peerStates, config }: any) => {
       {showAddForm ? (
         <Box p={4} borderWidth="1px" borderRadius="md">
           <Stack gap={3}>
-            <Text fontSize="sm" color="gray.500">
+            <Text fontSize="sm" color="fg.muted">
               {m.settings_modal_paste_a_pairing_token_from_another_backrest_server_or_leave()}
             </Text>
             <Field label={m.settings_modal_pairing_token_optional()}>
@@ -1227,8 +1239,7 @@ const PeerPermissionsTile = ({
             p={3}
             borderWidth="1px"
             borderRadius="sm"
-            bg="gray.50"
-            _dark={{ bg: "gray.800" }}
+            bg="bg.muted"
           >
             <Flex gap={2} align="flex-end">
               <Field label={m.settings_peer_permission_type()} flex={1}>
@@ -1362,12 +1373,7 @@ const PeerPermissionsTile = ({
               </IconButton>
             </Flex>
             {showRepoOnlyPlanHint && (
-              <Text
-                fontSize="xs"
-                color="orange.600"
-                _dark={{ color: "orange.300" }}
-                mt={2}
-              >
+              <Text fontSize="xs" color="orange.fg" mt={2}>
                 {m.settings_permission_repo_only_plans_hint()}
               </Text>
             )}
@@ -1385,18 +1391,6 @@ const PeerPermissionsTile = ({
     </Stack>
   );
 };
-
-const Alert = ({ status, children }: any) => (
-  <Box
-    p={4}
-    borderRadius="md"
-    bg={status === "warning" ? "orange.100" : "blue.100"}
-    color={status === "warning" ? "orange.800" : "blue.800"}
-    _dark={{ bg: "orange.900", color: "orange.200" }}
-  >
-    {children}
-  </Box>
-);
 
 const languageNames: Record<string, string> = {
   en: "English",
