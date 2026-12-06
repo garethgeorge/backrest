@@ -1,11 +1,11 @@
 package main
 
 import (
-	"context"
-	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +42,7 @@ func queryAllOpMessages(t *testing.T, log *oplog.OpLog) []string {
 	return msgs
 }
 
-func TestOpenOpLog_MigrationFailureRecovery_RestoresValidBackup(t *testing.T) {
+func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
 	cfg := &v1.Config{}
@@ -59,7 +59,6 @@ func TestOpenOpLog_MigrationFailureRecovery_RestoresValidBackup(t *testing.T) {
 		t.Fatalf("close store1: %v", err)
 	}
 
-	// Copy the healthy DB to a timestamped backup file containing op1.
 	b1Path := fmt.Sprintf("%s-%s-s%02dm%02d.backup",
 		oplogFile, time.Now().Add(time.Second).Format("20060102.150405.000"), 6, oplog.CurrentVersion)
 	rawClean, err := os.ReadFile(oplogFile)
@@ -70,39 +69,38 @@ func TestOpenOpLog_MigrationFailureRecovery_RestoresValidBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Step 2: Add op2 to main DB, rewind migration version to 5, and corrupt op2's protobuf blob
-	// so NewSqliteStore + PRAGMA quick_check pass, but oplog.ApplyMigrations (migration 5) fails!
+	// Step 2: Add op2 to main DB so migration detects SQLITE_CORRUPT on main DB only.
 	log2, store2, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("second openOpLog: %v", err)
 	}
-	op2 := testOperation("op2")
-	if err := log2.Add(op2); err != nil {
+	if err := log2.Add(testOperation("op2")); err != nil {
 		t.Fatalf("add op2: %v", err)
-	}
-	if err := store2.SetVersion(oplog.CurrentVersion - 1); err != nil {
-		t.Fatalf("rewind version: %v", err)
 	}
 	if err := store2.Close(); err != nil {
 		t.Fatalf("close store2: %v", err)
 	}
 
-	rawDB, err := sql.Open("sqlite3", oplogFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rawDB.ExecContext(context.Background(), "UPDATE operations SET operation = ? WHERE id = ?", []byte{0xff, 0xff, 0xff}, op2.Id); err != nil {
-		_ = rawDB.Close()
-		t.Fatalf("corrupt op2 blob: %v", err)
-	}
-	if err := rawDB.Close(); err != nil {
-		t.Fatal(err)
+	applyWithCorrupt := func(log *oplog.OpLog) error {
+		var hasOp2 bool
+		if err := log.Query(oplog.Query{}, func(op *v1.Operation) error {
+			if op.DisplayMessage == "op2" {
+				hasOp2 = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if hasOp2 {
+			return fmt.Errorf("apply migration: %w", sqlite3.CORRUPT)
+		}
+		return oplog.ApplyMigrations(log)
 	}
 
-	// Step 3: openOpLog must survive the migration failure, quarantine oplogFile, and restore b1.
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	// Step 3: openOpLog quarantines main DB on SQLITE_CORRUPT and restores b1.
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, applyWithCorrupt)
 	if err != nil {
-		t.Fatalf("expected recovery after migration failure, got error: %v", err)
+		t.Fatalf("expected recovery after SQLITE_CORRUPT migration failure, got error: %v", err)
 	}
 	defer recoveredStore.Close()
 
@@ -116,57 +114,50 @@ func TestOpenOpLog_MigrationFailureRecovery_RestoresValidBackup(t *testing.T) {
 	}
 }
 
-func TestOpenOpLog_MigrationIOError_FallsBackToFreshDB(t *testing.T) {
+func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
 	cfg := &v1.Config{}
 
-	// Create existing DB with op1 so initial open triggers migration error on that existing op.
 	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := log1.Add(testOperation("corrupt-op")); err != nil {
+	if err := log1.Add(testOperation("healthy-op")); err != nil {
 		t.Fatal(err)
 	}
 	if err := store1.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	// Remove any valid backups so recovery must fall back to a fresh DB.
 	backups, _ := filepath.Glob(oplogFile + "-*.backup")
 	for _, b := range backups {
 		_ = os.Remove(b)
 	}
 
-	// Simulate issue #1174: migration 5 fails with sqlite3: disk I/O error whenever corrupt-op is present.
+	// Simulate transient disk I/O error during migration; must NOT quarantine or wipe DB.
 	applyWithIOErr := func(log *oplog.OpLog) error {
-		var hasBadOp bool
-		if err := log.Query(oplog.Query{}, func(op *v1.Operation) error {
-			if op.DisplayMessage == "corrupt-op" {
-				hasBadOp = true
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if hasBadOp {
-			return fmt.Errorf("couldn't apply migration 5: transform: rows err: %w", sqlite3.IOERR)
-		}
-		return oplog.ApplyMigrations(log)
+		return fmt.Errorf("couldn't apply migration 5: transform: rows err: %w", sqlite3.IOERR)
 	}
 
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, applyWithIOErr)
+	_, _, err = openOpLog(oplogFile, cfg, applyWithIOErr)
+	if !errors.Is(err, sqlite3.IOERR) {
+		t.Fatalf("expected sqlite3.IOERR error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "database left untouched") {
+		t.Fatalf("expected actionable fail-fast message, got: %v", err)
+	}
+	if q, _ := filepath.Glob(oplogFile + ".corrupt.*"); len(q) != 0 {
+		t.Fatalf("IOERR must not quarantine DB, got %v", q)
+	}
+
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, cfg, nil)
 	if err != nil {
-		t.Fatalf("expected fallback to fresh db, got error: %v", err)
+		t.Fatalf("reopen after IOERR failed: %v", err)
 	}
-	defer recoveredStore.Close()
-
-	if msgs := queryAllOpMessages(t, recoveredLog); len(msgs) != 0 {
-		t.Fatalf("expected fresh empty oplog, got %v", msgs)
-	}
-	if q, _ := filepath.Glob(oplogFile + ".corrupt.*"); len(q) != 1 {
-		t.Fatalf("expected quarantined oplogFile, got %v", q)
+	defer reopenedStore.Close()
+	if msgs := queryAllOpMessages(t, reopenedLog); len(msgs) != 1 || msgs[0] != "healthy-op" {
+		t.Fatalf("expected healthy-op preserved after IOERR, got %v", msgs)
 	}
 }
 

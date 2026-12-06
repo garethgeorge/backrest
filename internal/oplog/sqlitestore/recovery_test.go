@@ -63,12 +63,12 @@ func TestIsCorruptionError(t *testing.T) {
 		{name: "CORRUPT", err: fmt.Errorf("wrap: %w", sqlite3.CORRUPT), want: true},
 		{name: "CORRUPT_INDEX", err: fmt.Errorf("wrap: %w", sqlite3.CORRUPT_INDEX), want: true},
 		{name: "NOTADB", err: fmt.Errorf("wrap: %w", sqlite3.NOTADB), want: true},
-		{name: "IOERR", err: fmt.Errorf("wrap: %w", sqlite3.IOERR), want: true},
-		{name: "IOERR_SHORT_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_SHORT_READ), want: true},
-		{name: "IOERR_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_READ), want: true},
-		{name: "IOERR_DATA", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DATA), want: true},
-		{name: "IOERR_CORRUPTFS", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_CORRUPTFS), want: true},
-		{name: "IOERR_IN_PAGE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_IN_PAGE), want: true},
+		{name: "IOERR", err: fmt.Errorf("wrap: %w", sqlite3.IOERR), want: false},
+		{name: "IOERR_SHORT_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_SHORT_READ), want: false},
+		{name: "IOERR_READ", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_READ), want: false},
+		{name: "IOERR_DATA", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DATA), want: false},
+		{name: "IOERR_CORRUPTFS", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_CORRUPTFS), want: false},
+		{name: "IOERR_IN_PAGE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_IN_PAGE), want: false},
 		{name: "IOERR_WRITE", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_WRITE), want: false},
 		{name: "IOERR_FSYNC", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_FSYNC), want: false},
 		{name: "IOERR_DIR_FSYNC", err: fmt.Errorf("wrap: %w", sqlite3.IOERR_DIR_FSYNC), want: false},
@@ -96,7 +96,7 @@ func TestIsCorruptionError(t *testing.T) {
 		{name: "IOERR_NOMEM", err: sqlite3.IOERR_NOMEM, want: false},
 		{name: "string malformed", err: errors.New("getting database schema version: sqlite3: database disk image is malformed"), want: true},
 		{name: "string notadb", err: errors.New("run multiline query: sqlite3: file is not a database"), want: true},
-		{name: "string ioerr", err: errors.New("transform: rows err: sqlite3: disk I/O error"), want: true},
+		{name: "string ioerr", err: errors.New("transform: rows err: sqlite3: disk I/O error"), want: false},
 		{name: "string downgrade", err: errors.New("oplog spec 99 is greater than the latest known spec 6"), want: false},
 		{name: "string locked", err: errors.New("sqlite db is locked"), want: false},
 	}
@@ -581,7 +581,7 @@ func TestOpenSqliteStoreWithMigration_PostOpenErrorPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Simulate migration/postOpen failing with sqlite3.IOERR whenever op2 is present
+		// Simulate migration/postOpen failing with sqlite3.CORRUPT whenever op2 is present
 		// (causing both main db and b2 to fail migration, falling back to b1).
 		recovered, err := OpenSqliteStoreWithMigration(dbPath, func(s *SqliteStore) error {
 			var hasOp2 bool
@@ -594,7 +594,7 @@ func TestOpenSqliteStoreWithMigration_PostOpenErrorPaths(t *testing.T) {
 				return err
 			}
 			if hasOp2 {
-				return fmt.Errorf("transform: rows err: %w", sqlite3.IOERR)
+				return fmt.Errorf("transform: rows err: %w", sqlite3.CORRUPT)
 			}
 			return nil
 		})
@@ -610,6 +610,43 @@ func TestOpenSqliteStoreWithMigration_PostOpenErrorPaths(t *testing.T) {
 
 		if q, _ := filepath.Glob(b2 + ".corrupt.*"); len(q) != 1 {
 			t.Fatalf("expected failing backup b2 %q to be quarantined, got %v", b2, q)
+		}
+	})
+
+	t.Run("ioerr fails fast without quarantining db", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "oplog.sqlite")
+
+		store, err := NewSqliteStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addTestOp(t, store, "healthy-op")
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		ioErr := fmt.Errorf("read rows: %w", sqlite3.IOERR_READ)
+		_, err = OpenSqliteStoreWithMigration(dbPath, func(s *SqliteStore) error {
+			return ioErr
+		})
+		if !errors.Is(err, ioErr) {
+			t.Fatalf("expected %v, got %v", ioErr, err)
+		}
+		if !strings.Contains(err.Error(), "database left untouched") {
+			t.Fatalf("expected fail-fast actionable context in error, got: %v", err)
+		}
+		if q, _ := filepath.Glob(filepath.Join(dir, "*.corrupt.*")); len(q) != 0 {
+			t.Fatalf("expected no quarantined files on IOERR, got %v", q)
+		}
+
+		reopened, err := NewSqliteStore(dbPath)
+		if err != nil {
+			t.Fatalf("reopen after IOERR: %v", err)
+		}
+		defer reopened.Close()
+		if ops := queryAllOperations(t, reopened); len(ops) != 1 || ops[0].DisplayMessage != "healthy-op" {
+			t.Fatalf("expected healthy-op preserved, got %v", ops)
 		}
 	})
 }
