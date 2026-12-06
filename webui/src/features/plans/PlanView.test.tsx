@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { PlanView } from "./PlanView";
 import { renderWithProviders } from "../../test/render";
@@ -12,7 +13,14 @@ import {
 } from "../../test/proto";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
-import { DoRepoTaskRequest_Task } from "../../../gen/ts/v1/service_pb";
+import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  DoRepoTaskRequest_Task,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/service_pb";
+import { resetDockerContainersStore } from "../containers/useDockerContainers";
 
 // The tree/list views pull in Chakra TreeView/Splitter machinery that isn't
 // relevant to the action-button behavior under test here, and jsdom lacks
@@ -40,6 +48,14 @@ const openMenu = async (
 };
 
 describe("PlanView", () => {
+  beforeEach(() => {
+    resetDockerContainersStore();
+  });
+
+  afterEach(() => {
+    resetDockerContainersStore();
+  });
+
   it("renders the plan heading, Edit Plan button, and backup button", async () => {
     renderWithProviders(<PlanView plan={plan} />, { config });
 
@@ -195,5 +211,161 @@ describe("PlanView", () => {
       );
     });
     expect(successSpy).toHaveBeenCalledWith(m.plan_history_cleared());
+  });
+
+  it("renders DockerContainerBanner with container details and mounts when viewing a Docker plan", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-pg",
+            name: "pg",
+            image: "postgres:16",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/srv/pg",
+                destination: "/var/lib/postgresql/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/srv/pg",
+                recommended: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-pg",
+      repo: "test-repo",
+      paths: ["/srv/pg"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [{ containerName: "pg", autoSyncMounts: true }],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const banner = await screen.findByTestId("docker-container-banner");
+    expect(within(banner).getByTestId("docker-banner-container-pg")).toBeInTheDocument();
+    expect(
+      await within(banner).findByText("/var/lib/postgresql/data"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders skipped ACCESS_NEEDS_MOUNT mounts in DockerContainerBanner while omitting read-only system paths", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-web",
+            name: "demo-web",
+            image: "nginx:alpine",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/tmp/backrest-demo/web-data",
+                destination: "/var/www/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/tmp/backrest-demo/web-data",
+                recommended: true,
+              },
+              {
+                type: "volume",
+                name: "backrest-demo-vol",
+                source: "/var/lib/docker/volumes/backrest-demo-vol/_data",
+                destination: "/var/lib/demo",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+              },
+              {
+                type: "bind",
+                source: "/etc/localtime",
+                destination: "/etc/localtime",
+                rw: false,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                skipReason: "system path",
+                mountHint: "Path /etc/localtime is not readable",
+              },
+            ],
+          }),
+          create(DockerContainerSchema, {
+            id: "cid-vol",
+            name: "demo-vol-only",
+            image: "alpine:latest",
+            state: "running",
+            mounts: [
+              {
+                type: "volume",
+                name: "backrest-demo-vol-only",
+                source:
+                  "/var/lib/docker/volumes/backrest-demo-vol-only/_data",
+                destination: "/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol-only/_data is not readable",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-demo-stack",
+      repo: "test-repo",
+      paths: ["/tmp/backrest-demo/web-data"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          { containerName: "demo-web", autoSyncMounts: true },
+          { containerName: "demo-vol-only", autoSyncMounts: true },
+        ],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const skippedWebVol = await screen.findByTestId(
+      "docker-banner-skipped-mount-demo-web-/var/lib/demo",
+    );
+    expect(skippedWebVol).toHaveTextContent("backrest-demo-vol");
+    expect(skippedWebVol).toHaveTextContent(m.containers_banner_mount_skipped());
+    expect(skippedWebVol).toHaveTextContent(
+      "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+    );
+
+    const skippedVolOnly = screen.getByTestId(
+      "docker-banner-skipped-mount-demo-vol-only-/data",
+    );
+    expect(skippedVolOnly).toHaveTextContent("backrest-demo-vol-only");
+    expect(skippedVolOnly).toHaveTextContent(m.containers_banner_mount_skipped());
+
+    expect(
+      screen.queryByTestId(
+        "docker-banner-skipped-mount-demo-web-/etc/localtime",
+      ),
+    ).not.toBeInTheDocument();
   });
 });

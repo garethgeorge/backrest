@@ -25,7 +25,9 @@ import (
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/auth"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/env"
+	"github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
@@ -128,10 +130,14 @@ func runApp() {
 	}
 	syncMgr := syncapi.NewSyncManager(configMgr, opLog, orch, peerStateManager)
 	authenticator := newAuthenticator(configMgr)
+	dockerClient := docker.NewClientFromEnv()
+	types.SetDockerClient(dockerClient)
+	dockerMgr := docker.NewManager(dockerClient, configMgr, orch)
+	orch.SetBackupPreparer(dockerMgr)
 
 	// Start background services
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		orch.Run(ctx)
@@ -140,9 +146,13 @@ func runApp() {
 		defer wg.Done()
 		syncMgr.RunSync(ctx)
 	}()
+	go func() {
+		defer wg.Done()
+		dockerMgr.Run(ctx)
+	}()
 
 	// Setup and start HTTP server
-	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator)
+	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerMgr)
 	go func() {
 		<-ctx.Done()
 		server.Shutdown(context.Background())
@@ -253,9 +263,11 @@ func newServer(
 	logStore *logstore.LogStore,
 	syncMgr *syncapi.SyncManager,
 	authenticator *auth.Authenticator,
+	dockerProvider api.DockerProvider,
 ) *http.Server {
 	// API Handlers
 	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore)
+	apiBackrestHandler.SetDockerProvider(dockerProvider)
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)

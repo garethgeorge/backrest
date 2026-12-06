@@ -18,6 +18,7 @@ type testTaskRunner struct {
 
 	// Configurable for Run() testing
 	orchestrator    RepoOrchestrator
+	backupPreparer  BackupPreparer
 	hookCalls       []hookCall
 	scheduledTasks  []scheduledTaskCall
 	onExecuteHooks  func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
@@ -118,6 +119,10 @@ func (t *testTaskRunner) GetRepoOrchestrator(repoID string) (RepoOrchestrator, e
 		return nil, errors.New("no repo orchestrator configured")
 	}
 	return t.orchestrator, nil
+}
+
+func (t *testTaskRunner) BackupPreparer() BackupPreparer {
+	return t.backupPreparer
 }
 
 func (t *testTaskRunner) ScheduleTask(task Task, priority int) error {

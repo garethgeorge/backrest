@@ -15,6 +15,7 @@ type fakeRepoOrchestrator struct {
 
 	backupResult *restic.BackupProgressEntry
 	backupErr    error
+	onBackup     func(plan *v1.Plan)
 
 	forgetResult []*v1.ResticSnapshot
 	forgetErr    error
@@ -45,6 +46,9 @@ func (f *fakeRepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 }
 
 func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun bool, cb func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
+	if f.onBackup != nil {
+		f.onBackup(plan)
+	}
 	if cb != nil && f.backupResult != nil {
 		cb(f.backupResult)
 	}

@@ -43,6 +43,20 @@ Backrest supports multiple notification services for hook delivery:
 | Shoutrrr | Multi-provider notification service    | [Shoutrrr Documentation](https://containrrr.dev/shoutrrr/v0.8/)                                     |
 | Healthchecks | Ping Healthchecks.io monitoring URLs | [Healthchecks API](https://healthchecks.io/docs/http_api/)                                          |
 | Command  | Execute custom commands                | See [command cookbook](../cookbooks/command-hook-examples)                                       |
+| Docker   | Stop/Start or Pause/Unpause Docker containers | See [Docker Backups](./docker-backups#container-lifecycle-hooks)                              |
+
+### Docker Lifecycle Hooks
+
+The `Docker` hook type (`ActionDocker`) stops, starts, pauses, or unpauses Docker containers directly via the Docker Engine HTTP API without requiring a shell or the `docker` CLI binary:
+
+- **Actions**: `ACTION_STOP`, `ACTION_START`, `ACTION_PAUSE`, and `ACTION_UNPAUSE` (with optional `stop_timeout_seconds` for `ACTION_STOP`).
+- **Dynamic container targeting**: Leave the hook's target container list empty to automatically target all containers configured in the plan, or specify an explicit list of container names.
+- **Stateful restore (`only_restore_affected`)**: Tracks which containers were actually stopped or paused earlier in the same operation flow so already-stopped containers are not unexpectedly started, restores affected containers in reverse order, and rolls back mid-batch stop/pause failures.
+- **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself.
+
+::: warning Docker Socket Permissions
+Docker lifecycle hooks require read-write access to the Docker socket (mount `/var/run/docker.sock:/var/run/docker.sock` without `:ro`). Read-only discovery and backups work with `:ro`.
+:::
 
 ### Healthchecks.io Integration
 

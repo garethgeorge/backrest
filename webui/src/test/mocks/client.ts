@@ -1,7 +1,10 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { OperationListSchema } from "../../../gen/ts/v1/operations_pb";
-import type { OperationEvent } from "../../../gen/ts/v1/operations_pb";
+import {
+  OperationListSchema,
+  type OperationEvent,
+} from "../../../gen/ts/v1/operations_pb";
+import { ListDockerContainersResponseSchema } from "../../../gen/ts/v1/service_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
 // via vi.mock("@/api/client", ...). It must mirror the real module's exports.
@@ -69,6 +72,9 @@ export const backrestService = {
   pathAutocomplete: vi.fn(),
   getSummaryDashboard: vi.fn(),
   generatePairingToken: vi.fn(),
+  listDockerContainers: vi.fn(async () =>
+    create(ListDockerContainersResponseSchema, { available: false }),
+  ),
 };
 
 export const authenticationService = {
@@ -106,6 +112,9 @@ export const resetClientMocks = () => {
   backrestService.getLogs.mockImplementation(neverStream);
   backrestService.getOperations.mockImplementation(async () =>
     create(OperationListSchema, {}),
+  );
+  backrestService.listDockerContainers.mockImplementation(async () =>
+    create(ListDockerContainersResponseSchema, { available: false }),
   );
   syncStateService.getPeerSyncStatesStream.mockImplementation(neverStream);
 };

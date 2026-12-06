@@ -86,6 +86,7 @@ func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string
 			},
 		},
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
+			ctx = types.ContextWithFlowID(ctx, st.Op.GetFlowId())
 			clonedVars := cloneVarsWithEvent(vars, event)
 			if err := h.Execute(ctx, hook, clonedVars, taskRunner, event); err != nil {
 				err = applyHookErrorPolicy(hook.OnError, err)
