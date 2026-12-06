@@ -53,11 +53,12 @@ describe("FormModal", () => {
       </FormModal>,
     );
 
-    await screen.findByText("Closable");
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Closable");
     // DialogCloseTrigger (Chakra's Zag-based dialog close button, rendered
     // via asChild) doesn't surface an accessible name/icon in this jsdom
-    // render, so target it by the part attribute Zag stamps onto the node.
-    const closeButton = document.querySelector(
+    // render, so target it inside the dialog by the part attribute Zag stamps.
+    const closeButton = dialog.querySelector(
       "[data-part='close-trigger']",
     ) as HTMLElement;
     expect(closeButton).toBeTruthy();
