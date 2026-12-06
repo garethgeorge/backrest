@@ -44,9 +44,9 @@ Display system notifications for backup events.
 ```bash v-pre
 #!/bin/bash
 {{ if .Error -}}
-osascript -e 'display notification "{{ .ShellEscape .Task }} failed" with title "Backrest"'
+osascript -e 'on run argv' -e 'display notification (item 1 of argv & " failed") with title "Backrest"' -e 'end run' {{ .ShellEscape .Task }}
 {{ else -}}
-osascript -e 'display notification "{{ .ShellEscape .Task }} succeeded" with title "Backrest"'
+osascript -e 'on run argv' -e 'display notification (item 1 of argv & " succeeded") with title "Backrest"' -e 'end run' {{ .ShellEscape .Task }}
 {{ end -}}
 ```
 

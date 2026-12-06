@@ -44,7 +44,7 @@ Pairing tokens are consumed on use. Once a client has paired, the token is no lo
 3. Under **Known Hosts**, click **Add Known Host**
 4. Paste the **pairing token** from the server
 5. Enter the server's **Instance URL** (e.g. `https://backrest.example.com:9898`) and click **Pair**
-6. Review or customize the new Known Host's **Permissions** (by default **Read Operations** scoped to `*` and **Receive shared repos**; add **Edit Repo Configuration** if the server should manage this client's repos and plans)
+6. Review or customize the new Known Host's **Permissions** (by default **Read Operations** scoped to `*` and **Receive shared repos**; add **Edit Repo & Plan Configuration** if the server should manage this client's repos and plans)
 7. Click **Save Changes**
 
 The client will connect to the server, present the pairing secret, and be automatically registered as an authorized client. After pairing, the token is cleared and authentication uses public key identity going forward.
@@ -59,7 +59,7 @@ Permissions are directional: each instance configures what the remote peer is al
 | WebUI Label | Config / Proto Enum (`type`) | Configured On | Description |
 |---|---|---|---|
 | **Read Operations** | `PERMISSION_READ_OPERATIONS` | Client (Known Host) | The client pushes its operation history (backup results, errors, etc.) for in-scope repos/plans to the server. Enables centralized monitoring. (Has no effect on an Authorized Client.) |
-| **Edit Repo Configuration** | `PERMISSION_READ_WRITE_CONFIG` | Client (Known Host) | Grants the server read and write access to in-scope repos and plans on the client (create/update/delete repos and plans). On an Authorized Client, the write half has no effect (read-only view only). |
+| **Edit Repo & Plan Configuration** | `PERMISSION_READ_WRITE_CONFIG` | Client (Known Host) | Grants the server read and write access to in-scope repos and plans on the client (create/update/delete repos and plans). On an Authorized Client, the write half has no effect (read-only view only). |
 | **Push shared repos** | `PERMISSION_RECEIVE_SHARED_REPOS` | Server (Pairing Token / Authorized Client) | The server pushes in-scope repos marked as "shared" to this client. Supports repo scopes (`*`, `repo:<repo_id>`). |
 | **Receive shared repos** | `PERMISSION_RECEIVE_SHARED_REPOS` | Client (Known Host) | Allows the client to accept shared repos pushed by this server. Evaluated scope-lessly on the client. |
 | *(Config JSON only)* | `PERMISSION_READ_CONFIG` | Either peer | Grants read-only access to in-scope repos and plans (`RemoteConfig`) without write access. |
@@ -132,7 +132,7 @@ Multiple machines back up to the same repository, managed by the server:
 Server manages configuration for all clients:
 
 - **Server permissions (Pairing Token / Authorized Client)**: `Push shared repos` (`PERMISSION_RECEIVE_SHARED_REPOS`) if also sharing repos; otherwise no server-side permissions are required
-- **Client permissions (Known Host)**: `Edit Repo Configuration` (`PERMISSION_READ_WRITE_CONFIG`) scoped to `*` (add this permission to the server's Known Host entry on the client) + `Read Operations` (`PERMISSION_READ_OPERATIONS`) scoped to `*` (plus `Receive shared repos` if using shared repos)
+- **Client permissions (Known Host)**: `Edit Repo & Plan Configuration` (`PERMISSION_READ_WRITE_CONFIG`) scoped to `*` (add this permission to the server's Known Host entry on the client) + `Read Operations` (`PERMISSION_READ_OPERATIONS`) scoped to `*` (plus `Receive shared repos` if using shared repos)
 - **Result**: The server can view and push config changes (repos and plans) to connected clients under **Remote Instances**
 
 ## Reverse Proxy
