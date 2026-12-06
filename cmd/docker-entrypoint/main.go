@@ -2,10 +2,16 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"sort"
+	"strings"
 )
 
+// dockerEnvVarDefaults are applied when a variable is unset/empty (or when
+// BACKREST_PORT is polluted by a Kubernetes service-link URL such as
+// tcp://...), keeping user-supplied Docker values and --bind-address intact.
 var dockerEnvVarDefaults = map[string]string{
 	"BACKREST_PORT":   "0.0.0.0:9898",
 	"BACKREST_DATA":   "/data",
@@ -14,19 +20,45 @@ var dockerEnvVarDefaults = map[string]string{
 	"TMPDIR":          "/tmp",
 }
 
-func main() {
+func applyDockerEnvDefaults(getenv func(string) string, setenv func(string, string) error, stderr io.Writer) error {
+	keys := make([]string, 0, len(dockerEnvVarDefaults))
+	for k := range dockerEnvVarDefaults {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
 	var defaultedVariables []string
-	for key, value := range dockerEnvVarDefaults {
-		if os.Getenv(key) == "" {
-			os.Setenv(key, value)
+	for _, key := range keys {
+		value := dockerEnvVarDefaults[key]
+		cur := getenv(key)
+		if key == "BACKREST_PORT" && strings.Contains(cur, "://") {
+			fmt.Fprintf(
+				stderr,
+				"Warning: ignoring %s=%q because it contains a URL scheme (commonly caused by Kubernetes service-link collision for a Service named \"backrest\"); defaulting to %q (use --bind-address or set %s to a host:port or port to override)\n",
+				key, cur, value, key,
+			)
+			cur = ""
+		}
+		if cur == "" {
+			if err := setenv(key, value); err != nil {
+				return fmt.Errorf("set %s: %w", key, err)
+			}
 			defaultedVariables = append(defaultedVariables, fmt.Sprintf("%s=%q", key, value))
 		}
 	}
 	if len(defaultedVariables) > 0 {
-		os.Stderr.WriteString("Setting docker defaults for env variables:\n")
-		for _, key := range defaultedVariables {
-			os.Stderr.WriteString(" - " + key + "\n")
+		fmt.Fprintln(stderr, "Setting docker defaults for env variables:")
+		for _, entry := range defaultedVariables {
+			fmt.Fprintf(stderr, " - %s\n", entry)
 		}
+	}
+	return nil
+}
+
+func main() {
+	if err := applyDockerEnvDefaults(os.Getenv, os.Setenv, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "Error applying docker defaults: %v\n", err)
+		os.Exit(1)
 	}
 	if len(os.Args) < 2 {
 		os.Stderr.WriteString("No command provided to run.\n")

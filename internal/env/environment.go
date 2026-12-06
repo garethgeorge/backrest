@@ -59,14 +59,27 @@ func DataDir() string {
 	return filepath.Join(getHomeDir(), ".local", "share", "backrest")
 }
 
+const defaultBindAddress = "127.0.0.1:9898"
+
+// BindAddress returns the HTTP listen address configured via --bind-address or
+// BACKREST_PORT, falling back to 127.0.0.1:9898. URL-formatted BACKREST_PORT
+// values injected by Kubernetes service-link discovery (e.g. tcp://10.0.0.1:9898)
+// are ignored with a warning.
 func BindAddress() string {
 	if *flagBindAddress != "" {
 		return formatBindAddress(*flagBindAddress)
 	}
 	if val := os.Getenv(EnvVarBindAddress); val != "" {
+		if strings.Contains(val, "://") {
+			zap.S().Warnf(
+				"Ignoring %s=%q because it contains a URL scheme (commonly caused by Kubernetes service-link collision for a Service named \"backrest\"); falling back to default %s (use --bind-address or set %s to a host:port or port to override)",
+				EnvVarBindAddress, val, defaultBindAddress, EnvVarBindAddress,
+			)
+			return defaultBindAddress
+		}
 		return formatBindAddress(val)
 	}
-	return "127.0.0.1:9898"
+	return defaultBindAddress
 }
 
 func ResticBinPath() string {
