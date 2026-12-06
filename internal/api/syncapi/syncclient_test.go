@@ -1137,22 +1137,14 @@ func TestSyncClient_ClearPairingSecretIdempotent(t *testing.T) {
 	}
 
 	newHandlerForSession := func() *syncSessionHandlerClient {
-		client.pairingSecretMu.Lock()
-		secret := client.pairingSecret
-		client.pairingSecretMu.Unlock()
 		return newSyncHandlerClient(
 			client.l,
 			mgr,
 			client.syncConfigSnapshot,
 			nil,
 			client.peer,
-			secret != "",
+			client.pairingSecret != "",
 			nil,
-			func() {
-				client.pairingSecretMu.Lock()
-				client.pairingSecret = ""
-				client.pairingSecretMu.Unlock()
-			},
 		)
 	}
 
@@ -1160,23 +1152,27 @@ func TestSyncClient_ClearPairingSecretIdempotent(t *testing.T) {
 	saveErr := errors.New("disk full")
 	store.updateErr.Store(&saveErr)
 	h1 := newHandlerForSession()
-	h1.clearPairingSecretIfNeeded()
+	h1.OnPeerConfirmed()
 
-	client.pairingSecretMu.Lock()
-	gotSecret := client.pairingSecret
-	client.pairingSecretMu.Unlock()
-	if gotSecret != "one-time-secret" {
-		t.Fatalf("expected pairingSecret to stay set after Transform failure, got %q", gotSecret)
+	if h1.pairingSecretCleared {
+		t.Fatalf("expected pairingSecretCleared to stay false after Transform failure")
+	}
+	if client.pairingSecret != "one-time-secret" {
+		t.Fatalf("expected pairingSecret to stay set after Transform failure, got %q", client.pairingSecret)
 	}
 	if cfg, _ := cfgMgr.Get(); cfg.Modno != 10 {
 		t.Fatalf("expected Modno to remain 10 after Transform failure, got %d", cfg.Modno)
 	}
 
-	// 2. Retry succeeds: clears InitialPairingSecret, bumps Modno once, clears SyncClient.pairingSecret.
+	// 2. Retry succeeds: clears InitialPairingSecret, bumps Modno once, flags pairingSecretCleared.
 	var nilErr error
 	store.updateErr.Store(&nilErr)
 	h2 := newHandlerForSession()
-	h2.clearPairingSecretIfNeeded()
+	h2.OnPeerConfirmed()
+	if !h2.pairingSecretCleared {
+		t.Fatalf("expected pairingSecretCleared=true after successful OnPeerConfirmed")
+	}
+	client.pairingSecret = "" // mirrors SyncClient.RunSync clearing c.pairingSecret after wg.Wait()
 
 	if got := store.updateCalls.Load(); got != 1 {
 		t.Fatalf("expected 1 store.Update call, got %d", got)
@@ -1191,17 +1187,11 @@ func TestSyncClient_ClearPairingSecretIdempotent(t *testing.T) {
 	if cfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
 		t.Fatalf("expected InitialPairingSecret to be cleared in config")
 	}
-	client.pairingSecretMu.Lock()
-	gotSecret = client.pairingSecret
-	client.pairingSecretMu.Unlock()
-	if gotSecret != "" {
-		t.Fatalf("expected SyncClient.pairingSecret to be cleared, got %q", gotSecret)
-	}
 
 	// 3. Even if a handler with hasPairingSecret=true runs when config already has "",
 	// Transform returns (nil, nil) without bumping Modno or writing config.
-	h3 := newSyncHandlerClient(client.l, mgr, client.syncConfigSnapshot, nil, client.peer, true, nil, nil)
-	h3.clearPairingSecretIfNeeded()
+	h3 := newSyncHandlerClient(client.l, mgr, client.syncConfigSnapshot, nil, client.peer, true, nil)
+	h3.OnPeerConfirmed()
 	if got := store.updateCalls.Load(); got != 1 {
 		t.Fatalf("expected no store.Update when already cleared, got %d", got)
 	}
@@ -1219,7 +1209,7 @@ func TestSyncClient_ClearPairingSecretIdempotent(t *testing.T) {
 	}
 	updatesBeforeReconnect := store.updateCalls.Load()
 	h4 := newHandlerForSession()
-	h4.clearPairingSecretIfNeeded()
+	h4.OnPeerConfirmed()
 	if store.updateCalls.Load() != updatesBeforeReconnect {
 		t.Fatalf("expected reconnect handler to short-circuit without calling Transform")
 	}
@@ -1381,15 +1371,9 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 		if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED || st.Config == nil {
 			return fmt.Errorf("waiting for client CONNECTED + initial config receipt, state=%+v", st)
 		}
-		syncClient := peerClient.manager.GetSyncClients()[hostKey.Keyid]
-		if syncClient == nil {
-			return fmt.Errorf("waiting for SyncClient registration")
-		}
-		syncClient.pairingSecretMu.Lock()
-		memSecret := syncClient.pairingSecret
-		syncClient.pairingSecretMu.Unlock()
-		if memSecret != "" {
-			return fmt.Errorf("waiting for SyncClient.pairingSecret to clear")
+		cfgNow, err := clientCfgMgr.Get()
+		if err != nil || cfgNow.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+			return fmt.Errorf("waiting for pairing secret to clear in config (err=%v)", err)
 		}
 		return nil
 	})
@@ -1459,7 +1443,7 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 			return nil
 		})
 
-		// Exercise post-handshake client handlers (clearPairingSecretIfNeeded + HandleSetConfig no-op)
+		// Exercise post-handshake client handlers (OnPeerConfirmed no-op + HandleSetConfig no-op)
 		// on the newly reconnected SyncClient session.
 		newHandle.SendSetConfig(&v1sync.SyncStreamItem_SyncActionSetConfig{})
 		newHandle.stream.Send(&v1sync.SyncStreamItem{

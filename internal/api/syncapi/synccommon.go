@@ -95,6 +95,7 @@ func runSync(
 	}
 
 	readCh := commandStream.ReadChannel()
+	confirmed := false
 	for {
 		var item *v1sync.SyncStreamItem
 		var ok bool
@@ -113,6 +114,12 @@ func runSync(
 		}
 		if !ok {
 			return commandStream.Err()
+		}
+		if !confirmed {
+			confirmed = true
+			if ch, ok := handler.(interface{ OnPeerConfirmed() }); ok {
+				ch.OnPeerConfirmed()
+			}
 		}
 
 		switch item.GetAction().(type) {
