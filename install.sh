@@ -200,6 +200,12 @@ else
 fi
 INSTALL_HOME="$(normalize_dir_path "$INSTALL_HOME")"
 
+# Service units need the primary group name, which is not always the user name
+# (e.g. openSUSE puts users in "users"; directory-service users may have no
+# same-named group at all).
+INSTALL_GROUP="$(id -gn "$INSTALL_USER" 2>/dev/null || true)"
+: "${INSTALL_GROUP:=$INSTALL_USER}"
+
 # Resolve the install user's XDG config dir. Don't honor $XDG_CONFIG_HOME from
 # the current env when running via sudo -- that value belongs to root.
 if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
@@ -208,13 +214,118 @@ else
   INSTALL_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$INSTALL_HOME/.config}"
 fi
 
+# Run a command as a target user. When already root, drop privileges via
+# runuser -> su -> sudo so root installs work even without a sudo binary.
+run_as_user() {
+  local user="$1"
+  shift
+  [ $# -gt 0 ] || return 0
+
+  if [ "$(id -u)" -ne 0 ]; then
+    command sudo -u "$user" "$@"
+    return $?
+  fi
+
+  case "$user" in
+    \#*)
+      local uid="${user#\#}"
+      if [ "$uid" = "0" ]; then
+        "$@"
+        return $?
+      fi
+      # macOS launchctl targets "#$uid"; command sudo handles numeric UIDs
+      # natively and preserves Darwin bootstrap context.
+      if type -P sudo &>/dev/null; then
+        command sudo -u "$user" "$@"
+        return $?
+      fi
+      local resolved=""
+      if command -v getent &>/dev/null; then
+        resolved="$(getent passwd "$uid" 2>/dev/null | cut -d: -f1 || true)"
+      fi
+      if [ -z "$resolved" ] && command -v id &>/dev/null; then
+        resolved="$(id -nu "$uid" 2>/dev/null || true)"
+      fi
+      user="${resolved:-$uid}"
+      ;;
+    root)
+      "$@"
+      return $?
+      ;;
+  esac
+
+  if command -v runuser &>/dev/null; then
+    runuser -u "$user" -- "$@"
+  elif command -v su &>/dev/null; then
+    local cmd="" arg sq="'"
+    for arg in "$@"; do
+      cmd="${cmd:+$cmd }'${arg//$sq/$sq\\$sq$sq}'"
+    done
+    if [ "$(uname -s)" = "Darwin" ]; then
+      su "$user" -c "exec $cmd"
+    else
+      su -s /bin/sh "$user" -c "exec $cmd"
+    fi
+  elif type -P sudo &>/dev/null; then
+    command sudo -u "$user" "$@"
+  else
+    echo "Error: cannot drop privileges to '$user': neither runuser, su, nor sudo found." >&2
+    return 1
+  fi
+}
+
 # Run a command as the install user (drop privileges if currently root).
 run_as_install_user() {
   if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
-    sudo -u "$INSTALL_USER" "$@"
+    run_as_user "$INSTALL_USER" "$@"
   else
     "$@"
   fi
+}
+
+# Root already has the permissions that sudo would grant, and minimal root
+# environments (e.g. containers, Proxmox VE) may not have sudo installed.
+sudo() {
+  if [ "$(id -u)" -ne 0 ]; then
+    command sudo "$@"
+    return $?
+  fi
+
+  case "${1:-}" in
+    -v)
+      return 0
+      ;;
+    -n)
+      if [ "${2:-}" = "true" ] && [ $# -eq 2 ]; then
+        return 0
+      fi
+      ;;
+    -u)
+      if [ $# -lt 3 ]; then
+        echo "sudo: option '-u' requires a user and command" >&2
+        return 1
+      fi
+      local user="$2"
+      shift 2
+      run_as_user "$user" "$@"
+      return $?
+      ;;
+    -u?*)
+      local user="${1#-u}"
+      shift
+      run_as_user "$user" "$@"
+      return $?
+      ;;
+  esac
+
+  "$@"
+}
+
+# Resolve the uid whose GUI session owns the launch agent. $SUDO_UID is the
+# invoking user under sudo; logname/$USER are unreliable without a controlling
+# terminal and used to resolve to root, i.e. the invalid domain "gui/0".
+target_uid() {
+  printf '%s' "${SUDO_UID:-$(id -u)}"
 }
 
 is_in_install_home() {
@@ -284,7 +395,7 @@ ensure_sudo() {
   if [ "$(id -u)" -eq 0 ] || [ "$SUDO_READY" = true ]; then
     return 0
   fi
-  if ! command -v sudo &>/dev/null; then
+  if ! type -P sudo &>/dev/null; then
     echo "Error: sudo is required for this operation, but 'sudo' was not found." >&2
     exit 1
   fi
@@ -677,23 +788,32 @@ remove_openrc_service() {
   fi
 }
 
+run_launchctl_gui() {
+  local uid="$1"
+  shift
+  if [ "$(id -u)" -eq 0 ]; then
+    sudo -u "#$uid" launchctl "$@"
+  else
+    launchctl "$@"
+  fi
+}
+
 remove_launchd_plist() {
   if [ -f /Library/LaunchAgents/com.backrest.plist ]; then
-    local uid prefix
-    uid="$(id -u "$(logname 2>/dev/null || echo "$USER")")"
+    local uid prefix=""
+    # $SUDO_UID is the invoking user when running under sudo. logname/$USER are
+    # unreliable without a controlling terminal and used to resolve to root.
+    uid="$(target_uid)"
     if [ "$(id -u)" -eq 0 ]; then
       prefix="sudo -u #$uid "
-    else
-      prefix=""
     fi
-    echo "Tearing down launchd agent:"
-    echo "  ${prefix}launchctl bootout gui/$uid/com.backrest"
-    if [ "$(id -u)" -eq 0 ]; then
-      sudo -u "#$uid" launchctl bootout "gui/$uid/com.backrest" 2>/dev/null || true
+    if [ "$uid" -ne 0 ] && launchctl print "gui/$uid" >/dev/null 2>&1; then
+      echo "Tearing down launchd agent:"
+      echo "  ${prefix}launchctl bootout gui/$uid/com.backrest"
+      run_launchctl_gui "$uid" bootout "gui/$uid/com.backrest" 2>/dev/null || true
     else
-      launchctl bootout "gui/$uid/com.backrest" 2>/dev/null || true
+      echo "No active GUI session for uid $uid; skipping launchctl bootout."
     fi
-    launchctl unload /Library/LaunchAgents/com.backrest.plist 2>/dev/null || true
     sudo rm -f /Library/LaunchAgents/com.backrest.plist
     echo "Removed launchd plist"
   fi
@@ -741,6 +861,14 @@ remove_all() {
 # =============================================================================
 # Binary acquisition
 # =============================================================================
+
+STAGE_TMPDIR=""
+cleanup_stage_tmpdir() {
+  if [ -n "${STAGE_TMPDIR:-}" ] && [ -d "$STAGE_TMPDIR" ]; then
+    rm -rf "$STAGE_TMPDIR"
+  fi
+  STAGE_TMPDIR=""
+}
 
 acquire_binary() {
   local mode="$1"
@@ -799,9 +927,10 @@ acquire_binary() {
       artifact="backrest_${os}_${arch}.tar.gz"
       url="https://github.com/garethgeorge/backrest/releases/latest/download/${artifact}"
 
-      tmpdir="$(mktemp -d)"
-      # shellcheck disable=SC2064
-      trap "rm -rf '$tmpdir'" EXIT
+      cleanup_stage_tmpdir
+      STAGE_TMPDIR="$(mktemp -d)"
+      tmpdir="$STAGE_TMPDIR"
+      trap cleanup_stage_tmpdir EXIT
 
       echo "Downloading $url"
       if command -v curl &>/dev/null; then
@@ -850,7 +979,7 @@ install_binary() {
   echo "Installing backrest to $BIN_DIR"
   run_for_bin_dir mkdir -p "$BIN_DIR"
   if is_in_install_home "$BIN_DIR" && [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
-    install -m 755 -o "$INSTALL_USER" -g "$(id -gn "$INSTALL_USER")" "$src" "$BIN_PATH"
+    install -m 755 -o "$INSTALL_USER" -g "$INSTALL_GROUP" "$src" "$BIN_PATH"
   else
     run_for_bin_dir install -m 755 "$src" "$BIN_PATH"
   fi
@@ -870,7 +999,7 @@ After=network.target
 [Service]
 Type=simple
 User=${INSTALL_USER}
-Group=${INSTALL_USER}
+Group=${INSTALL_GROUP}
 ExecStart=$(quote_if_spaces "$BIN_PATH")
 Restart=on-failure
 Environment="BACKREST_PORT=$BACKREST_PORT"
@@ -897,7 +1026,7 @@ export BACKREST_PORT="${BACKREST_PORT}"
 command=$(quote_if_spaces "$BIN_PATH")
 command_background=true
 pidfile="/run/\${RC_SVCNAME}.pid"
-command_user="${INSTALL_USER}:${INSTALL_USER}"
+command_user="${INSTALL_USER}:${INSTALL_GROUP}"
 supervisor=supervise-daemon
 
 EOM
@@ -956,14 +1085,25 @@ EOM
 }
 
 enable_launchd_plist() {
-  local uid target prefix
-  uid="$(id -u "$(logname 2>/dev/null || echo "$USER")")"
+  local uid target prefix=""
+  # $SUDO_UID is the invoking user when running under sudo. logname/$USER are
+  # unreliable without a controlling terminal and used to resolve to root, which
+  # produced "gui/0" and made launchctl fail with
+  # "Bootstrap failed: 125: Domain does not support specified action".
+  uid="$(target_uid)"
   target="gui/$uid"
 
   if [ "$(id -u)" -eq 0 ]; then
     prefix="sudo -u #$uid "
-  else
-    prefix=""
+  fi
+
+  if ! launchctl print "$target" >/dev/null 2>&1; then
+    echo "Warning: $target does not exist -- user $uid has no active graphical session."
+    echo "The agent is installed and will be loaded at the next graphical login."
+    echo ""
+    echo "To start it manually from that session:"
+    echo "  launchctl bootstrap $target /Library/LaunchAgents/com.backrest.plist"
+    return 0
   fi
 
   echo "Bootstrapping launchd agent into $target:"
@@ -971,15 +1111,9 @@ enable_launchd_plist() {
   echo "  ${prefix}launchctl bootstrap $target /Library/LaunchAgents/com.backrest.plist"
   echo "  ${prefix}launchctl kickstart -k $target/com.backrest"
 
-  if [ "$(id -u)" -eq 0 ]; then
-    sudo -u "#$uid" launchctl bootout "$target/com.backrest" 2>/dev/null || true
-    sudo -u "#$uid" launchctl bootstrap "$target" /Library/LaunchAgents/com.backrest.plist
-    sudo -u "#$uid" launchctl kickstart -k "$target/com.backrest"
-  else
-    launchctl bootout "$target/com.backrest" 2>/dev/null || true
-    launchctl bootstrap "$target" /Library/LaunchAgents/com.backrest.plist
-    launchctl kickstart -k "$target/com.backrest"
-  fi
+  run_launchctl_gui "$uid" bootout "$target/com.backrest" 2>/dev/null || true
+  run_launchctl_gui "$uid" bootstrap "$target" /Library/LaunchAgents/com.backrest.plist
+  run_launchctl_gui "$uid" kickstart -k "$target/com.backrest"
   echo "Loaded and started launchd agent"
   echo ""
   echo "To manually stop/unload later:"
@@ -1008,9 +1142,9 @@ install_linux() {
       # the autostart entry will still pick it up on next login.
       if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
         echo "Starting backrest tray as $INSTALL_USER..."
-        sudo -u "$INSTALL_USER" \
+        run_as_install_user \
           env BACKREST_PORT="$BACKREST_PORT" \
-          nohup "$BIN_PATH" --tray >/dev/null 2>&1 &
+          nohup "$BIN_PATH" --tray </dev/null >/dev/null 2>&1 &
         disown 2>/dev/null || true
         echo "(If the tray icon doesn't appear, your graphical session may not be"
         echo " reachable from this shell -- log out/in and the autostart entry will"
@@ -1018,7 +1152,7 @@ install_linux() {
       else
         echo "Starting backrest tray..."
         BACKREST_PORT="$BACKREST_PORT" \
-          nohup "$BIN_PATH" --tray >/dev/null 2>&1 &
+          nohup "$BIN_PATH" --tray </dev/null >/dev/null 2>&1 &
         disown 2>/dev/null || true
       fi
       ;;
@@ -1043,7 +1177,18 @@ install_linux() {
   esac
 }
 
+require_darwin_user_uid() {
+  local uid
+  uid="$(target_uid)"
+  if [ "$uid" -eq 0 ]; then
+    echo "Error: macOS installs need a graphical user session; root has none."
+    echo "Re-run as your desktop user (sudo will be invoked where needed)."
+    exit 1
+  fi
+}
+
 install_darwin() {
+  require_darwin_user_uid
   install_binary
   run_for_bin_dir xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
   create_launchd_plist
@@ -1063,6 +1208,9 @@ fi
 # Verify target binary directory is writable (and fall back if default is read-only)
 # before touching any existing installation or downloading artifacts.
 if [ "$UNINSTALL_ONLY" = false ]; then
+  if [ "$OS" = "Darwin" ]; then
+    require_darwin_user_uid
+  fi
   resolve_bin_dir
 fi
 
@@ -1096,16 +1244,12 @@ if needs_sudo; then
   ensure_sudo
 fi
 
-# Step 2: Remove all existing artifacts
-if [ -n "$PREV_MODE" ] || [ -n "$PREV_VERSION" ]; then
-  echo "Removing previous installation..."
-  remove_all
-  echo ""
-fi
-
-# If uninstall-only, we're done
+# Step 2: Uninstall-only runs never need the network
 if [ "$UNINSTALL_ONLY" = true ]; then
   if [ -n "$PREV_MODE" ] || [ -n "$PREV_VERSION" ]; then
+    echo "Removing previous installation..."
+    remove_all
+    echo ""
     echo "Uninstall complete."
   else
     echo "No existing backrest installation found. Nothing to remove."
@@ -1124,8 +1268,18 @@ if [ -z "$ACQUISITION_MODE" ]; then
   fi
 fi
 
-# Acquire the binary
+# Step 4: Acquire and validate the new binary *before* removing anything: a
+# failed download or unusable binary must not leave the host without a working
+# installation (GH #1218).
 acquire_binary "$ACQUISITION_MODE"
+
+if [ -n "${RELEASE_BINARY:-}" ]; then
+  chmod 755 "$RELEASE_BINARY"
+  if ! "$RELEASE_BINARY" --version >/dev/null 2>&1; then
+    echo "Error: the downloaded backrest binary does not run on this system."
+    exit 1
+  fi
+fi
 
 # Announce auto-detected / defaulted Linux install mode
 if [ "$OS" = "Linux" ] && [ -z "$INSTALL_MODE" ]; then
@@ -1142,7 +1296,14 @@ if [ "$OS" = "Linux" ] && [ -z "$INSTALL_MODE" ]; then
   fi
 fi
 
-# Step 4: Install
+# Step 5: Remove the previous installation only now that a usable binary is staged.
+if [ -n "$PREV_MODE" ] || [ -n "$PREV_VERSION" ]; then
+  echo "Removing previous installation..."
+  remove_all
+  echo ""
+fi
+
+# Step 6: Install
 echo ""
 if [ "$OS" = "Darwin" ]; then
   echo "Installing on macOS (launchd)..."
@@ -1152,7 +1313,7 @@ elif [ "$OS" = "Linux" ]; then
   install_linux "$EFFECTIVE_MODE"
 fi
 
-# Step 5: Summary
+# Step 7: Summary
 NEW_VERSION="$("$BIN_PATH" --version 2>/dev/null || echo "unknown")"
 
 echo ""

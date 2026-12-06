@@ -385,6 +385,23 @@ done
 exec "$REAL_RM" "$@"
 EOF
 
+cat > "$MOCK_BIN/getent" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${1:-}" = "passwd" ] && [ -n "${MOCK_GETENT_HOME:-}" ]; then
+  user="${2:-user}"
+  printf '%s:x:1000:100::%s:/bin/sh\n' "$user" "$MOCK_GETENT_HOME"
+  exit 0
+fi
+
+real_getent="$(PATH="$ORIG_PATH" type -P getent || true)"
+if [ -n "$real_getent" ]; then
+  exec "$real_getent" "$@"
+fi
+exit 2
+EOF
+
 chmod +x \
   "$MOCK_BIN/sudo" \
   "$MOCK_BIN/systemctl" \
@@ -393,9 +410,10 @@ chmod +x \
   "$MOCK_BIN/curl" \
   "$MOCK_BIN/pkill" \
   "$MOCK_BIN/mktemp" \
-  "$MOCK_BIN/rm"
+  "$MOCK_BIN/rm" \
+  "$MOCK_BIN/getent"
 
-export REAL_MKTEMP REAL_TEE REAL_RM
+export ORIG_PATH REAL_MKTEMP REAL_TEE REAL_RM
 export PATH="$MOCK_BIN:$ORIG_PATH"
 
 # =============================================================================
@@ -534,6 +552,7 @@ setup_case() {
   export MOCK_FINDMNT_RO_PATHS=""
   export MOCK_RELEASE_TARBALL=""
   export MOCK_CURL_EXPECTED_SUFFIX=""
+  export MOCK_GETENT_HOME="$CASE_HOME"
   unset BACKREST_BIN_DIR || true
   : > "$MOCK_LOG"
 }
@@ -617,6 +636,108 @@ source_lib_install() {
   set --
   # shellcheck source=/dev/null
   source "$LIB_INSTALL"
+}
+
+# Build an isolated bin directory containing standard tools + sandbox mocks
+# WITHOUT sudo, runuser, or su unless the caller adds them explicitly.
+setup_no_sudo_bin() {
+  local dest="$1"
+  mkdir -p "$dest"
+
+  local f base
+  for f in "$MOCK_BIN"/*; do
+    [ -e "$f" ] || continue
+    base="${f##*/}"
+    [ "$base" = "sudo" ] && continue
+    ln -sf "$f" "$dest/$base"
+  done
+
+  local cmd resolved
+  for cmd in \
+    awk bash cat chmod cp cut dirname echo env false getent grep gzip head \
+    id install ln ls mkdir mv nohup printf sed sh stat tar tr true uname \
+    wc whoami
+  do
+    [ -e "$dest/$cmd" ] && continue
+    if resolved="$(PATH="$ORIG_PATH" type -P "$cmd" 2>/dev/null)"; then
+      ln -sf "$resolved" "$dest/$cmd"
+    fi
+  done
+}
+
+make_mock_id() {
+  local dir="$1"
+  local mock_uid="$2"
+  local mock_group="$3"
+  local real_id
+  real_id="$(PATH="$ORIG_PATH" command -v id)"
+  "$REAL_RM" -f "$dir/id"
+  cat > "$dir/id" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -u)
+    echo "$mock_uid"
+    ;;
+  -gn)
+    if [ "$mock_group" = "__FAIL__" ]; then
+      exit 1
+    elif [ "\${2:-}" = "root" ]; then
+      echo "root"
+    else
+      echo "$mock_group"
+    fi
+    ;;
+  -nu)
+    echo "\${SUDO_USER:-$(whoami)}"
+    ;;
+  *)
+    exec "$real_id" "\$@"
+    ;;
+esac
+EOF
+  chmod +x "$dir/id"
+}
+
+make_mock_runuser() {
+  local dir="$1"
+  "$REAL_RM" -f "$dir/runuser"
+  cat > "$dir/runuser" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${MOCK_LOG:-}" ]; then
+  printf 'runuser %s\n' "$*" >> "$MOCK_LOG"
+fi
+if [ "${1:-}" = "-u" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "--" ]; then
+  shift
+fi
+exec "$@"
+EOF
+  chmod +x "$dir/runuser"
+}
+
+make_mock_su() {
+  local dir="$1"
+  "$REAL_RM" -f "$dir/su"
+  cat > "$dir/su" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${MOCK_LOG:-}" ]; then
+  printf 'su %s\n' "$*" >> "$MOCK_LOG"
+fi
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) shift 2 ;;
+    -c) cmd="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+exec /bin/sh -c "$cmd"
+EOF
+  chmod +x "$dir/su"
 }
 
 # =============================================================================
@@ -1059,6 +1180,430 @@ test_e2e_locked_dir_uninstall_invokes_sudo() {
   chmod 755 "$locked_dir"
 }
 
+test_root_without_sudo_unit() {
+  setup_case "unit_root_no_sudo"
+  local no_sudo_bin="$CASE_DIR/no_sudo_bin"
+  setup_no_sudo_bin "$no_sudo_bin"
+
+  # 1. Non-root without sudo binary in PATH: ensure_sudo must fail clearly
+  #    (not fooled by the sudo() bash function).
+  local rc=0 out
+  out="$(
+    PATH="$no_sudo_bin" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      ensure_sudo
+    ' _ "$LIB_INSTALL" 2>&1
+  )" || rc=$?
+  assert_eq "1" "$rc" "non-root ensure_sudo without sudo binary fails"
+  assert_contains "$out" "'sudo' was not found" "ensure_sudo missing sudo error"
+
+  # 2. Mocked root (id -u = 0) without sudo binary in PATH:
+  #    ensure_sudo, sudo -v, sudo -n true, direct sudo commands, and probe_with sudo
+  make_mock_id "$no_sudo_bin" "0" "root"
+  mkdir -p "$CASE_DIR/probe_target"
+  out="$(
+    PATH="$no_sudo_bin" SUDO_USER="" bash -c '
+      set -euo pipefail
+      lib="$1"
+      probe_dir="$2"
+      set -- --root
+      source "$lib"
+      ensure_sudo
+      sudo -v
+      sudo -n true
+      sudo printf "direct:%s\n" "space arg"
+      probe_with sudo "$probe_dir"
+      echo "probe=ok"
+    ' _ "$LIB_INSTALL" "$CASE_DIR/probe_target" 2>&1
+  )"
+  assert_contains "$out" "direct:space arg" "root sudo runs command directly"
+  assert_contains "$out" "probe=ok" "probe_with sudo succeeds as root without sudo binary"
+  assert_no_sudo_called "$MOCK_LOG" "root sudo wrapper must not invoke external sudo"
+
+  # 3. Privilege drop chain: runuser -> su -> command sudo -u -> clear failure
+  local drop_dir="$CASE_DIR/drop_chain"
+  mkdir -p "$drop_dir"
+
+  # 3a. runuser available (no sudo, no su)
+  setup_no_sudo_bin "$drop_dir/only_runuser"
+  make_mock_id "$drop_dir/only_runuser" "0" "users"
+  make_mock_runuser "$drop_dir/only_runuser"
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$drop_dir/only_runuser" SUDO_USER="alice" bash -c '
+      set -euo pipefail
+      lib="$1"
+      out_file="$2"
+      set --
+      source "$lib"
+      run_as_install_user tee "$out_file" >/dev/null <<< "from-runuser"
+      sudo -u alice printf "[%s|%s]\n" "a b" "it'\''s \$100"
+    ' _ "$LIB_INSTALL" "$CASE_DIR/runuser_out.txt"
+  )"
+  assert_eq "from-runuser" "$(cat "$CASE_DIR/runuser_out.txt")" "runuser preserves stdin for tee"
+  assert_contains "$out" "[a b|it's \$100]" "runuser preserves spaces and special chars"
+  assert_mock_logged "$MOCK_LOG" "runuser -u alice -- tee" "run_as_install_user uses runuser"
+  assert_no_sudo_called "$MOCK_LOG" "runuser branch must not invoke sudo"
+
+  # 3b. su fallback (no runuser, no sudo)
+  setup_no_sudo_bin "$drop_dir/only_su"
+  make_mock_id "$drop_dir/only_su" "0" "users"
+  make_mock_su "$drop_dir/only_su"
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$drop_dir/only_su" SUDO_USER="alice" bash -c '
+      set -euo pipefail
+      lib="$1"
+      out_file="$2"
+      set --
+      source "$lib"
+      run_as_install_user tee "$out_file" >/dev/null <<< "from-su"
+      sudo -u alice printf "[%s|%s]\n" "a b" "it'\''s \$100"
+    ' _ "$LIB_INSTALL" "$CASE_DIR/su_out.txt"
+  )"
+  assert_eq "from-su" "$(cat "$CASE_DIR/su_out.txt")" "su preserves stdin for tee"
+  assert_contains "$out" "[a b|it's \$100]" "su preserves spaces, single quotes, and dollar signs"
+  assert_mock_logged "$MOCK_LOG" "su -s /bin/sh alice -c" "run_as_install_user falls back to su"
+  assert_no_sudo_called "$MOCK_LOG" "su branch must not invoke sudo"
+
+  # 3c. command sudo -u fallback (no runuser, no su)
+  setup_no_sudo_bin "$drop_dir/only_sudo"
+  make_mock_id "$drop_dir/only_sudo" "0" "users"
+  ln -sf "$MOCK_BIN/sudo" "$drop_dir/only_sudo/sudo"
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$drop_dir/only_sudo" SUDO_USER="alice" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      run_as_install_user printf "[%s]\n" "via sudo"
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_eq "[via sudo]" "$out" "command sudo -u fallback executes command"
+  assert_mock_logged "$MOCK_LOG" "sudo -u alice printf" "command sudo -u fallback logged"
+
+  # 3d. None of runuser/su/sudo available -> clear error
+  setup_no_sudo_bin "$drop_dir/none"
+  make_mock_id "$drop_dir/none" "0" "users"
+  rc=0
+  out="$(
+    PATH="$drop_dir/none" SUDO_USER="alice" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      run_as_install_user true
+    ' _ "$LIB_INSTALL" 2>&1
+  )" || rc=$?
+  assert_eq "1" "$rc" "missing all privilege-drop binaries fails"
+  assert_contains "$out" "neither runuser, su, nor sudo found" "clear error when no privilege dropper exists"
+}
+
+test_e2e_root_without_sudo() {
+  setup_case "e2e_root_no_sudo"
+  local no_sudo_bin="$CASE_DIR/no_sudo_bin"
+  local bin_dir="$CASE_HOME/.local/bin"
+  local sys_bin_dir="$CASE_DIR/opt/bin"
+  local desktop_file="$XDG_CONFIG_HOME/autostart/backrest.desktop"
+  local unit_capture="$MOCK_CAPTURE_DIR/etc/systemd/system/backrest.service"
+  local out
+
+  make_mock_backrest "$CASE_STAGE/backrest" "v1.9.0"
+
+  # 1. Rootless tray install & uninstall without sudo binary in PATH
+  setup_no_sudo_bin "$no_sudo_bin"
+  out="$(PATH="$no_sudo_bin" "$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-local)"
+  assert_executable "$bin_dir/backrest" "rootless tray without sudo installed"
+  assert_file_exists "$desktop_file" "rootless tray without sudo desktop created"
+  assert_contains "$out" "Install mode     : tray" "rootless tray without sudo summary"
+  PATH="$no_sudo_bin" "$CASE_STAGE/uninstall.sh" --bin-dir "$bin_dir" >/dev/null
+  assert_not_exists "$bin_dir/backrest" "rootless uninstall without sudo removed binary"
+
+  # 2. Mock root (--root --no-tray) service install & uninstall without sudo binary in PATH
+  make_mock_id "$no_sudo_bin" "0" "root"
+  : > "$MOCK_LOG"
+  out="$(PATH="$no_sudo_bin" "$CASE_STAGE/install.sh" --root --no-tray --bin-dir "$sys_bin_dir" --from-local)"
+  assert_executable "$sys_bin_dir/backrest" "--root service binary installed without sudo"
+  assert_file_exists "$unit_capture" "--root systemd unit created without sudo"
+  assert_contains "$(cat "$unit_capture")" "User=root" "--root systemd User=root"
+  assert_contains "$(cat "$unit_capture")" "Group=root" "--root systemd Group=root"
+  assert_mock_logged "$MOCK_LOG" "systemctl enable backrest" "--root systemctl enable"
+  assert_mock_logged "$MOCK_LOG" "systemctl start backrest" "--root systemctl start"
+  assert_no_sudo_called "$MOCK_LOG" "--root service install must not call sudo"
+
+  out="$(PATH="$no_sudo_bin" "$CASE_STAGE/uninstall.sh" --root --bin-dir "$sys_bin_dir")"
+  assert_contains "$out" "Uninstall complete." "--root uninstall completes without sudo"
+  assert_not_exists "$sys_bin_dir/backrest" "--root uninstall removed binary"
+  assert_no_sudo_called "$MOCK_LOG" "--root uninstall must not call sudo"
+
+  # 3. Mock root with SUDO_USER in tray mode without sudo binary (uses runuser)
+  make_mock_id "$no_sudo_bin" "0" "users"
+  make_mock_runuser "$no_sudo_bin"
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$no_sudo_bin" SUDO_USER="$(whoami)" HOME="/root" \
+      "$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-local
+  )"
+  assert_executable "$bin_dir/backrest" "SUDO_USER tray binary installed without sudo"
+  assert_file_exists "$desktop_file" "SUDO_USER tray desktop created without sudo"
+  assert_mock_logged "$MOCK_LOG" "runuser -u $(whoami) -- tee $desktop_file" "SUDO_USER tray creates desktop via runuser"
+  assert_no_sudo_called "$MOCK_LOG" "SUDO_USER tray without sudo must not call sudo"
+
+  PATH="$no_sudo_bin" SUDO_USER="$(whoami)" HOME="/root" \
+    "$CASE_STAGE/install.sh" --uninstall --bin-dir "$bin_dir" >/dev/null
+  assert_not_exists "$bin_dir/backrest" "SUDO_USER uninstall without sudo removed binary"
+  assert_not_exists "$desktop_file" "SUDO_USER uninstall without sudo removed desktop"
+}
+
+test_install_group_primary_group() {
+  setup_case "install_group"
+  local group_bin="$CASE_DIR/group_bin"
+  mkdir -p "$group_bin"
+  make_mock_id "$group_bin" "1000" "users"
+
+  # 1. Unit test: INSTALL_GROUP renders into systemd Group= and openrc command_user=
+  #    even when user name != primary group name (e.g. openSUSE users).
+  PATH="$group_bin:$PATH" bash -c '
+    set -euo pipefail
+    lib="$1"
+    set --
+    source "$lib"
+    INSTALL_USER="opensuse_user"
+    INSTALL_GROUP="$(id -gn "$INSTALL_USER" 2>/dev/null || true)"
+    : "${INSTALL_GROUP:=$INSTALL_USER}"
+    BIN_PATH="/usr/local/bin/backrest"
+    create_systemd_service >/dev/null
+    create_openrc_service >/dev/null
+  ' _ "$LIB_INSTALL"
+
+  local unit_capture="$MOCK_CAPTURE_DIR/etc/systemd/system/backrest.service"
+  local initd_capture="$MOCK_CAPTURE_DIR/etc/init.d/backrest"
+  assert_file_exists "$unit_capture" "systemd unit captured"
+  assert_file_exists "$initd_capture" "openrc script captured"
+  assert_contains "$(cat "$unit_capture")" "User=opensuse_user" "systemd User"
+  assert_contains "$(cat "$unit_capture")" "Group=users" "systemd Group uses INSTALL_GROUP"
+  assert_contains "$(cat "$initd_capture")" 'command_user="opensuse_user:users"' "openrc command_user uses INSTALL_USER:INSTALL_GROUP"
+
+  # 2. Unit test: fallback to INSTALL_USER when id -gn fails
+  make_mock_id "$group_bin" "1000" "__FAIL__"
+  local resolved_group
+  resolved_group="$(
+    PATH="$group_bin:$PATH" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      printf "%s:%s\n" "$INSTALL_USER" "$INSTALL_GROUP"
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_eq "$(whoami):$(whoami)" "$resolved_group" "INSTALL_GROUP falls back to INSTALL_USER when id -gn fails"
+
+  # 3. E2E test: --no-tray renders Group=users from id -gn
+  make_mock_id "$group_bin" "$(id -u)" "users"
+  : > "$MOCK_LOG"
+  make_mock_backrest "$CASE_STAGE/backrest" "v1.8.0"
+  rm -f "$unit_capture"
+  PATH="$group_bin:$PATH" run_with_tty_fallback \
+    "$CASE_STAGE/install.sh" --no-tray --bin-dir "$CASE_HOME/.local/bin" >/dev/null
+  assert_file_exists "$unit_capture" "e2e systemd unit captured"
+  assert_contains "$(cat "$unit_capture")" "User=$(whoami)" "e2e systemd User"
+  assert_contains "$(cat "$unit_capture")" "Group=users" "e2e systemd Group=users"
+}
+
+test_macos_launchd_uid_and_session_guard() {
+  setup_case "unit_launchd_helpers"
+  local mock_darwin_bin="$CASE_DIR/darwin_bin"
+  mkdir -p "$mock_darwin_bin"
+
+  cat > "$mock_darwin_bin/launchctl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${MOCK_LOG:-}" ]; then
+  printf 'launchctl %s\n' "$*" >> "$MOCK_LOG"
+fi
+if [ "${1:-}" = "print" ] && [ "${MOCK_LAUNCHCTL_GUI_EXISTS:-true}" != "true" ]; then
+  exit 113
+fi
+exit 0
+EOF
+  chmod +x "$mock_darwin_bin/launchctl"
+
+  # 1. target_uid prefers SUDO_UID over id -u
+  make_mock_id "$mock_darwin_bin" "501" "staff"
+  local uid_res
+  uid_res="$(
+    PATH="$mock_darwin_bin:$PATH" SUDO_UID="502" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      target_uid
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_eq "502" "$uid_res" "target_uid returns SUDO_UID when set"
+
+  uid_res="$(
+    PATH="$mock_darwin_bin:$PATH" SUDO_UID="" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      target_uid
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_eq "501" "$uid_res" "target_uid falls back to id -u when SUDO_UID unset"
+
+  # 2. require_darwin_user_uid rejects uid 0 and accepts non-zero uid
+  make_mock_id "$mock_darwin_bin" "0" "wheel"
+  local rc=0 out
+  out="$(
+    PATH="$mock_darwin_bin:$PATH" SUDO_UID="" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set -- --root
+      source "$lib"
+      require_darwin_user_uid
+    ' _ "$LIB_INSTALL" 2>&1
+  )" || rc=$?
+  assert_eq "1" "$rc" "require_darwin_user_uid rejects root uid 0"
+  assert_contains "$out" "graphical user session; root has none" "Darwin root error message"
+
+  # 3. enable_launchd_plist skips bootstrap gracefully when gui/$uid has no session
+  make_mock_id "$mock_darwin_bin" "501" "staff"
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$mock_darwin_bin:$PATH" SUDO_UID="501" MOCK_LAUNCHCTL_GUI_EXISTS="false" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      enable_launchd_plist
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_contains "$out" "Warning: gui/501 does not exist" "missing GUI session warning"
+  assert_contains "$out" "launchctl bootstrap gui/501 /Library/LaunchAgents/com.backrest.plist" "manual bootstrap instructions"
+  assert_mock_logged "$MOCK_LOG" "launchctl print gui/501" "checks gui/501 session"
+  assert_not_contains "$(cat "$MOCK_LOG")" "launchctl bootstrap" "skips bootstrap without GUI session"
+
+  # 4. enable_launchd_plist bootstraps and kickstarts when gui/$uid exists
+  : > "$MOCK_LOG"
+  out="$(
+    PATH="$mock_darwin_bin:$PATH" SUDO_UID="501" MOCK_LAUNCHCTL_GUI_EXISTS="true" bash -c '
+      set -euo pipefail
+      lib="$1"
+      set --
+      source "$lib"
+      enable_launchd_plist
+    ' _ "$LIB_INSTALL"
+  )"
+  assert_mock_logged "$MOCK_LOG" "launchctl print gui/501" "checks gui/501 before bootstrap"
+  assert_mock_logged "$MOCK_LOG" "launchctl bootout gui/501/com.backrest" "bootout before bootstrap"
+  assert_mock_logged "$MOCK_LOG" "launchctl bootstrap gui/501 /Library/LaunchAgents/com.backrest.plist" "bootstrap into gui/501"
+  assert_mock_logged "$MOCK_LOG" "launchctl kickstart -k gui/501/com.backrest" "kickstart gui/501"
+}
+
+test_e2e_staged_upgrade_preserves_existing_on_failure() {
+  setup_case "e2e_staged_upgrade"
+  local bin_dir="$CASE_HOME/.local/bin"
+  local desktop_file="$XDG_CONFIG_HOME/autostart/backrest.desktop"
+  local artifact tarball bad_tarball_elf bad_tarball_fail nonexec_tarball
+  local out rc orig_desktop
+
+  artifact="$(expected_release_artifact)"
+  tarball="$CASE_RELEASE/$artifact"
+  bad_tarball_elf="$CASE_RELEASE/bad_elf.tar.gz"
+  bad_tarball_fail="$CASE_RELEASE/bad_fail.tar.gz"
+  nonexec_tarball="$CASE_RELEASE/nonexec_ok.tar.gz"
+
+  export MOCK_CURL_EXPECTED_SUFFIX="/$artifact"
+  export MOCK_RELEASE_TARBALL="$tarball"
+
+  # 1. Install working v1.0.0 tray setup
+  make_release_tarball "v1.0.0" "$tarball"
+  "$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-release >/dev/null
+  assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "initial v1.0.0 installed"
+  assert_file_exists "$desktop_file" "initial desktop entry exists"
+  orig_desktop="$(cat "$desktop_file")"
+
+  # 2. Failed download (curl error) during tray upgrade leaves v1.0.0 untouched
+  local case_tmp="$TMPDIR/staged_check"
+  mkdir -p "$case_tmp"
+  export MOCK_RELEASE_TARBALL=""
+  rc=0
+  out="$(TMPDIR="$case_tmp" "$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --from-release 2>&1)" || rc=$?
+  assert_eq "22" "$rc" "failed curl exits 22"
+  assert_executable "$bin_dir/backrest" "v1.0.0 binary still executable after failed curl"
+  assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "v1.0.0 version preserved after failed curl"
+  assert_eq "$orig_desktop" "$(cat "$desktop_file")" "desktop entry preserved after failed curl"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after failed curl"
+
+  # 3. Tarball containing non-executable corrupt ELF binary fails validation before remove_all
+  local build_dir
+  build_dir="$("$REAL_MKTEMP" -d "$SANDBOX_ROOT/tmp/badelf.XXXXXX")"
+  printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00' > "$build_dir/backrest"
+  chmod 0644 "$build_dir/backrest"
+  tar -czf "$bad_tarball_elf" -C "$build_dir" backrest
+  "$REAL_RM" -rf "$build_dir"
+
+  export MOCK_RELEASE_TARBALL="$bad_tarball_elf"
+  rc=0
+  out="$(TMPDIR="$case_tmp" "$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --from-release 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "unusable ELF binary exits 1"
+  assert_contains "$out" "does not run on this system" "validation error message"
+  assert_executable "$bin_dir/backrest" "v1.0.0 binary still executable after bad ELF"
+  assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "v1.0.0 version preserved after bad ELF"
+  assert_eq "$orig_desktop" "$(cat "$desktop_file")" "desktop entry preserved after bad ELF"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after bad ELF"
+
+  # 4. Tarball containing script failing --version preserves existing install
+  build_dir="$("$REAL_MKTEMP" -d "$SANDBOX_ROOT/tmp/badfail.XXXXXX")"
+  cat > "$build_dir/backrest" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod 0755 "$build_dir/backrest"
+  tar -czf "$bad_tarball_fail" -C "$build_dir" backrest
+  "$REAL_RM" -rf "$build_dir"
+
+  export MOCK_RELEASE_TARBALL="$bad_tarball_fail"
+  rc=0
+  out="$(TMPDIR="$case_tmp" "$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --from-release 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "failing --version binary exits 1"
+  assert_contains "$out" "does not run on this system" "failing --version error message"
+  assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "v1.0.0 preserved after failing --version"
+  assert_eq "$orig_desktop" "$(cat "$desktop_file")" "desktop preserved after failing --version"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after failing --version"
+
+  # 5. Service-mode (--no-tray) upgrade with failed download never calls remove_binary / rm -f
+  : > "$MOCK_LOG"
+  export MOCK_RELEASE_TARBALL=""
+  rc=0
+  TMPDIR="$case_tmp" run_with_tty_fallback "$CASE_STAGE/install.sh" --no-tray --bin-dir "$bin_dir" --from-release >/dev/null 2>&1 || rc=$?
+  assert_eq "22" "$rc" "service-mode failed curl exits 22"
+  assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "v1.0.0 preserved in service-mode failed upgrade"
+  assert_not_contains "$(cat "$MOCK_LOG")" "rm -f" "remove_binary not called before download succeeds"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after service-mode failed curl"
+
+  # 6. Valid binary packaged as 0644 (non-executable) gets chmod 755 during validation and upgrades cleanly
+  build_dir="$("$REAL_MKTEMP" -d "$SANDBOX_ROOT/tmp/nonexecok.XXXXXX")"
+  make_mock_backrest "$build_dir/backrest" "v2.0.0"
+  chmod 0644 "$build_dir/backrest"
+  tar -czf "$nonexec_tarball" -C "$build_dir" backrest
+  "$REAL_RM" -rf "$build_dir"
+
+  export MOCK_RELEASE_TARBALL="$nonexec_tarball"
+  out="$(TMPDIR="$case_tmp" "$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --from-release)"
+  assert_executable "$bin_dir/backrest" "upgraded v2.0.0 binary is executable"
+  assert_eq "v2.0.0" "$("$bin_dir/backrest" --version)" "upgraded to v2.0.0"
+  assert_contains "$out" "Previous version : v1.0.0" "upgrade summary previous version"
+  assert_contains "$out" "New version      : v2.0.0" "upgrade summary new version"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after successful upgrade"
+}
+
 # =============================================================================
 # Execute suite
 # =============================================================================
@@ -1070,12 +1615,17 @@ run_test "syntax check (bash -n install.sh uninstall.sh)" test_syntax_check
 run_test "unit: extract_kv_bin (systemd/openrc/desktop, env, spaces)" test_extract_kv_bin
 run_test "unit: probe_bin_dir_writable (home, RO findmnt, /dev/null/sub, non-home)" test_probe_bin_dir_writable
 run_test "unit: needs_sudo (tray, SteamOS RO, --no-tray, system units, uninstall)" test_needs_sudo
+run_test "unit: root without sudo (ensure_sudo, sudo wrapper, runuser/su/sudo drop)" test_root_without_sudo_unit
+run_test "unit: macOS launchd helpers (target_uid, root check, gui session guard)" test_macos_launchd_uid_and_session_guard
+run_test "unit & e2e: INSTALL_GROUP primary group in systemd/openrc (openSUSE users)" test_install_group_primary_group
 run_test "e2e: rootless tray install -> upgrade -> --uninstall & uninstall.sh" test_e2e_rootless_tray_lifecycle
 run_test "e2e: simulated SteamOS RO /usr fallback to ~/.local/bin without sudo" test_e2e_steamos_ro_fallback
 run_test "e2e: --no-tray --bin-dir ~/.local/bin service mode runs sudo -v and systemctl" test_e2e_no_tray_service_mode
+run_test "e2e: rootless & root (--root / SUDO_USER) install/uninstall without sudo binary" test_e2e_root_without_sudo
 run_test "e2e: explicit BACKREST_BIN_DIR and --bin-dir=<dir> with spaces" test_e2e_explicit_bin_dir_and_spaces
 run_test "e2e: --help usage output and invalid --bin-dir failures" test_e2e_help_and_invalid_bin_dir
 run_test "e2e: locked-dir system-artifact --uninstall invokes sudo -v" test_e2e_locked_dir_uninstall_invokes_sudo
+run_test "e2e: staged upgrade preserves existing binary/service on download or validation failure" test_e2e_staged_upgrade_preserves_existing_on_failure
 
 echo ""
 echo "Summary: ${PASS_COUNT}/${TOTAL_COUNT} passed (${FAIL_COUNT} failed)"
