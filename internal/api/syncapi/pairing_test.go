@@ -479,6 +479,20 @@ func TestPairingTokenMaxUsesEnforced(t *testing.T) {
 
 	tryConnect(t, ctx, peerClient1, peerClient1Config.Multihost.KnownHosts[0])
 
+	// Wait for the host to finish persisting client-1 and consuming the single-use
+	// pairing token; the server pairs concurrently with the client reaching CONNECTED.
+	testutil.Try(t, ctx, func() error {
+		hostCfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if len(hostCfg.GetMultihost().GetAuthorizedClients()) != 1 || len(hostCfg.GetMultihost().GetPairingTokens()) != 0 {
+			return fmt.Errorf("waiting for client-1 pairing commit on host (clients=%d, tokens=%d)",
+				len(hostCfg.GetMultihost().GetAuthorizedClients()), len(hostCfg.GetMultihost().GetPairingTokens()))
+		}
+		return nil
+	})
+
 	// Stop first client, start second client with same pairing secret.
 	cancelSync()
 	wg.Wait()
