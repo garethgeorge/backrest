@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Plan } from "../../../gen/ts/v1/config_pb";
 import { Button } from "../../components/ui/button";
 import { Flex, Heading, Text, Box, Group, IconButton } from "@chakra-ui/react";
-import { FiChevronDown } from "react-icons/fi";
+import { FiChevronDown, FiEdit2 } from "react-icons/fi";
 import {
   Tabs,
   TabsList,
@@ -96,61 +96,92 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     }
   };
 
+  const handleEditPlan = async () => {
+    const { AddPlanModal } = await import("./AddPlanModal");
+    showModal(<AddPlanModal template={plan} />);
+  };
+
   if (!repo) {
     return (
-      <Heading size="lg" color="red.500">
-        {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
-      </Heading>
+      <Flex gap={4} align="center" wrap="wrap">
+        <Heading size="lg" color="red.500" minW={0} overflowWrap="anywhere">
+          {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
+        </Heading>
+        <Button
+          variant="outline"
+          onClick={handleEditPlan}
+          data-testid="plan-edit"
+        >
+          <FiEdit2 />
+          {m.app_menu_edit_plan()}
+        </Button>
+      </Flex>
     );
   }
 
   return (
     <Box>
       <Flex gap={4} align="center" wrap="wrap" mb={4}>
-        <Heading size="xl">{plan.id}</Heading>
+        <Heading size="xl" minW={0} overflowWrap="anywhere">
+          {plan.id}
+        </Heading>
         <Box flex="1" />
 
-        <Group attached>
-          <SpinButton
-            type="primary"
-            onClickAsync={handleBackupNow}
-            data-testid="plan-backup-now"
+        <Flex gap={2} align="center" wrap="wrap">
+          <Button
+            variant="outline"
+            onClick={handleEditPlan}
+            data-testid="plan-edit"
           >
-            {m.plan_button_backup()}
-          </SpinButton>
-          <MenuRoot>
-            <MenuTrigger asChild>
-              <IconButton
-                variant="subtle"
-                colorPalette="blue"
-                aria-label={m.plan_view_more_actions()}
-              >
-                <FiChevronDown />
-              </IconButton>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
-                {m.op_type_dry_run_backup()}
-              </MenuItem>
-              <MenuItem
-                value="run-command"
-                onClick={async () => {
-                  const { RunCommandModal } =
-                    await import("../operations/RunCommandModal");
-                  showModal(<RunCommandModal repo={repo} />);
-                }}
-              >
-                {m.op_type_run_command()}
-              </MenuItem>
-              <MenuItem value="unlock" onClick={handleUnlockNow}>
-                {m.repo_button_unlock()}
-              </MenuItem>
-              <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
-                {m.plan_button_clear_history()}
-              </MenuItem>
-            </MenuContent>
-          </MenuRoot>
-        </Group>
+            <FiEdit2 />
+            {m.app_menu_edit_plan()}
+          </Button>
+
+          <Group attached>
+            <SpinButton
+              type="primary"
+              onClickAsync={handleBackupNow}
+              data-testid="plan-backup-now"
+            >
+              {m.plan_button_backup()}
+            </SpinButton>
+            <MenuRoot>
+              <MenuTrigger asChild>
+                <IconButton
+                  variant="subtle"
+                  colorPalette="blue"
+                  aria-label={m.plan_view_more_actions()}
+                >
+                  <FiChevronDown />
+                </IconButton>
+              </MenuTrigger>
+              <MenuContent>
+                <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
+                  {m.op_type_dry_run_backup()}
+                </MenuItem>
+                <MenuItem
+                  value="run-command"
+                  onClick={async () => {
+                    const { RunCommandModal } =
+                      await import("../operations/RunCommandModal");
+                    showModal(<RunCommandModal repo={repo} />);
+                  }}
+                >
+                  {m.op_type_run_command()}
+                </MenuItem>
+                <MenuItem value="unlock" onClick={handleUnlockNow}>
+                  {m.repo_button_unlock()}
+                </MenuItem>
+                <MenuItem
+                  value="clear-history"
+                  onClick={handleClearErrorHistory}
+                >
+                  {m.plan_button_clear_history()}
+                </MenuItem>
+              </MenuContent>
+            </MenuRoot>
+          </Group>
+        </Flex>
       </Flex>
 
       <TabsRoot defaultValue="tree" lazyMount>
