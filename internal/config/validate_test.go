@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
 )
 
 func TestCleanupOrphanedRemoteReposAndPlans(t *testing.T) {
@@ -229,6 +230,39 @@ func TestValidateRepoForgetPolicy(t *testing.T) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestValidateMultihostPairingTokens(t *testing.T) {
+	id, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey() error = %v", err)
+	}
+	cfg := &v1.Config{
+		Instance: "test",
+		Multihost: &v1.Multihost{
+			Identity: id,
+			PairingTokens: []*v1.Multihost_PairingToken{
+				{
+					Secret: "secret",
+					Label:  "bad",
+					Permissions: []*v1.Multihost_Permission{
+						{
+							Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+							Scopes: []string{"bad-scope"},
+						},
+					},
+				},
+			},
+		},
+	}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected ValidateConfig error for invalid pairing token scope")
+	}
+
+	cfg.Multihost.PairingTokens[0].Permissions[0].Scopes = []string{"repo:my-repo"}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("unexpected ValidateConfig error for valid pairing token scope: %v", err)
 	}
 }
 

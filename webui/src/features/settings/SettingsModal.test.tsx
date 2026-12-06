@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { create } from "@bufbuild/protobuf";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
@@ -7,12 +8,15 @@ import { renderWithProviders } from "../../test/render";
 import {
   makeConfig,
   makeFirstRunConfig,
+  makeRepo,
   connectError,
   Code,
 } from "../../test/proto";
 import { backrestService, authenticationService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { StringValueSchema } from "../../../gen/ts/types/value_pb";
+import { Multihost_Permission_Type } from "../../../gen/ts/v1/config_pb";
+import { GeneratePairingTokenResponseSchema } from "../../../gen/ts/v1/service_pb";
 
 // The modal renders inside a Portal (TwoPaneModal -> DialogRoot/Portal), so the
 // content lives on document.body; `screen` queries reach it. There is no
@@ -191,5 +195,290 @@ describe("SettingsModal (first-run path)", () => {
     expect(instanceInput).toBeDisabled();
     // A configured instance is past first-run: no initial-setup prompt.
     expect(screen.queryByText(initialSetupTitle)).not.toBeInTheDocument();
+  });
+});
+
+describe("SettingsModal (pairing token permissions)", () => {
+  const newUser = () => userEvent.setup({ pointerEventsCheck: 0 });
+
+  const multihostConfig = () =>
+    makeConfig({
+      instance: "server-1",
+      repos: [
+        makeRepo({ id: "shared-nas", guid: "guid-1" }),
+        makeRepo({ id: "local-only", guid: "guid-2" }),
+      ],
+      multihost: {
+        identity: { keyid: "server-keyid" },
+      },
+    });
+
+  it("shows default Push shared repos (*) permission when generating a pairing token", async () => {
+    const baseCfg = multihostConfig();
+    const tokenString = "server-keyid:secret123#server-1";
+    vi.mocked(backrestService.generatePairingToken).mockResolvedValue(
+      create(GeneratePairingTokenResponseSchema, { token: tokenString }),
+    );
+    vi.mocked(backrestService.getConfig).mockResolvedValue(
+      makeConfig({
+        instance: "server-1",
+        repos: baseCfg.repos,
+        multihost: {
+          identity: { keyid: "server-keyid" },
+          pairingTokens: [
+            {
+              secret: "secret123",
+              label: "laptop-1",
+              createdAtUnix: 1000n,
+              expiresAtUnix: 0n,
+              maxUses: 1,
+              uses: 0,
+              permissions: [
+                {
+                  type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+                  scopes: ["*"],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    renderWithProviders(<SettingsModal />, {
+      config: baseCfg,
+      statefulConfig: true,
+    });
+    const user = newUser();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+
+    expect(
+      screen.getByText(m.settings_modal_pairing_token_permissions_hint()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", {
+        name: m.settings_peer_permission_type(),
+      }),
+    ).toHaveTextContent(m.settings_modal_push_shared_repos());
+    expect(
+      screen.getByRole("combobox", {
+        name: m.settings_peer_permission_scopes(),
+      }),
+    ).toHaveTextContent(m.settings_permission_scope_all());
+
+    const labelInput = screen.getByPlaceholderText(
+      m.settings_modal_eg_laptop2({ example: "laptop-2" }),
+    );
+    await user.type(labelInput, "laptop-1");
+
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.generatePairingToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          label: "laptop-1",
+          ttlSeconds: 3600n,
+          maxUses: 1,
+          permissions: [
+            expect.objectContaining({
+              type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+              scopes: ["*"],
+            }),
+          ],
+        }),
+      ),
+    );
+
+    expect(
+      await screen.findByText(`${m.settings_modal_push_shared_repos()} (*)`),
+    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue(tokenString)).toBeInTheDocument();
+  });
+
+  it("allows scoping a pairing token to specific repositories", async () => {
+    const baseCfg = multihostConfig();
+    vi.mocked(backrestService.generatePairingToken).mockResolvedValue(
+      create(GeneratePairingTokenResponseSchema, {
+        token: "server-keyid:secret456#server-1",
+      }),
+    );
+    vi.mocked(backrestService.getConfig).mockResolvedValue(baseCfg);
+
+    renderWithProviders(<SettingsModal />, {
+      config: baseCfg,
+      statefulConfig: true,
+    });
+    const user = newUser();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+
+    const scopeTrigger = screen.getByRole("combobox", {
+      name: m.settings_peer_permission_scopes(),
+    });
+    await user.click(scopeTrigger);
+
+    // Deselect "*" and select "shared-nas"
+    await user.click(
+      await screen.findByRole("option", {
+        name: m.settings_permission_scope_all(),
+      }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "shared-nas" }),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.generatePairingToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          permissions: [
+            expect.objectContaining({
+              type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+              scopes: ["repo:shared-nas"],
+            }),
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("allows removing default permissions, re-adding, and resetting on reopen", async () => {
+    const baseCfg = multihostConfig();
+    vi.mocked(backrestService.generatePairingToken).mockResolvedValue(
+      create(GeneratePairingTokenResponseSchema, {
+        token: "server-keyid:secret789#server-1",
+      }),
+    );
+    vi.mocked(backrestService.getConfig).mockResolvedValue(baseCfg);
+
+    renderWithProviders(<SettingsModal />, {
+      config: baseCfg,
+      statefulConfig: true,
+    });
+    const user = newUser();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: m.settings_modal_remove_permission(),
+      }),
+    );
+
+    expect(
+      screen.queryByRole("combobox", {
+        name: m.settings_peer_permission_type(),
+      }),
+    ).not.toBeInTheDocument();
+
+    // Add permission back and remove again to verify Add Permission works in pairing form
+    await user.click(
+      screen.getByRole("button", { name: m.settings_peer_add_permission() }),
+    );
+    expect(
+      screen.getByRole("combobox", {
+        name: m.settings_peer_permission_type(),
+      }),
+    ).toHaveTextContent(m.settings_modal_push_shared_repos());
+
+    await user.click(
+      screen.getByRole("button", {
+        name: m.settings_modal_remove_permission(),
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.generatePairingToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          permissions: [],
+        }),
+      ),
+    );
+
+    // Reopen the generate form: default permission should be restored
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+    expect(
+      screen.getByRole("combobox", {
+        name: m.settings_peer_permission_type(),
+      }),
+    ).toHaveTextContent(m.settings_modal_push_shared_repos());
+  });
+
+  it("displays permissions summary on existing pairing tokens", async () => {
+    primeDefaults();
+    const cfg = makeConfig({
+      instance: "server-1",
+      multihost: {
+        identity: { keyid: "server-keyid" },
+        pairingTokens: [
+          {
+            secret: "s1",
+            label: "scoped-token",
+            createdAtUnix: 1000n,
+            expiresAtUnix: 0n,
+            maxUses: 0,
+            uses: 0,
+            permissions: [
+              {
+                type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+                scopes: ["repo:shared-nas"],
+              },
+            ],
+          },
+          {
+            secret: "s2",
+            label: "no-perms-token",
+            createdAtUnix: 1000n,
+            expiresAtUnix: 0n,
+            maxUses: 1,
+            uses: 0,
+            permissions: [],
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<SettingsModal />, { config: cfg });
+
+    expect(
+      await screen.findByText(
+        `${m.settings_modal_push_shared_repos()} (repo:shared-nas)`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.settings_modal_pairing_token_no_permissions()),
+    ).toBeInTheDocument();
   });
 });

@@ -28,7 +28,10 @@ import {
   UserSchema,
   MultihostSchema,
   Multihost_PeerSchema,
+  Multihost_PermissionSchema,
   Multihost_Permission_Type,
+  Multihost_Permission_TypeSchema,
+  type Multihost_Permission,
 } from "../../../gen/ts/v1/config_pb";
 import { GeneratePairingTokenRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { useSyncStates } from "../../state/peerStates";
@@ -55,6 +58,62 @@ import {
 import { SectionCard } from "../../components/common/SectionCard";
 import { ToggleField } from "../../components/common/ToggleField";
 
+interface PermissionFormItem {
+  type: string;
+  scopes?: string[];
+}
+
+const DEFAULT_PAIRING_TOKEN_PERMISSIONS: PermissionFormItem[] = [
+  {
+    type: "PERMISSION_RECEIVE_SHARED_REPOS",
+    scopes: ["*"],
+  },
+];
+
+const clonePermissionItems = (
+  items: PermissionFormItem[],
+): PermissionFormItem[] =>
+  items.map((p) => ({
+    type: p.type,
+    ...(p.scopes !== undefined ? { scopes: [...p.scopes] } : {}),
+  }));
+
+const permissionTypeLabel = (type: Multihost_Permission_Type | string): string => {
+  switch (type) {
+    case Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS:
+    case "PERMISSION_RECEIVE_SHARED_REPOS":
+      return m.settings_modal_push_shared_repos();
+    case Multihost_Permission_Type.PERMISSION_READ_OPERATIONS:
+    case "PERMISSION_READ_OPERATIONS":
+      return m.settings_permission_read_ops();
+    case Multihost_Permission_Type.PERMISSION_READ_CONFIG:
+    case "PERMISSION_READ_CONFIG":
+      return m.settings_permission_read_config();
+    case Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG:
+    case "PERMISSION_READ_WRITE_CONFIG":
+      return m.settings_permission_edit_repo();
+    default:
+      return String(type);
+  }
+};
+
+const formatPermissionsSummary = (
+  perms: Multihost_Permission[] | undefined,
+): string => {
+  if (!perms || perms.length === 0) {
+    return m.settings_modal_pairing_token_no_permissions();
+  }
+  return perms
+    .map((perm) => {
+      const label = permissionTypeLabel(perm.type);
+      if (perm.scopes && perm.scopes.length > 0) {
+        return `${label} (${perm.scopes.join(", ")})`;
+      }
+      return label;
+    })
+    .join(", ");
+};
+
 export const SettingsModal = () => {
   const [config, setConfig] = useConfig();
   const showModal = useShowModal();
@@ -67,6 +126,9 @@ export const SettingsModal = () => {
   const [tokenLabel, setTokenLabel] = useState("");
   const [tokenTtl, setTokenTtl] = useState("3600");
   const [tokenMaxUses, setTokenMaxUses] = useState(1);
+  const [tokenPermissions, setTokenPermissions] = useState<PermissionFormItem[]>(
+    () => clonePermissionItems(DEFAULT_PAIRING_TOKEN_PERMISSIONS),
+  );
   const [generatedToken, setGeneratedToken] = useState("");
   const [generateLoading, setGenerateLoading] = useState(false);
   const [initialTokenCount] = useState(
@@ -128,19 +190,22 @@ export const SettingsModal = () => {
           label: tokenLabel,
           ttlSeconds: BigInt(parseInt(tokenTtl)),
           maxUses: tokenMaxUses,
-          // Newly paired clients receive only the right to be pushed shared
-          // repos. The host owner can edit the authorized_client entry after
-          // pairing to grant additional permissions if needed.
-          permissions: [
-            {
-              type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
-              scopes: ["*"],
-            },
-          ],
+          permissions: tokenPermissions.map((p) => {
+            const enumVal = Multihost_Permission_TypeSchema.values.find(
+              (v) => v.name === p.type,
+            );
+            return create(Multihost_PermissionSchema, {
+              type:
+                enumVal?.number ??
+                Multihost_Permission_Type.PERMISSION_UNKNOWN,
+              scopes: p.scopes ?? [],
+            });
+          }),
         }),
       );
       setGeneratedToken(resp.token);
       await refreshConfig();
+      setShowGenerateForm(false);
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.settings_modal_failed_to_generate_pairing_token()));
     } finally {
@@ -510,6 +575,15 @@ export const SettingsModal = () => {
                         width="full"
                       />
                     </Field>
+                    <PeerPermissionsTile
+                      permissions={tokenPermissions}
+                      onUpdate={setTokenPermissions}
+                      config={config}
+                      peerType="authorizedClient"
+                    />
+                    <Text fontSize="xs" color="fg.muted">
+                      {m.settings_modal_pairing_token_permissions_hint()}
+                    </Text>
                     <Flex gap={2}>
                       <Button
                         size="sm"
@@ -524,6 +598,11 @@ export const SettingsModal = () => {
                         onClick={() => {
                           setShowGenerateForm(false);
                           setGeneratedToken("");
+                          setTokenPermissions(
+                            clonePermissionItems(
+                              DEFAULT_PAIRING_TOKEN_PERMISSIONS,
+                            ),
+                          );
                         }}
                       >
                         {m.button_cancel()}
@@ -543,6 +622,9 @@ export const SettingsModal = () => {
                     setTokenLabel("");
                     setTokenTtl("3600");
                     setTokenMaxUses(1);
+                    setTokenPermissions(
+                      clonePermissionItems(DEFAULT_PAIRING_TOKEN_PERMISSIONS),
+                    );
                   }}
                   width="full"
                 >
@@ -625,6 +707,8 @@ const PairingTokenItem = ({
         ? `Expired ${new Date(Number(token.expiresAtUnix) * 1000).toLocaleString()}`
         : `Expires ${new Date(Number(token.expiresAtUnix) * 1000).toLocaleString()}`;
 
+  const permissionsSummary = formatPermissionsSummary(token.permissions);
+
   return (
     <Box p={3} borderWidth="1px" borderRadius="md">
       <Flex justify="space-between" align="center" width="full">
@@ -634,6 +718,9 @@ const PairingTokenItem = ({
           </Text>
           <Text fontSize="xs" color={isExpired ? "red.500" : "gray.500"}>
             {expiryText} -- {usesText}
+          </Text>
+          <Text fontSize="xs" color="fg.muted">
+            {permissionsSummary}
           </Text>
         </Stack>
         <Flex gap={1} align="center">
@@ -964,6 +1051,19 @@ const PeerPermissionsTile = ({
 }: any) => {
   const isAuthorizedClient = peerType === "authorizedClient";
 
+  const knownRepoValues = new Set([
+    "*",
+    ...(config.repos || []).map((repo: any) => `repo:${repo.id}`),
+  ]);
+  const extraScopeItems: { label: string; value: string }[] = [];
+  for (const perm of permissions as PermissionFormItem[]) {
+    for (const s of perm.scopes || []) {
+      if (s && !knownRepoValues.has(s)) {
+        knownRepoValues.add(s);
+        extraScopeItems.push({ label: s, value: s });
+      }
+    }
+  }
   const repoOptions = createListCollection({
     items: [
       { label: m.settings_permission_scope_all(), value: "*" },
@@ -971,6 +1071,7 @@ const PeerPermissionsTile = ({
         label: repo.id,
         value: `repo:${repo.id}`,
       })),
+      ...extraScopeItems,
     ],
   });
 
@@ -983,7 +1084,7 @@ const PeerPermissionsTile = ({
   //     supports per-repo scopes). The other enum values exist on the proto
   //     but are no-ops on the host, so we don't expose them in the UI.
   // Permission type values must match what toJson produces for enum fields (string names, not numbers).
-  const permissionTypeItems = isAuthorizedClient
+  const basePermissionTypeItems = isAuthorizedClient
     ? [
         {
           label: m.settings_modal_push_shared_repos(),
@@ -1004,6 +1105,16 @@ const PeerPermissionsTile = ({
           value: "PERMISSION_RECEIVE_SHARED_REPOS",
         },
       ];
+  const permissionTypeItems = [...basePermissionTypeItems];
+  for (const perm of permissions as PermissionFormItem[]) {
+    const val = perm.type?.toString();
+    if (val && !permissionTypeItems.some((item) => item.value === val)) {
+      permissionTypeItems.push({
+        label: permissionTypeLabel(val),
+        value: val,
+      });
+    }
+  }
   const permissionTypeOptions = createListCollection({
     items: permissionTypeItems,
   });
@@ -1020,7 +1131,7 @@ const PeerPermissionsTile = ({
     const defaultType = isAuthorizedClient
       ? "PERMISSION_RECEIVE_SHARED_REPOS"
       : "PERMISSION_READ_OPERATIONS";
-    const next: any = { type: defaultType };
+    const next: PermissionFormItem = { type: defaultType };
     if (showScopesFor(defaultType)) {
       next.scopes = ["*"];
     }
@@ -1035,7 +1146,17 @@ const PeerPermissionsTile = ({
 
   const handleUpdate = (index: number, field: string, val: any) => {
     const next = [...permissions];
-    next[index] = { ...next[index], [field]: val };
+    if (field === "type") {
+      const updated: PermissionFormItem = { ...next[index], type: val };
+      if (!showScopesFor(val)) {
+        delete updated.scopes;
+      } else if (!updated.scopes || updated.scopes.length === 0) {
+        updated.scopes = ["*"];
+      }
+      next[index] = updated;
+    } else {
+      next[index] = { ...next[index], [field]: val };
+    }
     onUpdate(next);
   };
 
@@ -1085,7 +1206,7 @@ const PeerPermissionsTile = ({
                 <SelectRoot
                   multiple
                   collection={repoOptions}
-                  value={perm.scopes}
+                  value={perm.scopes || []}
                   onValueChange={(e: any) =>
                     handleUpdate(index, "scopes", e.value)
                   }
