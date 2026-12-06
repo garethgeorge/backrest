@@ -83,24 +83,31 @@ func (r *Repo) commandWithContext(ctx context.Context, subcommandArgs []string, 
 	extraArgs := opt.ExtraArgs()
 	extraEnv := opt.ExtraEnv()
 
-	var fullCmd []string
-	fullCmd = append(fullCmd, opt.PrefixCmd()...)
-	if r.cmd != "" {
-		fullCmd = append(fullCmd, r.cmd)
+	var cmdName string
+	var cmdArgs []string
+	prefixCmd := opt.PrefixCmd()
+	if len(prefixCmd) > 0 {
+		cmdName = prefixCmd[0]
+		cmdArgs = append(cmdArgs, prefixCmd[1:]...)
+		if r.cmd != "" {
+			cmdArgs = append(cmdArgs, r.cmd)
+		}
+	} else {
+		cmdName = r.cmd
 	}
 
 	// Suppress ambient rustic.toml loading unless the user explicitly specified a profile.
 	if !hasProfileOverride(extraArgs, extraEnv) {
 		if profPath, err := getEmptyProfilePath(); err == nil && profPath != "" {
-			fullCmd = append(fullCmd, "--use-profile", profPath)
+			cmdArgs = append(cmdArgs, "--use-profile", profPath)
 		}
 	}
 
-	fullCmd = append(fullCmd, subcommandArgs...)
-	fullCmd = append(fullCmd, extraArgs...)
-	fullCmd = append(fullCmd, positionalArgs...)
+	cmdArgs = append(cmdArgs, subcommandArgs...)
+	cmdArgs = append(cmdArgs, extraArgs...)
+	cmdArgs = append(cmdArgs, positionalArgs...)
 
-	cmd := exec.CommandContext(ctx, fullCmd[0], fullCmd[1:]...)
+	cmd := exec.CommandContext(ctx, cmdName, cmdArgs...)
 	platformutil.SetPlatformOptions(cmd)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	return cmd
@@ -472,7 +479,7 @@ func (r *Repo) Restore(ctx context.Context, snapshotSpec string, target string, 
 
 // Dump streams file (raw) or directory (tar) from snapshotId:filePath to output.
 func (r *Repo) Dump(ctx context.Context, snapshotId string, filePath string, output io.Writer, opts ...GenericOption) error {
-	cleanPath := strings.TrimPrefix(strings.ReplaceAll(filePath, "\\", "/"), "/")
+	cleanPath := normalizeSnapshotDir(filePath)
 	snapSpec := snapshotId + ":" + cleanPath
 
 	cmd := r.commandWithContext(ctx, []string{"dump", "--archive", "auto"}, []string{snapSpec}, opts...)

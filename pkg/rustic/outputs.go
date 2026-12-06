@@ -328,6 +328,11 @@ type rusticLsNode struct {
 func normalizeSnapshotDir(dirPath string) string {
 	norm := strings.ReplaceAll(dirPath, "\\", "/")
 	norm = strings.Trim(norm, "/")
+	// Rustic stores Windows drive letters as top-level directories without ':' (e.g. C:\foo -> C/foo).
+	if len(norm) >= 2 && ((norm[0] >= 'A' && norm[0] <= 'Z') || (norm[0] >= 'a' && norm[0] <= 'z')) && norm[1] == ':' {
+		norm = norm[:1] + norm[2:]
+		norm = strings.Trim(norm, "/")
+	}
 	return norm
 }
 

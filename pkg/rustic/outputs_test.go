@@ -165,6 +165,14 @@ func TestParseLsOutput(t *testing.T) {
 	if len(entriesNested) != 2 || entriesNested[0].Path != "/tmp/src/a.txt" || entriesNested[0].Name != "a.txt" || entriesNested[1].Path != "/tmp/src/sub" {
 		t.Fatalf("unexpected nested ls entries: %+v", entriesNested)
 	}
+
+	entriesWindows, err := parseLsOutput([]byte(raw), `C:\Users\alice\docs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entriesWindows) != 2 || entriesWindows[0].Path != "/C/Users/alice/docs/a.txt" || entriesWindows[0].Name != "a.txt" || entriesWindows[1].Path != "/C/Users/alice/docs/sub" {
+		t.Fatalf("unexpected windows ls entries: %+v", entriesWindows)
+	}
 }
 
 func TestParseRepoInfoOutput(t *testing.T) {

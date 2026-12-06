@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,11 +18,34 @@ import (
 	"github.com/garethgeorge/backrest/test/helpers"
 )
 
+// canonicalTempDir expands symlinks and Windows 8.3 short names (e.g. RUNNER~1)
+// so test source paths match the canonical paths recorded in snapshot trees.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+	return resolved
+}
+
+// toSnapshotPath converts a local filesystem directory path into the snapshot
+// tree path format shared by restic and rustic (e.g. C:\foo -> /C/foo).
+func toSnapshotPath(p string) string {
+	slash := filepath.ToSlash(p)
+	if runtime.GOOS == "windows" {
+		return "/" + strings.TrimPrefix(strings.ReplaceAll(slash, ":", ""), "/")
+	}
+	return slash
+}
+
 func TestRusticLifecycleIntegration(t *testing.T) {
 	bin := helpers.RusticBinary(t)
-	tmp := t.TempDir()
+	tmp := canonicalTempDir(t)
 	repoDir := filepath.Join(tmp, "repo")
 	srcDir := filepath.Join(tmp, "src")
+	snapSrcDir := toSnapshotPath(srcDir)
 	if err := os.MkdirAll(filepath.Join(srcDir, "sub"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -127,9 +151,9 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 		t.Fatalf("unexpected root entries: %+v", rootEntries)
 	}
 
-	_, srcEntries, err := repo.ListDirectory(ctx, sum1.SnapshotId, srcDir)
+	_, srcEntries, err := repo.ListDirectory(ctx, sum1.SnapshotId, snapSrcDir)
 	if err != nil {
-		t.Fatalf("ListDirectory(%s) failed: %v", srcDir, err)
+		t.Fatalf("ListDirectory(%s) failed: %v", snapSrcDir, err)
 	}
 	names := map[string]bool{}
 	for _, e := range srcEntries {
@@ -147,7 +171,7 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 
 	// 7. Dump file (raw) and directory (tar).
 	var fileDump bytes.Buffer
-	if err := repo.Dump(ctx, sum1.SnapshotId, filepath.ToSlash(filepath.Join(srcDir, "hello.txt")), &fileDump); err != nil {
+	if err := repo.Dump(ctx, sum1.SnapshotId, path.Join(snapSrcDir, "hello.txt"), &fileDump); err != nil {
 		t.Fatalf("Dump(file) failed: %v", err)
 	}
 	if fileDump.String() != "hello rustic\n" {
@@ -155,7 +179,7 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 	}
 
 	var dirDump bytes.Buffer
-	if err := repo.Dump(ctx, sum1.SnapshotId, filepath.ToSlash(filepath.Join(srcDir, "sub")), &dirDump); err != nil {
+	if err := repo.Dump(ctx, sum1.SnapshotId, path.Join(snapSrcDir, "sub"), &dirDump); err != nil {
 		t.Fatalf("Dump(dir) failed: %v", err)
 	}
 	tr := tar.NewReader(&dirDump)
@@ -187,7 +211,7 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 	if rsum == nil || rsum.MessageType != "summary" || rsum.TotalFiles < 3 || rsum.FilesRestored != rsum.TotalFiles {
 		t.Fatalf("unexpected restore summary: %+v", rsum)
 	}
-	gotHello, err := os.ReadFile(filepath.Join(restoreFull, srcDir, "hello.txt"))
+	gotHello, err := os.ReadFile(filepath.Join(restoreFull, filepath.FromSlash(strings.TrimPrefix(snapSrcDir, "/")), "hello.txt"))
 	if err != nil || string(gotHello) != "hello rustic\n" {
 		t.Fatalf("restored hello.txt mismatch: err=%v content=%q", err, string(gotHello))
 	}
@@ -196,7 +220,7 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(restoreSub), 0755); err != nil {
 		t.Fatal(err)
 	}
-	subSpec := sum1.SnapshotId + ":" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(srcDir, "sub")), "/")
+	subSpec := sum1.SnapshotId + ":" + strings.TrimPrefix(path.Join(snapSrcDir, "sub"), "/")
 	if _, err := repo.Restore(ctx, subSpec, restoreSub, nil); err != nil {
 		t.Fatalf("Restore(sub) failed: %v", err)
 	}
@@ -209,7 +233,7 @@ func TestRusticLifecycleIntegration(t *testing.T) {
 	if err := os.MkdirAll(restoreSpecialDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	specialSpec := sum1.SnapshotId + ":" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(srcDir, specialFileName)), "/")
+	specialSpec := sum1.SnapshotId + ":" + strings.TrimPrefix(path.Join(snapSrcDir, specialFileName), "/")
 	specialDest := filepath.Join(restoreSpecialDir, specialFileName)
 	if _, err := repo.Restore(ctx, specialSpec, specialDest, nil); err != nil {
 		t.Fatalf("Restore(special file) failed: %v", err)
@@ -351,13 +375,14 @@ func TestRusticPartialBackupAndAmbientProfileIsolation(t *testing.T) {
 func TestResticRusticCrossCompatibility(t *testing.T) {
 	resticBin := helpers.ResticBinary(t)
 	rusticBin := helpers.RusticBinary(t)
-	tmp := t.TempDir()
+	tmp := canonicalTempDir(t)
 	ctx := context.Background()
 
 	// Case A: Repo created & backed up with restic, read & restored with rustic.
 	t.Run("restic write -> rustic read", func(t *testing.T) {
 		repoDir := filepath.Join(tmp, "repo-restic")
 		srcDir := filepath.Join(tmp, "src-a")
+		snapSrcDir := toSnapshotPath(srcDir)
 		if err := os.MkdirAll(srcDir, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -382,12 +407,12 @@ func TestResticRusticCrossCompatibility(t *testing.T) {
 		if err != nil || len(snaps) != 1 || snaps[0].Id != sum.SnapshotId {
 			t.Fatalf("rustic Snapshots() on restic repo failed: err=%v snaps=%+v", err, snaps)
 		}
-		_, entries, err := ru.ListDirectory(ctx, sum.SnapshotId, srcDir)
+		_, entries, err := ru.ListDirectory(ctx, sum.SnapshotId, snapSrcDir)
 		if err != nil || len(entries) != 1 || entries[0].Name != "file.txt" {
 			t.Fatalf("rustic ListDirectory() on restic repo failed: err=%v entries=%+v", err, entries)
 		}
 		var dumped bytes.Buffer
-		if err := ru.Dump(ctx, sum.SnapshotId, filepath.ToSlash(filepath.Join(srcDir, "file.txt")), &dumped); err != nil || dumped.String() != "from restic\n" {
+		if err := ru.Dump(ctx, sum.SnapshotId, path.Join(snapSrcDir, "file.txt"), &dumped); err != nil || dumped.String() != "from restic\n" {
 			t.Fatalf("rustic Dump() failed: err=%v got=%q", err, dumped.String())
 		}
 	})

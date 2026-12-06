@@ -100,8 +100,15 @@ func TestValidateRepoPassword_Rustic(t *testing.T) {
 func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	bin := helpers.RusticBinary(t)
 	tmp := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = resolved
+	}
 	repoDir := filepath.Join(tmp, "repo")
 	srcDir := filepath.Join(tmp, "src")
+	snapSrcDir := filepath.ToSlash(srcDir)
+	if runtime.GOOS == "windows" {
+		snapSrcDir = "/" + strings.TrimPrefix(strings.ReplaceAll(snapSrcDir, ":", ""), "/")
+	}
 	if err := os.MkdirAll(filepath.Join(srcDir, "target"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +205,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 		t.Fatalf("SnapshotsForPlan() failed: err=%v snaps=%+v", err, snaps)
 	}
 
-	entries, err := rorch.ListSnapshotFiles(ctx, sum1.SnapshotId, srcDir)
+	entries, err := rorch.ListSnapshotFiles(ctx, sum1.SnapshotId, snapSrcDir)
 	if err != nil {
 		t.Fatalf("ListSnapshotFiles() error = %v", err)
 	}
@@ -210,7 +217,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 
 	// Dump raw file.
 	var dumpBuf bytes.Buffer
-	if err := rorch.Dump(ctx, sum1.SnapshotId, filepath.ToSlash(filepath.Join(srcDir, specialFile)), &dumpBuf); err != nil {
+	if err := rorch.Dump(ctx, sum1.SnapshotId, path.Join(snapSrcDir, specialFile), &dumpBuf); err != nil {
 		t.Fatalf("Dump() error = %v", err)
 	}
 	if dumpBuf.String() != "glob payload\n" {
@@ -219,7 +226,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 
 	// Restore ambiguous "target" subdir without picking up "nested/target".
 	restoreSubDir := filepath.Join(tmp, "restore-ambig")
-	restoreTargetPath := path.Join(filepath.ToSlash(srcDir), "target")
+	restoreTargetPath := path.Join(snapSrcDir, "target")
 	if _, err := rorch.Restore(ctx, sum1.SnapshotId, restoreTargetPath, restoreSubDir, nil); err != nil {
 		t.Fatalf("Restore(subdir) error = %v", err)
 	}
@@ -233,7 +240,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 
 	// Restore special glob filename.
 	restoreFileDir := filepath.Join(tmp, "restore-glob")
-	if _, err := rorch.Restore(ctx, sum1.SnapshotId, path.Join(filepath.ToSlash(srcDir), specialFile), restoreFileDir, nil); err != nil {
+	if _, err := rorch.Restore(ctx, sum1.SnapshotId, path.Join(snapSrcDir, specialFile), restoreFileDir, nil); err != nil {
 		t.Fatalf("Restore(special file) error = %v", err)
 	}
 	gotSpecial, err := os.ReadFile(filepath.Join(restoreFileDir, specialFile))
