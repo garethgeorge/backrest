@@ -288,4 +288,51 @@ describe("Sidebar navigation items", () => {
     expect(screen.getByTestId("location-probe")).toHaveTextContent("/");
     expect(dashboardBtn).toHaveAttribute("aria-current", "page");
   });
+
+  it("filters Remote Instances to authorizedClients and excludes knownHosts or deleted peers", async () => {
+    const config = makeConfig({
+      multihost: {
+        authorizedClients: [
+          create(Multihost_PeerSchema, {
+            instanceId: "authorized-peer",
+            keyid: "key-authorized",
+          }),
+        ],
+        knownHosts: [
+          create(Multihost_PeerSchema, {
+            instanceId: "known-host-peer",
+            keyid: "key-known-host",
+            instanceUrl: "https://known.example:9898",
+          }),
+        ],
+      },
+    });
+
+    vi.spyOn(peerStates, "useSyncStates").mockReturnValue([
+      create(PeerStateSchema, {
+        peerInstanceId: "authorized-peer",
+        peerKeyid: "key-authorized",
+      }),
+      create(PeerStateSchema, {
+        peerInstanceId: "known-host-peer",
+        peerKeyid: "key-known-host",
+      }),
+      create(PeerStateSchema, {
+        peerInstanceId: "deleted-peer",
+        peerKeyid: "key-deleted",
+      }),
+    ]);
+
+    renderWithProviders(<SidebarContent />, { config });
+
+    expect(
+      await screen.findByRole("button", { name: "authorized-peer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "known-host-peer" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "deleted-peer" }),
+    ).not.toBeInTheDocument();
+  });
 });
