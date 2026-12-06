@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,12 +137,14 @@ func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath stri
 		}
 	}
 
-	for _, f := range repoConfig.GetFlags() {
-		args, err := shlex.Split(ExpandEnv(f))
-		if err != nil {
-			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoConfig.Id, err)
-		}
-		opts = append(opts, restic.WithFlags(args...))
+	expandedURI := ExpandEnv(repoConfig.GetUri())
+
+	flags, err := prepareResticFlags(expandedURI, repoConfig.Id, repoConfig.GetFlags())
+	if err != nil {
+		return nil, err
+	}
+	if len(flags) > 0 {
+		opts = append(opts, restic.WithFlags(flags...))
 	}
 
 	// Resolve command prefix
@@ -153,14 +154,7 @@ func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath stri
 		opts = append(opts, extraOpts...)
 	}
 
-	// Add BatchMode=yes to sftp.args if it's not already set.
-	if slices.IndexFunc(repoConfig.GetFlags(), func(a string) bool {
-		return strings.Contains(a, "sftp.args")
-	}) == -1 {
-		opts = append(opts, restic.WithFlags("-o", "sftp.args=-oBatchMode=yes"))
-	}
-
-	repo := restic.NewRepo(resticPath, ExpandEnv(repoConfig.GetUri()), opts...)
+	repo := restic.NewRepo(resticPath, expandedURI, opts...)
 
 	return &RepoOrchestrator{
 		config:     config,
@@ -570,4 +564,156 @@ func escapeGlob(s string) string {
 		return windowsBracketReplacer.Replace(s)
 	}
 	return globEscapeReplacer.Replace(s)
+}
+
+func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error) {
+	var parsedFlags []string
+	for _, f := range rawFlags {
+		args, err := shlex.Split(ExpandEnv(f))
+		if err != nil {
+			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoID, err)
+		}
+		parsedFlags = append(parsedFlags, args...)
+	}
+
+	hasSftpCommand := false
+	hasSftpArgs := false
+	forEachResticOption(parsedFlags, func(opt string) string {
+		if hasOptionKey(opt, "sftp.command") {
+			hasSftpCommand = true
+		}
+		if hasOptionKey(opt, "sftp.args") {
+			hasSftpArgs = true
+		}
+		return opt
+	})
+
+	if hasSftpArgs && !hasSftpCommand {
+		forEachResticOption(parsedFlags, func(opt string) string {
+			val, ok := strings.CutPrefix(opt, "sftp.args=")
+			if !ok {
+				return opt
+			}
+			val = sanitizeSftpArgsValue(val)
+			if !strings.Contains(strings.ToLower(val), "batchmode") {
+				if val == "" {
+					val = "-oBatchMode=yes"
+				} else {
+					val = "-oBatchMode=yes " + val
+				}
+			}
+			out := "sftp.args=" + val
+			if strings.Contains(out, `"`) {
+				out = `"` + strings.ReplaceAll(out, `"`, `""`) + `"`
+			}
+			return out
+		})
+	} else if !hasSftpArgs && !hasSftpCommand && strings.HasPrefix(uri, "sftp:") {
+		parsedFlags = append(parsedFlags, "-o", "sftp.args=-oBatchMode=yes")
+	}
+
+	return parsedFlags, nil
+}
+
+func forEachResticOption(args []string, fn func(opt string) string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if rest, ok := strings.CutPrefix(arg, "--option="); ok {
+			args[i] = "--option=" + fn(rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(arg, "-o"); ok && rest != "" {
+			args[i] = "-o" + fn(rest)
+			continue
+		}
+		if (arg == "-o" || arg == "--option") && i+1 < len(args) {
+			args[i+1] = fn(args[i+1])
+			i++
+		}
+	}
+}
+
+func hasOptionKey(opt, key string) bool {
+	if strings.HasPrefix(opt, key+"=") {
+		return true
+	}
+	for _, part := range strings.Split(opt, ",") {
+		if strings.HasPrefix(strings.TrimSpace(part), key+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeSftpArgsValue rewrites legacy double-quoted paths inside sftp.args
+// (which cause restic's CSV --option parser to fail with `bare " in non-quoted-field`)
+// without altering backslashes (preserving Windows paths). Standalone paths
+// with whitespace are wrapped in single quotes for restic's sftp splitter;
+// OpenSSH -oKey="path with spaces" options preserve inner double quotes inside
+// single quotes so OpenSSH does not split the option value on whitespace.
+func sanitizeSftpArgsValue(val string) string {
+	val = strings.ReplaceAll(val, "-i @", "-i ")
+	if !strings.Contains(val, `"`) {
+		return val
+	}
+
+	var out []string
+	var rawBuf strings.Builder
+	var unquotedBuf strings.Builder
+	hasDoubleQuote := false
+	hasSingleQuote := false
+	inSingle := false
+	inDouble := false
+
+	flush := func() {
+		if rawBuf.Len() == 0 && !hasDoubleQuote {
+			return
+		}
+		rawTok := rawBuf.String()
+		unquotedTok := unquotedBuf.String()
+		rawBuf.Reset()
+		unquotedBuf.Reset()
+
+		tok := unquotedTok
+		if hasDoubleQuote && strings.ContainsAny(unquotedTok, " \t") && !hasSingleQuote {
+			eqIdx := strings.IndexByte(unquotedTok, '=')
+			dqIdx := strings.IndexByte(rawTok, '"')
+			if eqIdx != -1 && dqIdx > eqIdx {
+				// OpenSSH option like -oUserKnownHostsFile="/path with space/kh":
+				// keep literal double quotes inside single quotes so ssh keeps the
+				// spaced path as one file instead of splitting on whitespace.
+				key := unquotedTok[:eqIdx]
+				valPart := unquotedTok[eqIdx+1:]
+				tok = "'" + key + `="` + valPart + `"` + "'"
+			} else {
+				tok = "'" + unquotedTok + "'"
+			}
+		} else if !hasDoubleQuote {
+			tok = rawTok
+		}
+		hasDoubleQuote = false
+		hasSingleQuote = false
+		out = append(out, tok)
+	}
+
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		switch {
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+			hasSingleQuote = true
+			rawBuf.WriteByte(c)
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+			hasDoubleQuote = true
+			rawBuf.WriteByte(c)
+		case (c == ' ' || c == '\t') && !inSingle && !inDouble:
+			flush()
+		default:
+			rawBuf.WriteByte(c)
+			unquotedBuf.WriteByte(c)
+		}
+	}
+	flush()
+	return strings.Join(out, " ")
 }

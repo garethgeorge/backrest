@@ -209,12 +209,22 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// Ensure the Repo GUID is set to the correct value.
 	// This is derived from 'restic cat config' for local repos.
 	// For remote repos, the GUID is derived from the remote config's value for the repo.
-	_, _, r, err := s.cloneConfigWithRepo(newRepo)
+	c, _, r, err := s.cloneConfigWithRepo(newRepo)
 	if err != nil {
 		return nil, err
 	}
 
 	if err := repo.ValidateRepoPassword(newRepo); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+	}
+
+	// Pre-validate config fields before running restic init so invalid configs
+	// do not create an orphaned repository on the remote server.
+	validationCfg := proto.Clone(c).(*v1.Config)
+	if idx := slices.IndexFunc(validationCfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 && validationCfg.Repos[idx].Guid == "" && !validationCfg.Repos[idx].AutoInitialize {
+		validationCfg.Repos[idx].Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	}
+	if err := config.ValidateConfig(validationCfg); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
@@ -327,11 +337,11 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 
 // SetupSftp implements SetupSftp RPC
 func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1.SetupSftpRequest]) (*connect.Response[v1.SetupSftpResponse], error) {
-	host := req.Msg.Host
-	port := req.Msg.Port
-	if port == "" {
-		port = "22"
+	host := strings.TrimSpace(req.Msg.Host)
+	if host == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("host is required"))
 	}
+	port := strings.TrimSpace(req.Msg.Port)
 
 	if runtime.GOOS == "windows" {
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("automated SFTP setup is not supported on Windows"))
@@ -343,17 +353,19 @@ func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1
 		return nil, fmt.Errorf("failed to generate key: %w", err)
 	}
 
-	// 2. Scan remote host key into known_hosts (network, non-fatal)
+	// 2. Resolve host / copy from existing known_hosts / scan remote host key (non-fatal)
 	var hostKeyWarning string
-	if err := sftputil.AddHostKey(host, port, env.SSHDir()); err != nil {
+	knownHostsPath := filepath.Join(env.SSHDir(), "known_hosts")
+	if err := sftputil.AddHostKeyContext(ctx, host, port, env.SSHDir()); err != nil {
 		zap.S().Warnf("SFTP host key scan failed for %s: %v", host, err)
 		hostKeyWarning = fmt.Sprintf("Could not scan host key (%v). Add the host key to known_hosts manually or ensure the host is reachable.", err)
+		knownHostsPath = ""
 	}
 
 	return connect.NewResponse(&v1.SetupSftpResponse{
 		PublicKey:      string(pubBytes),
 		KeyPath:        keyPath,
-		KnownHostsPath: filepath.Join(env.SSHDir(), "known_hosts"),
+		KnownHostsPath: knownHostsPath,
 		Error:          hostKeyWarning,
 	}), nil
 }
@@ -972,17 +984,51 @@ func withLookupCode(err error) error {
 
 func sanitizeRepoFlags(repo *v1.Repo) {
 	for i, flag := range repo.Flags {
-		if strings.HasPrefix(flag, "--option=sftp.args=") {
-			// Remove the "-i @" workaround since we now handle quoting properly
-			flag = strings.ReplaceAll(flag, "-i @", "-i ")
-			// Strip double quotes from sftp.args values that cause restic's
-			// pflag parser to fail with "bare \" in non-quoted-field".
-			// The UI wraps paths in double quotes (e.g. -i "/path/to/key"),
-			// but restic's --option flag parser cannot handle them.
-			// Paths passed as sftp.args don't need quoting since they are
-			// passed directly to sftp as individual arguments.
-			flag = strings.ReplaceAll(flag, "\"", "")
-			repo.Flags[i] = flag
+		for _, prefix := range []string{"--option=sftp.args=", "-osftp.args=", "-o sftp.args="} {
+			if strings.HasPrefix(flag, prefix) {
+				val := strings.TrimPrefix(flag, prefix)
+				// Preserve user-supplied double-quoted values such as
+				// `--option=sftp.args="-i /path/key -p 2222"`, because stripping
+				// the outer quotes would break shlex.Split on whitespace.
+				if strings.HasPrefix(val, `"`) && strings.HasSuffix(val, `"`) && len(val) >= 2 {
+					flag = prefix + strings.ReplaceAll(val, "-i @", "-i ")
+				} else {
+					// Legacy WebUI format wraps paths in double quotes inside single
+					// quotes (e.g. --option=sftp.args='-i "/path/to/key"').
+					// Strip double quotes around non-spaced paths so restic's CSV
+					// option parser stays happy, while preserving quotes around
+					// spaced paths (which NewRepoOrchestrator converts safely).
+					flag = prefix + stripUnspacedDoubleQuotes(strings.ReplaceAll(val, "-i @", "-i "))
+				}
+				repo.Flags[i] = flag
+				break
+			}
 		}
 	}
+}
+
+func stripUnspacedDoubleQuotes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '"' {
+			end := strings.IndexByte(s[i+1:], '"')
+			if end == -1 {
+				// Unmatched quote (e.g. legacy -i @/path"): drop it.
+				i++
+				continue
+			}
+			inner := s[i+1 : i+1+end]
+			if strings.ContainsAny(inner, " \t") {
+				b.WriteString(s[i : i+end+2])
+			} else {
+				b.WriteString(inner)
+			}
+			i += end + 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }

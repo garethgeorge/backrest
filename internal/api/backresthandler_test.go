@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -22,6 +25,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
@@ -1759,6 +1763,21 @@ func TestSanitizeRepoFlags(t *testing.T) {
 			flags: []string{`--option=other=val`, `--option=sftp.args='-i "/path/key"'`},
 			want:  []string{`--option=other=val`, `--option=sftp.args='-i /path/key'`},
 		},
+		{
+			name:  "preserve outer double quotes on user sftp.args",
+			flags: []string{`--option=sftp.args="-i /path/key -p 2222"`},
+			want:  []string{`--option=sftp.args="-i /path/key -p 2222"`},
+		},
+		{
+			name:  "preserve single-quoted paths inside outer double-quoted option",
+			flags: []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
+			want:  []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
+		},
+		{
+			name:  "strip inner double quotes on -o sftp.args with single outer quotes",
+			flags: []string{`-o sftp.args='-i "/path/key"'`},
+			want:  []string{`-o sftp.args='-i /path/key'`},
+		},
 	}
 
 	for _, tt := range tests {
@@ -3384,4 +3403,373 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 	if len(archiveSummary.RecentBackups.GetTimestampMs()) != 1 {
 		t.Errorf("archive-plan: expected 1 recent_backups anchor, got %d", len(archiveSummary.RecentBackups.GetTimestampMs()))
 	}
+}
+
+func TestAddRepo_PreValidationPreventsInit(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	repoDir := filepath.Join(t.TempDir(), "should-not-exist")
+	// Invalid config (e.g. Env missing '=') must fail validation BEFORE r.Init creates the repo directory.
+	_, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:       "_reserved_",
+			Uri:      repoDir,
+			Password: "secret",
+			Env:      []string{"INVALID_ENV_NO_EQUALS"},
+			Flags:    []string{"--no-cache"},
+		},
+	}))
+	if err == nil {
+		t.Fatal("expected AddRepo to fail for invalid repo ID")
+	}
+	if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument, got %v (err=%v)", got, err)
+	}
+	if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected repoDir %s not to be initialized when validation fails (statErr=%v)", repoDir, statErr)
+	}
+}
+
+func findHandlerTestBinary(name string) (string, bool) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, true
+	}
+	for _, dir := range []string{"/etc/current-system-sw/bin", "/run/current-system/sw/bin", "/usr/sbin", "/sbin", "/usr/local/sbin"} {
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func TestSetupSftp_AliasAndScanFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetupSftp is unimplemented on Windows")
+	}
+
+	sshdBin, ok := findHandlerTestBinary("sshd")
+	if !ok {
+		t.Skip("sshd binary not found")
+	}
+
+	// Initialize sut BEFORE overriding HOME so resticinstaller caches the real
+	// restic binary rather than downloading into fakeHome (which t.TempDir removes).
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	root := t.TempDir()
+	fakeHome := filepath.Join(root, "home")
+	dotSSH := filepath.Join(fakeHome, ".ssh")
+	if err := os.MkdirAll(dotSSH, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv(env.EnvVarConfigPath, filepath.Join(root, "config", "config.json"))
+
+	hostKey := filepath.Join(root, "host_key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen host_key: %v (%s)", err, string(out))
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+
+	authKeys := filepath.Join(root, "authorized_keys")
+	if err := os.WriteFile(authKeys, []byte{}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sshdCfg := filepath.Join(root, "sshd_config")
+	cfgLines := []string{
+		"Port " + port,
+		"ListenAddress 127.0.0.1",
+		"HostKey " + hostKey,
+		"PidFile none",
+		"PubkeyAuthentication yes",
+		"PasswordAuthentication no",
+		"UsePAM no",
+		"StrictModes no",
+		"AuthorizedKeysFile " + authKeys,
+		"Subsystem sftp internal-sftp",
+		"ForceCommand internal-sftp",
+	}
+	if err := os.WriteFile(sshdCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshdBin, "-D", "-e", "-f", sshdCfg)
+	var sshdLogs bytes.Buffer
+	sshdCmd.Stdout = &sshdLogs
+	sshdCmd.Stderr = &sshdLogs
+	if err := sshdCmd.Start(); err != nil {
+		t.Fatalf("start sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sshdCmd.Process.Kill()
+		_ = sshdCmd.Wait()
+	})
+
+	ready := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sshd did not start:\n%s", sshdLogs.String())
+	}
+
+	sshCfg := fmt.Sprintf("Host my-sftp-box\n    HostName 127.0.0.1\n    Port %s\n", port)
+	if err := os.WriteFile(filepath.Join(dotSSH, "config"), []byte(sshCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("resolves ssh config alias when port is empty", func(t *testing.T) {
+		resp, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+			Host: "my-sftp-box",
+			Port: "",
+		}))
+		if err != nil {
+			t.Fatalf("SetupSftp() error = %v", err)
+		}
+		if resp.Msg.Error != "" {
+			t.Fatalf("unexpected SetupSftp warning: %s", resp.Msg.Error)
+		}
+		if resp.Msg.KnownHostsPath == "" {
+			t.Fatal("expected non-empty KnownHostsPath when scan succeeds")
+		}
+		if resp.Msg.KeyPath == "" || resp.Msg.PublicKey == "" {
+			t.Fatal("expected keypair paths/public key to be returned")
+		}
+		spec := fmt.Sprintf("[127.0.0.1]:%s", port)
+		if out, err := exec.Command("ssh-keygen", "-F", spec, "-f", resp.Msg.KnownHostsPath).CombinedOutput(); err != nil {
+			t.Fatalf("expected scanned key for %s in %s: %v (%s)", spec, resp.Msg.KnownHostsPath, err, string(out))
+		}
+	})
+
+	t.Run("returns empty KnownHostsPath when host key scan fails", func(t *testing.T) {
+		resp, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+			Host: "127.0.0.1",
+			Port: "1", // privileged unreachable port
+		}))
+		if err != nil {
+			t.Fatalf("SetupSftp() unexpected RPC error = %v", err)
+		}
+		if resp.Msg.Error == "" {
+			t.Fatal("expected non-empty warning message when scan fails")
+		}
+		if resp.Msg.KnownHostsPath != "" {
+			t.Errorf("expected empty KnownHostsPath on scan failure, got %q", resp.Msg.KnownHostsPath)
+		}
+		if resp.Msg.KeyPath == "" || resp.Msg.PublicKey == "" {
+			t.Fatal("expected local keypair to still be generated on scan failure")
+		}
+	})
+}
+
+func TestIsHostKeyVerificationError(t *testing.T) {
+	t.Parallel()
+
+	if isHostKeyVerificationError(nil) {
+		t.Fatal("expected false for nil error")
+	}
+	if isHostKeyVerificationError(errors.New("permission denied (publickey)")) {
+		t.Fatal("expected false for unrelated auth error")
+	}
+	for _, msg := range []string{
+		"subprocess ssh: Host key verification failed.",
+		"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!",
+	} {
+		if !isHostKeyVerificationError(fmt.Errorf("wrapped: %w", errors.New(msg))) {
+			t.Errorf("expected true for %q", msg)
+		}
+	}
+}
+
+func TestCheckRepoExistsAndAddRepo_Sftp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("OpenSSH daemon integration test requires Unix")
+	}
+
+	sshdBin, ok := findHandlerTestBinary("sshd")
+	if !ok {
+		t.Skip("sshd binary not found")
+	}
+
+	root := t.TempDir()
+	hostKey := filepath.Join(root, "host_key")
+	clientKey := filepath.Join(root, "client_key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen host_key: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", clientKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen client_key: %v (%s)", err, string(out))
+	}
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, err := os.ReadFile(clientKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authKeys := filepath.Join(root, "authorized_keys")
+	if err := os.WriteFile(authKeys, clientPub, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+
+	sshdCfg := filepath.Join(root, "sshd_config")
+	cfgLines := []string{
+		"Port " + port,
+		"ListenAddress 127.0.0.1",
+		"HostKey " + hostKey,
+		"PidFile none",
+		"PubkeyAuthentication yes",
+		"PasswordAuthentication no",
+		"UsePAM no",
+		"StrictModes no",
+		"AuthorizedKeysFile " + authKeys,
+		"Subsystem sftp internal-sftp",
+		"ForceCommand internal-sftp",
+	}
+	if err := os.WriteFile(sshdCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshdBin, "-D", "-e", "-f", sshdCfg)
+	var sshdLogs bytes.Buffer
+	sshdCmd.Stdout = &sshdLogs
+	sshdCmd.Stderr = &sshdLogs
+	if err := sshdCmd.Start(); err != nil {
+		t.Fatalf("start sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sshdCmd.Process.Kill()
+		_ = sshdCmd.Wait()
+	})
+
+	ready := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sshd did not start:\n%s", sshdLogs.String())
+	}
+
+	goodKH := filepath.Join(root, "good_known_hosts")
+	if err := os.WriteFile(goodKH, []byte(fmt.Sprintf("[127.0.0.1]:%s %s", port, string(hostPub))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	badKH := filepath.Join(root, "bad_known_hosts")
+	if err := os.WriteFile(badKH, []byte(fmt.Sprintf("[127.0.0.1]:%s %s", port, string(clientPub))), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshUser := os.Getenv("USER")
+	if sshUser == "" {
+		sshUser = "nobody"
+	}
+	sshClientCfg := filepath.Join(root, "ssh_config")
+	if err := os.WriteFile(sshClientCfg, []byte(fmt.Sprintf(
+		"Host sftp-alias\n    HostName 127.0.0.1\n    User %s\n    Port %s\n    IdentityFile %s\n    UserKnownHostsFile %s\n",
+		sshUser, port, clientKey, goodKH,
+	)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	go func() {
+		sut.orch.Run(ctx)
+	}()
+
+	t.Run("untrusted host key reports HostKeyUntrusted without error", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-untrusted")
+		resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: &v1.Repo{
+				Id:       "sftp-untrusted",
+				Uri:      fmt.Sprintf("sftp:%s@127.0.0.1:%s", sshUser, repoDir),
+				Password: "test-password",
+				Flags: []string{
+					"--no-cache",
+					fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, badKH),
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() error = %v", err)
+		}
+		if !resp.Msg.HostKeyUntrusted {
+			t.Fatalf("expected HostKeyUntrusted=true, got %+v", resp.Msg)
+		}
+	})
+
+	t.Run("AddRepo succeeds for ssh config alias with custom -o sftp.args without shell access", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-ok")
+		if err := os.MkdirAll(repoDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		candidate := &v1.Repo{
+			Id:       "sftp-alias",
+			Uri:      fmt.Sprintf("sftp:sftp-alias:%s", repoDir),
+			Password: "test-password",
+			Flags: []string{
+				"--no-cache",
+				fmt.Sprintf(`-o sftp.args="-F %s"`, sshClientCfg),
+			},
+		}
+		existsBefore, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() before init error = %v", err)
+		}
+		if existsBefore.Msg.Exists || existsBefore.Msg.HostKeyUntrusted {
+			t.Fatalf("expected Exists=false, HostKeyUntrusted=false; got %+v", existsBefore.Msg)
+		}
+
+		cfgResp, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 {
+			t.Fatalf("unexpected repos after AddRepo: %+v", cfgResp.Msg.Repos)
+		}
+	})
 }
