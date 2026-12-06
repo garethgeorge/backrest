@@ -1,0 +1,438 @@
+package types
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"go.uber.org/zap"
+)
+
+type fakeTaskRunner struct {
+	tasks.TaskRunner
+}
+
+func (fakeTaskRunner) Logger(ctx context.Context) *zap.Logger {
+	return zap.NewNop()
+}
+
+func newTestHookVars(event v1.Hook_Condition) tasks.HookVars {
+	return tasks.HookVars{
+		Task:    "test-backup",
+		Event:   event,
+		Repo:    &v1.Repo{Id: "test-repo"},
+		Plan:    &v1.Plan{Id: "test-plan", Paths: []string{"/data"}},
+		CurTime: time.Unix(1700000000, 0).UTC(),
+	}
+}
+
+func TestHealthchecksHandlerRegistration(t *testing.T) {
+	hook := &v1.Hook{
+		Action: &v1.Hook_ActionHealthchecks{
+			ActionHealthchecks: &v1.Hook_Healthchecks{
+				WebhookUrl: "https://hc-ping.com/test-uuid",
+			},
+		},
+	}
+
+	handler, err := DefaultRegistry().GetHandler(hook)
+	if err != nil {
+		t.Fatalf("failed to get healthchecks handler: %v", err)
+	}
+	if handler.Name() != "healthchecks" {
+		t.Fatalf("expected handler name %q, got %q", "healthchecks", handler.Name())
+	}
+}
+
+func TestHealthchecksHandlerStatusCodes(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		respBody   string
+		wantErr    bool
+	}{
+		{name: "200 OK", statusCode: http.StatusOK, respBody: "OK"},
+		{name: "201 Created", statusCode: http.StatusCreated, respBody: "OK"},
+		{name: "204 No Content", statusCode: http.StatusNoContent},
+		{name: "400 Bad Request", statusCode: http.StatusBadRequest, respBody: "bad", wantErr: true},
+		{name: "500 Internal Server Error", statusCode: http.StatusInternalServerError, respBody: "err", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.statusCode)
+				if tc.respBody != "" {
+					_, _ = w.Write([]byte(tc.respBody))
+				}
+			}))
+			defer srv.Close()
+
+			h := healthchecksHandler{}
+			hook := &v1.Hook{
+				Action: &v1.Hook_ActionHealthchecks{
+					ActionHealthchecks: &v1.Hook_Healthchecks{
+						WebhookUrl: srv.URL + "/my-check?create=1",
+					},
+				},
+			}
+
+			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for status %d, got nil", tc.statusCode)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for status %d: %v", tc.statusCode, err)
+			}
+		})
+	}
+}
+
+func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
+	tests := []struct {
+		name      string
+		basePath  string
+		event     v1.Hook_Condition
+		wantPath  string
+		wantQuery string
+	}{
+		{
+			name:      "snapshot start",
+			basePath:  "/uuid-123?create=1&rid=run-42",
+			event:     v1.Hook_CONDITION_SNAPSHOT_START,
+			wantPath:  "/uuid-123/start",
+			wantQuery: "create=1&rid=run-42",
+		},
+		{
+			name:      "prune start",
+			basePath:  "/uuid-123?rid=run-42",
+			event:     v1.Hook_CONDITION_PRUNE_START,
+			wantPath:  "/uuid-123/start",
+			wantQuery: "rid=run-42",
+		},
+		{
+			name:      "check start",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_CHECK_START,
+			wantPath:  "/uuid-123/start",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "forget start",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_FORGET_START,
+			wantPath:  "/uuid-123/start",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "snapshot success",
+			basePath:  "/uuid-123?create=1&rid=run-42",
+			event:     v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1&rid=run-42",
+		},
+		{
+			name:      "prune success",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_PRUNE_SUCCESS,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "check success",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_CHECK_SUCCESS,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "forget success",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_FORGET_SUCCESS,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "snapshot warning pings base",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_SNAPSHOT_WARNING,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "snapshot skipped pings base",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_SNAPSHOT_SKIPPED,
+			wantPath:  "/uuid-123",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "snapshot error",
+			basePath:  "/uuid-123?create=1&rid=run-42",
+			event:     v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "create=1&rid=run-42",
+		},
+		{
+			name:      "any error",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_ANY_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "prune error",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_PRUNE_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "check error",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_CHECK_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "forget error",
+			basePath:  "/uuid-123?create=1",
+			event:     v1.Hook_CONDITION_FORGET_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "create=1",
+		},
+		{
+			name:      "snapshot end maps to log",
+			basePath:  "/uuid-123?create=1&rid=run-42",
+			event:     v1.Hook_CONDITION_SNAPSHOT_END,
+			wantPath:  "/uuid-123/log",
+			wantQuery: "create=1&rid=run-42",
+		},
+		{
+			name:      "trailing slash start",
+			basePath:  "/uuid-123/?create=1",
+			event:     v1.Hook_CONDITION_SNAPSHOT_START,
+			wantPath:  "/uuid-123/start",
+			wantQuery: "create=1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath, gotQuery, gotContentType, gotBody string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				gotQuery = r.URL.RawQuery
+				gotContentType = r.Header.Get("Content-Type")
+				bodyBytes, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read request body: %v", err)
+				}
+				gotBody = string(bodyBytes)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte("OK"))
+			}))
+			defer srv.Close()
+
+			h := healthchecksHandler{}
+			hook := &v1.Hook{
+				Action: &v1.Hook_ActionHealthchecks{
+					ActionHealthchecks: &v1.Hook_Healthchecks{
+						WebhookUrl: srv.URL + tc.basePath,
+						Template:   "event={{ .EventName .Event }}",
+					},
+				},
+			}
+
+			if err := h.Execute(context.Background(), hook, newTestHookVars(tc.event), fakeTaskRunner{}, tc.event); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if gotMethod != http.MethodPost {
+				t.Errorf("expected POST method, got %q", gotMethod)
+			}
+			if gotPath != tc.wantPath {
+				t.Errorf("expected path %q, got %q", tc.wantPath, gotPath)
+			}
+			if gotQuery != tc.wantQuery {
+				t.Errorf("expected query %q, got %q", tc.wantQuery, gotQuery)
+			}
+			if gotContentType != "text/plain" {
+				t.Errorf("expected Content-Type text/plain, got %q", gotContentType)
+			}
+			if !strings.HasPrefix(gotBody, "event=") {
+				t.Errorf("expected rendered payload body, got %q", gotBody)
+			}
+		})
+	}
+}
+
+func TestHealthchecksHandlerTimeout(t *testing.T) {
+	t.Run("http client timeout", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-unblock:
+			}
+		}))
+		defer srv.Close()
+		defer close(unblock)
+
+		h := healthchecksHandler{
+			client: &http.Client{Timeout: 50 * time.Millisecond},
+		}
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionHealthchecks{
+				ActionHealthchecks: &v1.Hook_Healthchecks{
+					WebhookUrl: srv.URL + "/uuid-123",
+				},
+			},
+		}
+
+		start := time.Now()
+		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		elapsed := time.Since(start)
+
+		if err == nil {
+			t.Fatal("expected timeout error from hanging server, got nil")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("expected timeout in ~50ms, took %v", elapsed)
+		}
+		var netErr net.Error
+		if !errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &netErr) || !netErr.Timeout()) {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+	})
+
+	t.Run("context deadline", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-unblock:
+			}
+		}))
+		defer srv.Close()
+		defer close(unblock)
+
+		h := healthchecksHandler{}
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionHealthchecks{
+				ActionHealthchecks: &v1.Hook_Healthchecks{
+					WebhookUrl: srv.URL + "/uuid-123",
+				},
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		elapsed := time.Since(start)
+
+		if err == nil {
+			t.Fatal("expected context deadline error from hanging server, got nil")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("expected cancellation in ~50ms, took %v", elapsed)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	})
+}
+
+func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
+	makeHooks := func(url string) []struct {
+		name    string
+		handler Handler
+		hook    *v1.Hook
+	} {
+		return []struct {
+			name    string
+			handler Handler
+			hook    *v1.Hook
+		}{
+			{
+				name:    "discord",
+				handler: discordHandler{},
+				hook: &v1.Hook{
+					Action: &v1.Hook_ActionDiscord{
+						ActionDiscord: &v1.Hook_Discord{WebhookUrl: url, Template: "hi"},
+					},
+				},
+			},
+			{
+				name:    "slack",
+				handler: slackHandler{},
+				hook: &v1.Hook{
+					Action: &v1.Hook_ActionSlack{
+						ActionSlack: &v1.Hook_Slack{WebhookUrl: url, Template: "hi"},
+					},
+				},
+			},
+			{
+				name:    "gotify",
+				handler: gotifyHandler{},
+				hook: &v1.Hook{
+					Action: &v1.Hook_ActionGotify{
+						ActionGotify: &v1.Hook_Gotify{BaseUrl: url, Token: "tok", Template: "hi"},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("accepts 201 and rejects 500", func(t *testing.T) {
+		for _, status := range []int{http.StatusCreated, http.StatusInternalServerError} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+
+			for _, tc := range makeHooks(srv.URL) {
+				err := tc.handler.Execute(context.Background(), tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+				if status == http.StatusCreated && err != nil {
+					t.Errorf("%s: expected 201 to succeed, got %v", tc.name, err)
+				}
+				if status == http.StatusInternalServerError && err == nil {
+					t.Errorf("%s: expected 500 to fail, got nil", tc.name)
+				}
+			}
+			srv.Close()
+		}
+	})
+
+	t.Run("aborts on context timeout", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-unblock:
+			}
+		}))
+		defer srv.Close()
+		defer close(unblock)
+
+		for _, tc := range makeHooks(srv.URL) {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			err := tc.handler.Execute(ctx, tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			cancel()
+
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: expected context.DeadlineExceeded, got %v", tc.name, err)
+			}
+		}
+	})
+}
