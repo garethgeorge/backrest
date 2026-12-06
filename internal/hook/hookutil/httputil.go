@@ -12,6 +12,8 @@ import (
 // endpoints do not block the task queue indefinitely.
 const DefaultRequestTimeout = 30 * time.Second
 
+const maxResponseBodyBytes = 1 << 20
+
 var defaultClient = &http.Client{
 	Timeout: DefaultRequestTimeout,
 }
@@ -50,7 +52,7 @@ func PostRequestWithClient(ctx context.Context, client *http.Client, url string,
 		return "", fmt.Errorf("send request %v: %w", url, err)
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxResponseBodyBytes))
 		_ = r.Body.Close()
 	}()
 
@@ -58,7 +60,7 @@ func PostRequestWithClient(ctx context.Context, client *http.Client, url string,
 		return "", fmt.Errorf("unexpected status %v: %s", r.StatusCode, r.Status)
 	}
 
-	bodyBytes, err := io.ReadAll(r.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxResponseBodyBytes))
 	if err != nil {
 		return "", fmt.Errorf("read response: %w", err)
 	}

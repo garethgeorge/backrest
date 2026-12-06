@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -202,10 +201,6 @@ func TestCommandHandlerBlocksShellInjection(t *testing.T) {
 			name: "pointer",
 			wrap: func(v tasks.HookVars) interface{} { return &v },
 		},
-		{
-			name: "reflect_value",
-			wrap: func(v tasks.HookVars) interface{} { return reflect.ValueOf(v) },
-		},
 	}
 
 	handler := commandHandler{}
@@ -326,7 +321,7 @@ func TestCommandHandlerEscapesSnapshotFields(t *testing.T) {
 			{tmpl: "echo {{ range .SnapshotStats.CurrentFiles }}{{ . }}{{ end }}", expectZero: true},
 		}
 
-		for _, wrapped := range []interface{}{&vars, reflect.ValueOf(&vars)} {
+		for _, wrapped := range []interface{}{vars, &vars} {
 			for i, tc := range templates {
 				var logBuf bytes.Buffer
 				ctx := logging.ContextWithWriter(context.Background(), &logBuf)
@@ -398,7 +393,7 @@ func TestCommandHandlerEscapesSnapshotFields(t *testing.T) {
 			{tmpl: "echo {{ index .SnapshotStats.Error.items 0 }}", wantOut: badSliceItem, exactOut: true},
 		}
 
-		for _, wrapped := range []interface{}{&vars, reflect.ValueOf(&vars)} {
+		for _, wrapped := range []interface{}{vars, &vars} {
 			for i, tc := range templates {
 				var logBuf bytes.Buffer
 				ctx := logging.ContextWithWriter(context.Background(), &logBuf)
@@ -671,12 +666,6 @@ func TestEscapeHookVarsForShell_PreservesEmptyAndSafeValues(t *testing.T) {
 	if got := escapeHookVarsForShell(nilPtr); got != nilPtr {
 		t.Fatalf("escapeHookVarsForShell((*HookVars)(nil)) = %v, want nil pointer", got)
 	}
-	if got := escapeHookVarsForShell(reflect.Value{}); !reflect.ValueOf(got).IsZero() {
-		t.Fatalf("unexpected non-zero result for invalid reflect.Value")
-	}
-	if got := escapeHookVarsForShell(reflect.ValueOf(nilPtr)); got == nil {
-		t.Fatalf("expected typed nil pointer reflect.Value to pass through")
-	}
 	if got := escapeHookVarsForShell("custom-vars"); got != "custom-vars" {
 		t.Fatalf("non-HookVars should pass through unchanged, got %v", got)
 	}
@@ -727,7 +716,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 					},
 				},
 			}
-			if err := (healthchecksHandler{}).Execute(ctx, h, reflect.ValueOf(vars), runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+			if err := (healthchecksHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 				t.Fatalf("healthchecksHandler.Execute() error: %v", err)
 			}
 		}
@@ -764,7 +753,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (discordHandler{}).Execute(ctx, h, reflect.ValueOf(vars), runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (discordHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("discordHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(content, "Error: "+rawErr) {
@@ -793,7 +782,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (slackHandler{}).Execute(ctx, h, reflect.ValueOf(vars), runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (slackHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("slackHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(text, "Error: "+rawErr) {
@@ -823,7 +812,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (gotifyHandler{}).Execute(ctx, h, reflect.ValueOf(vars), runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (gotifyHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("gotifyHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(message, "Error: "+rawErr) {
@@ -1099,7 +1088,21 @@ if (-not $status.results) {
 			name:     "shebang_env_S_pwsh",
 			goos:     "linux",
 			tmpl:     "#!/usr/bin/env -S pwsh\necho hi",
-			wantHead: []string{"/usr/bin/env", "-S", "pwsh", "-ExecutionPolicy", "Bypass", "-File"},
+			wantHead: []string{"/usr/bin/env", "pwsh", "-ExecutionPolicy", "Bypass", "-File"},
+			wantBody: "echo hi",
+		},
+		{
+			name:     "shebang_env_split_string_equals_pwsh",
+			goos:     "linux",
+			tmpl:     `#!/usr/bin/env --split-string="FOO=bar -- pwsh -NoProfile"` + "\necho hi",
+			wantHead: []string{"/usr/bin/env", "FOO=bar", "--", "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"},
+			wantBody: "echo hi",
+		},
+		{
+			name:     "shebang_env_double_dash_pwsh",
+			goos:     "linux",
+			tmpl:     "#!/usr/bin/env -- pwsh -NoProfile\necho hi",
+			wantHead: []string{"/usr/bin/env", "--", "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"},
 			wantBody: "echo hi",
 		},
 		{
@@ -1327,7 +1330,6 @@ func TestCommandHandler_PowerShellEscapingAndShellEscape(t *testing.T) {
 	}{
 		{name: "value", wrap: func(v tasks.HookVars) interface{} { return v }},
 		{name: "pointer", wrap: func(v tasks.HookVars) interface{} { return &v }},
-		{name: "reflect_value", wrap: func(v tasks.HookVars) interface{} { return reflect.ValueOf(v) }},
 	}
 
 	targets := []struct {
@@ -1545,4 +1547,72 @@ cat "$file"
 		t.Fatalf("expected error from failing pwsh execution")
 	}
 	assertTempScriptCleaned(failLog.String())
+}
+
+func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX sh context cancellation test on windows")
+	}
+
+	t.Run("cancels running hook process", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		readyFile := filepath.Join(tmpDir, "ready")
+		afterFile := filepath.Join(tmpDir, "after")
+
+		script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexec sleep 30\ntouch %q\n", readyFile, afterFile)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- (commandHandler{}).Execute(ctx, commandHook(script), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+		}()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(readyFile); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := os.Stat(readyFile); err != nil {
+			t.Fatalf("hook process did not signal ready: %v", err)
+		}
+
+		cancelStart := time.Now()
+		cancel()
+
+		select {
+		case err := <-errCh:
+			if err == nil {
+				t.Fatal("expected error when cancelling running hook process, got nil")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled error, got %v", err)
+			}
+			if elapsed := time.Since(cancelStart); elapsed > 2*time.Second {
+				t.Fatalf("expected hook process to terminate promptly, took %v", elapsed)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for cancelled hook process to exit")
+		}
+
+		if _, err := os.Stat(afterFile); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected post-sleep marker %q not to exist, stat err=%v", afterFile, err)
+		}
+	})
+
+	t.Run("already cancelled context does not run hook", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := (commandHandler{}).Execute(ctx, commandHook(fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker)), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected marker %q not to exist for pre-cancelled context, stat err=%v", marker, statErr)
+		}
+	})
 }

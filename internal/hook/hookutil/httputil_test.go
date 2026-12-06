@@ -324,3 +324,20 @@ func TestPostRequestWithNilClientUsesDefaultClient(t *testing.T) {
 		t.Fatalf("expected body %q, got %q", "created", body)
 	}
 }
+
+func TestPostRequestCapsLarge2xxResponseBody(t *testing.T) {
+	oversized := strings.Repeat("x", maxResponseBodyBytes+4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(oversized))
+	}))
+	defer srv.Close()
+
+	body, err := PostRequestContext(context.Background(), srv.URL, "text/plain", strings.NewReader("req"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(body) != maxResponseBodyBytes {
+		t.Fatalf("expected response body capped at %d bytes, got %d", maxResponseBodyBytes, len(body))
+	}
+}
