@@ -136,7 +136,9 @@ func (m *SyncManager) RunSync(ctx context.Context) {
 		}
 	}
 
-	configWatchCh := m.configMgr.OnChange.Subscribe()
+	// Buffer capacity 1 coalesces wakeups so a config update emitted while
+	// restartSyncIfChanged / stopSync is busy is never dropped.
+	configWatchCh := m.configMgr.OnChange.SubscribeWithCapacity(1)
 	defer m.configMgr.OnChange.Unsubscribe(configWatchCh)
 	defer func() {
 		stopSync()

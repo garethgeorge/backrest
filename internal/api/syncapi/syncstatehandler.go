@@ -49,8 +49,11 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	// Subscribe to the peer state changes
-	onStateChangeChan := h.mgr.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
+	// Subscribe to peer state changes only for long-lived streams.
+	var onStateChangeChan chan *PeerState
+	if req.Msg.Subscribe {
+		onStateChangeChan = h.mgr.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
+	}
 
 	messagesToSend := make(chan *v1sync.PeerState, 100) // Buffered channel to allow sending items without blocking
 
@@ -75,7 +78,9 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 
 	// Start a goroutine to listen for state changes and send them to the stream
 	go func() {
-		defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
+		if onStateChangeChan != nil {
+			defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
+		}
 
 		config, err := h.mgr.configMgr.Get()
 		if err != nil {
@@ -87,7 +92,8 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 		sendAll(config)
 
 		if !req.Msg.Subscribe {
-			cancel(nil)
+			close(messagesToSend)
+			return
 		}
 
 		for {
@@ -109,6 +115,8 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 					case <-time.After(100 * time.Millisecond):
 						cancel(nil)
 						return
+					case <-ctx.Done():
+						return
 					}
 				}
 			}
@@ -121,6 +129,9 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 			return ctx.Err()
 		case item, ok := <-messagesToSend:
 			if !ok {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return nil
 			}
 			if err := stream.Send(item); err != nil {
