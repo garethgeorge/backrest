@@ -2808,3 +2808,161 @@ func TestRepoProcessEnvPassword(t *testing.T) {
 		}
 	})
 }
+
+// TestGetSummaryDashboardOldBackups verifies that plans and repos whose backups all predate
+// the 30-day window keep 30-day totals at zero while still populating recent_backups and
+// protected_bytes (as opposed to looking like they have no backups yet).
+func TestGetSummaryDashboardOldBackups(t *testing.T) {
+	t.Parallel()
+
+	oldRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	mixedRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	emptyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{Id: "repo-old", Guid: oldRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-mixed", Guid: mixedRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-empty", Guid: emptyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "old-unscheduled",
+				Repo:     "repo-old",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+			{
+				Id:       "old-then-failed",
+				Repo:     "repo-mixed",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+			{
+				Id:       "never-backed-up",
+				Repo:     "repo-empty",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		},
+	}))
+
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	dayMs := func(daysAgo int) int64 { return midnight.AddDate(0, 0, -daysAgo).Add(12 * time.Hour).UnixMilli() }
+
+	var flowID int64
+	addBackup := func(planID, repoID, repoGUID string, daysAgo int, status v1.OperationStatus, summary *v1.BackupProgressSummary) {
+		flowID++
+		start := dayMs(daysAgo)
+		op := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			FlowId:          flowID,
+			Status:          status,
+			UnixTimeStartMs: start,
+			UnixTimeEndMs:   start + 60*1000,
+		}
+		backup := &v1.OperationBackup{}
+		if summary != nil {
+			backup.LastStatus = &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{Summary: summary}}
+		}
+		op.Op = &v1.Operation_OperationBackup{OperationBackup: backup}
+		if err := sut.oplog.Add(op); err != nil {
+			t.Fatalf("failed to add operation: %v", err)
+		}
+	}
+
+	// Non-scheduled plan whose backups are all >30 days old.
+	addBackup("old-unscheduled", "repo-old", oldRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 120, TotalBytesProcessed: 5000})
+	addBackup("old-unscheduled", "repo-old", oldRepoGUID, 70, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 300, TotalBytesProcessed: 4000})
+
+	// Plan with a failed backup inside the 30-day window and its last good backup >30 days ago.
+	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 10, v1.OperationStatus_STATUS_ERROR, nil)
+	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 50, TotalBytesProcessed: 2500})
+
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	bySummaryID := func(summaries []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range summaries {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("no summary with id %q", id)
+		return nil
+	}
+
+	// old-unscheduled: 30d counts remain 0, recent_backups and protected_bytes reflect the 45d-ago backup.
+	oldPlan := bySummaryID(resp.Msg.PlanSummaries, "old-unscheduled")
+	if oldPlan.BackupsSuccessLast_30Days != 0 || oldPlan.BackupsFailed_30Days != 0 || oldPlan.BackupsWarningLast_30Days != 0 {
+		t.Errorf("old-unscheduled: expected 0 30d counts, got success=%d failed=%d warn=%d",
+			oldPlan.BackupsSuccessLast_30Days, oldPlan.BackupsFailed_30Days, oldPlan.BackupsWarningLast_30Days)
+	}
+	if oldPlan.BytesScannedLast_30Days != 0 || oldPlan.BytesAddedLast_30Days != 0 || oldPlan.BytesScannedAvg != 0 || oldPlan.BytesAddedAvg != 0 {
+		t.Errorf("old-unscheduled: expected 0 30d byte metrics, got scanned=%d added=%d avgScanned=%d avgAdded=%d",
+			oldPlan.BytesScannedLast_30Days, oldPlan.BytesAddedLast_30Days, oldPlan.BytesScannedAvg, oldPlan.BytesAddedAvg)
+	}
+	if oldPlan.ProtectedBytes != 5000 {
+		t.Errorf("old-unscheduled: expected protected_bytes=5000, got %d", oldPlan.ProtectedBytes)
+	}
+	if got := len(oldPlan.RecentBackups.GetTimestampMs()); got != 2 {
+		t.Fatalf("old-unscheduled: expected 2 recent_backups entries, got %d", got)
+	}
+	if oldPlan.RecentBackups.TimestampMs[0] != dayMs(45) || oldPlan.RecentBackups.TimestampMs[1] != dayMs(70) {
+		t.Errorf("old-unscheduled: unexpected recent_backups timestamps %v", oldPlan.RecentBackups.TimestampMs)
+	}
+	if oldPlan.RecentBackups.Status[0] != v1.OperationStatus_STATUS_SUCCESS || oldPlan.RecentBackups.BytesAdded[0] != 120 {
+		t.Errorf("old-unscheduled: unexpected latest backup status=%v bytesAdded=%d",
+			oldPlan.RecentBackups.Status[0], oldPlan.RecentBackups.BytesAdded[0])
+	}
+	if len(oldPlan.HistoryLast_30Days) != 30 {
+		t.Fatalf("old-unscheduled: expected 30 history buckets, got %d", len(oldPlan.HistoryLast_30Days))
+	}
+	for i, b := range oldPlan.HistoryLast_30Days {
+		if len(b.StatusCounts) != 0 || b.Overdue {
+			t.Errorf("old-unscheduled: expected empty non-overdue bucket[%d], got %+v", i, b)
+		}
+	}
+
+	// repo-old shares the same pre-window backups.
+	oldRepo := bySummaryID(resp.Msg.RepoSummaries, "repo-old")
+	if oldRepo.ProtectedBytes != 5000 || len(oldRepo.RecentBackups.GetTimestampMs()) != 2 {
+		t.Errorf("repo-old: expected protected_bytes=5000 and 2 recent_backups, got %d / %d",
+			oldRepo.ProtectedBytes, len(oldRepo.RecentBackups.GetTimestampMs()))
+	}
+	if oldRepo.BackupsSuccessLast_30Days != 0 || len(oldRepo.HistoryLast_30Days) != 30 {
+		t.Errorf("repo-old: expected 0 30d successes and 30 history buckets, got %d / %d",
+			oldRepo.BackupsSuccessLast_30Days, len(oldRepo.HistoryLast_30Days))
+	}
+
+	// old-then-failed: latest status is ERROR (10d ago), protected_bytes still comes from 45d-ago OK backup.
+	mixedPlan := bySummaryID(resp.Msg.PlanSummaries, "old-then-failed")
+	if mixedPlan.BackupsFailed_30Days != 1 || mixedPlan.BackupsSuccessLast_30Days != 0 {
+		t.Errorf("old-then-failed: expected 1 failure / 0 successes in 30d, got %d / %d",
+			mixedPlan.BackupsFailed_30Days, mixedPlan.BackupsSuccessLast_30Days)
+	}
+	if mixedPlan.ProtectedBytes != 2500 {
+		t.Errorf("old-then-failed: expected protected_bytes=2500 from pre-window backup, got %d", mixedPlan.ProtectedBytes)
+	}
+	if len(mixedPlan.RecentBackups.GetStatus()) != 2 || mixedPlan.RecentBackups.Status[0] != v1.OperationStatus_STATUS_ERROR {
+		t.Errorf("old-then-failed: expected latest recent_backups status ERROR, got %v", mixedPlan.RecentBackups.GetStatus())
+	}
+
+	// never-backed-up: genuinely has no backups ever.
+	emptyPlan := bySummaryID(resp.Msg.PlanSummaries, "never-backed-up")
+	if emptyPlan.ProtectedBytes != 0 || len(emptyPlan.RecentBackups.GetTimestampMs()) != 0 {
+		t.Errorf("never-backed-up: expected 0 protected_bytes and 0 recent_backups, got %d / %d",
+			emptyPlan.ProtectedBytes, len(emptyPlan.RecentBackups.GetTimestampMs()))
+	}
+	if len(emptyPlan.HistoryLast_30Days) != 1 {
+		t.Errorf("never-backed-up: expected 1 history bucket (today), got %d", len(emptyPlan.HistoryLast_30Days))
+	}
+}

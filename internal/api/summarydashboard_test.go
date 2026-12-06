@@ -3,6 +3,8 @@ package api
 import (
 	"testing"
 	"time"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
 func TestSummaryOverdueFlags(t *testing.T) {
@@ -116,4 +118,70 @@ func TestSummaryOverdueFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSummaryAccPreWindowBackups(t *testing.T) {
+	now := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
+	cutoff := localMidnight(now).AddDate(0, 0, -(summaryHistoryDays - 1))
+
+	t.Run("ignores pre-window pending ops and dry-run protected_bytes", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		// In-window dry run (5 days ago): recorded in chart, does not set protected_bytes.
+		acc.observe(&v1.Operation{
+			FlowId:          1,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.AddDate(0, 0, -5).UnixMilli(),
+			UnixTimeEndMs:   now.AddDate(0, 0, -5).Add(time.Minute).UnixMilli(),
+		}, &v1.OperationBackup{
+			DryRun: true,
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 9999, DataAdded: 0},
+			}},
+		})
+		// Stale pre-window pending op (35 days ago): ignored completely.
+		acc.observe(&v1.Operation{
+			FlowId:          2,
+			Status:          v1.OperationStatus_STATUS_PENDING,
+			UnixTimeStartMs: now.AddDate(0, 0, -35).UnixMilli(),
+		}, &v1.OperationBackup{})
+		// Real pre-window OK backup (45 days ago): sets protected_bytes and appears in recent_backups.
+		acc.observe(&v1.Operation{
+			FlowId:          3,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.AddDate(0, 0, -45).UnixMilli(),
+			UnixTimeEndMs:   now.AddDate(0, 0, -45).Add(2 * time.Minute).UnixMilli(),
+		}, &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 4200, DataAdded: 123},
+			}},
+		})
+
+		s := acc.finalize("plan", now, 0)
+		if s.NextBackupTimeMs != 0 {
+			t.Errorf("expected NextBackupTimeMs=0 for stale pre-window pending op, got %d", s.NextBackupTimeMs)
+		}
+		if s.ProtectedBytes != 4200 {
+			t.Errorf("expected ProtectedBytes=4200, got %d", s.ProtectedBytes)
+		}
+		if len(s.RecentBackups.FlowId) != 2 || s.RecentBackups.FlowId[0] != 1 || s.RecentBackups.FlowId[1] != 3 {
+			t.Errorf("expected RecentBackups flow IDs [1, 3], got %v", s.RecentBackups.FlowId)
+		}
+	})
+
+	t.Run("caps recent_backups at summaryChartBackups across pre-window ops", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		for i := 0; i < summaryChartBackups+10; i++ {
+			ts := now.AddDate(0, 0, -(40 + i)).UnixMilli()
+			acc.observe(&v1.Operation{
+				FlowId:          int64(i + 1),
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 1000,
+			}, &v1.OperationBackup{})
+		}
+		s := acc.finalize("plan", now, 0)
+		if len(s.RecentBackups.TimestampMs) != summaryChartBackups {
+			t.Errorf("expected %d recent_backups, got %d", summaryChartBackups, len(s.RecentBackups.TimestampMs))
+		}
+	})
 }

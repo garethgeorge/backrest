@@ -413,7 +413,13 @@ const StatusDot = ({ color, pulsing }: { color: string; pulsing?: boolean }) =>
   );
 
 // Large colored state label with a muted "X ago" beside it.
-const StatusLine = ({ status }: { status: SummaryStatus }) => (
+const StatusLine = ({
+  status,
+  hasOlderBackups,
+}: {
+  status: SummaryStatus;
+  hasOlderBackups?: boolean;
+}) => (
   <Flex align="baseline" gap={2} mt={4} mb={1}>
     <Text
       fontSize="20px"
@@ -421,9 +427,11 @@ const StatusLine = ({ status }: { status: SummaryStatus }) => (
       letterSpacing="-0.02em"
       color={status.color}
     >
-      {STATE_LABEL[status.state]()}
+      {status.state === "idle" && hasOlderBackups
+        ? m.dashboard_history_no_backups_30d()
+        : STATE_LABEL[status.state]()}
     </Text>
-    {status.latestTs > 0 && !status.running && (
+    {status.latestTs > 0 && !status.running && status.state !== "idle" && (
       <Text fontSize="13px" color="fg.muted">
         {agoText(status.latestTs)}
       </Text>
@@ -503,7 +511,10 @@ const PlanCard = ({
           </Box>
         </Flex>
 
-        <StatusLine status={status} />
+        <StatusLine
+          status={status}
+          hasOlderBackups={summary.historyLast30days.length >= 30}
+        />
 
         {/* Progress bar when running */}
         {running && (
@@ -591,26 +602,37 @@ const RepoCard = ({
           </Box>
         </Flex>
 
-        <StatusLine status={status} />
+        <StatusLine
+          status={status}
+          hasOlderBackups={summary.historyLast30days.length >= 30}
+        />
 
         <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
-          <Box fontSize="12.5px" color="fg.muted">
-            {m.dashboard_repo_window_30d()}{" "}
-            <Text as="span" fontWeight="600" color="green.500">
-              {summary.backupsSuccessLast30days
-                ? m.dashboard_repo_ok({
+          {(summary.backupsSuccessLast30days > 0n ||
+            summary.backupsFailed30days > 0n) && (
+            <Box fontSize="12.5px" color="fg.muted">
+              {m.dashboard_repo_window_30d()}{" "}
+              {summary.backupsSuccessLast30days > 0n && (
+                <Text as="span" fontWeight="600" color="green.500">
+                  {m.dashboard_repo_ok({
                     count: Number(summary.backupsSuccessLast30days),
-                  })
-                : ""}
-            </Text>
-            {summary.backupsFailed30days ? (
-              <Text as="span" fontWeight="600" color="red.500" ml={2}>
-                {m.dashboard_repo_failed({
-                  count: Number(summary.backupsFailed30days),
-                })}
-              </Text>
-            ) : null}
-          </Box>
+                  })}
+                </Text>
+              )}
+              {summary.backupsFailed30days > 0n && (
+                <Text
+                  as="span"
+                  fontWeight="600"
+                  color="red.500"
+                  ml={summary.backupsSuccessLast30days > 0n ? 2 : 0}
+                >
+                  {m.dashboard_repo_failed({
+                    count: Number(summary.backupsFailed30days),
+                  })}
+                </Text>
+              )}
+            </Box>
+          )}
           {protectedBytes > 0 && (
             <MetaItem label={m.dashboard_card_protected()}>
               {formatBytes(protectedBytes)}
