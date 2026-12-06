@@ -35,9 +35,7 @@ type Repo struct {
 	opts []GenericOption
 
 	mu           sync.Mutex
-	exists       error
 	existsCached bool       // true once Exists or init has populated repoConfig
-	initialized  error      // nil or errAlreadyInitialized if initialized, error if initialization failed.
 	repoConfig   RepoConfig // protected by mu
 }
 
@@ -218,18 +216,15 @@ func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 10 {
 			err = ErrRepoNotFound
 		}
-		r.exists = errorCollector.AddCmdOutputToError(cmd, err)
-		return r.exists
+		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
 
 	var cfg RepoConfig
 	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
-		r.exists = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
-		return r.exists
+		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 	}
 
 	r.repoConfig = cfg
-	r.exists = nil
 	r.existsCached = true
 	return nil
 }
@@ -240,7 +235,6 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 	defer r.mu.Unlock()
 
 	if err := r.existsLocked(ctx, opts...); err == nil {
-		r.initialized = nil
 		return nil
 	}
 
@@ -255,27 +249,21 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 			combined += "\n" + errorCollector.Output.String()
 		}
 		if strings.Contains(combined, "config file already exists") || strings.Contains(combined, "already initialized") {
-			r.initialized = errAlreadyInitialized
-			r.exists = nil
 			r.existsCached = false
-		} else {
-			r.initialized = errorCollector.AddCmdOutputToError(cmd, err)
+			return errAlreadyInitialized
 		}
-	} else {
-		var cfg RepoConfig
-		if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
-			r.initialized = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
-			r.exists = r.initialized
-			r.existsCached = false
-		} else {
-			r.repoConfig = cfg
-			r.initialized = nil
-			r.exists = nil
-			r.existsCached = true
-		}
+		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
 
-	return r.initialized
+	var cfg RepoConfig
+	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+		r.existsCached = false
+		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
+	}
+
+	r.repoConfig = cfg
+	r.existsCached = true
+	return nil
 }
 
 func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {

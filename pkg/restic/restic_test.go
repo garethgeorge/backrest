@@ -131,25 +131,36 @@ func TestResticInitDetectsAlreadyInitializedStderrAndClearsExists(t *testing.T) 
 	if err := rWrong.Init(context.Background()); !errors.Is(err, errAlreadyInitialized) {
 		t.Fatalf("expected errAlreadyInitialized when config exists on stderr, got: %v", err)
 	}
-	rWrong.mu.Lock()
-	existsErr := rWrong.exists
-	existsCached := rWrong.existsCached
-	rWrong.mu.Unlock()
-	if existsErr != nil {
-		t.Fatalf("expected r.exists to be cleared to nil, got: %v", existsErr)
+	// Behaviorally verify Exists is neither stuck on a cached failure nor falsely cached as nil.
+	if err := rWrong.Exists(context.Background()); err == nil {
+		t.Fatalf("expected Exists with wrong password to still fail after errAlreadyInitialized")
 	}
-	if existsCached {
-		t.Fatalf("expected existsCached to remain false until cat config populates repoConfig")
+	if err := rWrong.Exists(context.Background(), WithEnv("RESTIC_PASSWORD=right-pw")); err != nil {
+		t.Fatalf("expected Exists with right password to recover, got: %v", err)
+	}
+	cfg, err := rWrong.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected Config to succeed once Exists cached repoConfig, got: %v", err)
+	}
+	if cfg.Id == "" {
+		t.Fatalf("expected non-empty RepoConfig.Id")
 	}
 
 	if runtime.GOOS == "windows" {
 		return
 	}
 
-	// Also verify "already initialized" on stderr is recognized and clears r.exists.
-	fakeRestic := filepath.Join(t.TempDir(), "restic")
+	// Also verify "already initialized" on stderr is recognized, does not cache failure or empty config,
+	// and recovers once `cat config` subsequently succeeds.
+	fakeDir := t.TempDir()
+	readyMarker := filepath.Join(fakeDir, "ready")
+	fakeRestic := filepath.Join(fakeDir, "restic")
 	script := `#!/bin/sh
 if [ "$1" = "cat" ]; then
+  if [ -f "` + readyMarker + `" ]; then
+    echo '{"id":"fake-repo-id","version":2,"chunker_polynomial":"123"}'
+    exit 0
+  fi
   echo "transient failure" >&2
   exit 1
 fi
@@ -169,11 +180,22 @@ exit 1
 	if err := rFake.Init(context.Background()); !errors.Is(err, errAlreadyInitialized) {
 		t.Fatalf("expected errAlreadyInitialized on stderr 'already initialized', got: %v", err)
 	}
-	rFake.mu.Lock()
-	fakeExistsErr := rFake.exists
-	rFake.mu.Unlock()
-	if fakeExistsErr != nil {
-		t.Fatalf("expected rFake.exists to be cleared to nil, got: %v", fakeExistsErr)
+	if err := rFake.Exists(context.Background()); err == nil {
+		t.Fatalf("expected fake Exists to still fail before cat config recovers")
+	}
+
+	if err := os.WriteFile(readyMarker, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rFake.Exists(context.Background()); err != nil {
+		t.Fatalf("expected fake Exists to recover once cat config succeeds, got: %v", err)
+	}
+	fakeCfg, err := rFake.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected fake Config to succeed after recovery, got: %v", err)
+	}
+	if fakeCfg.Id != "fake-repo-id" {
+		t.Fatalf("expected fake-repo-id, got: %q", fakeCfg.Id)
 	}
 }
 
