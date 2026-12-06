@@ -792,6 +792,48 @@ func TestPrepareResticFlags_Sftp(t *testing.T) {
 			rawFlags: []string{`--option=sftp.args='-oBatchMode=yes -i "C:\Users\Alice Smith\.ssh\id_ed25519" -oUserKnownHostsFile="C:\Users\Alice Smith\.ssh\known_hosts"'`},
 			want:     []string{`--option="sftp.args=-oBatchMode=yes -i 'C:\Users\Alice Smith\.ssh\id_ed25519' '-oUserKnownHostsFile=""C:\Users\Alice Smith\.ssh\known_hosts""'"`},
 		},
+		{
+			name:     "sftp.args second in CSV option list gets BatchMode=yes",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o cache.dir=/tmp,sftp.args="-i /k"`},
+			want:     []string{"-o", "cache.dir=/tmp,sftp.args=-oBatchMode=yes -i /k"},
+		},
+		{
+			name:     "sftp.args first in CSV option list preserves trailing option",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o sftp.args="-i /k",cache.dir=/tmp`},
+			want:     []string{"-o", "sftp.args=-oBatchMode=yes -i /k,cache.dir=/tmp"},
+		},
+		{
+			name:     "CSV option with quoted sftp.args inside outer single quotes unwraps cleanly",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o 'cache.dir=/tmp,sftp.args="-i /k"'`},
+			want:     []string{"-o", "cache.dir=/tmp,sftp.args=-oBatchMode=yes -i /k"},
+		},
+		{
+			name:     "CSV option with Windows spaced path only CSV-quotes sftp.args segment",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`--option=cache.dir=/tmp,sftp.args='-i "C:\Users\Alice Smith\.ssh\id_ed25519" -oUserKnownHostsFile="C:\Users\Alice Smith\.ssh\known_hosts"'`},
+			want:     []string{`--option=cache.dir=/tmp,"sftp.args=-oBatchMode=yes -i 'C:\Users\Alice Smith\.ssh\id_ed25519' '-oUserKnownHostsFile=""C:\Users\Alice Smith\.ssh\known_hosts""'"`},
+		},
+		{
+			name:     "CSV-quoted sftp.args containing comma stays CSV-quoted after BatchMode injection",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`--option='"sftp.args=-oSendEnv=A,B"'`},
+			want:     []string{`--option="sftp.args=-oBatchMode=yes -oSendEnv=A,B"`},
+		},
+		{
+			name:     "CSV-quoted unrelated option containing sftp.args= text does not suppress default BatchMode",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`--option='"other.opt=a,sftp.args=b"'`},
+			want:     []string{`--option="other.opt=a,sftp.args=b"`, "-o", "sftp.args=-oBatchMode=yes"},
+		},
+		{
+			name:     "sftp.command in CSV option suppresses conflicting sftp.args",
+			uri:      "sftp:user@host:/repo",
+			rawFlags: []string{`-o cache.dir=/tmp,sftp.command="ssh -s sftp"`},
+			want:     []string{"-o", "cache.dir=/tmp,sftp.command=ssh -s sftp"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -804,6 +846,93 @@ func TestPrepareResticFlags_Sftp(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("prepareResticFlags() = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizeRepoFlags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		flags []string
+		want  []string
+	}{
+		{
+			name:  "strip double quotes from sftp.args",
+			flags: []string{`--option=sftp.args='-oBatchMode=yes -i "/root/.ssh/id_ed25519" -p 23 -oUserKnownHostsFile="/root/.ssh/known_hosts"'`},
+			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519 -p 23 -oUserKnownHostsFile=/root/.ssh/known_hosts'`},
+		},
+		{
+			name:  "strip double quotes with -i @ workaround",
+			flags: []string{`--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
+			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519'`},
+		},
+		{
+			name:  "no sftp.args flags unchanged",
+			flags: []string{`--option=some.other=value`},
+			want:  []string{`--option=some.other=value`},
+		},
+		{
+			name:  "sftp.args without double quotes unchanged",
+			flags: []string{`--option=sftp.args=-oBatchMode=yes`},
+			want:  []string{`--option=sftp.args=-oBatchMode=yes`},
+		},
+		{
+			name:  "mixed flags only sftp.args modified",
+			flags: []string{`--option=other=val`, `--option=sftp.args='-i "/path/key"'`},
+			want:  []string{`--option=other=val`, `--option=sftp.args='-i /path/key'`},
+		},
+		{
+			name:  "preserve outer double quotes on user sftp.args",
+			flags: []string{`--option=sftp.args="-i /path/key -p 2222"`},
+			want:  []string{`--option=sftp.args="-i /path/key -p 2222"`},
+		},
+		{
+			name:  "preserve single-quoted paths inside outer double-quoted option",
+			flags: []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
+			want:  []string{`--option="sftp.args=-oBatchMode=yes -i '/path with space/key'"`},
+		},
+		{
+			name:  "strip inner double quotes on -o sftp.args with single outer quotes",
+			flags: []string{`-o sftp.args='-i "/path/key"'`},
+			want:  []string{`-o sftp.args='-i /path/key'`},
+		},
+		{
+			name:  "CSV option with sftp.args second is sanitized",
+			flags: []string{`-o cache.dir=/tmp,sftp.args='-i "/path/key"'`},
+			want:  []string{`-o 'cache.dir=/tmp,sftp.args=-i /path/key'`},
+		},
+		{
+			name:  "spaced Windows path converts cleanly and round-trips through prepareResticFlags",
+			flags: []string{`--option=sftp.args='-oBatchMode=yes -i "C:\Users\Alice Smith\.ssh\id_ed25519"'`},
+			want:  []string{`--option=sftp.args="-oBatchMode=yes -i 'C:\\Users\\Alice Smith\\.ssh\\id_ed25519'"`},
+		},
+		{
+			name:  "unexpanded env var is preserved",
+			flags: []string{`--option=sftp.args="-i ${MY_SSH_KEY}"`},
+			want:  []string{`--option=sftp.args="-i ${MY_SSH_KEY}"`},
+		},
+		{
+			name:  "malformed quotes are left untouched",
+			flags: []string{`--broken "unclosed`},
+			want:  []string{`--broken "unclosed`},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := SanitizeRepoFlags(tc.flags)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("SanitizeRepoFlags() = %#v, want %#v", got, tc.want)
+			}
+			// Idempotency check
+			got2 := SanitizeRepoFlags(got)
+			if !slices.Equal(got2, got) {
+				t.Errorf("SanitizeRepoFlags() not idempotent: first=%#v second=%#v", got, got2)
 			}
 		})
 	}
