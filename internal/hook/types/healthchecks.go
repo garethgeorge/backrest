@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"reflect"
@@ -15,13 +16,15 @@ import (
 	"go.uber.org/zap"
 )
 
-type healthchecksHandler struct{}
+type healthchecksHandler struct {
+	client *http.Client
+}
 
 func (healthchecksHandler) Name() string {
 	return "healthchecks"
 }
 
-func (healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
 	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionHealthchecks().GetTemplate(), hookutil.DefaultTemplate, vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
@@ -47,7 +50,7 @@ func (healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars inter
 
 	pingUrl := u.String()
 
-	body, err := hookutil.PostRequest(pingUrl, "text/plain", bytes.NewBufferString(payload))
+	body, err := hookutil.PostRequestWithClient(ctx, h.client, pingUrl, "text/plain", bytes.NewBufferString(payload))
 	if err != nil {
 		return fmt.Errorf("sending healthchecks message to %q: %w", pingUrl, err)
 	}
