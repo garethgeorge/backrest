@@ -8,6 +8,11 @@
 
 set -euo pipefail
 
+if [ "$(uname -s)" != "Linux" ]; then
+  echo "Error: $0 only supports Linux (this tray/systemd/SteamOS sandbox harness does not mock macOS launchd)." >&2
+  exit 1
+fi
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_SH="$REPO_ROOT/install.sh"
 UNINSTALL_SH="$REPO_ROOT/uninstall.sh"
@@ -53,13 +58,11 @@ if [ -n "${MOCK_LOG:-}" ]; then
 fi
 
 if [ "${1:-}" = "-n" ] && [ "${2:-}" = "true" ]; then
-  [ "${MOCK_SUDO_ALLOW_NON_INTERACTIVE:-0}" = "1" ] && exit 0
   exit 1
 fi
 
 if [ "${1:-}" = "-v" ]; then
-  [ "${MOCK_SUDO_ALLOW_V:-1}" = "1" ] && exit 0
-  exit 1
+  exit 0
 fi
 
 if [ "${1:-}" = "-u" ]; then
@@ -138,10 +141,6 @@ cat > "$MOCK_BIN/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "${MOCK_SYSTEMCTL_PRESENT:-1}" != "1" ]; then
-  exit 127
-fi
-
 if [ -n "${MOCK_LOG:-}" ]; then
   printf 'systemctl %s\n' "$*" >> "$MOCK_LOG"
 fi
@@ -152,7 +151,6 @@ case "${1:-}" in
     exit 0
     ;;
   is-active)
-    [ "${MOCK_SYSTEMCTL_ACTIVE:-0}" = "1" ] && exit 0
     exit 3
     ;;
   *)
@@ -533,11 +531,7 @@ setup_case() {
   export XDG_CONFIG_HOME="$CASE_HOME/.config"
   export MOCK_LOG="$CASE_DIR/mock.log"
   export MOCK_CAPTURE_DIR="$CASE_DIR/captured"
-  export MOCK_SUDO_ALLOW_NON_INTERACTIVE=0
-  export MOCK_SUDO_ALLOW_V=1
   export MOCK_FINDMNT_RO_PATHS=""
-  export MOCK_SYSTEMCTL_PRESENT=1
-  export MOCK_SYSTEMCTL_ACTIVE=0
   export MOCK_RELEASE_TARBALL=""
   export MOCK_CURL_EXPECTED_SUFFIX=""
   unset BACKREST_BIN_DIR || true
@@ -1002,7 +996,7 @@ test_e2e_help_and_invalid_bin_dir() {
   local out rc
 
   # --help usage output
-  out="$("$INSTALL_SH" --help)"
+  out="$("$CASE_STAGE/install.sh" --help)"
   assert_contains "$out" "Usage:" "help prints usage"
   assert_contains "$out" "--uninstall" "help lists --uninstall"
   assert_contains "$out" "--bin-dir <dir>" "help lists --bin-dir"
@@ -1011,19 +1005,19 @@ test_e2e_help_and_invalid_bin_dir() {
 
   # Relative --bin-dir fails
   rc=0
-  out="$("$INSTALL_SH" --bin-dir relative/path 2>&1)" || rc=$?
+  out="$("$CASE_STAGE/install.sh" --bin-dir relative/path 2>&1)" || rc=$?
   assert_eq "1" "$rc" "relative --bin-dir exit code"
   assert_contains "$out" "non-empty absolute path" "relative --bin-dir error"
 
   # Empty --bin-dir fails
   rc=0
-  out="$("$INSTALL_SH" --bin-dir "" 2>&1)" || rc=$?
+  out="$("$CASE_STAGE/install.sh" --bin-dir "" 2>&1)" || rc=$?
   assert_eq "1" "$rc" "empty --bin-dir exit code"
   assert_contains "$out" "non-empty absolute path" "empty --bin-dir error"
 
   # Missing --bin-dir value fails
   rc=0
-  out="$("$INSTALL_SH" --bin-dir 2>&1)" || rc=$?
+  out="$("$CASE_STAGE/install.sh" --bin-dir 2>&1)" || rc=$?
   assert_eq "1" "$rc" "missing --bin-dir arg exit code"
   assert_contains "$out" "requires a directory argument" "missing --bin-dir arg error"
 
