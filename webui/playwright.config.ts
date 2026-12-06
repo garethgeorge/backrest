@@ -24,5 +24,10 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
     },
+    {
+      name: 'webkit',
+      use: { ...devices['Desktop Safari'] },
+      testMatch: ['**/auth-login.spec.ts', '**/page-reload.spec.ts'],
+    },
   ],
 });
