@@ -91,7 +91,7 @@ const permissionTypeLabel = (type: Multihost_Permission_Type | string): string =
       return m.settings_permission_read_config();
     case Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG:
     case "PERMISSION_READ_WRITE_CONFIG":
-      return m.settings_permission_edit_repo();
+      return m.settings_permission_edit_config();
     default:
       return String(type);
   }
@@ -1043,6 +1043,77 @@ const PeerFormListItem = ({
   );
 };
 
+interface ScopeOptionItem {
+  label: string;
+  value: string;
+}
+
+// Shared-repo grants only filter repos pushed from host to client, whereas
+// config and operation permissions apply to both repositories and plans.
+const buildScopeOptionGroups = (
+  permType: string,
+  config: any,
+  currentScopes: string[],
+) => {
+  const supportsPlanScopes = permType !== "PERMISSION_RECEIVE_SHARED_REPOS";
+  const allOption: ScopeOptionItem = {
+    label: supportsPlanScopes
+      ? m.settings_permission_scope_all_repos_and_plans()
+      : m.settings_permission_scope_all(),
+    value: "*",
+  };
+  const repoItems: ScopeOptionItem[] = (config?.repos || []).map(
+    (repo: any) => ({
+      label: supportsPlanScopes ? `repo:${repo.id}` : repo.id,
+      value: `repo:${repo.id}`,
+    }),
+  );
+  const planItems: ScopeOptionItem[] = supportsPlanScopes
+    ? (config?.plans || []).map((plan: any) => ({
+        label: `plan:${plan.id}`,
+        value: `plan:${plan.id}`,
+      }))
+    : [];
+
+  const knownValues = new Set<string>([
+    allOption.value,
+    ...repoItems.map((i) => i.value),
+    ...planItems.map((i) => i.value),
+  ]);
+  const extraItems: ScopeOptionItem[] = [];
+  for (const scope of currentScopes) {
+    if (!scope || knownValues.has(scope)) continue;
+    knownValues.add(scope);
+    extraItems.push({ label: scope, value: scope });
+  }
+
+  const collection = createListCollection({
+    items: [allOption, ...repoItems, ...planItems, ...extraItems],
+  });
+
+  return {
+    supportsPlanScopes,
+    allOption,
+    repoItems,
+    planItems,
+    extraItems,
+    collection,
+  };
+};
+
+const isRepoOnlyConfigScope = (permType: string, scopes: string[]) => {
+  if (
+    permType !== "PERMISSION_READ_WRITE_CONFIG" &&
+    permType !== "PERMISSION_READ_CONFIG"
+  ) {
+    return false;
+  }
+  const hasWildcard = scopes.includes("*");
+  const hasRepo = scopes.some((s) => s.startsWith("repo:"));
+  const hasPlan = scopes.some((s) => s.startsWith("plan:"));
+  return hasRepo && !hasWildcard && !hasPlan;
+};
+
 const PeerPermissionsTile = ({
   permissions,
   onUpdate,
@@ -1050,30 +1121,6 @@ const PeerPermissionsTile = ({
   peerType,
 }: any) => {
   const isAuthorizedClient = peerType === "authorizedClient";
-
-  const knownRepoValues = new Set([
-    "*",
-    ...(config.repos || []).map((repo: any) => `repo:${repo.id}`),
-  ]);
-  const extraScopeItems: { label: string; value: string }[] = [];
-  for (const perm of permissions as PermissionFormItem[]) {
-    for (const s of perm.scopes || []) {
-      if (s && !knownRepoValues.has(s)) {
-        knownRepoValues.add(s);
-        extraScopeItems.push({ label: s, value: s });
-      }
-    }
-  }
-  const repoOptions = createListCollection({
-    items: [
-      { label: m.settings_permission_scope_all(), value: "*" },
-      ...(config.repos || []).map((repo: any) => ({
-        label: repo.id,
-        value: `repo:${repo.id}`,
-      })),
-      ...extraScopeItems,
-    ],
-  });
 
   // Allowed permission types depend on direction. See proto/v1/config.proto:
   //   - Known host (client → host): READ_OPERATIONS lets us push our ops up,
@@ -1093,7 +1140,7 @@ const PeerPermissionsTile = ({
       ]
     : [
         {
-          label: m.settings_permission_edit_repo(),
+          label: m.settings_permission_edit_config(),
           value: "PERMISSION_READ_WRITE_CONFIG",
         },
         {
@@ -1146,17 +1193,15 @@ const PeerPermissionsTile = ({
 
   const handleUpdate = (index: number, field: string, val: any) => {
     const next = [...permissions];
+    const updated: PermissionFormItem = { ...next[index], [field]: val };
     if (field === "type") {
-      const updated: PermissionFormItem = { ...next[index], type: val };
       if (!showScopesFor(val)) {
         delete updated.scopes;
-      } else if (!updated.scopes || updated.scopes.length === 0) {
+      } else if (!updated.scopes?.length) {
         updated.scopes = ["*"];
       }
-      next[index] = updated;
-    } else {
-      next[index] = { ...next[index], [field]: val };
     }
+    next[index] = updated;
     onUpdate(next);
   };
 
@@ -1165,62 +1210,48 @@ const PeerPermissionsTile = ({
       <Text fontWeight="bold" fontSize="sm">
         {m.settings_peer_permissions()}
       </Text>
-      {permissions.map((perm: any, index: number) => (
-        <Box
-          key={index}
-          p={3}
-          borderWidth="1px"
-          borderRadius="sm"
-          bg="gray.50"
-          _dark={{ bg: "gray.800" }}
-        >
-          <Flex gap={2} align="flex-end">
-            <Field label={m.settings_peer_permission_type()} flex={1}>
-              <SelectRoot
-                collection={permissionTypeOptions}
-                value={[perm.type.toString()]}
-                onValueChange={(e: any) =>
-                  handleUpdate(index, "type", e.value[0])
-                }
-              >
-                {/* @ts-ignore */}
-                <SelectTrigger>
-                  {/* @ts-ignore */}
-                  <SelectValueText
-                    placeholder={m.settings_permission_type_placeholder()}
-                  />
-                </SelectTrigger>
-                {/* @ts-ignore */}
-                <SelectContent zIndex={2000}>
-                  {permissionTypeOptions.items.map((o: any) => (
-                    <SelectItem item={o} key={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </SelectRoot>
-            </Field>
-
-            {showScopesFor(perm.type) && (
-              <Field label={m.settings_peer_permission_scopes()} flex={1}>
+      {permissions.map((perm: any, index: number) => {
+        const currentScopes: string[] = perm.scopes || [];
+        const scopeGroups = buildScopeOptionGroups(
+          perm.type,
+          config,
+          currentScopes,
+        );
+        const showRepoOnlyPlanHint = isRepoOnlyConfigScope(
+          perm.type,
+          currentScopes,
+        );
+        return (
+          <Box
+            key={index}
+            p={3}
+            borderWidth="1px"
+            borderRadius="sm"
+            bg="gray.50"
+            _dark={{ bg: "gray.800" }}
+          >
+            <Flex gap={2} align="flex-end">
+              <Field label={m.settings_peer_permission_type()} flex={1}>
                 <SelectRoot
-                  multiple
-                  collection={repoOptions}
-                  value={perm.scopes || []}
-                  onValueChange={(e: any) =>
-                    handleUpdate(index, "scopes", e.value)
-                  }
+                  collection={permissionTypeOptions}
+                  positioning={{ strategy: "fixed" }}
+                  value={[perm.type.toString()]}
+                  onValueChange={(e: any) => {
+                    if (e.value[0]) {
+                      handleUpdate(index, "type", e.value[0]);
+                    }
+                  }}
                 >
                   {/* @ts-ignore */}
                   <SelectTrigger>
                     {/* @ts-ignore */}
                     <SelectValueText
-                      placeholder={m.settings_permission_scope_placeholder()}
+                      placeholder={m.settings_permission_type_placeholder()}
                     />
                   </SelectTrigger>
                   {/* @ts-ignore */}
-                  <SelectContent zIndex={2000}>
-                    {repoOptions.items.map((o: any) => (
+                  <SelectContent portalled={false} zIndex={2000}>
+                    {permissionTypeOptions.items.map((o: any) => (
                       <SelectItem item={o} key={o.value}>
                         {o.label}
                       </SelectItem>
@@ -1228,19 +1259,121 @@ const PeerPermissionsTile = ({
                   </SelectContent>
                 </SelectRoot>
               </Field>
-            )}
 
-            <IconButton
-              size="sm"
-              variant="ghost"
-              onClick={() => handleRemove(index)}
-              aria-label={m.settings_modal_remove_permission()}
-            >
-              <Minus size={14} />
-            </IconButton>
-          </Flex>
-        </Box>
-      ))}
+              {showScopesFor(perm.type) && (
+                <Field label={m.settings_peer_permission_scopes()} flex={1}>
+                  <SelectRoot
+                    multiple
+                    collection={scopeGroups.collection}
+                    positioning={{ strategy: "fixed" }}
+                    value={currentScopes}
+                    onValueChange={(e: any) =>
+                      handleUpdate(index, "scopes", e.value)
+                    }
+                  >
+                    {/* @ts-ignore */}
+                    <SelectTrigger>
+                      {/* @ts-ignore */}
+                      <SelectValueText
+                        placeholder={
+                          scopeGroups.supportsPlanScopes
+                            ? m.settings_permission_scope_repos_and_plans_placeholder()
+                            : m.settings_permission_scope_placeholder()
+                        }
+                      />
+                    </SelectTrigger>
+                    {/* @ts-ignore */}
+                    <SelectContent portalled={false} zIndex={2000}>
+                      <SelectItem
+                        item={scopeGroups.allOption}
+                        key={scopeGroups.allOption.value}
+                      >
+                        {scopeGroups.allOption.label}
+                      </SelectItem>
+                      {scopeGroups.supportsPlanScopes ? (
+                        <>
+                          {scopeGroups.repoItems.length > 0 && (
+                            <>
+                              <Text
+                                fontSize="xs"
+                                fontWeight="bold"
+                                color="fg.muted"
+                                px={2}
+                                py={1}
+                                mt={1}
+                                borderTopWidth="1px"
+                                borderColor="border"
+                              >
+                                {m.app_menu_repos()}
+                              </Text>
+                              {scopeGroups.repoItems.map((o) => (
+                                <SelectItem item={o} key={o.value}>
+                                  {o.label}
+                                </SelectItem>
+                              ))}
+                            </>
+                          )}
+                          {scopeGroups.planItems.length > 0 && (
+                            <>
+                              <Text
+                                fontSize="xs"
+                                fontWeight="bold"
+                                color="fg.muted"
+                                px={2}
+                                py={1}
+                                mt={1}
+                                borderTopWidth="1px"
+                                borderColor="border"
+                              >
+                                {m.app_menu_plans()}
+                              </Text>
+                              {scopeGroups.planItems.map((o) => (
+                                <SelectItem item={o} key={o.value}>
+                                  {o.label}
+                                </SelectItem>
+                              ))}
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        scopeGroups.repoItems.map((o) => (
+                          <SelectItem item={o} key={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))
+                      )}
+                      {scopeGroups.extraItems.map((o) => (
+                        <SelectItem item={o} key={o.value}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
+                </Field>
+              )}
+
+              <IconButton
+                size="sm"
+                variant="ghost"
+                onClick={() => handleRemove(index)}
+                aria-label={m.settings_modal_remove_permission()}
+              >
+                <Minus size={14} />
+              </IconButton>
+            </Flex>
+            {showRepoOnlyPlanHint && (
+              <Text
+                fontSize="xs"
+                color="orange.600"
+                _dark={{ color: "orange.300" }}
+                mt={2}
+              >
+                {m.settings_permission_repo_only_plans_hint()}
+              </Text>
+            )}
+          </Box>
+        );
+      })}
       <Button
         size="xs"
         variant="ghost"
