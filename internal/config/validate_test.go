@@ -277,3 +277,59 @@ func sliceEqual(a, b []string) bool {
 	}
 	return true
 }
+
+func TestValidateRepoWithoutInlinePassword(t *testing.T) {
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name       string
+		repo       *v1.Repo
+		processEnv map[string]string
+		wantErr    bool
+	}{
+		{
+			name: "repo with empty password (process env RESTIC_PASSWORD)",
+			repo: &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+			processEnv: map[string]string{
+				"RESTIC_PASSWORD": "container-password",
+			},
+		},
+		{
+			name: "repo with empty password and no process env still passes structural validation",
+			repo: &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+		},
+		{
+			name: "repo with RESTIC_PASSWORD_FILE in repo env",
+			repo: &v1.Repo{
+				Id:   "repo1",
+				Uri:  "file:///tmp/repo",
+				Guid: validGUID,
+				Env:  []string{"RESTIC_PASSWORD_FILE=/run/secrets/pw"},
+			},
+		},
+		{
+			name: "repo with invalid env entry is rejected",
+			repo: &v1.Repo{
+				Id:   "repo1",
+				Uri:  "file:///tmp/repo",
+				Guid: validGUID,
+				Env:  []string{"INVALID_NO_EQUALS"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.processEnv {
+				t.Setenv(k, v)
+			}
+			err := ValidateConfig(&v1.Config{
+				Instance: "test",
+				Repos:    []*v1.Repo{tc.repo},
+			})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

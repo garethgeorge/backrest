@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"runtime"
 	"slices"
@@ -30,6 +31,83 @@ type RepoOrchestrator struct {
 	config     *v1.Config
 	repoConfig *v1.Repo
 	repo       *restic.Repo
+}
+
+// ErrMissingRepoPassword is returned when a repository has no password source
+// configured in its own config, flags, or the Backrest process environment.
+var ErrMissingRepoPassword = errors.New("missing repo password: provide a password, set RESTIC_PASSWORD, RESTIC_PASSWORD_FILE, or RESTIC_PASSWORD_COMMAND in the repo or process environment, or pass --insecure-no-password")
+
+var passwordEnvVars = []string{
+	"RESTIC_PASSWORD",
+	"RESTIC_PASSWORD_FILE",
+	"RESTIC_PASSWORD_COMMAND",
+}
+
+// ValidateRepoPassword checks that repoConfig has a repository password source
+// when executed by restic (an inline password, RESTIC_PASSWORD* in repo.Env or
+// the process environment, or a password/--insecure-no-password flag).
+func ValidateRepoPassword(repoConfig *v1.Repo) error {
+	if repoConfig == nil {
+		return errors.New("repo is required")
+	}
+
+	resolvedEnv := make(map[string]string, len(passwordEnvVars))
+	for _, key := range passwordEnvVars {
+		resolvedEnv[key] = os.Getenv(key)
+	}
+
+	if p := repoConfig.GetPassword(); p != "" {
+		resolvedEnv["RESTIC_PASSWORD"] = p
+		resolvedEnv["RESTIC_PASSWORD_FILE"] = ""
+		resolvedEnv["RESTIC_PASSWORD_COMMAND"] = ""
+	}
+
+	for _, e := range repoConfig.GetEnv() {
+		key, val, ok := strings.Cut(ExpandEnv(e), "=")
+		if !ok {
+			continue
+		}
+		if _, isPwVar := resolvedEnv[key]; isPwVar {
+			resolvedEnv[key] = val
+		}
+	}
+
+	for _, key := range passwordEnvVars {
+		if resolvedEnv[key] != "" {
+			return nil
+		}
+	}
+
+	var flagArgs []string
+	for _, f := range repoConfig.GetFlags() {
+		args, err := shlex.Split(ExpandEnv(f))
+		if err != nil {
+			return fmt.Errorf("parse flag %q for repo %q: %w", f, repoConfig.GetId(), err)
+		}
+		flagArgs = append(flagArgs, args...)
+	}
+
+	for i := 0; i < len(flagArgs); i++ {
+		arg := flagArgs[i]
+		switch {
+		case arg == "--insecure-no-password":
+			return nil
+		case arg == "--password-file", arg == "-p", arg == "--password-command":
+			if i+1 < len(flagArgs) && flagArgs[i+1] != "" {
+				return nil
+			}
+		case strings.HasPrefix(arg, "--password-file=") && len(arg) > len("--password-file="):
+			return nil
+		case strings.HasPrefix(arg, "--password-command=") && len(arg) > len("--password-command="):
+			return nil
+		case strings.HasPrefix(arg, "-p=") && len(arg) > len("-p="):
+			return nil
+		case strings.HasPrefix(arg, "-p") && len(arg) > 2 && arg[2] != '=':
+			return nil
+		}
+	}
+
+	return ErrMissingRepoPassword
 }
 
 // NewRepoOrchestrator accepts a config and a repo that is configured with the properties of that config object.

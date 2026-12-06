@@ -126,6 +126,9 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 }
 
 func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
+	if req.Msg.Repo == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
+	}
 	if req.Msg.Repo.Guid == "" {
 		req.Msg.Repo.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
 	}
@@ -136,6 +139,10 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 	}
 
 	if err := config.ValidateConfig(c); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+	}
+
+	if err := repo.ValidateRepoPassword(req.Msg.Repo); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
@@ -189,6 +196,9 @@ func isHostKeyVerificationError(err error) bool {
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
 	newRepo := req.Msg.Repo
+	if newRepo == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
+	}
 
 	// Perform all of the (slow) restic I/O against a candidate config BEFORE
 	// committing any config mutation. This avoids clobbering a concurrent
@@ -201,6 +211,10 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	_, _, r, err := s.cloneConfigWithRepo(newRepo)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := repo.ValidateRepoPassword(newRepo); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
 	if err := r.Init(ctx); err != nil {
