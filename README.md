@@ -70,7 +70,7 @@ Once installed, access Backrest at `http://localhost:9898` (default port). First
 
 ## Linux & macOS (Recommended)
 
-The install script downloads the latest release, drops the binary into `/usr/local/bin`, and sets up the appropriate auto-start integration (systemd or OpenRC on Linux; launchd on macOS):
+The install script downloads the latest release, drops the binary into `/usr/local/bin` (falling back to `~/.local/bin` if `/usr/local/bin` is on a read-only filesystem, e.g. SteamOS), and sets up the appropriate auto-start integration (systemd or OpenRC on Linux; launchd on macOS):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash
@@ -82,7 +82,10 @@ Flags go after `--`:
 # Bind to all interfaces (default: 127.0.0.1:9898)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --allow-remote-access
 
-# Uninstall (removes service, autostart entry, and /usr/local/bin/backrest)
+# Install the binary into a custom directory (or set BACKREST_BIN_DIR)
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --bin-dir "$HOME/.local/bin"
+
+# Uninstall (removes service, autostart entry, and installed binary)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
 
@@ -102,7 +105,7 @@ brew services start backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest`.
+> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
 
 ### Arch Linux (AUR)
 
