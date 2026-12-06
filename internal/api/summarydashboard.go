@@ -265,8 +265,6 @@ func (a *summaryAcc) observeBackup(op *v1.Operation, backupOp *v1.OperationBacku
 }
 
 func (a *summaryAcc) observeIndexedSnapshot(op *v1.Operation, indexOp *v1.OperationIndexSnapshot) {
-	a.sawAnyIndexSnapshot = true
-
 	snap := indexOp.GetSnapshot()
 	snapID := snap.GetId()
 	if snapID == "" {
@@ -275,6 +273,7 @@ func (a *summaryAcc) observeIndexedSnapshot(op *v1.Operation, indexOp *v1.Operat
 	if snapID == "" {
 		return
 	}
+	a.sawAnyIndexSnapshot = true
 
 	if indexOp.Forgot {
 		a.forgottenSnapshotIDs[snapID] = struct{}{}
@@ -389,20 +388,22 @@ func (a *summaryAcc) resolve(repoStats *v1.RepoStats) {
 	}
 	a.resolved = true
 
+	compareEvidenceNewestFirst := func(x, y indexedSnapshotEvidence) int {
+		if c := y.startTime.Compare(x.startTime); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.snapshotID, y.snapshotID)
+	}
+
 	// 1. Feed unmatched non-forgotten indexed snapshots as backup evidence.
+	// observeIndexedSnapshot already excludes entries present in forgottenSnapshotIDs.
 	unmatched := make([]indexedSnapshotEvidence, 0, len(a.indexedSnapshotsByID))
 	for snapID, ev := range a.indexedSnapshotsByID {
-		if _, forgotten := a.forgottenSnapshotIDs[snapID]; forgotten {
-			continue
+		if _, seen := a.seenBackupSnapshotIDs[snapID]; !seen {
+			unmatched = append(unmatched, ev)
 		}
-		if _, seen := a.seenBackupSnapshotIDs[snapID]; seen {
-			continue
-		}
-		unmatched = append(unmatched, ev)
 	}
-	slices.SortStableFunc(unmatched, func(x, y indexedSnapshotEvidence) int {
-		return y.startTime.Compare(x.startTime)
-	})
+	slices.SortStableFunc(unmatched, compareEvidenceNewestFirst)
 	for _, ev := range unmatched {
 		var summary backupSummary
 		if ev.summary != nil {
@@ -416,67 +417,67 @@ func (a *summaryAcc) resolve(repoStats *v1.RepoStats) {
 		})
 	}
 
-	// 2. Resolve ProtectedBytes and TotalSnapshots.
-	if a.sawAnyIndexSnapshot && len(a.activeSnapshotIDs) == 0 {
-		// All indexed snapshots have been forgotten/pruned. Keep 30d history and
-		// recent_backups intact, but do not resurrect stale protected bytes or stats.
+	slices.SortStableFunc(a.okBackups, func(x, y okBackupCandidate) int {
+		return y.startTime.Compare(x.startTime)
+	})
+
+	// 2. If all snapshots were forgotten (either via OperationIndexSnapshot
+	// Forgot=true or post-GC OperationBackup SnapshotForgot=true), zero
+	// protectedBytes and totalSnapshots without resurrecting repo stats.
+	allForgotten := false
+	if a.sawAnyIndexSnapshot {
+		allForgotten = len(a.activeSnapshotIDs) == 0
+	} else if len(a.okBackups) > 0 {
+		allForgotten = !slices.ContainsFunc(a.okBackups, func(b okBackupCandidate) bool {
+			return !b.snapshotForgot
+		})
+	}
+	if allForgotten {
 		a.protectedBytes = 0
 		a.totalSnapshots = 0
 		return
 	}
 
-	slices.SortStableFunc(a.okBackups, func(x, y okBackupCandidate) int {
-		return y.startTime.Compare(x.startTime)
-	})
-
 	if a.sawAnyIndexSnapshot {
 		a.totalSnapshots = int64(len(a.activeSnapshotIDs))
-		for _, b := range a.okBackups {
-			if b.snapshotForgot {
-				continue
-			}
-			if b.snapshotID != "" {
-				if _, forgotten := a.forgottenSnapshotIDs[b.snapshotID]; forgotten {
-					continue
-				}
-			}
-			if b.totalBytesProcessed > 0 {
-				a.protectedBytes = b.totalBytesProcessed
-				break
-			}
-		}
-		if a.protectedBytes == 0 {
-			active := make([]indexedSnapshotEvidence, 0, len(a.indexedSnapshotsByID))
-			for snapID, ev := range a.indexedSnapshotsByID {
-				if _, forgotten := a.forgottenSnapshotIDs[snapID]; !forgotten {
-					active = append(active, ev)
-				}
-			}
-			slices.SortStableFunc(active, func(x, y indexedSnapshotEvidence) int {
-				return y.startTime.Compare(x.startTime)
-			})
-			for _, ev := range active {
-				if bytes := ev.summary.GetTotalBytesProcessed(); bytes > 0 {
-					a.protectedBytes = bytes
-					break
-				}
-			}
-		}
-		if a.protectedBytes == 0 && repoStats != nil {
-			a.protectedBytes = repoStats.TotalSize
-		}
-		return
 	}
 
+	// 3. Resolve ProtectedBytes from the newest non-forgotten OK backup, falling
+	// back to active indexed snapshots and then repo stats.
 	for _, b := range a.okBackups {
+		if b.snapshotForgot {
+			continue
+		}
+		if b.snapshotID != "" {
+			if _, forgotten := a.forgottenSnapshotIDs[b.snapshotID]; forgotten {
+				continue
+			}
+		}
 		if b.totalBytesProcessed > 0 {
 			a.protectedBytes = b.totalBytesProcessed
 			break
 		}
 	}
+
+	if a.protectedBytes == 0 && a.sawAnyIndexSnapshot {
+		active := make([]indexedSnapshotEvidence, 0, len(a.indexedSnapshotsByID))
+		for _, ev := range a.indexedSnapshotsByID {
+			active = append(active, ev)
+		}
+		slices.SortStableFunc(active, compareEvidenceNewestFirst)
+		for _, ev := range active {
+			if bytes := ev.summary.GetTotalBytesProcessed(); bytes > 0 {
+				a.protectedBytes = bytes
+				break
+			}
+		}
+	}
+
 	if a.protectedBytes == 0 && repoStats != nil {
 		a.protectedBytes = repoStats.TotalSize
-		a.totalSnapshots = repoStats.SnapshotCount
+		if !a.sawAnyIndexSnapshot {
+			a.totalSnapshots = repoStats.SnapshotCount
+		}
 	}
 }
 

@@ -3398,12 +3398,15 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 	}
 
 	archiveSummary := findSummary(resp.Msg.PlanSummaries, "archive-plan")
-	if archiveSummary.ProtectedBytes != 4200 || archiveSummary.BackupsSuccessLast_30Days != 0 {
-		t.Errorf("archive-plan: expected ProtectedBytes=4200 and 0 30d successes, got %d / %d",
-			archiveSummary.ProtectedBytes, archiveSummary.BackupsSuccessLast_30Days)
+	if archiveSummary.ProtectedBytes != 0 || archiveSummary.TotalSnapshots != 0 || archiveSummary.BackupsSuccessLast_30Days != 0 {
+		t.Errorf("archive-plan: expected ProtectedBytes=0 TotalSnapshots=0 and 0 30d successes after all snapshots forgotten+GC'd, got %d / %d / %d",
+			archiveSummary.ProtectedBytes, archiveSummary.TotalSnapshots, archiveSummary.BackupsSuccessLast_30Days)
 	}
 	if len(archiveSummary.RecentBackups.GetTimestampMs()) != 1 {
 		t.Errorf("archive-plan: expected 1 recent_backups anchor, got %d", len(archiveSummary.RecentBackups.GetTimestampMs()))
+	}
+	if len(archiveSummary.HistoryLast_30Days) != 30 {
+		t.Errorf("archive-plan: expected 30 history buckets from pre-window anchor, got %d", len(archiveSummary.HistoryLast_30Days))
 	}
 }
 
