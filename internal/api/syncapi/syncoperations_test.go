@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -311,7 +312,264 @@ func TestFuzzOperationSyncOfflineMutations(t *testing.T) {
 	syncWg.Wait()
 }
 
+// TestOperationUpdateAfterHostDelete verifies that when the host deletes a synced
+// operation locally (leaving a stale entry in remoteOpIDMapper's LRU cache) and the
+// client later updates that operation — either over the live stream or via manifest
+// catch-up after reconnect — the host evicts the stale mapping, re-inserts the
+// operation cleanly, and does not terminate the sync stream.
+func TestOperationUpdateAfterHostDelete(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	peerHost, peerClient, peerHostAddr, peerClientAddr, knownHost := newClientHostPairForOpSync(t, repoGUID)
+	query := oplog.Query{}.SetInstanceID(defaultClientID).SetRepoGUID(repoGUID)
+
+	hostCtx, cancelHost := context.WithCancel(ctx)
+	var hostWg sync.WaitGroup
+	hostWg.Add(1)
+	go func() { defer hostWg.Done(); runSyncAPIWithCtx(hostCtx, peerHost, peerHostAddr) }()
+	t.Cleanup(func() { cancelHost(); hostWg.Wait() })
+
+	clientCtx, cancelClient := context.WithCancel(ctx)
+	var clientWg sync.WaitGroup
+	startClient := func() {
+		clientCtx, cancelClient = context.WithCancel(ctx)
+		clientWg.Add(1)
+		go func() { defer clientWg.Done(); runSyncAPIWithCtx(clientCtx, peerClient, peerClientAddr) }()
+		tryConnect(t, ctx, peerClient, knownHost)
+	}
+	stopClient := func() {
+		cancelClient()
+		clientWg.Wait()
+	}
+
+	startClient()
+	t.Cleanup(func() {
+		cancelClient()
+		clientWg.Wait()
+	})
+
+	now := time.Now().UnixMilli()
+	op := &v1.Operation{
+		InstanceId:      defaultClientID,
+		RepoId:          defaultRepoID,
+		RepoGuid:        repoGUID,
+		PlanId:          defaultPlanID,
+		UnixTimeStartMs: now - 1000,
+		UnixTimeEndMs:   now,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		DisplayMessage:  "snapshot-initial",
+		Op: &v1.Operation_OperationIndexSnapshot{
+			OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+				Snapshot: &v1.ResticSnapshot{
+					Id:         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+					UnixTimeMs: now - 1000,
+				},
+			},
+		},
+	}
+	if err := peerClient.oplog.Add(op); err != nil {
+		t.Fatalf("client oplog.Add: %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "initial sync")
+
+	// Update once so the host's LRU is guaranteed to cache the local ID mapping.
+	op.DisplayMessage = "snapshot-cached"
+	if err := peerClient.oplog.Update(op); err != nil {
+		t.Fatalf("client oplog.Update (populate cache): %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "sync before host delete")
+
+	hostOps := getOperations(t, peerHost.oplog, query)
+	if len(hostOps) != 1 {
+		t.Fatalf("expected 1 host op before delete, got %d", len(hostOps))
+	}
+
+	// Phase 1: host deletes the op locally while the stream is live; client updates it (forgot=true).
+	stopWatch := watchNonConnectedStates(t, peerClient, knownHost.Keyid)
+	if err := peerHost.oplog.Delete(hostOps[0].Id); err != nil {
+		t.Fatalf("host oplog.Delete: %v", err)
+	}
+
+	op.DisplayMessage = "snapshot-forgot-after-host-gc"
+	op.GetOperationIndexSnapshot().Forgot = true
+	if err := peerClient.oplog.Update(op); err != nil {
+		t.Fatalf("client oplog.Update after host delete: %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "live update after host delete")
+	assertNoDuplicateOriginalIDs(t, peerHost, query)
+
+	// Update a second time to verify the mapper now tracks the newly allocated host ID.
+	op.DisplayMessage = "snapshot-updated-twice"
+	if err := peerClient.oplog.Update(op); err != nil {
+		t.Fatalf("client second oplog.Update: %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "second update after re-insert")
+	assertNoDuplicateOriginalIDs(t, peerHost, query)
+	stopWatch()
+
+	// Phase 2: disconnect client (keeping host BackrestSyncHandler & mapper alive),
+	// delete the re-inserted op on the host, then reconnect and verify manifest catch-up succeeds.
+	stopClient()
+	hostOps = getOperations(t, peerHost.oplog, query)
+	if len(hostOps) != 1 {
+		t.Fatalf("expected 1 host op before reconnect delete, got %d", len(hostOps))
+	}
+	if err := peerHost.oplog.Delete(hostOps[0].Id); err != nil {
+		t.Fatalf("host oplog.Delete before reconnect: %v", err)
+	}
+
+	startClient()
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "reconnect manifest catch-up after host delete")
+	assertNoDuplicateOriginalIDs(t, peerHost, query)
+}
+
+// TestOperationDeleteWhenMissingOnHost verifies that when the client deletes an
+// operation that the host already deleted locally, the host handles the missing
+// operation gracefully without terminating the sync stream.
+func TestOperationDeleteWhenMissingOnHost(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	peerHost, peerClient, peerHostAddr, peerClientAddr, knownHost := newClientHostPairForOpSync(t, repoGUID)
+	query := oplog.Query{}.SetInstanceID(defaultClientID).SetRepoGUID(repoGUID)
+
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
+	tryConnect(t, ctx, peerClient, knownHost)
+
+	now := time.Now().UnixMilli()
+	makeOp := func(msg string) *v1.Operation {
+		return &v1.Operation{
+			InstanceId:      defaultClientID,
+			RepoId:          defaultRepoID,
+			RepoGuid:        repoGUID,
+			PlanId:          defaultPlanID,
+			UnixTimeStartMs: now - 1000,
+			UnixTimeEndMs:   now,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			DisplayMessage:  msg,
+			Op:              &v1.Operation_OperationBackup{},
+		}
+	}
+	op1 := makeOp("op-to-delete")
+	op2 := makeOp("op-to-keep")
+	if err := peerClient.oplog.Add(op1, op2); err != nil {
+		t.Fatalf("client oplog.Add: %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "initial sync")
+
+	var hostOp1ID int64
+	for _, hostOp := range getOperations(t, peerHost.oplog, query) {
+		if hostOp.OriginalId == op1.Id {
+			hostOp1ID = hostOp.Id
+		}
+	}
+	if hostOp1ID == 0 {
+		t.Fatalf("failed to find host copy of op1")
+	}
+
+	stopWatch := watchNonConnectedStates(t, peerClient, knownHost.Keyid)
+
+	// Host deletes op1 first; then client deletes op1.
+	if err := peerHost.oplog.Delete(hostOp1ID); err != nil {
+		t.Fatalf("host oplog.Delete: %v", err)
+	}
+	if err := peerClient.oplog.Delete(op1.Id); err != nil {
+		t.Fatalf("client oplog.Delete: %v", err)
+	}
+
+	// Update op2 right after to prove the sync stream stayed open and healthy.
+	op2.DisplayMessage = "op-to-keep-updated"
+	if err := peerClient.oplog.Update(op2); err != nil {
+		t.Fatalf("client oplog.Update(op2): %v", err)
+	}
+	assertOpsConverge(t, ctx, peerClient, peerHost, query, "converge after missing delete")
+	stopWatch()
+}
+
 // --- helpers ---
+
+func newClientHostPairForOpSync(t *testing.T, repoGUID string) (*peerUnderTest, *peerUnderTest, string, string, *v1.Multihost_Peer) {
+	t.Helper()
+	peerHostAddr := testutil.AllocOpenBindAddr(t)
+	peerClientAddr := testutil.AllocOpenBindAddr(t)
+
+	peerHostConfig := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultHostID,
+		Repos:    []*v1.Repo{{Id: defaultRepoID, Guid: repoGUID, Uri: "test-uri"}},
+		Multihost: &v1.Multihost{
+			Identity:          identity1,
+			AuthorizedClients: []*v1.Multihost_Peer{{Keyid: identity2.Keyid, InstanceId: defaultClientID}},
+		},
+	}
+
+	knownHost := &v1.Multihost_Peer{
+		Keyid:       identity1.Keyid,
+		InstanceId:  defaultHostID,
+		InstanceUrl: fmt.Sprintf("http://%s", peerHostAddr),
+		Permissions: []*v1.Multihost_Permission{{
+			Type:   v1.Multihost_Permission_PERMISSION_READ_OPERATIONS,
+			Scopes: []string{"repo:" + defaultRepoID},
+		}},
+	}
+
+	peerClientConfig := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultClientID,
+		Repos:    []*v1.Repo{{Id: defaultRepoID, Guid: repoGUID, Uri: "backrest://" + defaultHostID}},
+		Multihost: &v1.Multihost{
+			Identity:   identity2,
+			KnownHosts: []*v1.Multihost_Peer{knownHost},
+		},
+	}
+
+	return newPeerUnderTest(t, peerHostConfig), newPeerUnderTest(t, peerClientConfig), peerHostAddr, peerClientAddr, knownHost
+}
+
+func watchNonConnectedStates(t *testing.T, peer *peerUnderTest, peerKeyID string) func() {
+	t.Helper()
+	ch := peer.manager.peerStateManager.OnStateChanged().Subscribe()
+	var mu sync.Mutex
+	var badStates []string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for st := range ch {
+			if st.KeyID == peerKeyID && st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				mu.Lock()
+				badStates = append(badStates, fmt.Sprintf("%v (%s)", st.ConnectionState, st.ConnectionStateMessage))
+				mu.Unlock()
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			peer.manager.peerStateManager.OnStateChanged().Unsubscribe(ch)
+			wg.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(badStates) > 0 {
+				t.Fatalf("expected sync stream to remain connected, observed non-CONNECTED states: %v", badStates)
+			}
+		})
+	}
+}
 
 func pickRandom(rng *rand.Rand, m map[int64]*v1.Operation) *v1.Operation {
 	keys := make([]int64, 0, len(m))

@@ -448,3 +448,45 @@ func (om *remoteOpIDMapper) TranslateOpIdAndFlowID(originalInstanceKeyid string,
 	}
 	return opID, flowID, nil
 }
+
+// Set caches the local opID and flowID mappings for a remote operation.
+// Zero IDs are ignored so callers may populate either or both mappings.
+func (om *remoteOpIDMapper) Set(originalInstanceKeyid string, originalOpId int64, localOpId int64, originalFlowId int64, localFlowId int64) {
+	om.opCacheMu.Lock()
+	defer om.opCacheMu.Unlock()
+
+	keyHandle := unique.Make(originalInstanceKeyid)
+	if originalOpId != 0 && localOpId != 0 {
+		om.opIDLru.Add(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalOpId,
+		}, localOpId)
+	}
+	if originalFlowId != 0 && localFlowId != 0 {
+		om.flowIDLru.Add(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalFlowId,
+		}, localFlowId)
+	}
+}
+
+// Evict removes cached opID and flowID mappings for the given remote IDs.
+// Zero IDs are ignored so callers may evict only one or both.
+func (om *remoteOpIDMapper) Evict(originalInstanceKeyid string, originalOpId int64, originalFlowId int64) {
+	om.opCacheMu.Lock()
+	defer om.opCacheMu.Unlock()
+
+	keyHandle := unique.Make(originalInstanceKeyid)
+	if originalOpId != 0 {
+		om.opIDLru.Remove(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalOpId,
+		})
+	}
+	if originalFlowId != 0 {
+		om.flowIDLru.Remove(remoteOpIdCacheKey{
+			OriginalInstanceKeyid: keyHandle,
+			ID:                    originalFlowId,
+		})
+	}
+}

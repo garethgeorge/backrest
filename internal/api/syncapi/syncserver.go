@@ -316,32 +316,79 @@ func (h *syncSessionHandlerServer) HandleReceiveResources(ctx context.Context, s
 
 func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation, isUpdate bool) error {
 	// Returns a localOpID and localFlowID or 0 if not found in which case a new ID will be assigned by the insert.
-	localOpID, localFlowID, err := h.mapper.TranslateOpIdAndFlowID(h.peer.Keyid, op.Id, op.FlowId)
+	origOpID := op.Id
+	origFlowID := op.FlowId
+	localOpID, localFlowID, err := h.mapper.TranslateOpIdAndFlowID(h.peer.Keyid, origOpID, origFlowID)
 	if err != nil {
 		return fmt.Errorf("translating operation ID and flow ID: %w", err)
 	}
 	op.OriginalInstanceKeyid = h.peer.Keyid
-	op.OriginalId = op.Id
-	op.OriginalFlowId = op.FlowId
+	op.OriginalId = origOpID
+	op.OriginalFlowId = origFlowID
 	op.Id = localOpID
 	op.FlowId = localFlowID
+
 	// Use Set which handles both insert (Id==0) and update (Id!=0),
 	// preserving the operation's Modno from the client.
-	return h.mgr.oplog.Set(op)
+	if err := h.mgr.oplog.Set(op); err != nil {
+		if localOpID == 0 || !errors.Is(err, oplog.ErrNotExist) {
+			return err
+		}
+		// The cached local ID no longer exists (e.g. deleted locally by GC or history
+		// cleanup). Evict the stale mapping, re-translate so any surviving sibling in
+		// the same flow keeps its flow ID, and re-insert.
+		h.l.Sugar().Debugf("operation %d (original ID %d) no longer exists locally, evicting stale mapping and re-inserting", localOpID, origOpID)
+		h.mapper.Evict(h.peer.Keyid, origOpID, origFlowID)
+
+		retranslatedOpID, retranslatedFlowID, err := h.mapper.TranslateOpIdAndFlowID(h.peer.Keyid, origOpID, origFlowID)
+		if err != nil {
+			return fmt.Errorf("re-translating operation ID and flow ID: %w", err)
+		}
+		if retranslatedOpID == localOpID {
+			retranslatedOpID = 0
+		}
+		op.Id = retranslatedOpID
+		op.FlowId = retranslatedFlowID
+		if err := h.mgr.oplog.Set(op); err != nil {
+			return err
+		}
+	}
+
+	h.mapper.Set(h.peer.Keyid, origOpID, op.Id, origFlowID, op.FlowId)
+	return nil
 }
 
 func (h *syncSessionHandlerServer) deleteByOriginalID(originalID int64) error {
-	foundOp, err := h.mgr.oplog.FindOneMetadata(oplog.Query{}.
+	var foundOps []oplog.OpMetadata
+	if err := h.mgr.oplog.QueryMetadata(oplog.Query{}.
 		SetOriginalInstanceKeyid(h.peer.Keyid).
-		SetOriginalID(originalID))
-	if err != nil {
+		SetOriginalID(originalID), func(op oplog.OpMetadata) error {
+		foundOps = append(foundOps, op)
+		return nil
+	}); err != nil {
+		if errors.Is(err, oplog.ErrNoResults) || errors.Is(err, oplog.ErrNotExist) {
+			h.l.Sugar().Debugf("received delete for non-existent operation %v", originalID)
+			h.mapper.Evict(h.peer.Keyid, originalID, 0)
+			return nil
+		}
 		return fmt.Errorf("finding operation metadata: %w", err)
 	}
-	if foundOp.ID == 0 {
+	if len(foundOps) == 0 {
 		h.l.Sugar().Debugf("received delete for non-existent operation %v", originalID)
+		h.mapper.Evict(h.peer.Keyid, originalID, 0)
 		return nil
 	}
-	return h.mgr.oplog.Delete(foundOp.ID)
+	for _, foundOp := range foundOps {
+		h.mapper.Evict(h.peer.Keyid, originalID, foundOp.OriginalFlowID)
+		if err := h.mgr.oplog.Delete(foundOp.ID); err != nil {
+			if errors.Is(err, oplog.ErrNotExist) {
+				h.l.Sugar().Debugf("received delete for non-existent operation %v", originalID)
+				continue
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *syncSessionHandlerServer) sendConfigToClient(stream *bidiSyncCommandStream, config *v1.Config) (int, int, error) {
@@ -502,16 +549,21 @@ func (h *BackrestSyncHandler) handleUnknownPeerPairing(snapshot *syncConfigSnaps
 
 func (h *syncSessionHandlerServer) HandleOperationManifest(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionOperationManifest) error {
 	h.l.Sugar().Debugf("received operation manifest with %d operations", len(item.GetOpIds()))
-	// Build local state: original_id → {localID, modno}
+	// Build local state: original_id → {localID, originalFlowID, modno}
 	type localOp struct {
-		localID int64
-		modno   int64
+		localID        int64
+		originalFlowID int64
+		modno          int64
 	}
 	localState := map[int64]localOp{}
 	if err := h.mgr.oplog.QueryMetadata(
 		oplog.Query{}.SetOriginalInstanceKeyid(h.peer.Keyid),
 		func(meta oplog.OpMetadata) error {
-			localState[meta.OriginalID] = localOp{localID: meta.ID, modno: meta.Modno}
+			localState[meta.OriginalID] = localOp{
+				localID:        meta.ID,
+				originalFlowID: meta.OriginalFlowID,
+				modno:          meta.Modno,
+			}
 			return nil
 		},
 	); err != nil {
@@ -530,15 +582,31 @@ func (h *syncSessionHandlerServer) HandleOperationManifest(ctx context.Context, 
 
 	// Delete ops not in manifest
 	var toDelete []int64
+	survivingFlows := make(map[int64]struct{})
+	type deletedMapping struct {
+		origID     int64
+		origFlowID int64
+	}
+	var toEvict []deletedMapping
 	for origID, local := range localState {
-		if _, exists := remoteSet[origID]; !exists {
+		if _, exists := remoteSet[origID]; exists {
+			survivingFlows[local.originalFlowID] = struct{}{}
+		} else {
 			toDelete = append(toDelete, local.localID)
+			toEvict = append(toEvict, deletedMapping{origID: origID, origFlowID: local.originalFlowID})
 		}
 	}
 	if len(toDelete) > 0 {
 		h.l.Sugar().Debugf("deleting %d stale operations", len(toDelete))
 		if err := h.mgr.oplog.Delete(toDelete...); err != nil {
 			h.l.Sugar().Warnf("failed to delete stale operations: %v", err)
+		}
+		for _, m := range toEvict {
+			origFlowID := m.origFlowID
+			if _, ok := survivingFlows[origFlowID]; ok {
+				origFlowID = 0
+			}
+			h.mapper.Evict(h.peer.Keyid, m.origID, origFlowID)
 		}
 	}
 
