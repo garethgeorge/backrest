@@ -122,6 +122,15 @@ func ValidateRetentionPolicy(p *v1.RetentionPolicy) error {
 	return nil
 }
 
+// IsRetentionPolicyKeepAll reports whether p specifies the keep-all retention policy.
+func IsRetentionPolicyKeepAll(p *v1.RetentionPolicy) bool {
+	if p == nil {
+		return false
+	}
+	_, ok := p.GetPolicy().(*v1.RetentionPolicy_PolicyKeepAll)
+	return ok
+}
+
 func RetentionPolicyFromProto(p *v1.RetentionPolicy) *restic.RetentionPolicy {
 	switch p := p.GetPolicy().(type) {
 	case *v1.RetentionPolicy_PolicyKeepAll:

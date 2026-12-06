@@ -44,6 +44,10 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 				return fmt.Errorf("get plan %q: %w", t.PlanID(), err)
 			}
 
+			if protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
+				return forgetHelper(ctx, st, runner, plan.Retention)
+			}
+
 			tags := []string{repo.TagForPlan(t.PlanID())}
 			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID()); err != nil {
 				return fmt.Errorf("check legacy compat mode: %w", err)
@@ -149,11 +153,15 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 		return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get repo %q: %w", t.RepoID(), err), v1.Hook_CONDITION_FORGET_ERROR)
 	}
 
-	err = forgetHelper(ctx, st, runner, repoProto.GetForgetPolicy().GetRetention(),
+	policy := repoProto.GetForgetPolicy().GetRetention()
+	if err := forgetHelper(ctx, st, runner, policy,
 		restic.WithFlags("--group-by", "tags"),
-	)
-	if err != nil {
+	); err != nil {
 		return err
+	}
+
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		return nil
 	}
 
 	// Schedule a stats task after successful forget
@@ -168,6 +176,18 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 // It handles unlock, hooks, calling restic forget, and marking forgotten snapshots in the oplog.
 func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...restic.GenericOption) error {
 	t := st.Task
+
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		if st.Op != nil {
+			st.Op.Op = &v1.Operation_OperationForget{
+				OperationForget: &v1.OperationForget{
+					Policy: policy,
+				},
+			}
+		}
+		runner.Logger(ctx).Debug("skipping forget, retention policy is keep-all")
+		return nil
+	}
 
 	notifyError := func(err error) error {
 		return NotifyError(ctx, runner, t.Name(), err, v1.Hook_CONDITION_FORGET_ERROR)
