@@ -2,7 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { create } from "@bufbuild/protobuf";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
-import { AddRepoModal } from "./AddRepoModal";
+import { AddRepoModal, hasLocalPasswordConfig } from "./AddRepoModal";
 import { renderWithProviders } from "../../test/render";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
@@ -260,5 +260,188 @@ describe("AddRepoModal", () => {
     expect(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
     ).not.toBeDisabled();
+  });
+
+  it("shows a non-blocking password hint when no password/env/flag is configured and hides it once provided", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_warning_missing_password()),
+    ).toBeInTheDocument();
+
+    await user.type(getPasswordInput(), "secret");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-password-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("allows creating and testing a repo without inline password when password comes from process env", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: false }),
+    );
+    const resolvedConfig = makeConfig({
+      repos: [makeRepo({ id: "env-repo", uri: "/tmp/env-repo", password: "" })],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={null} />,
+      { config: makeConfig() },
+    );
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "env-repo");
+    await user.click(getUriInput());
+    await user.paste("/tmp/env-repo");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.checkRepoExists).toHaveBeenCalledWith(
+        expect.objectContaining({
+          repo: expect.objectContaining({
+            id: "env-repo",
+            uri: "/tmp/env-repo",
+            password: "",
+          }),
+        }),
+      ),
+    );
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_test_success_new({ uri: "/tmp/env-repo" }),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.addRepo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          repo: expect.objectContaining({
+            id: "env-repo",
+            uri: "/tmp/env-repo",
+            password: "",
+          }),
+        }),
+      ),
+    );
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+  });
+
+  it("surfaces backend error toast when Test Configuration rejects a missing password everywhere", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    vi.mocked(backrestService.checkRepoExists).mockRejectedValue(
+      connectError(Code.InvalidArgument, "validation error: missing repo password"),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "no-pw");
+    await user.click(getUriInput());
+    await user.paste("/tmp/no-pw");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
+    expect(String(content)).toContain("missing repo password");
+  });
+
+  it("allows editing and testing an existing repo with no inline password", async () => {
+    const template = makeRepo({
+      id: "env-existing",
+      uri: "/tmp/env-existing",
+      password: "",
+    });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: true }),
+    );
+    const updatedConfig = makeConfig({ repos: [template] });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(updatedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.checkRepoExists).toHaveBeenCalled(),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(setConfig).toHaveBeenCalledWith(updatedConfig);
+  });
+});
+
+describe("hasLocalPasswordConfig", () => {
+  it("returns false when no password, env var, or password flag is set", () => {
+    expect(hasLocalPasswordConfig({ password: "", env: [], flags: [] })).toBe(
+      false,
+    );
+    expect(
+      hasLocalPasswordConfig({
+        password: "",
+        env: ["RESTIC_PASSWORD="],
+        flags: ["--no-cache", "--password-file=", "--password-file"],
+      }),
+    ).toBe(false);
+  });
+
+  it("returns true for inline password, RESTIC_PASSWORD* env vars, or password flags", () => {
+    expect(hasLocalPasswordConfig({ password: "secret" })).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD=secret"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD_FILE=/run/secrets/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        env: ["RESTIC_PASSWORD_COMMAND=cat /secrets/pw"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD=${MY_VAR}"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--insecure-no-password"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file=/tmp/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file /tmp/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file", "/tmp/pw"] }),
+    ).toBe(true);
+    expect(hasLocalPasswordConfig({ flags: ["-p /tmp/pw"] })).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-command=echo secret"] }),
+    ).toBe(true);
   });
 });

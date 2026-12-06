@@ -559,3 +559,163 @@ func TestForgetKeepAllAndInvalidPolicies(t *testing.T) {
 		t.Fatal("expected error for empty retention policy, got nil")
 	}
 }
+
+func TestValidateRepoPassword(t *testing.T) {
+	// Cannot use t.Parallel() because subtests use t.Setenv.
+
+	tests := []struct {
+		name        string
+		repo        *v1.Repo
+		processEnv  map[string]string
+		wantErr     bool
+		wantMissing bool
+	}{
+		{
+			name:    "nil repo",
+			repo:    nil,
+			wantErr: true,
+		},
+		{
+			name:        "no password anywhere",
+			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r"},
+			wantErr:     true,
+			wantMissing: true,
+		},
+		{
+			name:    "inline repo password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "secret"},
+			wantErr: false,
+		},
+		{
+			name:       "RESTIC_PASSWORD in process env",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r"},
+			processEnv: map[string]string{"RESTIC_PASSWORD": "from-container"},
+			wantErr:    false,
+		},
+		{
+			name:       "RESTIC_PASSWORD_FILE in process env",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r"},
+			processEnv: map[string]string{"RESTIC_PASSWORD_FILE": "/run/secrets/pw"},
+			wantErr:    false,
+		},
+		{
+			name:       "RESTIC_PASSWORD_COMMAND in process env",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r"},
+			processEnv: map[string]string{"RESTIC_PASSWORD_COMMAND": "echo secret"},
+			wantErr:    false,
+		},
+		{
+			name:    "RESTIC_PASSWORD in repo env",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=secret"}},
+			wantErr: false,
+		},
+		{
+			name:    "RESTIC_PASSWORD_FILE in repo env",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD_FILE=/tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:    "RESTIC_PASSWORD_COMMAND in repo env",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD_COMMAND=cat /tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:       "RESTIC_PASSWORD expanded from custom process env var",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${MY_PW}"}},
+			processEnv: map[string]string{"MY_PW": "secret"},
+			wantErr:    false,
+		},
+		{
+			name:        "RESTIC_PASSWORD expanded from unset process env var fails",
+			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW}"}},
+			wantErr:     true,
+			wantMissing: true,
+		},
+		{
+			name:        "empty RESTIC_PASSWORD in repo env overrides process env",
+			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD="}},
+			processEnv:  map[string]string{"RESTIC_PASSWORD": "from-container"},
+			wantErr:     true,
+			wantMissing: true,
+		},
+		{
+			name:       "empty RESTIC_PASSWORD in repo env still permits process RESTIC_PASSWORD_FILE",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD="}},
+			processEnv: map[string]string{"RESTIC_PASSWORD_FILE": "/run/secrets/pw"},
+			wantErr:    false,
+		},
+		{
+			name:    "--insecure-no-password flag",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--insecure-no-password"}},
+			wantErr: false,
+		},
+		{
+			name:    "--password-file= flag",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file=/tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:    "--password-file space flag",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file /tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:    "--password-file split items",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file", "/tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:    "-p flag",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"-p /tmp/pw"}},
+			wantErr: false,
+		},
+		{
+			name:    "--password-command= flag",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{`--password-command="echo secret"`}},
+			wantErr: false,
+		},
+		{
+			name:       "--password-file with expanded env var",
+			repo:       &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file=${PW_FILE}"}},
+			processEnv: map[string]string{"PW_FILE": "/tmp/pw"},
+			wantErr:    false,
+		},
+		{
+			name:        "--password-file= with empty value fails",
+			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file="}},
+			wantErr:     true,
+			wantMissing: true,
+		},
+		{
+			name:        "--password-file with missing arg fails",
+			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{"--password-file"}},
+			wantErr:     true,
+			wantMissing: true,
+		},
+		{
+			name:    "malformed flag quote returns parse error",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Flags: []string{`--flag "unclosed`}},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range passwordEnvVars {
+				t.Setenv(k, "")
+			}
+			for k, v := range tc.processEnv {
+				t.Setenv(k, v)
+			}
+
+			err := ValidateRepoPassword(tc.repo)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateRepoPassword() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantMissing && !errors.Is(err, ErrMissingRepoPassword) {
+				t.Fatalf("expected ErrMissingRepoPassword, got %v", err)
+			}
+		})
+	}
+}

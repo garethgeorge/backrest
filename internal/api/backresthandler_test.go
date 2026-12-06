@@ -2546,3 +2546,265 @@ func TestGeneratePairingToken(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoProcessEnvPassword(t *testing.T) {
+	// Cannot use t.Parallel() because subtests use t.Setenv.
+
+	clearPasswordEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("RESTIC_PASSWORD", "")
+		t.Setenv("RESTIC_PASSWORD_FILE", "")
+		t.Setenv("RESTIC_PASSWORD_COMMAND", "")
+	}
+
+	t.Run("missing password everywhere fails CheckRepoExists and AddRepo", func(t *testing.T) {
+		clearPasswordEnv(t)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := filepath.Join(t.TempDir(), "new-repo")
+		candidate := &v1.Repo{
+			Id:    "no-pw",
+			Uri:   repoDir,
+			Flags: []string{"--no-cache"},
+		}
+
+		ctx := context.Background()
+		_, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected CheckRepoExists to fail when no password is configured")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("CheckRepoExists code = %v, want %v (err=%v)", got, connect.CodeInvalidArgument, err)
+		}
+		if !strings.Contains(err.Error(), "missing repo password") {
+			t.Fatalf("CheckRepoExists error = %q, expected missing repo password", err.Error())
+		}
+
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo to fail when no password is configured")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("AddRepo code = %v, want %v (err=%v)", got, connect.CodeInvalidArgument, err)
+		}
+		if !strings.Contains(err.Error(), "missing repo password") {
+			t.Fatalf("AddRepo error = %q, expected missing repo password", err.Error())
+		}
+
+		cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetConfig() error = %v", err)
+		}
+		if len(cfgResp.Msg.Repos) != 0 {
+			t.Fatalf("expected 0 persisted repos, got %d", len(cfgResp.Msg.Repos))
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD in process env allows CheckRepoExists, AddRepo, and edit", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD", "container-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := t.TempDir()
+		candidate := &v1.Repo{
+			Id:    "env-repo",
+			Uri:   repoDir,
+			Flags: []string{"--no-cache"},
+		}
+
+		ctx := context.Background()
+		existsBefore, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() before init error = %v", err)
+		}
+		if existsBefore.Msg.Exists {
+			t.Fatalf("expected Exists=false before init")
+		}
+
+		addedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if len(addedCfg.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo after AddRepo, got %d", len(addedCfg.Msg.Repos))
+		}
+		saved := addedCfg.Msg.Repos[0]
+		if saved.Password != "" {
+			t.Errorf("expected saved repo Password to remain empty, got %q", saved.Password)
+		}
+		if len(saved.Guid) != 64 {
+			t.Errorf("expected 64-char Guid, got %q", saved.Guid)
+		}
+
+		existsAfter, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(saved).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() after init error = %v", err)
+		}
+		if !existsAfter.Msg.Exists {
+			t.Fatalf("expected Exists=true after init")
+		}
+
+		// Edit existing repo without setting an inline password.
+		edited := proto.Clone(saved).(*v1.Repo)
+		edited.AutoUnlock = true
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: edited,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() edit error = %v", err)
+		}
+		if !updatedCfg.Msg.Repos[0].AutoUnlock {
+			t.Errorf("expected AutoUnlock=true after edit")
+		}
+		if updatedCfg.Msg.Repos[0].Password != "" {
+			t.Errorf("expected Password to remain empty after edit, got %q", updatedCfg.Msg.Repos[0].Password)
+		}
+
+		// Wrong process env password against initialized repo must still fail CheckRepoExists.
+		t.Setenv("RESTIC_PASSWORD", "wrong-secret")
+		if _, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(saved).(*v1.Repo),
+		})); err == nil {
+			t.Fatalf("expected CheckRepoExists to fail with wrong RESTIC_PASSWORD")
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD_FILE in process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		pwFile := filepath.Join(t.TempDir(), "restic-pw")
+		if err := os.WriteFile(pwFile, []byte("file-secret\n"), 0600); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+		t.Setenv("RESTIC_PASSWORD_FILE", pwFile)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "file-env-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() before init = (%v, %v), want Exists=false, nil", resp, err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD_COMMAND in process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD_COMMAND", "echo command-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "cmd-env-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+
+	t.Run("repo env clearing RESTIC_PASSWORD overrides process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD", "container-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "cleared-pw-repo",
+			Uri:   t.TempDir(),
+			Env:   []string{"RESTIC_PASSWORD="},
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("expected CodeInvalidArgument from CheckRepoExists, got err=%v", err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("expected CodeInvalidArgument from AddRepo, got err=%v", err)
+		}
+	})
+
+	t.Run("insecure-no-password flag works without process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "nopw-flag-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache", "--insecure-no-password"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+}

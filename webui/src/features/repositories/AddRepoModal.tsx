@@ -982,6 +982,27 @@ export const AddRepoModal = ({
                   </Flex>
                 </Field>
 
+                {!hasLocalPasswordConfig(formData) && (
+                  <Box
+                    p={3}
+                    borderWidth={1}
+                    borderRadius="md"
+                    borderColor="orange.400"
+                    bg="orange.50"
+                    color="orange.800"
+                    _dark={{
+                      bg: "orange.950",
+                      borderColor: "orange.800",
+                      color: "orange.200",
+                    }}
+                    data-testid="add-repo-password-env-hint"
+                  >
+                    <CText fontSize="sm">
+                      {m.add_repo_modal_warning_missing_password()}
+                    </CText>
+                  </Box>
+                )}
+
                 <DynamicList
                   label={m.add_repo_modal_field_env_vars()}
                   items={getField(["env"]) || []}
@@ -1222,9 +1243,69 @@ const expectedEnvVars: { [scheme: string]: string[][] } = {
   ],
 };
 
+const PASSWORD_ENV_VARS = new Set([
+  "RESTIC_PASSWORD",
+  "RESTIC_PASSWORD_COMMAND",
+  "RESTIC_PASSWORD_FILE",
+]);
+
+export const hasLocalPasswordConfig = (formData: any): boolean => {
+  const password = formData?.password;
+  if (typeof password === "string" && password.length > 0) {
+    return true;
+  }
+
+  const envVars: string[] = Array.isArray(formData?.env) ? formData.env : [];
+  for (const entry of envVars) {
+    if (!entry) continue;
+    const idx = entry.indexOf("=");
+    if (idx === -1) continue;
+    const name = entry.substring(0, idx);
+    const val = entry.substring(idx + 1);
+    if (PASSWORD_ENV_VARS.has(name) && val.length > 0) {
+      return true;
+    }
+  }
+
+  const flags: string[] = Array.isArray(formData?.flags) ? formData.flags : [];
+  const flagTokens: string[] = [];
+  for (const f of flags) {
+    if (!f) continue;
+    for (const token of f.trim().split(/\s+/)) {
+      if (token) flagTokens.push(token);
+    }
+  }
+  for (let i = 0; i < flagTokens.length; i++) {
+    const arg = flagTokens[i];
+    if (arg === "--insecure-no-password") {
+      return true;
+    }
+    if (
+      (arg === "--password-file" ||
+        arg === "-p" ||
+        arg === "--password-command") &&
+      i + 1 < flagTokens.length &&
+      flagTokens[i + 1].length > 0
+    ) {
+      return true;
+    }
+    if (
+      (arg.startsWith("--password-file=") &&
+        arg.length > "--password-file=".length) ||
+      (arg.startsWith("--password-command=") &&
+        arg.length > "--password-command=".length) ||
+      (arg.startsWith("-p=") && arg.length > "-p=".length) ||
+      (arg.startsWith("-p") && arg.length > 2 && !arg.startsWith("-p="))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 const envVarSetValidator = async (formData: any) => {
   const envVars = formData.env || [];
-  const flags = formData.flags || [];
   const uri = formData.uri;
 
   if (!uri) {
@@ -1237,17 +1318,6 @@ const envVarSetValidator = async (formData: any) => {
     if (idx === -1) return "";
     return e.substring(0, idx);
   });
-
-  const password = formData.password;
-  if (
-    (!password || password.length === 0) &&
-    !envVarNames.includes("RESTIC_PASSWORD") &&
-    !envVarNames.includes("RESTIC_PASSWORD_COMMAND") &&
-    !envVarNames.includes("RESTIC_PASSWORD_FILE") &&
-    !flags.includes("--insecure-no-password")
-  ) {
-    throw new Error(m.add_repo_modal_error_missing_password());
-  }
 
   let schemeIdx = uri.indexOf(":");
   if (schemeIdx === -1) {
