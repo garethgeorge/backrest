@@ -97,6 +97,7 @@ func (m *MemStore) QueryMetadata(q oplog.Query, f func(meta oplog.OpMetadata) er
 			RepoID:         op.RepoId,
 			RepoGUID:       op.RepoGuid,
 			PlanID:         op.PlanId,
+			InstanceID:     op.InstanceId,
 		}); err != nil {
 			return err
 		}
