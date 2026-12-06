@@ -71,7 +71,7 @@ const makeBackupOp = (id: bigint, flowId: bigint, snapshotId: string) =>
   });
 
 describe("OperationListView", () => {
-  it("displays duplicate operationIndexSnapshot ops for the same snapshot ID only once while preserving backup rows and distinct snapshots", async () => {
+  it("renders backup and snapshot rows and removes rows on live deletedOperations events", async () => {
     const snap1 =
       "1111111111111111111111111111111111111111111111111111111111111111";
     const snap2 =
@@ -80,8 +80,7 @@ describe("OperationListView", () => {
     const ops = [
       makeBackupOp(1n, 1n, snap1),
       makeIndexOp(2n, 1n, snap1, "key-a"),
-      makeIndexOp(3n, 3n, snap1, ""),
-      makeIndexOp(4n, 4n, snap2, "key-a"),
+      makeIndexOp(3n, 3n, snap2, "key-a"),
     ];
 
     const stream = makeEventStream<OperationEvent>();
@@ -114,8 +113,7 @@ describe("OperationListView", () => {
     expect(screen.getAllByText("11111111")).toHaveLength(1);
     expect(screen.getAllByText("22222222")).toHaveLength(1);
 
-    // Deleting the canonical duplicate over the live stream leaves the remaining
-    // sibling visible instead of dropping the snapshot row.
+    // Deleting an operation over the live stream removes its row cleanly.
     stream.emit(
       create(OperationEventSchema, {
         event: {
@@ -126,13 +124,14 @@ describe("OperationListView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getAllByText("11111111")).toHaveLength(1);
+      expect(
+        container.querySelectorAll(
+          '[data-testid="operation-row"][data-op-type="Snapshot"]',
+        ),
+      ).toHaveLength(1);
     });
-    expect(
-      container.querySelectorAll(
-        '[data-testid="operation-row"][data-op-type="Snapshot"]',
-      ),
-    ).toHaveLength(2);
+    expect(screen.queryByText("11111111")).not.toBeInTheDocument();
+    expect(screen.getAllByText("22222222")).toHaveLength(1);
 
     stream.end();
   });

@@ -61,7 +61,6 @@ import { ConfirmButton } from "../../components/common/SpinButton";
 import { OplogState, syncStateFromRequest } from "../../api/logState";
 import {
   FlowDisplayInfo,
-  deduplicateFlowsForDisplay,
   displayInfoForFlow,
   displayTypeToString,
   getSnapshotIDForOp,
@@ -131,7 +130,7 @@ export const OperationTreeView = ({
         backupInfoByFlowID.set(flowID, displayInfoForFlow(ops));
       }
 
-      setBackups(deduplicateFlowsForDisplay([...backupInfoByFlowID.values()]));
+      setBackups([...backupInfoByFlowID.values()].filter((b) => !b.hidden));
       setLoading(false);
     });
 

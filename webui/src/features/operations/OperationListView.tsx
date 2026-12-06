@@ -7,7 +7,6 @@ import {
 import { alerts } from "../../components/common/Alerts";
 import { OperationRow } from "./OperationRow";
 import { OplogState, syncStateFromRequest } from "../../api/logState";
-import { deduplicateSnapshotOperations } from "../../api/flowDisplayAggregator";
 import { shouldHideStatus } from "../../api/oplog";
 import { toJsonString } from "@bufbuild/protobuf";
 import { Stack, Box, Flex, Center, Spinner } from "@chakra-ui/react";
@@ -95,8 +94,6 @@ export const OperationListView = ({
   } else {
     operationsForDisplay = sourceOperations;
   }
-
-  operationsForDisplay = deduplicateSnapshotOperations(operationsForDisplay);
 
   operationsForDisplay.sort((a, b) => {
     return Number(b.unixTimeStartMs - a.unixTimeStartMs);
