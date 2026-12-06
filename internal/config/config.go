@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -16,17 +17,140 @@ import (
 var ErrConfigNotFound = fmt.Errorf("config not found")
 
 type ConfigManager struct {
-	Store    ConfigStore
-	OnChange eventemitter.EventEmitter[struct{}]
+	Store              ConfigStore
+	ExternalConfigPath string
+	IdentityFilePath   string
+	OnChange           eventemitter.EventEmitter[struct{}]
 
 	migrateOnce sync.Once
 	migrateErr  error
 
-	cachedMu sync.Mutex
-	cached   *v1.Config
+	cachedMu    sync.Mutex
+	cached      *v1.Config
+	pendingURIs map[string]PendingURIMigration
 }
 
 var _ ConfigStore = &ConfigManager{}
+
+// IsExternallyManaged reports whether ConfigManager reconciles an authoritative
+// external configuration file (disabling UI/API config mutations).
+func (m *ConfigManager) IsExternallyManaged() bool {
+	return m != nil && m.ExternalConfigPath != ""
+}
+
+// PendingURIMigrations returns a copy of repository URI changes awaiting GUID
+// verification before being committed to config.json.
+func (m *ConfigManager) PendingURIMigrations() map[string]PendingURIMigration {
+	if m == nil {
+		return nil
+	}
+	m.cachedMu.Lock()
+	defer m.cachedMu.Unlock()
+	if len(m.pendingURIs) == 0 {
+		return nil
+	}
+	out := make(map[string]PendingURIMigration, len(m.pendingURIs))
+	for k, v := range m.pendingURIs {
+		out[k] = PendingURIMigration{
+			Repo:         proto.Clone(v.Repo).(*v1.Repo),
+			ExpectedGUID: v.ExpectedGUID,
+		}
+	}
+	return out
+}
+
+// SyncExternalConfig loads ExternalConfigPath (and optional IdentityFilePath),
+// reconciles it with Store's config.json, writes updates when changed, and emits
+// OnChange if the active config or pending URI migrations changed.
+func (m *ConfigManager) SyncExternalConfig() error {
+	m.cachedMu.Lock()
+	defer m.cachedMu.Unlock()
+	return m.syncExternalConfigLocked(true)
+}
+
+func (m *ConfigManager) syncExternalConfigLocked(emitOnChange bool) error {
+	if m.ExternalConfigPath == "" {
+		return nil
+	}
+
+	external, err := LoadExternalConfig(m.ExternalConfigPath)
+	if err != nil {
+		return err
+	}
+
+	var identityOverride *v1.PrivateKey
+	if m.IdentityFilePath != "" {
+		identityOverride, err = LoadIdentityFile(m.IdentityFilePath)
+		if err != nil {
+			return err
+		}
+	}
+
+	base, existed, err := m.loadBaseConfigLocked()
+	if err != nil {
+		return err
+	}
+
+	merged, changed, newPending, err := ReconcileExternalConfig(base, external, identityOverride)
+	if err != nil {
+		return err
+	}
+
+	if changed || !existed {
+		if err := m.Store.Update(merged); err != nil {
+			return err
+		}
+	}
+
+	pendingChanged := !pendingURIMapsEqual(m.pendingURIs, newPending)
+	hadCached := m.cached != nil
+	m.cached = merged
+	m.pendingURIs = newPending
+
+	if emitOnChange && (!hadCached || changed || pendingChanged) {
+		m.OnChange.Emit(struct{}{})
+	}
+	return nil
+}
+
+// CompleteURIMigration commits a verified repo URI change to config.json and
+// clears its pending migration entry if it still matches the active migration.
+func (m *ConfigManager) CompleteURIMigration(repoID string, verifiedRepo *v1.Repo) error {
+	m.cachedMu.Lock()
+	defer m.cachedMu.Unlock()
+
+	mig, ok := m.pendingURIs[repoID]
+	if !ok || verifiedRepo == nil || mig.Repo.GetUri() != verifiedRepo.GetUri() {
+		return nil
+	}
+
+	current, err := m.getCachedLocked()
+	if err != nil {
+		return err
+	}
+
+	cloned := proto.Clone(current).(*v1.Config)
+	idx := slices.IndexFunc(cloned.Repos, func(r *v1.Repo) bool { return r.Id == repoID })
+	if idx == -1 {
+		delete(m.pendingURIs, repoID)
+		return nil
+	}
+
+	cloned.Repos[idx] = proto.Clone(verifiedRepo).(*v1.Repo)
+	if err := ValidateConfig(cloned); err != nil {
+		return err
+	}
+
+	cloned.Modno++
+	if err := m.Store.Update(cloned); err != nil {
+		return err
+	}
+
+	delete(m.pendingURIs, repoID)
+	m.cached = cloned
+	m.OnChange.Emit(struct{}{})
+	return nil
+}
 
 func (m *ConfigManager) migrate(config *v1.Config) error {
 	// Check if we need to migrate
@@ -65,20 +189,16 @@ func (m *ConfigManager) Get() (*v1.Config, error) {
 	return m.getCachedLocked()
 }
 
-// getCachedLocked returns the cached config, loading from the store if necessary.
-// Must be called with cachedMu held.
-func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
-	if m.cached != nil {
-		return m.cached, nil
-	}
-
-	config, err := m.Store.Get()
+func (m *ConfigManager) loadBaseConfigLocked() (config *v1.Config, existed bool, err error) {
+	config, err = m.Store.Get()
 	if err != nil {
 		if errors.Is(err, ErrConfigNotFound) {
-			m.cached = NewDefaultConfig()
-			return m.cached, nil
+			return NewDefaultConfig(), false, nil
 		}
-		return nil, err
+		return nil, false, err
+	}
+	if config == nil {
+		return NewDefaultConfig(), false, nil
 	}
 
 	// Try to apply migrations
@@ -86,7 +206,32 @@ func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
 		m.migrateErr = m.migrate(config)
 	})
 	if m.migrateErr != nil {
-		return nil, m.migrateErr
+		return nil, true, m.migrateErr
+	}
+	return config, true, nil
+}
+
+// getCachedLocked returns the cached config, loading from the store if necessary.
+// Must be called with cachedMu held.
+func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
+	if m.cached != nil {
+		return m.cached, nil
+	}
+
+	if m.ExternalConfigPath != "" {
+		if err := m.syncExternalConfigLocked(false); err != nil {
+			return nil, err
+		}
+		return m.cached, nil
+	}
+
+	config, existed, err := m.loadBaseConfigLocked()
+	if err != nil {
+		return nil, err
+	}
+	if !existed {
+		m.cached = config
+		return m.cached, nil
 	}
 
 	// Validate the config
@@ -97,7 +242,7 @@ func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
 	// Finally cache it for performance
 	m.cached = config
 
-	return config, err
+	return config, nil
 }
 
 func (m *ConfigManager) Update(config *v1.Config) error {

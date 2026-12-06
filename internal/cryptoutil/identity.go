@@ -104,6 +104,20 @@ func GeneratePrivateKey() (*v1.PrivateKey, error) {
 	}, nil
 }
 
+// PrivateKeyFromSeed constructs and verifies a v1.PrivateKey from a 32-byte Ed25519 seed.
+func PrivateKeyFromSeed(seed []byte) (*v1.PrivateKey, error) {
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("invalid ed25519 private key seed size: got %d, want %d", len(seed), ed25519.SeedSize)
+	}
+	edPriv := ed25519.NewKeyFromSeed(seed)
+	edPub := edPriv.Public().(ed25519.PublicKey)
+	return &v1.PrivateKey{
+		Keyid:       deriveKeyId(edPub),
+		Ed25519Priv: base64.RawStdEncoding.EncodeToString(edPriv.Seed()),
+		Ed25519Pub:  base64.RawStdEncoding.EncodeToString(edPub),
+	}, nil
+}
+
 func (pk *PrivateKey) PrivateKeyProto() *v1.PrivateKey {
 	return proto.Clone(pk.proto).(*v1.PrivateKey)
 }

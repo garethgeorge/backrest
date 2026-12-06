@@ -648,6 +648,10 @@ func (c *syncSessionHandlerClient) OnPeerConfirmed() {
 	if !c.hasPairingSecret || c.pairingSecretCleared {
 		return
 	}
+	if c.mgr.configMgr != nil && c.mgr.configMgr.IsExternallyManaged() {
+		c.pairingSecretCleared = true
+		return
+	}
 	var cleared bool
 	if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
@@ -766,6 +770,9 @@ func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stre
 }
 
 func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionSetConfig) error {
+	if c.mgr.configMgr != nil && c.mgr.configMgr.IsExternallyManaged() {
+		return NewSyncErrorAuth(errors.New("remote config updates are disabled: configuration is managed externally"))
+	}
 	return c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		snapshot := proto.Clone(cfg).(*v1.Config) // snapshot for change detection
 

@@ -110,8 +110,8 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range updatedCfg.Repos {
-		if r.Guid == "" || r.AutoInitialize {
-			t.Fatalf("expected repo %q initialized with guid and AutoInitialize=false, got %+v", r.Id, r)
+		if r.Guid == "" || !r.AutoInitialize {
+			t.Fatalf("expected repo %q initialized with guid and AutoInitialize=true preserved, got %+v", r.Id, r)
 		}
 	}
 

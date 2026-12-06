@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
-import { FiDatabase, FiEdit2 } from "react-icons/fi";
+import { FiDatabase, FiEdit2, FiEye } from "react-icons/fi";
 import {
   Plan,
   RetentionPolicy,
@@ -17,7 +17,11 @@ import {
   type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { useConfig } from "../../app/provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
@@ -114,6 +118,7 @@ export const formatRetentionSummary = (
 
 export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const [config] = useConfig();
+  const configMutable = canMutateConfig(useCapabilities());
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
   const { containers } = useDockerContainers(Boolean(plan.docker));
@@ -199,8 +204,8 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           onClick={handleEditPlan}
           data-testid="plan-edit"
         >
-          <FiEdit2 />
-          {m.app_menu_edit_plan()}
+          {configMutable ? <FiEdit2 /> : <FiEye />}
+          {configMutable ? m.app_menu_edit_plan() : m.app_menu_view_plan()}
         </Button>
       </Flex>
     );
@@ -231,8 +236,8 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
             onClick={handleEditPlan}
             data-testid="plan-edit"
           >
-            <FiEdit2 />
-            {m.app_menu_edit_plan()}
+            {configMutable ? <FiEdit2 /> : <FiEye />}
+            {configMutable ? m.app_menu_edit_plan() : m.app_menu_view_plan()}
           </Button>
         }
         primaryLabel={m.plan_button_backup()}

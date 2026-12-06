@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { AccordionRoot } from "../../components/ui/accordion";
 import { renderWithProviders } from "../../test/render";
-import { makeConfig, makePlan, makeRepo } from "../../test/proto";
+import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import {
@@ -414,5 +414,71 @@ describe("SidebarContainersSection", () => {
         expect.objectContaining({ forceRefresh: true }),
       );
     });
+  });
+
+  it("hides add container plan button and disables unprotected containers when configReadOnly is true", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "c-pg",
+            name: "postgres",
+            image: "postgres:16",
+            state: "running",
+            planIds: ["docker-hourly"],
+          }),
+          create(DockerContainerSchema, {
+            id: "c-caddy",
+            name: "caddy",
+            image: "caddy:2",
+            state: "running",
+          }),
+        ],
+      }),
+    );
+
+    const repo = makeRepo({ id: "r1", guid: "g1" });
+    const hourlyPlan = makePlan({
+      id: "docker-hourly",
+      repo: "r1",
+      docker: create(DockerPlanConfigSchema, {
+        containers: [{ containerName: "postgres", autoSyncMounts: true }],
+      }),
+    });
+    const config = makeConfig({ repos: [repo], plans: [hourlyPlan] });
+
+    const { user } = renderWithProviders(
+      <AccordionRoot multiple defaultValue={["containers"]}>
+        <SidebarContainersSection
+          containerPlans={[hourlyPlan]}
+          reposById={{ r1: repo }}
+          isActive={() => false}
+          onNav={vi.fn()}
+        />
+      </AccordionRoot>,
+      {
+        config,
+        capabilities: makeCapabilities({ configReadOnly: true }),
+      },
+    );
+
+    const planRow = await screen.findByTestId(
+      "sidebar-item-container-docker-hourly",
+    );
+    expect(
+      within(planRow).getByRole("button", { name: m.app_menu_view_plan() }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("sidebar-add-container-plan"),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("sidebar-unprotected-toggle"));
+    const caddyBtn = await screen.findByTestId(
+      "sidebar-unprotected-container-caddy",
+    );
+    expect(caddyBtn).toBeDisabled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

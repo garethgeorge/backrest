@@ -82,7 +82,7 @@ service Backrest {
   // ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
   rpc ListDockerContainers(ListDockerContainersRequest) returns (ListDockerContainersResponse) {}
 
-  // GetCapabilities returns server capabilities including available backup engines.
+  // GetCapabilities returns server capabilities including available backup engines and config mutability.
   rpc GetCapabilities(google.protobuf.Empty) returns (CapabilitiesResponse) {}
 }
 
@@ -329,4 +329,5 @@ message CapabilitiesResponse {
     string version = 3;
   }
   repeated EngineInfo engines = 1;
+  bool config_read_only = 2;
 }

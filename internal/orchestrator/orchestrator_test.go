@@ -3,12 +3,14 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,11 +19,14 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/testutil"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -67,8 +72,8 @@ func TestAutoInitializeRepos(t *testing.T) {
 	if newConfig.Repos[0].Guid == "" {
 		t.Fatalf("expected repo guid to be set")
 	}
-	if newConfig.Repos[0].AutoInitialize {
-		t.Fatalf("expected repo auto-initialize to be false")
+	if !newConfig.Repos[0].AutoInitialize {
+		t.Fatalf("expected repo auto-initialize flag to stay true as a stateless setting")
 	}
 }
 
@@ -191,8 +196,8 @@ func TestAutoInitializeReposPartialFailurePersistsSuccess(t *testing.T) {
 	if repoOK == nil || repoOK.Guid == "" {
 		t.Fatalf("expected repo-ok GUID to be persisted despite repo-bad failure")
 	}
-	if repoOK.AutoInitialize {
-		t.Fatalf("expected repo-ok AutoInitialize=false to be persisted despite repo-bad failure")
+	if !repoOK.AutoInitialize {
+		t.Fatalf("expected repo-ok AutoInitialize=true to be preserved")
 	}
 	repoBad := config.FindRepo(updated, "repo-bad")
 	if repoBad == nil || !repoBad.AutoInitialize {
@@ -404,8 +409,8 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 
 	newConfig, _ := configMgr.Get()
 	broken, ok := newConfig.Repos[0], newConfig.Repos[1]
-	if ok.Guid == "" || ok.AutoInitialize {
-		t.Fatalf("expected repo %q to be initialized, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
+	if ok.Guid == "" || !ok.AutoInitialize {
+		t.Fatalf("expected repo %q to be initialized with AutoInitialize preserved, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
 	}
 	if broken.Guid != "" || !broken.AutoInitialize {
 		t.Fatalf("expected repo %q to stay pending, got guid=%q autoInitialize=%v", broken.Id, broken.Guid, broken.AutoInitialize)
@@ -458,7 +463,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	}
 	recoveredConfig, _ := configMgr.Get()
 	recoveredBroken := config.FindRepo(recoveredConfig, "broken")
-	if recoveredBroken == nil || recoveredBroken.Guid == "" || recoveredBroken.AutoInitialize {
+	if recoveredBroken == nil || recoveredBroken.Guid == "" || !recoveredBroken.AutoInitialize {
 		t.Fatalf("expected pending repo to initialize once reachable, got %+v", recoveredBroken)
 	}
 	if config.FindRepo(restarted.Config(), "broken") == nil || config.FindPlan(restarted.Config(), "plan-broken") == nil {
@@ -480,18 +485,280 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	}
 }
 
-func TestApplyConfigRejectsMissingGUIDWithoutAutoInitialize(t *testing.T) {
+func TestPendingRepoWithoutAutoInitializeDoesNotInit(t *testing.T) {
 	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{Id: "uninitialized", Uri: repoDir, Flags: flags, AutoInitialize: false},
+		},
+		Plans: []*v1.Plan{
+			{Id: "plan1", Repo: "uninitialized", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("expected NewOrchestrator to keep uninitialized repo pending without error, got: %v", err)
+	}
+	if config.FindRepo(orch.Config(), "uninitialized") != nil || config.FindPlan(orch.Config(), "plan1") != nil {
+		t.Fatal("expected uninitialized repo and its plan to be excluded while pending")
+	}
+
+	// Verify restic init was NOT run against repoDir.
+	r := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := r.Exists(context.Background()); !errors.Is(err, restic.ErrRepoNotFound) {
+		t.Fatalf("expected repoDir to remain uninitialized (ErrRepoNotFound), got: %v", err)
+	}
+}
+
+func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	preRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := preRepo.Init(context.Background()); err != nil {
+		t.Fatalf("preRepo.Init: %v", err)
+	}
+	wantCfg, err := preRepo.Config(context.Background())
+	if err != nil {
+		t.Fatalf("preRepo.Config: %v", err)
+	}
+	wantGUID := cryptoutil.TruncateID(wantCfg.Id, cryptoutil.DefaultIDBits)
 
 	cfg := &v1.Config{
 		Version:  migrations.CurrentVersion,
 		Instance: "test-instance",
 		Repos: []*v1.Repo{
-			{Id: "missing-guid", Uri: t.TempDir()},
+			{Id: "existing", Uri: repoDir, Flags: flags, AutoInitialize: false},
 		},
 	}
 	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	if _, err := NewOrchestrator("", configMgr, nil, nil); err == nil {
-		t.Fatalf("expected NewOrchestrator to reject repo without GUID and without AutoInitialize")
+	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
 	}
+
+	got := config.FindRepo(orch.Config(), "existing")
+	if got == nil || got.Guid != wantGUID || got.AutoInitialize {
+		t.Fatalf("expected discovered repo guid=%q with AutoInitialize=false, got %+v", wantGUID, got)
+	}
+}
+
+func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{Id: "pending", Uri: repoDir, Flags: flags, AutoInitialize: false},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "plan-pending",
+				Repo:     "pending",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+			},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLogStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	orch.reconcileInitialBackoff = 50 * time.Millisecond
+
+	if config.FindRepo(orch.Config(), "pending") != nil {
+		t.Fatal("expected pending repo to initially be excluded")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orch.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	// Externally initialize the repository while orchestrator is running.
+	extRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := extRepo.Init(context.Background()); err != nil {
+		t.Fatalf("extRepo.Init: %v", err)
+	}
+
+	testutil.Try(t, context.Background(), func() error {
+		if config.FindRepo(orch.Config(), "pending") == nil {
+			return errors.New("pending repo not active yet")
+		}
+		if config.FindPlan(orch.Config(), "plan-pending") == nil {
+			return errors.New("plan-pending not active yet")
+		}
+		for _, c := range orch.taskQueue.GetAll() {
+			if c.Task.Type() == "backup" && c.Task.PlanID() == "plan-pending" {
+				return nil
+			}
+		}
+		return errors.New("backup task for plan-pending not scheduled yet")
+	})
+}
+
+func TestExternalConfigURIMigrationVerification(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	dir := t.TempDir()
+	repoDir1 := filepath.Join(dir, "repo1")
+	repoDir2 := filepath.Join(dir, "repo2")
+	repoDirWrong := filepath.Join(dir, "repo-wrong")
+	for _, d := range []string{repoDir1, repoDirWrong} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		r := restic.NewRepo(resticBin, d, restic.WithFlags("--no-cache", "--insecure-no-password"))
+		if err := r.Init(context.Background()); err != nil {
+			t.Fatalf("Init(%s): %v", d, err)
+		}
+	}
+	// Copy repoDir1 to repoDir2 so it has the exact same restic repository GUID.
+	if err := copyDirForTest(repoDir1, repoDir2); err != nil {
+		t.Fatalf("copyDirForTest: %v", err)
+	}
+
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+	writeExt := func(uri string) {
+		t.Helper()
+		content := fmt.Sprintf(`{
+			"instance": "inst",
+			"repos": [{"id": "r1", "uri": %q, "flags": ["--no-cache", "--insecure-no-password"], "autoInitialize": true}]
+		}`, uri)
+		if err := os.WriteFile(extPath, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeExt(repoDir1)
+	cfgMgr := &config.ConfigManager{
+		Store:              &config.JsonFileStore{Path: cfgPath},
+		ExternalConfigPath: extPath,
+	}
+	if err := cfgMgr.SyncExternalConfig(); err != nil {
+		t.Fatalf("SyncExternalConfig(dir1): %v", err)
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	guid1 := config.FindRepo(orch.Config(), "r1").Guid
+	if guid1 == "" {
+		t.Fatal("expected discovered GUID")
+	}
+
+	// Point external.json at repoDirWrong (different repo GUID) -> must fail verification and keep repoDir1 in config.json.
+	writeExt(repoDirWrong)
+	if err := cfgMgr.SyncExternalConfig(); err != nil {
+		t.Fatalf("SyncExternalConfig(wrong): %v", err)
+	}
+	_, _, recErr := orch.reconcilePendingRepos(context.Background())
+	if recErr == nil {
+		t.Fatal("expected GUID mismatch error when URI points to a different repository")
+	}
+	persisted, err := cfgMgr.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Repos[0].Uri != repoDir1 || persisted.Repos[0].Guid != guid1 {
+		t.Fatalf("expected repoDir1/guid1 retained on mismatch, got %+v", persisted.Repos[0])
+	}
+
+	// Point external.json at repoDir2 (same repo GUID) -> verification succeeds and switches URI.
+	writeExt(repoDir2)
+	if err := cfgMgr.SyncExternalConfig(); err != nil {
+		t.Fatalf("SyncExternalConfig(dir2): %v", err)
+	}
+	hasPending, _, recErr := orch.reconcilePendingRepos(context.Background())
+	if recErr != nil || hasPending {
+		t.Fatalf("reconcilePendingRepos(dir2): hasPending=%v err=%v", hasPending, recErr)
+	}
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatal(err)
+	}
+	got := config.FindRepo(orch.Config(), "r1")
+	if got == nil || got.Uri != repoDir2 || got.Guid != guid1 {
+		t.Fatalf("expected URI migrated to %q with guid %q, got %+v", repoDir2, guid1, got)
+	}
+}
+
+func copyDirForTest(src, dst string) error {
+	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode())
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode())
+	})
 }

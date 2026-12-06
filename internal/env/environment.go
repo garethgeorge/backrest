@@ -15,6 +15,8 @@ import (
 
 var (
 	EnvVarConfigPath                 = "BACKREST_CONFIG"                       // path to config file
+	EnvVarExternalConfigPath         = "BACKREST_EXTERNAL_CONFIG"              // path to authoritative external config file
+	EnvVarIdentityFile               = "BACKREST_IDENTITY_FILE"                // path to multihost identity key file in external config mode
 	EnvVarDataDir                    = "BACKREST_DATA"                         // path to data directory
 	EnvVarBindAddress                = "BACKREST_PORT"                         // port to bind to (default 9898)
 	EnvVarBinPath                    = "BACKREST_RESTIC_COMMAND"               // path to restic binary (default restic)
@@ -26,6 +28,8 @@ var (
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
 var flagConfigPath = flag.String("config-file", "", "path to config file, defaults to XDG_CONFIG_HOME/backrest/config.json. Overrides BACKREST_CONFIG environment variable.")
+var flagExternalConfigPath = flag.String("external-config", "", "path to an authoritative external configuration JSON file (disables UI/API config mutations). Overrides BACKREST_EXTERNAL_CONFIG environment variable.")
+var flagIdentityFile = flag.String("identity-file", "", "path to multihost private identity key file (JSON PrivateKey or base64 Ed25519 seed) used with --external-config. Overrides BACKREST_IDENTITY_FILE environment variable.")
 var flagBindAddress = flag.String("bind-address", "", "address to bind to, defaults to 127.0.0.1:9898. Use :9898 to listen on all interfaces. Overrides BACKREST_PORT environment variable.")
 var flagResticBinPath = flag.String("restic-cmd", "", "path to restic binary, defaults to a backrest managed version of restic. Overrides BACKREST_RESTIC_COMMAND environment variable.")
 var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, defaults to a backrest managed version of rustic. Overrides BACKREST_RUSTIC_COMMAND environment variable.")
@@ -44,6 +48,30 @@ func ConfigFilePath() string {
 		return val
 	}
 	return filepath.Join(getConfigDir(), "backrest", "config.json")
+}
+
+// ExternalConfigPath returns the path to an authoritative declarative config
+// file when BACKREST_EXTERNAL_CONFIG or --external-config is set, or "" otherwise.
+func ExternalConfigPath() string {
+	if *flagExternalConfigPath != "" {
+		return *flagExternalConfigPath
+	}
+	if val := os.Getenv(EnvVarExternalConfigPath); val != "" {
+		return val
+	}
+	return ""
+}
+
+// IdentityFilePath returns the path to the multihost private identity file when
+// BACKREST_IDENTITY_FILE or --identity-file is set, or "" otherwise.
+func IdentityFilePath() string {
+	if *flagIdentityFile != "" {
+		return *flagIdentityFile
+	}
+	if val := os.Getenv(EnvVarIdentityFile); val != "" {
+		return val
+	}
+	return ""
 }
 
 // DataDir

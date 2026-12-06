@@ -557,6 +557,9 @@ func ValidatePairingSecret(secret string, tokens []*v1.Multihost_PairingToken, n
 // authorization step.
 func (h *BackrestSyncHandler) handleUnknownPeerPairing() onUnknownPeerFunc {
 	return func(handshake *v1sync.SyncStreamItem) (*v1.Multihost_Peer, error) {
+		if h.mgr.configMgr != nil && h.mgr.configMgr.IsExternallyManaged() {
+			return nil, errors.New("dynamic pairing is disabled: configuration is managed externally")
+		}
 		pairingSecret := handshake.GetHandshake().GetPairingSecret()
 		if pairingSecret == "" {
 			return nil, fmt.Errorf("unknown peer and no pairing secret provided")

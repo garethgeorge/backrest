@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/nicholas-fedor/shoutrrr"
 	shoutrrrtypes "github.com/nicholas-fedor/shoutrrr/pkg/types"
 	"go.uber.org/zap"
@@ -38,8 +39,13 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 
 	l := runner.Logger(ctx)
 	rawURL := h.GetActionShoutrrr().GetShoutrrrUrl()
+	expandedURL, err := secret.Expand(rawURL)
+	if err != nil {
+		return fmt.Errorf("expanding shoutrrr URL: %w", err)
+	}
+	redactedURL := secret.RedactForLog(rawURL, expandedURL)
 
-	l.Sugar().Infof("Sending shoutrrr message to %s", rawURL)
+	l.Sugar().Infof("Sending shoutrrr message to %s", redactedURL)
 	l.Debug("Sending shoutrrr message", zap.String("payload", payload))
 
 	timeout := s.timeout
@@ -50,9 +56,9 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 	sender, err := shoutrrr.CreateSenderWithOptions(shoutrrrtypes.SenderOptions{
 		HTTPClient: clientWithContext(ctx, s.client, timeout),
 		Timeout:    timeout,
-	}, rawURL)
+	}, expandedURL)
 	if err != nil {
-		return fmt.Errorf("sending shoutrrr message to %q: %w", rawURL, err)
+		return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, secret.SanitizeError(err, expandedURL, redactedURL))
 	}
 
 	errCh := sender.SendAsync(payload, nil)
@@ -60,14 +66,14 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("sending shoutrrr message to %q: %w", rawURL, ctx.Err())
+			return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, ctx.Err())
 		case err, ok := <-errCh:
 			if !ok {
 				if err := errors.Join(errs...); err != nil {
 					if ctx.Err() != nil {
-						return fmt.Errorf("sending shoutrrr message to %q: %w", rawURL, ctx.Err())
+						return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, ctx.Err())
 					}
-					return fmt.Errorf("sending shoutrrr message to %q: %w", rawURL, err)
+					return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, secret.SanitizeError(err, expandedURL, redactedURL))
 				}
 				return nil
 			}

@@ -36,6 +36,7 @@ export default defineConfig({
       {
         text: 'Cookbooks',
         items: [
+          { text: 'Declarative Config', link: '/cookbooks/declarative-config' },
           { text: 'Command Hook Examples', link: '/cookbooks/command-hook-examples' },
           { text: 'Reverse Proxy Examples', link: '/cookbooks/reverse-proxy-examples' },
           { text: 'Node-RED', link: '/cookbooks/node-red' },

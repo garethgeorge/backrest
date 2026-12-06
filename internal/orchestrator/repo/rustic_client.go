@@ -36,10 +36,10 @@ func newRusticClient(repoConfig *v1.Repo, rusticPath string) (*rusticClient, err
 	}
 
 	for _, e := range repoConfig.GetEnv() {
-		opts = append(opts, rustic.WithEnv(ExpandEnv(e)))
+		opts = append(opts, rustic.WithEnv(e))
 	}
 
-	expandedURI := ExpandEnv(repoConfig.GetUri())
+	uri := repoConfig.GetUri()
 
 	flags, err := parseRepoFlags(repoConfig.GetFlags(), repoConfig.GetId())
 	if err != nil {
@@ -56,7 +56,7 @@ func newRusticClient(repoConfig *v1.Repo, rusticPath string) (*rusticClient, err
 	opts = append(opts, extraOpts...)
 
 	return &rusticClient{
-		repo: rustic.NewRepo(rusticPath, expandedURI, opts...),
+		repo: rustic.NewRepo(rusticPath, uri, opts...),
 	}, nil
 }
 

@@ -246,3 +246,31 @@ func TestRusticBinPath(t *testing.T) {
 		}
 	})
 }
+
+func TestExternalConfigAndIdentityFileEnv(t *testing.T) {
+	t.Run("ExternalConfigPath flag overrides env", func(t *testing.T) {
+		t.Setenv(EnvVarExternalConfigPath, "/env/ext.json")
+		if got := ExternalConfigPath(); got != "/env/ext.json" {
+			t.Fatalf("ExternalConfigPath() = %q, want /env/ext.json", got)
+		}
+		orig := *flagExternalConfigPath
+		*flagExternalConfigPath = "/flag/ext.json"
+		t.Cleanup(func() { *flagExternalConfigPath = orig })
+		if got := ExternalConfigPath(); got != "/flag/ext.json" {
+			t.Fatalf("ExternalConfigPath() = %q, want /flag/ext.json", got)
+		}
+	})
+
+	t.Run("IdentityFilePath flag overrides env", func(t *testing.T) {
+		t.Setenv(EnvVarIdentityFile, "/env/id.key")
+		if got := IdentityFilePath(); got != "/env/id.key" {
+			t.Fatalf("IdentityFilePath() = %q, want /env/id.key", got)
+		}
+		orig := *flagIdentityFile
+		*flagIdentityFile = "/flag/id.key"
+		t.Cleanup(func() { *flagIdentityFile = orig })
+		if got := IdentityFilePath(); got != "/flag/id.key" {
+			t.Fatalf("IdentityFilePath() = %q, want /flag/id.key", got)
+		}
+	})
+}

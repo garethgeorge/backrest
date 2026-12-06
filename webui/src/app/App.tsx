@@ -9,6 +9,7 @@ import React, {
 import {
   FiCalendar,
   FiDatabase,
+  FiEye,
   FiPlus,
   FiAlertTriangle,
   FiSettings,
@@ -60,7 +61,12 @@ import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
 import { backrestService, syncStateService, setAuthToken } from "../api/client";
-import { useCapabilitiesState, useConfig } from "./provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useCapabilitiesState,
+  useConfig,
+} from "./provider";
 import { shouldShowSettings } from "../state/configutil";
 import { OpSelector, OpSelectorSchema } from "../../gen/ts/v1/service_pb";
 import {
@@ -432,12 +438,14 @@ const SidebarPlanItem = React.memo(
     plan,
     repoGuid,
     active,
+    readOnly,
     onNav,
     onEdit,
   }: {
     plan: Plan;
     repoGuid: string | undefined;
     active: boolean;
+    readOnly?: boolean;
     onNav: (path: string) => void;
     onEdit: (plan: Plan) => void;
   }) => {
@@ -459,7 +467,8 @@ const SidebarPlanItem = React.memo(
         active={active}
         onClick={() => onNav(planPath)}
         onEdit={() => onEdit(plan)}
-        editLabel={m.app_menu_edit_plan()}
+        editIcon={readOnly ? <FiEye /> : undefined}
+        editLabel={readOnly ? m.app_menu_view_plan() : m.app_menu_edit_plan()}
         testId={`sidebar-item-plan-${plan.id}`}
       />
     );
@@ -471,12 +480,14 @@ const SidebarRepoItem = React.memo(
     repo,
     instanceId,
     active,
+    readOnly,
     onNav,
     onEdit,
   }: {
     repo: Repo;
     instanceId: string;
     active: boolean;
+    readOnly?: boolean;
     onNav: (path: string) => void;
     onEdit: (repo: Repo) => void;
   }) => {
@@ -498,7 +509,8 @@ const SidebarRepoItem = React.memo(
         active={active}
         onClick={() => onNav(repoPath)}
         onEdit={() => onEdit(repo)}
-        editLabel={m.app_menu_edit_repo()}
+        editIcon={readOnly ? <FiEye /> : undefined}
+        editLabel={readOnly ? m.app_menu_view_repo() : m.app_menu_edit_repo()}
         testId={`sidebar-item-repo-${repo.id}`}
       />
     );
@@ -507,6 +519,7 @@ const SidebarRepoItem = React.memo(
 
 export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
   const [config] = useConfig();
+  const configMutable = canMutateConfig(useCapabilities());
   const peerStates = useSyncStates();
   const showModal = useShowModal();
   const navigate = useNavigate();
@@ -621,42 +634,45 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
               </Flex>
             </AccordionItemTrigger>
             <AccordionItemContent pb={2}>
-              <Button
-                variant="ghost"
-                size="sm"
-                width="full"
-                justifyContent="flex-start"
-                gap={2}
-                pl={6}
-                pr={3}
-                mb={1}
-                borderRadius={0}
-                borderLeftWidth="3px"
-                borderLeftColor="transparent"
-                fontSize="sm"
-                fontWeight="normal"
-                _hover={{ bg: "bg.muted" }}
-                onClick={async () => {
-                  const { AddPlanModal } =
-                    await import("../features/plans/AddPlanModal");
-                  showModal(<AddPlanModal template={null} />);
-                  onClose?.();
-                }}
-                data-testid="sidebar-add-plan"
-              >
-                <SidebarIconSlot>
-                  <FiPlus />
-                </SidebarIconSlot>
-                <Text as="span" fontSize="sm">
-                  {m.app_menu_add_plan()}
-                </Text>
-              </Button>
+              {configMutable && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  width="full"
+                  justifyContent="flex-start"
+                  gap={2}
+                  pl={6}
+                  pr={3}
+                  mb={1}
+                  borderRadius={0}
+                  borderLeftWidth="3px"
+                  borderLeftColor="transparent"
+                  fontSize="sm"
+                  fontWeight="normal"
+                  _hover={{ bg: "bg.muted" }}
+                  onClick={async () => {
+                    const { AddPlanModal } =
+                      await import("../features/plans/AddPlanModal");
+                    showModal(<AddPlanModal template={null} />);
+                    onClose?.();
+                  }}
+                  data-testid="sidebar-add-plan"
+                >
+                  <SidebarIconSlot>
+                    <FiPlus />
+                  </SidebarIconSlot>
+                  <Text as="span" fontSize="sm">
+                    {m.app_menu_add_plan()}
+                  </Text>
+                </Button>
+              )}
               {regularPlans.map((plan) => (
                 <SidebarPlanItem
                   key={plan.id}
                   plan={plan}
                   repoGuid={reposById[plan.repo]?.guid}
                   active={isActive(`/plan/${plan.id}`)}
+                  readOnly={!configMutable}
                   onNav={handleNav}
                   onEdit={async (plan) => {
                     const { AddPlanModal } =
@@ -702,42 +718,45 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
               </Flex>
             </AccordionItemTrigger>
             <AccordionItemContent pb={2}>
-              <Button
-                variant="ghost"
-                size="sm"
-                width="full"
-                justifyContent="flex-start"
-                gap={2}
-                pl={6}
-                pr={3}
-                mb={1}
-                borderRadius={0}
-                borderLeftWidth="3px"
-                borderLeftColor="transparent"
-                fontSize="sm"
-                fontWeight="normal"
-                _hover={{ bg: "bg.muted" }}
-                onClick={async () => {
-                  const { AddRepoModal } =
-                    await import("../features/repositories/AddRepoModal");
-                  showModal(<AddRepoModal template={null} />);
-                  onClose?.();
-                }}
-                data-testid="sidebar-add-repo"
-              >
-                <SidebarIconSlot>
-                  <FiPlus />
-                </SidebarIconSlot>
-                <Text as="span" fontSize="sm">
-                  {m.app_menu_add_repo()}
-                </Text>
-              </Button>
+              {configMutable && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  width="full"
+                  justifyContent="flex-start"
+                  gap={2}
+                  pl={6}
+                  pr={3}
+                  mb={1}
+                  borderRadius={0}
+                  borderLeftWidth="3px"
+                  borderLeftColor="transparent"
+                  fontSize="sm"
+                  fontWeight="normal"
+                  _hover={{ bg: "bg.muted" }}
+                  onClick={async () => {
+                    const { AddRepoModal } =
+                      await import("../features/repositories/AddRepoModal");
+                    showModal(<AddRepoModal template={null} />);
+                    onClose?.();
+                  }}
+                  data-testid="sidebar-add-repo"
+                >
+                  <SidebarIconSlot>
+                    <FiPlus />
+                  </SidebarIconSlot>
+                  <Text as="span" fontSize="sm">
+                    {m.app_menu_add_repo()}
+                  </Text>
+                </Button>
+              )}
               {localRepos.map((repo) => (
                 <SidebarRepoItem
                   key={repo.id}
                   repo={repo}
                   instanceId={config.instance}
                   active={isActive(`/repo/${repo.id}`)}
+                  readOnly={!configMutable}
                   onNav={handleNav}
                   onEdit={async (repo) => {
                     const { AddRepoModal } =
@@ -768,6 +787,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
                       repo={repo}
                       instanceId={config.instance}
                       active={isActive(`/repo/${repo.id}`)}
+                      readOnly={!configMutable}
                       onNav={handleNav}
                       onEdit={async (repo) => {
                         const { AddRepoModal } =
@@ -1153,15 +1173,14 @@ export const AuthenticationBoundary = ({
         ])) as Config;
         if (signal.aborted) return;
         setConfig(config);
-        void backrestService
-          .getCapabilities({}, { signal })
-          .then((caps) => {
-            if (!signal.aborted && caps) setCapabilities(caps);
-          })
-          .catch(() => {
-            // Older servers or transient failures degrade gracefully to restic-only.
-          });
-        if (shouldShowSettings(config)) {
+        const caps = await backrestService
+          .getCapabilities({}, { signal: attemptController.signal })
+          .catch(() => null);
+        if (signal.aborted) return;
+        if (caps) {
+          setCapabilities(caps);
+        }
+        if (!caps?.configReadOnly && shouldShowSettings(config)) {
           const { SettingsModal } =
             await import("../features/settings/SettingsModal");
           if (signal.aborted) return;

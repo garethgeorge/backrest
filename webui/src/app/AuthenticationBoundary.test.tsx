@@ -8,6 +8,7 @@ import { backrestService } from "../api/client";
 import {
   connectError,
   Code,
+  makeCapabilities,
   makeConfig,
   makeFirstRunConfig,
 } from "../test/proto";
@@ -62,6 +63,27 @@ describe("AuthenticationBoundary", () => {
     // The config is still stored, so (with statefulConfig) children also render.
     expect(setConfig).toHaveBeenCalledWith(config);
     expect(screen.getByTestId("content")).toBeInTheDocument();
+  });
+
+  it("does not auto-open the settings modal when configReadOnly is true", async () => {
+    const config = makeFirstRunConfig();
+    vi.mocked(backrestService.getConfig).mockResolvedValue(config);
+    vi.mocked(backrestService.getCapabilities).mockResolvedValue(
+      makeCapabilities({ configReadOnly: true }),
+    );
+
+    const { setConfig } = renderWithProviders(
+      <AuthenticationBoundary>
+        <Child />
+      </AuthenticationBoundary>,
+      { statefulConfig: true },
+    );
+
+    expect(await screen.findByTestId("content")).toBeInTheDocument();
+    expect(setConfig).toHaveBeenCalledWith(config);
+    expect(
+      screen.queryByTestId("settings-modal-sentinel"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the login modal and hides children on an Unauthenticated error", async () => {

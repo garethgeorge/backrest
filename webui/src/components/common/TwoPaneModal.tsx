@@ -51,10 +51,15 @@ interface TwoPaneModalProps {
   extraActions?: React.ReactNode;
   onSubmit?: () => void;
   submitLabel?: string;
+  cancelLabel?: string;
   submitting?: boolean;
   submitDisabled?: boolean;
   submitTestId?: string;
   hideSubmit?: boolean;
+
+  // Read-only mode
+  readOnly?: boolean;
+  readOnlyBanner?: React.ReactNode;
 
   // Footer override (if you don't want the default save bar)
   footer?: React.ReactNode;
@@ -84,10 +89,13 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   extraActions,
   onSubmit,
   submitLabel,
+  cancelLabel,
   submitting = false,
   submitDisabled = false,
   submitTestId,
   hideSubmit = false,
+  readOnly = false,
+  readOnlyBanner,
   footer,
   width = "900px",
 }) => {
@@ -277,6 +285,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                 p={5}
               >
                 <TwoPaneContext.Provider value={{ registerRef }}>
+                  {readOnly && readOnlyBanner && <Box mb={4}>{readOnlyBanner}</Box>}
                   {children}
                 </TwoPaneContext.Provider>
                 <Box h={10} />
@@ -313,10 +322,10 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                     onClick={onClose}
                     disabled={submitting}
                   >
-                    {m.button_cancel()}
+                    {cancelLabel ?? (readOnly ? m.button_close() : m.button_cancel())}
                   </Button>
-                  {extraActions}
-                  {!hideSubmit && (
+                  {!readOnly && extraActions}
+                  {!readOnly && !hideSubmit && (
                     <Button
                       size="sm"
                       loading={submitting}
@@ -328,6 +337,22 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                     </Button>
                   )}
                 </Flex>
+              </Flex>
+            ) : readOnly ? (
+              <Flex
+                align="center"
+                justify="flex-end"
+                gap={2}
+                px={4}
+                py={2.5}
+                borderTopWidth="1px"
+                borderColor="border"
+                bg="bg.panel"
+                flexShrink={0}
+              >
+                <Button variant="outline" size="sm" onClick={onClose}>
+                  {cancelLabel ?? m.button_close()}
+                </Button>
               </Flex>
             ) : (
               <Flex
@@ -437,6 +462,30 @@ const TwoPaneContext = React.createContext<TwoPaneContextValue>({
 });
 
 export const useTwoPaneRef = () => React.useContext(TwoPaneContext);
+
+export interface ReadOnlyFieldsetProps {
+  disabled?: boolean;
+  children: React.ReactNode;
+}
+
+export const ReadOnlyFieldset: React.FC<ReadOnlyFieldsetProps> = ({
+  disabled = false,
+  children,
+}) => (
+  <fieldset
+    disabled={disabled}
+    style={{
+      border: 0,
+      padding: 0,
+      margin: 0,
+      minWidth: 0,
+      opacity: disabled ? 0.7 : 1,
+      pointerEvents: disabled ? "none" : undefined,
+    }}
+  >
+    {children}
+  </fieldset>
+);
 
 // --- TwoPaneSection: wraps each section's content with ref registration ---
 interface TwoPaneSectionProps {

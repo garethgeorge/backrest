@@ -2798,28 +2798,28 @@ var File_v1_config_proto protoreflect.FileDescriptor
 
 const file_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x0fv1/crypto.proto\"\xda\x01\n" +
-	"\x06Config\x12\x14\n" +
-	"\x05modno\x18\x01 \x01(\x05R\x05modno\x12\x18\n" +
-	"\aversion\x18\x06 \x01(\x05R\aversion\x12\x1a\n" +
+	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x14v1/annotations.proto\x1a\x0fv1/crypto.proto\"\xea\x01\n" +
+	"\x06Config\x12\x1c\n" +
+	"\x05modno\x18\x01 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\x05modno\x12 \n" +
+	"\aversion\x18\x06 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\aversion\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12\x1e\n" +
 	"\x05repos\x18\x03 \x03(\v2\b.v1.RepoR\x05repos\x12\x1e\n" +
 	"\x05plans\x18\x04 \x03(\v2\b.v1.PlanR\x05plans\x12\x1c\n" +
 	"\x04auth\x18\x05 \x01(\v2\b.v1.AuthR\x04auth\x12&\n" +
-	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\"\xc5\a\n" +
-	"\tMultihost\x12*\n" +
-	"\bidentity\x18\x01 \x01(\v2\x0e.v1.PrivateKeyR\bidentity\x123\n" +
+	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\"\xe5\a\n" +
+	"\tMultihost\x122\n" +
+	"\bidentity\x18\x01 \x01(\v2\x0e.v1.PrivateKeyB\x06\x8a\xb5\x18\x02\b\x01R\bidentity\x123\n" +
 	"\vknown_hosts\x18\x02 \x03(\v2\x12.v1.Multihost.PeerR\n" +
 	"knownHosts\x12A\n" +
-	"\x12authorized_clients\x18\x03 \x03(\v2\x12.v1.Multihost.PeerR\x11authorizedClients\x12A\n" +
-	"\x0epairing_tokens\x18\x04 \x03(\v2\x1a.v1.Multihost.PairingTokenR\rpairingTokens\x1a\xd8\x01\n" +
+	"\x12authorized_clients\x18\x03 \x03(\v2\x12.v1.Multihost.PeerR\x11authorizedClients\x12I\n" +
+	"\x0epairing_tokens\x18\x04 \x03(\v2\x1a.v1.Multihost.PairingTokenB\x06\x8a\xb5\x18\x02\b\x03R\rpairingTokens\x1a\xe8\x01\n" +
 	"\x04Peer\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
-	"instanceId\x12\x14\n" +
-	"\x05keyid\x18\x02 \x01(\tR\x05keyId\x12:\n" +
+	"instanceId\x12\x1c\n" +
+	"\x05keyid\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x05keyId\x12:\n" +
 	"\vpermissions\x18\x05 \x03(\v2\x18.v1.Multihost.PermissionR\vpermissions\x12!\n" +
-	"\finstance_url\x18\x04 \x01(\tR\vinstanceUrl\x124\n" +
-	"\x16initial_pairing_secret\x18\x06 \x01(\tR\x14initialPairingSecretJ\x04\b\x03\x10\x04\x1a\xf7\x01\n" +
+	"\finstance_url\x18\x04 \x01(\tR\vinstanceUrl\x12<\n" +
+	"\x16initial_pairing_secret\x18\x06 \x01(\tB\x06\x8a\xb5\x18\x02\b\x03R\x14initialPairingSecretJ\x04\b\x03\x10\x04\x1a\xf7\x01\n" +
 	"\fPairingToken\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\tR\x06secret\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12&\n" +
@@ -2837,14 +2837,14 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x1aPERMISSION_READ_OPERATIONS\x10\x01\x12\x1a\n" +
 	"\x16PERMISSION_READ_CONFIG\x10\x02\x12 \n" +
 	"\x1cPERMISSION_READ_WRITE_CONFIG\x10\x03\x12#\n" +
-	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xfa\x04\n" +
-	"\x04Repo\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
-	"\x03uri\x18\x02 \x01(\tR\x03uri\x12\x12\n" +
-	"\x04guid\x18\v \x01(\tR\x04guid\x12\x1a\n" +
-	"\bpassword\x18\x03 \x01(\tR\bpassword\x12\x10\n" +
-	"\x03env\x18\x04 \x03(\tR\x03env\x12\x14\n" +
-	"\x05flags\x18\x05 \x03(\tR\x05flags\x122\n" +
+	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xb2\x05\n" +
+	"\x04Repo\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x18\n" +
+	"\x03uri\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x03uri\x12\x1a\n" +
+	"\x04guid\x18\v \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x04guid\x12\"\n" +
+	"\bpassword\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bpassword\x12\x18\n" +
+	"\x03env\x18\x04 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x03env\x12\x1c\n" +
+	"\x05flags\x18\x05 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x05flags\x122\n" +
 	"\fprune_policy\x18\x06 \x01(\v2\x0f.v1.PrunePolicyR\vprunePolicy\x122\n" +
 	"\fcheck_policy\x18\t \x01(\v2\x0f.v1.CheckPolicyR\vcheckPolicy\x12\x1e\n" +
 	"\x05hooks\x18\a \x03(\v2\b.v1.HookR\x05hooks\x12\x1f\n" +
@@ -2853,16 +2853,16 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x0fauto_initialize\x18\f \x01(\bR\x0eautoInitialize\x128\n" +
 	"\x0ecommand_prefix\x18\n" +
 	" \x01(\v2\x11.v1.CommandPrefixR\rcommandPrefix\x12\x16\n" +
-	"\x06shared\x18\r \x01(\bR\x06shared\x12,\n" +
-	"\x12origin_instance_id\x18\x0e \x01(\tR\x10originInstanceId\x125\n" +
+	"\x06shared\x18\r \x01(\bR\x06shared\x124\n" +
+	"\x12origin_instance_id\x18\x0e \x01(\tB\x06\x8a\xb5\x18\x02\b\x03R\x10originInstanceId\x125\n" +
 	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\x12'\n" +
 	"\x06engine\x18\x10 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\"F\n" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rENGINE_RESTIC\x10\x01\x12\x11\n" +
-	"\rENGINE_RUSTIC\x10\x02\"\x87\x03\n" +
-	"\x04Plan\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\rENGINE_RUSTIC\x10\x02\"\x8f\x03\n" +
+	"\x04Plan\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x14\n" +
 	"\x05paths\x18\x04 \x03(\tR\x05paths\x12\x1a\n" +
 	"\bexcludes\x18\x05 \x03(\tR\bexcludes\x12\x1c\n" +
@@ -2877,15 +2877,15 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x10DockerPlanConfig\x129\n" +
 	"\n" +
 	"containers\x18\x01 \x03(\v2\x19.v1.DockerContainerTargetR\n" +
-	"containers\"\xd9\x02\n" +
-	"\x15DockerContainerTarget\x12%\n" +
-	"\x0econtainer_name\x18\x01 \x01(\tR\rcontainerName\x12'\n" +
-	"\x0fcompose_project\x18\x02 \x01(\tR\x0ecomposeProject\x12'\n" +
-	"\x0fcompose_service\x18\x03 \x01(\tR\x0ecomposeService\x12-\n" +
+	"containers\"\xf9\x02\n" +
+	"\x15DockerContainerTarget\x12-\n" +
+	"\x0econtainer_name\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\rcontainerName\x12/\n" +
+	"\x0fcompose_project\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x0ecomposeProject\x12/\n" +
+	"\x0fcompose_service\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x0ecomposeService\x12-\n" +
 	"\x12mount_destinations\x18\x04 \x03(\tR\x11mountDestinations\x12>\n" +
 	"\x1bexcluded_mount_destinations\x18\x05 \x03(\tR\x19excludedMountDestinations\x12(\n" +
-	"\x10auto_sync_mounts\x18\x06 \x01(\bR\x0eautoSyncMounts\x12.\n" +
-	"\x13cached_direct_paths\x18\a \x03(\tR\x11cachedDirectPaths\"\x9b\x02\n" +
+	"\x10auto_sync_mounts\x18\x06 \x01(\bR\x0eautoSyncMounts\x126\n" +
+	"\x13cached_direct_paths\x18\a \x03(\tB\x06\x8a\xb5\x18\x02\b\x02R\x11cachedDirectPaths\"\x9b\x02\n" +
 	"\rCommandPrefix\x126\n" +
 	"\aio_nice\x18\x01 \x01(\x0e2\x1d.v1.CommandPrefix.IONiceLevelR\x06ioNice\x129\n" +
 	"\bcpu_nice\x18\x02 \x01(\x0e2\x1e.v1.CommandPrefix.CPUNiceLevelR\acpuNice\"[\n" +
@@ -2936,7 +2936,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xc1\x12\n" +
+	"\bschedule\"\xf9\x12\n" +
 	"\x04Hook\x122\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionR\n" +
@@ -2952,39 +2952,39 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x126\n" +
 	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerH\x00R\factionDocker\x1a#\n" +
 	"\aCommand\x12\x18\n" +
-	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa1\x01\n" +
-	"\aWebhook\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa9\x01\n" +
+	"\aWebhook\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12/\n" +
 	"\x06method\x18\x02 \x01(\x0e2\x17.v1.Hook.Webhook.MethodR\x06method\x12\x1a\n" +
 	"\btemplate\x18d \x01(\tR\btemplate\"(\n" +
 	"\x06Method\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\a\n" +
 	"\x03GET\x10\x01\x12\b\n" +
-	"\x04POST\x10\x02\x1aF\n" +
-	"\aDiscord\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\x04POST\x10\x02\x1aN\n" +
+	"\aDiscord\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\x98\x01\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\xa0\x01\n" +
 	"\x06Gotify\x12\x19\n" +
-	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\x12\x1a\n" +
+	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12\x1c\n" +
+	"\x05token\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x05token\x12\x1a\n" +
 	"\btemplate\x18d \x01(\tR\btemplate\x12%\n" +
 	"\x0etitle_template\x18e \x01(\tR\rtitleTemplate\x12\x1a\n" +
-	"\bpriority\x18f \x01(\x05R\bpriority\x1aD\n" +
-	"\x05Slack\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\bpriority\x18f \x01(\x05R\bpriority\x1aL\n" +
+	"\x05Slack\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aI\n" +
-	"\bShoutrrr\x12!\n" +
-	"\fshoutrrr_url\x18\x01 \x01(\tR\vshoutrrrUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aK\n" +
-	"\fHealthchecks\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aQ\n" +
+	"\bShoutrrr\x12)\n" +
+	"\fshoutrrr_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\vshoutrrrUrl\x12\x1a\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aS\n" +
+	"\fHealthchecks\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\\\n" +
-	"\bTelegram\x12\x1b\n" +
-	"\tbot_token\x18\x01 \x01(\tR\bbotToken\x12\x17\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1ad\n" +
+	"\bTelegram\x12#\n" +
+	"\tbot_token\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bbotToken\x12\x17\n" +
 	"\achat_id\x18\x02 \x01(\tR\x06chatId\x12\x1a\n" +
 	"\btemplate\x18\x03 \x01(\tR\btemplate\x1a\xa5\x02\n" +
 	"\x06Docker\x12.\n" +
@@ -3028,10 +3028,10 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x06action\"B\n" +
 	"\x04Auth\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x1e\n" +
-	"\x05users\x18\x02 \x03(\v2\b.v1.UserR\x05users\"Q\n" +
-	"\x04User\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12)\n" +
-	"\x0fpassword_bcrypt\x18\x02 \x01(\tH\x00R\x0epasswordBcryptB\n" +
+	"\x05users\x18\x02 \x03(\v2\b.v1.UserR\x05users\"c\n" +
+	"\x04User\x12\x1a\n" +
+	"\x04name\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x04name\x123\n" +
+	"\x0fpassword_bcrypt\x18\x02 \x01(\tB\b\x8a\xb5\x18\x04\x10\x02 \x01H\x00R\x0epasswordBcryptB\n" +
 	"\n" +
 	"\bpasswordB,Z*github.com/garethgeorge/backrest/gen/go/v1b\x06proto3"
 
@@ -3146,6 +3146,7 @@ func file_v1_config_proto_init() {
 	if File_v1_config_proto != nil {
 		return
 	}
+	file_v1_annotations_proto_init()
 	file_v1_crypto_proto_init()
 	file_v1_config_proto_msgTypes[7].OneofWrappers = []any{
 		(*RetentionPolicy_PolicyKeepLastN)(nil),

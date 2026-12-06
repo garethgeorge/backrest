@@ -48,9 +48,15 @@ import {
   SelectItem,
   SelectValueText,
 } from "../../components/ui/select";
-import { useConfig } from "../../app/provider";
-import { useUserPreferences } from "../../lib/userPreferences";
 import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
+import { useUserPreferences } from "../../lib/userPreferences";
+import { isSealedSecret } from "../../lib/secrets";
+import {
+  ReadOnlyFieldset,
   TwoPaneModal,
   TwoPaneSection,
   type SectionDef,
@@ -118,6 +124,7 @@ const formatPermissionsSummary = (
 
 export const SettingsModal = () => {
   const [config, setConfig] = useConfig();
+  const isReadOnly = !canMutateConfig(useCapabilities());
   const showModal = useShowModal();
   const peerStates = useSyncStates();
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -262,13 +269,13 @@ export const SettingsModal = () => {
 
       if (workingData.auth?.users) {
         for (const user of workingData.auth.users) {
-          if (user.needsBcrypt) {
+          if (user.needsBcrypt && !isSealedSecret(user.passwordBcrypt)) {
             const hash = await authenticationService.hashPassword({
               value: user.passwordBcrypt,
             });
             user.passwordBcrypt = hash.value;
-            delete user.needsBcrypt;
           }
+          delete user.needsBcrypt;
           delete user.isExisting;
         }
       }
@@ -340,6 +347,15 @@ export const SettingsModal = () => {
       }}
       saving={confirmLoading}
       saveTestId="settings-submit"
+      readOnly={isReadOnly}
+      readOnlyBanner={
+        <StatusBanner
+          status="info"
+          data-testid="external-config-modal-banner"
+        >
+          {m.external_config_modal_notice()}
+        </StatusBanner>
+      }
     >
       {/* General Section */}
       <TwoPaneSection id="general">
@@ -349,19 +365,21 @@ export const SettingsModal = () => {
           description={m.settings_modal_instance_identity_and_display_preferences()}
         >
           <Stack gap={4}>
-            {users.length === 0 && !getField(["auth", "disabled"]) && (
-              <StatusBanner status="warning">
-                <Stack gap={1}>
-                  <strong>{m.settings_initial_setup_title()}</strong>
-                  <Text fontSize="sm">
-                    {m.settings_initial_setup_message()}
-                  </Text>
-                  <Text fontSize="xs" fontStyle="italic">
-                    {m.settings_initial_setup_hint()}
-                  </Text>
-                </Stack>
-              </StatusBanner>
-            )}
+            {!isReadOnly &&
+              users.length === 0 &&
+              !getField(["auth", "disabled"]) && (
+                <StatusBanner status="warning">
+                  <Stack gap={1}>
+                    <strong>{m.settings_initial_setup_title()}</strong>
+                    <Text fontSize="sm">
+                      {m.settings_initial_setup_message()}
+                    </Text>
+                    <Text fontSize="xs" fontStyle="italic">
+                      {m.settings_initial_setup_hint()}
+                    </Text>
+                  </Stack>
+                </StatusBanner>
+              )}
 
             <Field
               label={m.settings_peer_instance_id()}
@@ -372,7 +390,7 @@ export const SettingsModal = () => {
                 data-testid="settings-instance-id"
                 value={getField(["instance"])}
                 onChange={(e) => updateField(["instance"], e.target.value)}
-                disabled={!!config.instance}
+                disabled={!!config.instance || isReadOnly}
                 placeholder={m.settings_field_instance_id_placeholder()}
               />
             </Field>
@@ -389,14 +407,16 @@ export const SettingsModal = () => {
           title={m.settings_modal_authentication()}
           description={m.settings_modal_user_accounts_and_access_control()}
         >
-          <Stack gap={4}>
-            <ToggleField
-              testId="settings-disable-auth"
-              checked={getField(["auth", "disabled"]) || false}
-              onChange={(v) => updateField(["auth", "disabled"], v)}
-              label={m.settings_auth_disable()}
-              hint={m.settings_auth_disable_hint()}
-            />
+          <ReadOnlyFieldset disabled={isReadOnly}>
+            <Stack gap={4}>
+              <ToggleField
+                testId="settings-disable-auth"
+                checked={getField(["auth", "disabled"]) || false}
+                onChange={(v) => updateField(["auth", "disabled"], v)}
+                label={m.settings_auth_disable()}
+                hint={m.settings_auth_disable_hint()}
+                disabled={isReadOnly}
+              />
 
             <Field label={m.settings_auth_users()} required>
               <Stack gap={3} width="full">
@@ -470,6 +490,7 @@ export const SettingsModal = () => {
               </Stack>
             </Field>
           </Stack>
+          </ReadOnlyFieldset>
         </SectionCard>
       </TwoPaneSection>
 
@@ -533,6 +554,11 @@ export const SettingsModal = () => {
             title={m.settings_modal_pairing_tokens()}
             description={m.settings_modal_tokens_that_can_be_shared_with_other_backrest_instances_to_s()}
           >
+            {isReadOnly ? (
+              <Text fontSize="sm" color="fg.muted">
+                {m.external_config_pairing_disabled()}
+              </Text>
+            ) : (
             <Stack gap={3} width="full">
               {(config.multihost?.pairingTokens || []).map((token, index) => {
                 const tokenKey = token.secret || String(index);
@@ -647,6 +673,7 @@ export const SettingsModal = () => {
                 </Button>
               )}
             </Stack>
+            )}
           </SectionCard>
 
           <SectionCard
@@ -654,16 +681,18 @@ export const SettingsModal = () => {
             title={m.settings_multihost_authorized_clients()}
             description={m.settings_multihost_authorized_clients_tooltip()}
           >
-            <PeerFormList
-              items={getField(["multihost", "authorizedClients"]) || []}
-              onUpdate={(items: any) =>
-                updateField(["multihost", "authorizedClients"], items)
-              }
-              peerStates={peerStates}
-              config={config}
-              showInstanceUrl={false}
-              peerType="authorizedClient"
-            />
+            <ReadOnlyFieldset disabled={isReadOnly}>
+              <PeerFormList
+                items={getField(["multihost", "authorizedClients"]) || []}
+                onUpdate={(items: any) =>
+                  updateField(["multihost", "authorizedClients"], items)
+                }
+                peerStates={peerStates}
+                config={config}
+                showInstanceUrl={false}
+                peerType="authorizedClient"
+              />
+            </ReadOnlyFieldset>
           </SectionCard>
 
           <SectionCard
@@ -671,14 +700,16 @@ export const SettingsModal = () => {
             title={m.settings_multihost_known_hosts()}
             description={m.settings_multihost_known_hosts_tooltip()}
           >
-            <KnownHostsList
-              items={getField(["multihost", "knownHosts"]) || []}
-              onUpdate={(items: any) =>
-                updateField(["multihost", "knownHosts"], items)
-              }
-              peerStates={peerStates}
-              config={config}
-            />
+            <ReadOnlyFieldset disabled={isReadOnly}>
+              <KnownHostsList
+                items={getField(["multihost", "knownHosts"]) || []}
+                onUpdate={(items: any) =>
+                  updateField(["multihost", "knownHosts"], items)
+                }
+                peerStates={peerStates}
+                config={config}
+              />
+            </ReadOnlyFieldset>
           </SectionCard>
         </TwoPaneSection>
       )}

@@ -6,6 +6,7 @@ import * as m from "../../paraglide/messages";
 import { SettingsModal } from "./SettingsModal";
 import { renderWithProviders } from "../../test/render";
 import {
+  makeCapabilities,
   makeConfig,
   makeFirstRunConfig,
   makePlan,
@@ -1012,5 +1013,189 @@ describe("SettingsModal (multihost permissions)", () => {
     expect(
       await screen.findByText(m.settings_permission_repo_only_plans_hint()),
     ).toBeInTheDocument();
+  });
+
+  it("renders read-only notice, disables config fields, hides save/pairing controls, and keeps language selector enabled when configReadOnly is true", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        instance: "decl-inst",
+        auth: { disabled: false },
+        multihost: { identity: { keyid: "ed25519.local" } },
+      }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByTestId("external-config-modal-banner"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-submit")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(m.external_config_pairing_disabled()),
+    ).toBeInTheDocument();
+
+    const disableAuthSwitch = screen
+      .getByTestId("settings-disable-auth")
+      .querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(disableAuthSwitch).toBeDisabled();
+
+    const langTrigger = screen.getByRole("combobox", {
+      name: m.settings_field_language(),
+    });
+    expect(langTrigger).toBeEnabled();
+  });
+
+  it("masks AEAD-sealed passwords, preserves them across unrelated saves, and hashes plaintext replacements", async () => {
+    primeDefaults();
+    vi.mocked(authenticationService.hashPassword).mockResolvedValue(
+      create(StringValueSchema, { value: "new-bcrypt-hash" }),
+    );
+    vi.mocked(backrestService.setConfig).mockResolvedValue(
+      makeConfig({
+        auth: {
+          disabled: false,
+          users: [
+            {
+              name: "alice",
+              password: {
+                case: "passwordBcrypt",
+                value: "backrest:sealed:v1:opaqueToken",
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const { user, unmount } = renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        auth: {
+          disabled: false,
+          users: [
+            {
+              name: "alice",
+              password: {
+                case: "passwordBcrypt",
+                value: "backrest:sealed:v1:opaqueToken",
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    const sealedInput = await screen.findByPlaceholderText(
+      m.password_input_sealed_placeholder(),
+    );
+    expect(sealedInput).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: m.password_input_show_password() }),
+    ).toBeDisabled();
+
+    // Unrelated edit (add second user) must keep alice's sealed token untouched without hashing it.
+    await user.click(
+      screen.getByRole("button", { name: m.settings_auth_add_user() }),
+    );
+    const usernameInputs = screen.getAllByPlaceholderText(
+      m.login_username_placeholder(),
+    );
+    await user.type(usernameInputs[1], "bob");
+    const newPwInput = screen.getByPlaceholderText(
+      m.login_password_placeholder(),
+    );
+    await user.type(newPwInput, "bob-plaintext");
+
+    await waitFor(() => expect(getSaveButton()).toBeEnabled());
+    await user.click(getSaveButton());
+
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalled());
+    expect(authenticationService.hashPassword).toHaveBeenCalledTimes(1);
+    expect(authenticationService.hashPassword).toHaveBeenCalledWith(
+      expect.objectContaining({ value: "bob-plaintext" }),
+    );
+    expect(backrestService.setConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          users: [
+            expect.objectContaining({
+              name: "alice",
+              password: {
+                case: "passwordBcrypt",
+                value: "backrest:sealed:v1:opaqueToken",
+              },
+            }),
+            expect.objectContaining({
+              name: "bob",
+              password: {
+                case: "passwordBcrypt",
+                value: "new-bcrypt-hash",
+              },
+            }),
+          ],
+        }),
+      }),
+    );
+
+    unmount();
+    vi.clearAllMocks();
+    primeDefaults();
+    vi.mocked(authenticationService.hashPassword).mockResolvedValue(
+      create(StringValueSchema, { value: "alice-replaced-hash" }),
+    );
+    vi.mocked(backrestService.setConfig).mockResolvedValue(makeConfig());
+
+    const secondRender = renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        auth: {
+          disabled: false,
+          users: [
+            {
+              name: "alice",
+              password: {
+                case: "passwordBcrypt",
+                value: "backrest:sealed:v1:opaqueToken",
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    const aliceSealedInput = await screen.findByPlaceholderText(
+      m.password_input_sealed_placeholder(),
+    );
+    await secondRender.user.type(aliceSealedInput, "alice-new-secret");
+    expect(
+      screen.getByRole("button", { name: m.password_input_show_password() }),
+    ).toBeEnabled();
+
+    await waitFor(() => expect(getSaveButton()).toBeEnabled());
+    await secondRender.user.click(getSaveButton());
+
+    await waitFor(() =>
+      expect(authenticationService.hashPassword).toHaveBeenCalledWith(
+        expect.objectContaining({ value: "alice-new-secret" }),
+      ),
+    );
+    expect(backrestService.setConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          users: [
+            expect.objectContaining({
+              name: "alice",
+              password: {
+                case: "passwordBcrypt",
+                value: "alice-replaced-hash",
+              },
+            }),
+          ],
+        }),
+      }),
+    );
   });
 });

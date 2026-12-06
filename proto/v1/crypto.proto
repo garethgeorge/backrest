@@ -4,6 +4,8 @@ package v1;
 
 option go_package = "github.com/garethgeorge/backrest/gen/go/v1";
 
+import "v1/annotations.proto";
+
 message SignedMessage {
   string keyid = 1; // a unique identifier generated as the SHA256 of the public key used to sign the message.
   bytes payload = 2; // the payload
@@ -18,6 +20,6 @@ message PublicKey {
 
 message PrivateKey {
   string keyid = 1 [json_name="keyId"]; // a unique identifier generated as the SHA256 of the public key
-  string ed25519priv = 2 [json_name="ed25519priv"]; // raw base64-encoded ed25519 private key seed.
-  string ed25519pub = 3 [json_name="ed25519pub"]; // raw base64-encoded ed25519 public key.
+  string ed25519priv = 2 [json_name="ed25519priv", (v1.field_meta).redaction = NETWORK_REDACTION_STRIP]; // raw base64-encoded ed25519 private key seed.
+  string ed25519pub = 3 [json_name="ed25519pub", (v1.field_meta).redaction = NETWORK_REDACTION_STRIP]; // raw base64-encoded ed25519 public key.
 }

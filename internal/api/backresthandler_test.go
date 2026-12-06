@@ -3503,7 +3503,7 @@ func TestAddRepo_AutoInitializeAndNoMutation(t *testing.T) {
 		}
 	})
 
-	t.Run("AutoInitialize true with non-empty Guid fails pre-validation before init", func(t *testing.T) {
+	t.Run("AutoInitialize true with non-empty Guid passes validation and discovers real Guid", func(t *testing.T) {
 		t.Parallel()
 
 		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
@@ -3511,10 +3511,10 @@ func TestAddRepo_AutoInitializeAndNoMutation(t *testing.T) {
 			Instance: "test",
 		}))
 
-		repoDir := filepath.Join(t.TempDir(), "should-not-init")
-		_, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+		repoDir := filepath.Join(t.TempDir(), "pinned-and-auto-init")
+		cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
 			Repo: &v1.Repo{
-				Id:             "bad-auto-init",
+				Id:             "pinned-auto-init",
 				Uri:            repoDir,
 				Password:       "secret",
 				Guid:           strings.Repeat("a", 64),
@@ -3522,14 +3522,11 @@ func TestAddRepo_AutoInitializeAndNoMutation(t *testing.T) {
 				Flags:          []string{"--no-cache"},
 			},
 		}))
-		if err == nil {
-			t.Fatal("expected AddRepo to fail when both Guid and AutoInitialize are set")
+		if err != nil {
+			t.Fatalf("expected AddRepo to succeed when both Guid and AutoInitialize are set, got: %v", err)
 		}
-		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
-			t.Fatalf("expected CodeInvalidArgument, got %v (err=%v)", got, err)
-		}
-		if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
-			t.Fatalf("expected repoDir %s not to be initialized (statErr=%v)", repoDir, statErr)
+		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 || cfgResp.Msg.Repos[0].AutoInitialize {
+			t.Fatalf("unexpected saved repo: %+v", cfgResp.Msg.Repos)
 		}
 	})
 
@@ -4400,4 +4397,122 @@ func TestListDockerContainersHandler(t *testing.T) {
 	if !provider.gotForce || !resp2.Msg.Available || len(resp2.Msg.Containers) != 1 || resp2.Msg.Containers[0].Name != "postgres" {
 		t.Fatalf("unexpected ListDockerContainers response: %+v", resp2.Msg)
 	}
+}
+
+func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("mutable config reports ConfigReadOnly=false", func(t *testing.T) {
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "mutable",
+		}))
+		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities: %v", err)
+		}
+		if caps.Msg.ConfigReadOnly {
+			t.Fatal("expected ConfigReadOnly=false for normal ConfigManager")
+		}
+	})
+
+	t.Run("external config reports ConfigReadOnly=true, blocks mutations, and allows operational RPCs", func(t *testing.T) {
+		dir := t.TempDir()
+		repoDir := filepath.Join(dir, "repo")
+		srcDir := filepath.Join(dir, "src")
+		if err := os.MkdirAll(srcDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte("hello"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		extPath := filepath.Join(dir, "external.json")
+		cfgPath := filepath.Join(dir, "config.json")
+		extJSON := fmt.Sprintf(`{
+			"instance": "ext-inst",
+			"repos": [
+				{
+					"id": "r1",
+					"uri": %q,
+					"password": "secret",
+					"flags": ["--no-cache"],
+					"autoInitialize": true
+				}
+			],
+			"plans": [
+				{
+					"id": "p1",
+					"repo": "r1",
+					"paths": [%q],
+					"schedule": {"disabled": true}
+				}
+			]
+		}`, repoDir, srcDir)
+		if err := os.WriteFile(extPath, []byte(extJSON), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfgMgr := &config.ConfigManager{
+			Store:              &config.JsonFileStore{Path: cfgPath},
+			ExternalConfigPath: extPath,
+		}
+		if err := cfgMgr.SyncExternalConfig(); err != nil {
+			t.Fatalf("SyncExternalConfig: %v", err)
+		}
+
+		sut := createSystemUnderTest(t, cfgMgr)
+
+		orchCtx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+		defer cancel()
+		orchDone := make(chan struct{})
+		go func() {
+			defer close(orchDone)
+			sut.orch.Run(orchCtx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-orchDone
+		})
+
+		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities: %v", err)
+		}
+		if !caps.Msg.ConfigReadOnly {
+			t.Fatal("expected ConfigReadOnly=true in external config mode")
+		}
+
+		// Read RPCs work.
+		cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil || cfgResp.Msg.Instance != "ext-inst" {
+			t.Fatalf("GetConfig: resp=%+v err=%v", cfgResp, err)
+		}
+
+		// All mutating config RPCs must be rejected with CodeFailedPrecondition.
+		if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(cfgResp.Msg)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("SetConfig: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: &v1.Repo{Id: "r2", Uri: t.TempDir()}})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.RemoveRepo(ctx, connect.NewRequest(&v1.RemoveRepoRequest{RepoId: "r1"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("RemoveRepo: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.GeneratePairingToken(ctx, connect.NewRequest(&v1.GeneratePairingTokenRequest{Label: "tok"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("GeneratePairingToken: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+
+		// Operational RPCs (e.g. Backup, DoRepoTask) still work in external config mode.
+		if _, err := sut.handler.Backup(orchCtx, connect.NewRequest(&v1.BackupRequest{Value: "p1"})); err != nil {
+			t.Fatalf("Backup in external config mode failed: %v", err)
+		}
+		if _, err := sut.handler.DoRepoTask(orchCtx, connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "r1", Task: v1.DoRepoTaskRequest_TASK_INDEX_SNAPSHOTS})); err != nil {
+			t.Fatalf("DoRepoTask in external config mode failed: %v", err)
+		}
+	})
 }

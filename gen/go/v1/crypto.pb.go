@@ -205,7 +205,7 @@ var File_v1_crypto_proto protoreflect.FileDescriptor
 
 const file_v1_crypto_proto_rawDesc = "" +
 	"\n" +
-	"\x0fv1/crypto.proto\x12\x02v1\"\x87\x01\n" +
+	"\x0fv1/crypto.proto\x12\x02v1\x1a\x14v1/annotations.proto\"\x87\x01\n" +
 	"\rSignedMessage\x12\x14\n" +
 	"\x05keyid\x18\x01 \x01(\tR\x05keyid\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x1c\n" +
@@ -215,13 +215,13 @@ const file_v1_crypto_proto_rawDesc = "" +
 	"\x05keyid\x18\x01 \x01(\tR\x05keyId\x12\x1e\n" +
 	"\n" +
 	"ed25519pub\x18\x02 \x01(\tR\n" +
-	"ed25519pub\"d\n" +
+	"ed25519pub\"t\n" +
 	"\n" +
 	"PrivateKey\x12\x14\n" +
-	"\x05keyid\x18\x01 \x01(\tR\x05keyId\x12 \n" +
-	"\ved25519priv\x18\x02 \x01(\tR\ved25519priv\x12\x1e\n" +
+	"\x05keyid\x18\x01 \x01(\tR\x05keyId\x12(\n" +
+	"\ved25519priv\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02\x10\x01R\ved25519priv\x12&\n" +
 	"\n" +
-	"ed25519pub\x18\x03 \x01(\tR\n" +
+	"ed25519pub\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02\x10\x01R\n" +
 	"ed25519pubB,Z*github.com/garethgeorge/backrest/gen/go/v1b\x06proto3"
 
 var (
@@ -255,6 +255,7 @@ func file_v1_crypto_proto_init() {
 	if File_v1_crypto_proto != nil {
 		return
 	}
+	file_v1_annotations_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

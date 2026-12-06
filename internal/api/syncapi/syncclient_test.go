@@ -1497,3 +1497,66 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(extPath, []byte(`{"instance":"ext-peer"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr := &config.ConfigManager{
+		Store:              &config.JsonFileStore{Path: cfgPath},
+		ExternalConfigPath: extPath,
+	}
+	if err := cfgMgr.SyncExternalConfig(); err != nil {
+		t.Fatalf("SyncExternalConfig: %v", err)
+	}
+
+	mgr := &SyncManager{configMgr: cfgMgr}
+
+	t.Run("HandleSetConfig rejects remote config mutations when externally managed", func(t *testing.T) {
+		clientHandler := &syncSessionHandlerClient{
+			mgr:  mgr,
+			peer: &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+		}
+		err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Plans: []*v1.Plan{{Id: "remote-plan", Repo: "r1", Paths: []string{"/tmp"}}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "externally") {
+			t.Fatalf("expected external config rejection from HandleSetConfig, got: %v", err)
+		}
+	})
+
+	t.Run("handleUnknownPeerPairing rejects dynamic pairing when externally managed", func(t *testing.T) {
+		syncHandler := &BackrestSyncHandler{mgr: mgr}
+		onUnknown := syncHandler.handleUnknownPeerPairing()
+		_, err := onUnknown(&v1sync.SyncStreamItem{
+			Action: &v1sync.SyncStreamItem_Handshake{
+				Handshake: &v1sync.SyncStreamItem_SyncActionHandshake{
+					InstanceId:    "unknown-client",
+					PairingSecret: "secret",
+					PublicKey:     &v1.PublicKey{Keyid: "k-client"},
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "externally") {
+			t.Fatalf("expected external config rejection from handleUnknownPeerPairing, got: %v", err)
+		}
+	})
+
+	t.Run("OnPeerConfirmed skips config write when externally managed", func(t *testing.T) {
+		clientHandler := &syncSessionHandlerClient{
+			mgr:              mgr,
+			hasPairingSecret: true,
+			peer:             &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+		}
+		clientHandler.OnPeerConfirmed()
+		if !clientHandler.pairingSecretCleared {
+			t.Fatal("expected pairingSecretCleared=true in memory without writing to disk")
+		}
+	})
+}

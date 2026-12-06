@@ -4,8 +4,9 @@ import { create } from "@bufbuild/protobuf";
 import { useLocation } from "react-router";
 import * as m from "../paraglide/messages";
 import { App, Sidebar, SidebarContent } from "./App";
+import { MainContentAreaTemplate } from "../components/layout/MainContentArea";
 import { renderWithProviders } from "../test/render";
-import { makeConfig, makePlan, makeRepo } from "../test/proto";
+import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../test/proto";
 import { backrestService } from "../api/client";
 import * as peerStates from "../state/peerStates";
 import { PeerStateSchema } from "../../gen/ts/v1sync/syncservice_pb";
@@ -334,5 +335,36 @@ describe("Sidebar navigation items", () => {
     expect(
       screen.queryByRole("button", { name: "deleted-peer" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("hides add buttons, shows view controls, and renders external-config banner when configReadOnly is true", async () => {
+    const config = makeLongConfig();
+    renderWithProviders(
+      <>
+        <SidebarContent />
+        <MainContentAreaTemplate breadcrumbs={[{ title: "Summary" }]}>
+          <div>main body</div>
+        </MainContentAreaTemplate>
+      </>,
+      {
+        config,
+        capabilities: makeCapabilities({ configReadOnly: true }),
+      },
+    );
+
+    expect(
+      await screen.findByTestId("external-config-banner"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-add-plan")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-add-repo")).not.toBeInTheDocument();
+
+    const planRow = screen.getByTestId(`sidebar-item-plan-${LONG_PLAN_ID}`);
+    expect(
+      within(planRow).getByRole("button", { name: m.app_menu_view_plan() }),
+    ).toBeInTheDocument();
+    const repoRow = screen.getByTestId(`sidebar-item-repo-${LONG_REPO_ID}`);
+    expect(
+      within(repoRow).getByRole("button", { name: m.app_menu_view_repo() }),
+    ).toBeInTheDocument();
   });
 });

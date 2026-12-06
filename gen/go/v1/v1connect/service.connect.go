@@ -132,7 +132,7 @@ type BackrestClient interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 }
 
@@ -481,7 +481,7 @@ type BackrestHandler interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 }
 

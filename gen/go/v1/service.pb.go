@@ -2004,10 +2004,11 @@ func (x *DockerMount) GetMountHint() string {
 }
 
 type CapabilitiesResponse struct {
-	state         protoimpl.MessageState             `protogen:"open.v1"`
-	Engines       []*CapabilitiesResponse_EngineInfo `protobuf:"bytes,1,rep,name=engines,proto3" json:"engines,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState             `protogen:"open.v1"`
+	Engines        []*CapabilitiesResponse_EngineInfo `protobuf:"bytes,1,rep,name=engines,proto3" json:"engines,omitempty"`
+	ConfigReadOnly bool                               `protobuf:"varint,2,opt,name=config_read_only,json=configReadOnly,proto3" json:"config_read_only,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
@@ -2045,6 +2046,13 @@ func (x *CapabilitiesResponse) GetEngines() []*CapabilitiesResponse_EngineInfo {
 		return x.Engines
 	}
 	return nil
+}
+
+func (x *CapabilitiesResponse) GetConfigReadOnly() bool {
+	if x != nil {
+		return x.ConfigReadOnly
+	}
+	return false
 }
 
 type SummaryDashboardResponse_Summary struct {
@@ -2666,9 +2674,10 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x0eACCESS_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rACCESS_DIRECT\x10\x01\x12\x16\n" +
 	"\x12ACCESS_NEEDS_MOUNT\x10\x02\x12\x16\n" +
-	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xc4\x01\n" +
+	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xee\x01\n" +
 	"\x14CapabilitiesResponse\x12=\n" +
-	"\aengines\x18\x01 \x03(\v2#.v1.CapabilitiesResponse.EngineInfoR\aengines\x1am\n" +
+	"\aengines\x18\x01 \x03(\v2#.v1.CapabilitiesResponse.EngineInfoR\aengines\x12(\n" +
+	"\x10config_read_only\x18\x02 \x01(\bR\x0econfigReadOnly\x1am\n" +
 	"\n" +
 	"EngineInfo\x12'\n" +
 	"\x06engine\x18\x01 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\x12\x1c\n" +

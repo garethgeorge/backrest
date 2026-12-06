@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
 
@@ -56,16 +57,26 @@ func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, 
 		return fmt.Errorf("json marshal: %w", err)
 	}
 
+	rawToken := g.GetToken()
+	token, err := secret.Expand(rawToken)
+	if err != nil {
+		return fmt.Errorf("expanding gotify token: %w", err)
+	}
+
 	baseUrl := strings.Trim(g.GetBaseUrl(), "/")
 
+	escapedToken := url.QueryEscape(token)
 	postUrl := fmt.Sprintf(
 		"%s/message?token=%s",
 		baseUrl,
-		url.QueryEscape(g.GetToken()))
+		escapedToken)
 
 	body, err := hookutil.PostRequestContext(ctx, postUrl, "application/json", bytes.NewReader(b))
 
 	if err != nil {
+		redactedToken := secret.RedactForLog(rawToken, token)
+		err = secret.SanitizeError(err, escapedToken, redactedToken)
+		err = secret.SanitizeError(err, token, redactedToken)
 		return fmt.Errorf("send gotify message: %w", err)
 	}
 

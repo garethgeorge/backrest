@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Box, Flex, IconButton, Input, Text, chakra } from "@chakra-ui/react";
 import { clone, create } from "@bufbuild/protobuf";
-import { FiBox, FiChevronRight, FiPlus, FiRefreshCw } from "react-icons/fi";
+import { FiBox, FiChevronRight, FiEye, FiPlus, FiRefreshCw } from "react-icons/fi";
 import {
   ConfigSchema,
   DockerContainerTargetSchema,
@@ -13,7 +13,11 @@ import {
   type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { useConfig } from "../../app/provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
@@ -57,6 +61,7 @@ export const SidebarContainersSection: React.FC<{
   onClose?: () => void;
 }> = ({ containerPlans, reposById, isActive, onNav, onClose }) => {
   const [config, setConfig] = useConfig();
+  const configMutable = canMutateConfig(useCapabilities());
   const { available, error, containers, loading } = useDockerContainers();
   const showModal = useShowModal();
   const [showUnprotected, setShowUnprotected] = useState(false);
@@ -203,30 +208,34 @@ export const SidebarContainersSection: React.FC<{
       <AccordionItemContent pb={2}>
         {available && (
           <Flex align="center" gap={1} pr={2} mb={1}>
-            <Button
-              variant="ghost"
-              size="sm"
-              flex="1"
-              justifyContent="flex-start"
-              gap={2}
-              pl={6}
-              pr={2}
-              borderRadius={0}
-              borderLeftWidth="3px"
-              borderLeftColor="transparent"
-              fontSize="sm"
-              fontWeight="normal"
-              _hover={{ bg: "bg.muted" }}
-              onClick={() => openNewPlanModal()}
-              data-testid="sidebar-add-container-plan"
-            >
-              <SidebarIconSlot>
-                <FiPlus />
-              </SidebarIconSlot>
-              <Text as="span" fontSize="sm">
-                {m.containers_add_plan()}
-              </Text>
-            </Button>
+            {configMutable ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                flex="1"
+                justifyContent="flex-start"
+                gap={2}
+                pl={6}
+                pr={2}
+                borderRadius={0}
+                borderLeftWidth="3px"
+                borderLeftColor="transparent"
+                fontSize="sm"
+                fontWeight="normal"
+                _hover={{ bg: "bg.muted" }}
+                onClick={() => openNewPlanModal()}
+                data-testid="sidebar-add-container-plan"
+              >
+                <SidebarIconSlot>
+                  <FiPlus />
+                </SidebarIconSlot>
+                <Text as="span" fontSize="sm">
+                  {m.containers_add_plan()}
+                </Text>
+              </Button>
+            ) : (
+              <Box flex="1" />
+            )}
             {refreshButton}
           </Flex>
         )}
@@ -264,7 +273,12 @@ export const SidebarContainersSection: React.FC<{
                 showModal(<AddPlanModal template={plan} dockerMode />);
                 onClose?.();
               }}
-              editLabel={m.containers_edit_backup()}
+              editIcon={!configMutable ? <FiEye /> : undefined}
+              editLabel={
+                configMutable
+                  ? m.containers_edit_backup()
+                  : m.app_menu_view_plan()
+              }
               testId={`sidebar-item-container-${plan.id}`}
             />
           );
@@ -361,8 +375,10 @@ export const SidebarContainersSection: React.FC<{
                       bg="transparent"
                       border={0}
                       textAlign="left"
-                      cursor="pointer"
-                      _hover={{ bg: "bg.muted" }}
+                      disabled={!configMutable}
+                      cursor={configMutable ? "pointer" : "default"}
+                      opacity={configMutable ? 1 : 0.7}
+                      _hover={configMutable ? { bg: "bg.muted" } : undefined}
                       onClick={onClick}
                     >
                       <Box
@@ -397,6 +413,10 @@ export const SidebarContainersSection: React.FC<{
                       </Box>
                     </chakra.button>
                   );
+
+                  if (!configMutable) {
+                    return rowButton();
+                  }
 
                   if (containerPlans.length === 0) {
                     return rowButton(() => void openNewPlanModal([c]));

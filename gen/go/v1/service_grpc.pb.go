@@ -88,7 +88,7 @@ type BackrestClient interface {
 	GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error)
 }
 
@@ -399,7 +399,7 @@ type BackrestServer interface {
 	GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error)
 	mustEmbedUnimplementedBackrestServer()
 }

@@ -1208,3 +1208,98 @@ func TestSFTPProbeArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoSecretFileExpansion(t *testing.T) {
+	dir := t.TempDir()
+	pwFile := filepath.Join(dir, "repo-pass")
+	if err := os.WriteFile(pwFile, []byte("file-secret-pw\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(dir, "repo-data")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	uriFile := filepath.Join(dir, "repo-uri")
+	if err := os.WriteFile(uriFile, []byte(repoDir+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("ValidateRepoPassword supports file secret in password", func(t *testing.T) {
+		for _, k := range passwordEnvVars {
+			t.Setenv(k, "")
+		}
+		if err := ValidateRepoPassword(&v1.Repo{
+			Id:       "r",
+			Uri:      repoDir,
+			Password: "${file:" + pwFile + "}",
+		}); err != nil {
+			t.Fatalf("ValidateRepoPassword unexpected error: %v", err)
+		}
+		if err := ValidateRepoPassword(&v1.Repo{
+			Id:       "r",
+			Uri:      repoDir,
+			Password: "${file:" + filepath.Join(dir, "missing") + "}",
+		}); err == nil {
+			t.Fatal("expected error for missing password secret file")
+		}
+	})
+
+	t.Run("NewRepoOrchestrator expands file secrets in password and uri", func(t *testing.T) {
+		r := &v1.Repo{
+			Id:       "r",
+			Uri:      "${file:" + uriFile + "}",
+			Password: "${file:" + pwFile + "}",
+			Flags:    []string{"--no-cache"},
+		}
+		orch, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+		if err != nil {
+			t.Fatalf("NewRepoOrchestrator: %v", err)
+		}
+		if err := orch.Init(context.Background()); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if err := orch.Exists(context.Background()); err != nil {
+			t.Fatalf("Exists: %v", err)
+		}
+	})
+
+	t.Run("Rustic engine expands file secrets in ValidateRepoPassword and NewRepoOrchestratorWithEngine", func(t *testing.T) {
+		for _, k := range rusticPasswordEnvVars {
+			t.Setenv(k, "")
+		}
+		if err := ValidateRepoPassword(&v1.Repo{
+			Id:       "rustic-r",
+			Engine:   v1.Repo_ENGINE_RUSTIC,
+			Uri:      repoDir,
+			Password: "${file:" + pwFile + "}",
+		}); err != nil {
+			t.Fatalf("ValidateRepoPassword(rustic) unexpected error: %v", err)
+		}
+		if err := ValidateRepoPassword(&v1.Repo{
+			Id:       "rustic-r",
+			Engine:   v1.Repo_ENGINE_RUSTIC,
+			Uri:      repoDir,
+			Password: "${file:" + filepath.Join(dir, "missing") + "}",
+		}); err == nil {
+			t.Fatal("expected error for missing password secret file on rustic repo")
+		}
+
+		if _, err := NewRepoOrchestratorWithEngine(configForTest, &v1.Repo{
+			Id:       "rustic-r",
+			Engine:   v1.Repo_ENGINE_RUSTIC,
+			Uri:      "${file:" + uriFile + "}",
+			Password: "${file:" + pwFile + "}",
+		}, EngineRustic, "/nonexistent/rustic"); err != nil {
+			t.Fatalf("NewRepoOrchestratorWithEngine(rustic) with valid file secrets unexpected error: %v", err)
+		}
+
+		if _, err := NewRepoOrchestratorWithEngine(configForTest, &v1.Repo{
+			Id:       "rustic-r",
+			Engine:   v1.Repo_ENGINE_RUSTIC,
+			Uri:      "${file:" + filepath.Join(dir, "missing-uri") + "}",
+			Password: "pw",
+		}, EngineRustic, "/nonexistent/rustic"); err == nil {
+			t.Fatal("expected error for missing uri secret file on rustic repo")
+		}
+	})
+}

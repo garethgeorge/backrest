@@ -37,6 +37,7 @@ export const SidebarNavRow = ({
   onClick,
   onEdit,
   editLabel,
+  editIcon,
   testId,
 }: {
   pl?: number;
@@ -49,6 +50,7 @@ export const SidebarNavRow = ({
   onClick: () => void;
   onEdit?: (e: React.MouseEvent) => void;
   editLabel?: string;
+  editIcon?: React.ReactNode;
   testId?: string;
 }) => {
   const labelContent = (
@@ -135,7 +137,7 @@ export const SidebarNavRow = ({
             title={editLabel}
             onClick={onEdit}
           >
-            <FiEdit2 />
+            {editIcon ?? <FiEdit2 />}
           </IconButton>
         </Box>
       )}

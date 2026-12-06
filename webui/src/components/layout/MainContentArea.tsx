@@ -5,6 +5,9 @@ import {
   BreadcrumbCurrentLink,
 } from "../ui/breadcrumb";
 import React from "react";
+import { canMutateConfig, useCapabilities } from "../../app/provider";
+import { StatusBanner } from "../common/StatusBanner";
+import * as m from "../../paraglide/messages";
 
 interface BreadcrumbItem {
   title: string;
@@ -18,8 +21,19 @@ export const MainContentAreaTemplate = ({
   breadcrumbs: BreadcrumbItem[];
   children: React.ReactNode;
 }) => {
+  const configMutable = canMutateConfig(useCapabilities());
+
   return (
     <Box px={{ base: 4, md: 8 }} py={5} maxW="1360px" mx="auto" w="full">
+      {!configMutable && (
+        <StatusBanner
+          status="info"
+          mb={4}
+          data-testid="external-config-banner"
+        >
+          {m.external_config_banner()}
+        </StatusBanner>
+      )}
       {breadcrumbs.length > 0 && (
         <BreadcrumbRoot mb={4}>
           {breadcrumbs.map((b, i) => {

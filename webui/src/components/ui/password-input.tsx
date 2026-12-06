@@ -1,9 +1,8 @@
 "use client";
 
-import type { ButtonProps, GroupProps, InputProps } from "@chakra-ui/react";
+import type { GroupProps, InputProps } from "@chakra-ui/react";
 import {
   Box,
-  HStack,
   IconButton,
   Input,
   mergeRefs,
@@ -12,6 +11,7 @@ import {
 import * as React from "react";
 import { LuEye, LuEyeOff } from "react-icons/lu";
 import { InputGroup } from "./input-group";
+import { isSealedSecret } from "../../lib/secrets";
 
 import * as m from "../../paraglide/messages";
 export interface PasswordInputProps extends InputProps {
@@ -23,9 +23,11 @@ export const PasswordInput = React.forwardRef<
   HTMLInputElement,
   PasswordInputProps
 >(function PasswordInput(props, ref) {
-  const { rootProps, attach, ...rest } = props;
+  const { rootProps, attach, value, placeholder, disabled, ...rest } = props;
   const [visible, setVisible] = useControllableState({ defaultValue: false });
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const sealed = isSealedSecret(value);
+  const effectiveVisible = visible && !sealed;
 
   return (
     <InputGroup
@@ -35,13 +37,18 @@ export const PasswordInput = React.forwardRef<
           {attach}
           <IconButton
             variant="ghost"
-            aria-label={visible ? m.password_input_hide_password() : m.password_input_show_password()}
+            disabled={sealed || disabled}
+            aria-label={
+              effectiveVisible
+                ? m.password_input_hide_password()
+                : m.password_input_show_password()
+            }
             onClick={() => {
               setVisible(!visible);
               inputRef.current?.focus();
             }}
           >
-            {visible ? <LuEyeOff /> : <LuEye />}
+            {effectiveVisible ? <LuEyeOff /> : <LuEye />}
           </IconButton>
         </Box>
       }
@@ -49,8 +56,11 @@ export const PasswordInput = React.forwardRef<
     >
       <Input
         {...rest}
+        disabled={disabled}
+        value={sealed ? "" : value}
+        placeholder={sealed ? m.password_input_sealed_placeholder() : placeholder}
         ref={mergeRefs(ref, inputRef)}
-        type={visible ? "text" : "password"}
+        type={effectiveVisible ? "text" : "password"}
       />
     </InputGroup>
   );

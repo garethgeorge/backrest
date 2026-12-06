@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package v1;
+
+option go_package = "github.com/garethgeorge/backrest/gen/go/v1";
+
+import "google/protobuf/descriptor.proto";
+
+// How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG into config.json.
+enum ExternalConfigMode {
+  // Owned by the external config file. Whatever the external file specifies
+  // (including omitted/empty) overwrites config.json.
+  EXTERNAL_CONFIG_DECLARATIVE = 0;
+
+  // Owned exclusively by Backrest. Rejected if set in the external file;
+  // Backrest preserves the existing value in config.json across reloads.
+  EXTERNAL_CONFIG_RUNTIME_OWNED = 1;
+
+  // Populated by Backrest by default, but may be pinned in the external file.
+  // If set in the external file, that value wins; if omitted, Backrest
+  // preserves the existing value in config.json across reloads.
+  EXTERNAL_CONFIG_RUNTIME_DEFAULT = 2;
+
+  // Unsupported in external config mode. Rejected if set in the external file
+  // and cleared from config.json during reconciliation.
+  EXTERNAL_CONFIG_DISALLOWED = 3;
+}
+
+// How a field is sanitized in GetConfig and rehydrated on SetConfig.
+enum NetworkRedaction {
+  NETWORK_REDACTION_NONE = 0;  // Sent verbatim to WebUI.
+  NETWORK_REDACTION_STRIP = 1; // Cleared to zero-value; rehydrated from stored config on SetConfig.
+  NETWORK_REDACTION_SEAL = 2;  // AEAD-sealed ciphertext if non-empty; unsealed on SetConfig or replaced on plaintext edit.
+}
+
+message FieldMeta {
+  ExternalConfigMode external_config = 1;
+  NetworkRedaction redaction = 2;
+
+  // Marks the unique identity key field of a repeated message element
+  // (e.g. Repo.id, Plan.id, User.name, Multihost.Peer.keyid), used for
+  // index-independent list matching during rehydration and external-config merge.
+  bool identity_key = 3;
+
+  // Enables ${VAR} and ${file:/path} expansion at use time and offline syntax
+  // validation in --validate-config.
+  bool allow_secret_expansion = 4;
+}
+
+extend google.protobuf.FieldOptions {
+  FieldMeta field_meta = 50001;
+}

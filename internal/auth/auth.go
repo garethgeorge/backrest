@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -29,11 +30,11 @@ var ErrInvalidPassword = errors.New("invalid password")
 var ErrInvalidKey = errors.New("invalid key")
 
 func (a *Authenticator) Login(username, password string) (*v1.User, error) {
-	config, err := a.config.Get()
+	cfg, err := a.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("get config: %w", err)
 	}
-	auth := config.GetAuth()
+	auth := cfg.GetAuth()
 	if auth == nil || auth.GetDisabled() {
 		return nil, errors.New("authentication is disabled")
 	}
@@ -43,7 +44,11 @@ func (a *Authenticator) Login(username, password string) (*v1.User, error) {
 			continue
 		}
 
-		if err := checkPassword(user, password); err != nil {
+		expandedUser, err := config.ExpandSecrets(user)
+		if err != nil {
+			return nil, fmt.Errorf("expand password: %w", err)
+		}
+		if err := checkPassword(expandedUser, password); err != nil {
 			return nil, err
 		}
 
@@ -107,9 +112,15 @@ func (a *Authenticator) CreateJWT(user *v1.User) (string, error) {
 func checkPassword(user *v1.User, password string) error {
 	switch pw := user.Password.(type) {
 	case *v1.User_PasswordBcrypt:
-		pwHash, err := base64.StdEncoding.DecodeString(pw.PasswordBcrypt)
-		if err != nil {
-			return fmt.Errorf("decode password: %w", err)
+		var pwHash []byte
+		var err error
+		if strings.HasPrefix(pw.PasswordBcrypt, "$2a$") || strings.HasPrefix(pw.PasswordBcrypt, "$2b$") || strings.HasPrefix(pw.PasswordBcrypt, "$2y$") {
+			pwHash = []byte(pw.PasswordBcrypt)
+		} else {
+			pwHash, err = base64.StdEncoding.DecodeString(pw.PasswordBcrypt)
+			if err != nil {
+				return fmt.Errorf("decode password: %w", err)
+			}
 		}
 		if err := bcrypt.CompareHashAndPassword(pwHash, []byte(password)); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidPassword, err)
