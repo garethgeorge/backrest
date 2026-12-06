@@ -1,6 +1,7 @@
 package syncapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,6 +12,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +27,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
+	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/testutil"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -1265,5 +1269,247 @@ func TestSyncServer_SlowSubscriberDoesNotDeadlockSyncManager(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("SyncManager state transitions deadlocked on slow OnStateChanged subscriber")
+	}
+}
+
+func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairingSecret, err := cryptoutil.GeneratePairingSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerHost := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: hostKey,
+			PairingTokens: []*v1.Multihost_PairingToken{
+				{
+					Secret:        pairingSecret,
+					Label:         "reconnect-idempotency",
+					CreatedAtUnix: time.Now().Unix(),
+					ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+					MaxUses:       1,
+				},
+			},
+		},
+	})
+	hostAddr := startH2CSyncServerOnly(t, peerHost)
+
+	clientCfgPath := filepath.Join(t.TempDir(), "client-config.json")
+	jsonStore := &config.JsonFileStore{Path: clientCfgPath}
+	initialClientCfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    10,
+		Instance: defaultClientID,
+		Multihost: &v1.Multihost{
+			Identity: clientKey,
+			KnownHosts: []*v1.Multihost_Peer{
+				{
+					Keyid:                hostKey.Keyid,
+					InstanceId:           defaultHostID,
+					InstanceUrl:          fmt.Sprintf("http://%s", hostAddr),
+					InitialPairingSecret: pairingSecret,
+				},
+			},
+		},
+	}
+	if err := jsonStore.Update(initialClientCfg); err != nil {
+		t.Fatalf("seed client config on disk: %v", err)
+	}
+
+	countingStore := &countingConfigStore{inner: jsonStore}
+	clientCfgMgr := &config.ConfigManager{Store: countingStore}
+	clientOpStore, err := sqlitestore.NewMemorySqliteStore(t)
+	if err != nil {
+		t.Fatalf("NewMemorySqliteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = clientOpStore.Close() })
+	clientOplog, err := oplog.NewOpLog(clientOpStore)
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	clientPeerState := NewInMemoryPeerStateManager()
+	clientMgr := NewSyncManager(clientCfgMgr, clientOplog, nil, clientPeerState)
+	clientMgr.syncClientRetryDelay = 50 * time.Millisecond
+	peerClient := &peerUnderTest{
+		manager:   clientMgr,
+		oplog:     clientOplog,
+		opstore:   clientOpStore,
+		configMgr: clientCfgMgr,
+	}
+
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); peerHost.manager.RunSync(syncCtx) }()
+	go func() { defer syncWg.Done(); peerClient.manager.RunSync(syncCtx) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
+
+	// 1. Wait for pairing to complete, secret cleared on disk, and Modno incremented once (10 -> 11).
+	testutil.Try(t, ctx, func() error {
+		hostCfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if len(hostCfg.GetMultihost().GetAuthorizedClients()) != 1 || len(hostCfg.GetMultihost().GetPairingTokens()) != 0 {
+			return fmt.Errorf("waiting for host pairing completion")
+		}
+		clientCfg, err := clientCfgMgr.Get()
+		if err != nil {
+			return err
+		}
+		if clientCfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+			return fmt.Errorf("waiting for InitialPairingSecret to clear")
+		}
+		st := clientPeerState.GetPeerState(hostKey.Keyid)
+		if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED || st.Config == nil {
+			return fmt.Errorf("waiting for client CONNECTED + initial config receipt, state=%+v", st)
+		}
+		syncClient := peerClient.manager.GetSyncClients()[hostKey.Keyid]
+		if syncClient == nil {
+			return fmt.Errorf("waiting for SyncClient registration")
+		}
+		syncClient.pairingSecretMu.Lock()
+		memSecret := syncClient.pairingSecret
+		syncClient.pairingSecretMu.Unlock()
+		if memSecret != "" {
+			return fmt.Errorf("waiting for SyncClient.pairingSecret to clear")
+		}
+		return nil
+	})
+
+	cfgAfterPairing, err := clientCfgMgr.Get()
+	if err != nil {
+		t.Fatalf("clientCfgMgr.Get() error = %v", err)
+	}
+	if cfgAfterPairing.Modno != 11 {
+		t.Fatalf("expected Modno=11 after pairing secret cleared, got %d", cfgAfterPairing.Modno)
+	}
+	if got := countingStore.updateCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 disk config write during pairing, got %d", got)
+	}
+
+	rawBytesAfterPairing, err := os.ReadFile(clientCfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile(clientCfgPath) error = %v", err)
+	}
+	bakFilesAfterPairing, err := filepath.Glob(clientCfgPath + ".bak.*")
+	if err != nil {
+		t.Fatalf("Glob(.bak) error = %v", err)
+	}
+
+	// 2. Force multiple disconnect/reconnect cycles and verify Modno and config.json on disk never change.
+	for cycle := 1; cycle <= 3; cycle++ {
+		var prevHandle *connectedPeerHandle
+		testutil.Try(t, ctx, func() error {
+			prevHandle = peerHost.manager.GetConnectedPeer(clientKey.Keyid)
+			if prevHandle == nil {
+				return fmt.Errorf("cycle %d: waiting for server connected peer handle", cycle)
+			}
+			return nil
+		})
+
+		stateEvents := clientPeerState.OnStateChanged().SubscribeWithCapacity(64)
+		prevHandle.stream.SendErrorAndTerminate(NewSyncErrorDisconnected(fmt.Errorf("forced disconnect cycle %d", cycle)))
+
+		sawDisconnect := false
+		for !sawDisconnect {
+			select {
+			case ev := <-stateEvents:
+				if ev.KeyID == hostKey.Keyid && ev.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+					sawDisconnect = true
+				}
+			case <-ctx.Done():
+				clientPeerState.OnStateChanged().Unsubscribe(stateEvents)
+				t.Fatalf("cycle %d: timed out waiting for disconnect event: %v", cycle, ctx.Err())
+			}
+		}
+		clientPeerState.OnStateChanged().Unsubscribe(stateEvents)
+
+		// Wait for SyncClient to reconnect with a fresh server handle and receive post-handshake messages.
+		var newHandle *connectedPeerHandle
+		var prevHb time.Time
+		testutil.Try(t, ctx, func() error {
+			curHandle := peerHost.manager.GetConnectedPeer(clientKey.Keyid)
+			if curHandle == nil || curHandle == prevHandle {
+				return fmt.Errorf("cycle %d: waiting for new server connected handle", cycle)
+			}
+			st := clientPeerState.GetPeerState(hostKey.Keyid)
+			if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				return fmt.Errorf("cycle %d: waiting for client CONNECTED state", cycle)
+			}
+			newHandle = curHandle
+			prevHb = st.LastHeartbeat
+			return nil
+		})
+
+		// Exercise post-handshake client handlers (clearPairingSecretIfNeeded + HandleSetConfig no-op)
+		// on the newly reconnected SyncClient session.
+		newHandle.SendSetConfig(&v1sync.SyncStreamItem_SyncActionSetConfig{})
+		newHandle.stream.Send(&v1sync.SyncStreamItem{
+			Action: &v1sync.SyncStreamItem_Heartbeat{
+				Heartbeat: &v1sync.SyncStreamItem_SyncActionHeartbeat{},
+			},
+		})
+		testutil.Try(t, ctx, func() error {
+			st := clientPeerState.GetPeerState(hostKey.Keyid)
+			if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				return fmt.Errorf("cycle %d: client disconnected after heartbeat", cycle)
+			}
+			if !st.LastHeartbeat.After(prevHb) {
+				return fmt.Errorf("cycle %d: waiting for client to process post-reconnect heartbeat", cycle)
+			}
+			return nil
+		})
+
+		if got := countingStore.updateCalls.Load(); got != 1 {
+			t.Fatalf("cycle %d: expected no additional config writes on reconnect, got updateCalls=%d", cycle, got)
+		}
+		curCfg, err := clientCfgMgr.Get()
+		if err != nil {
+			t.Fatalf("cycle %d: clientCfgMgr.Get() error = %v", cycle, err)
+		}
+		if curCfg.Modno != 11 {
+			t.Fatalf("cycle %d: Modno changed after reconnect: got %d, want 11", cycle, curCfg.Modno)
+		}
+		diskCfg, err := jsonStore.Get()
+		if err != nil {
+			t.Fatalf("cycle %d: jsonStore.Get() error = %v", cycle, err)
+		}
+		if diskCfg.Modno != 11 || diskCfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+			t.Fatalf("cycle %d: unexpected on-disk config after reconnect: modno=%d secret=%q",
+				cycle, diskCfg.Modno, diskCfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret())
+		}
+		rawBytesNow, err := os.ReadFile(clientCfgPath)
+		if err != nil {
+			t.Fatalf("cycle %d: ReadFile(clientCfgPath) error = %v", cycle, err)
+		}
+		if !bytes.Equal(rawBytesNow, rawBytesAfterPairing) {
+			t.Fatalf("cycle %d: config.json bytes changed across reconnect", cycle)
+		}
+		bakFilesNow, err := filepath.Glob(clientCfgPath + ".bak.*")
+		if err != nil {
+			t.Fatalf("cycle %d: Glob(.bak) error = %v", cycle, err)
+		}
+		if len(bakFilesNow) != len(bakFilesAfterPairing) {
+			t.Fatalf("cycle %d: unexpected config backup files written across reconnect: got %v, want %v",
+				cycle, bakFilesNow, bakFilesAfterPairing)
+		}
 	}
 }
