@@ -77,6 +77,7 @@ export const URIAutocomplete = (props: any) => {
 
   // Debounced fetch
   const debouncedFetch = useMemo(() => debounce(doFetch, 300), [doFetch]);
+  useEffect(() => () => debouncedFetch.cancel(), [debouncedFetch]);
 
   const handleInputValueChange = (e: any) => {
     const val = e.inputValue;
