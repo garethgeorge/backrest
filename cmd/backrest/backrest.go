@@ -34,7 +34,9 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/webui"
 	"github.com/mattn/go-colorable"
 	"go.uber.org/zap"
@@ -69,6 +71,14 @@ func runApp() {
 	resticPath, err := resticinstaller.FindOrInstallResticBinary()
 	if err != nil {
 		zap.L().Fatal("error finding or installing restic", zap.Error(err))
+	}
+	var rusticPath string
+	if env.EnableRustic() {
+		rusticPath, err = rusticinstaller.FindOrInstallRusticBinary()
+		if err != nil {
+			zap.L().Fatal("error finding or installing rustic", zap.Error(err))
+		}
+		zap.L().Info("rustic engine enabled", zap.String("rustic_path", rusticPath))
 	}
 	if *installDepsOnly {
 		zap.L().Info("dependencies installed, exiting")
@@ -112,7 +122,17 @@ func runApp() {
 		}
 	}()
 
-	orch, err := orchestrator.NewOrchestrator(resticPath, configMgr, opLog, logStore)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticPath,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	if rusticPath != "" {
+		engines.Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticPath,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	}
+	orch, err := orchestrator.NewOrchestratorWithEngines(engines, configMgr, opLog, logStore)
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}

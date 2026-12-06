@@ -114,6 +114,55 @@ func (Multihost_Permission_Type) EnumDescriptor() ([]byte, []int) {
 	return file_v1_config_proto_rawDescGZIP(), []int{1, 2, 0}
 }
 
+type Repo_Engine int32
+
+const (
+	Repo_ENGINE_UNSPECIFIED Repo_Engine = 0 // defaults to restic for backwards compatibility
+	Repo_ENGINE_RESTIC      Repo_Engine = 1
+	Repo_ENGINE_RUSTIC      Repo_Engine = 2
+)
+
+// Enum value maps for Repo_Engine.
+var (
+	Repo_Engine_name = map[int32]string{
+		0: "ENGINE_UNSPECIFIED",
+		1: "ENGINE_RESTIC",
+		2: "ENGINE_RUSTIC",
+	}
+	Repo_Engine_value = map[string]int32{
+		"ENGINE_UNSPECIFIED": 0,
+		"ENGINE_RESTIC":      1,
+		"ENGINE_RUSTIC":      2,
+	}
+)
+
+func (x Repo_Engine) Enum() *Repo_Engine {
+	p := new(Repo_Engine)
+	*p = x
+	return p
+}
+
+func (x Repo_Engine) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Repo_Engine) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[1].Descriptor()
+}
+
+func (Repo_Engine) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[1]
+}
+
+func (x Repo_Engine) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Repo_Engine.Descriptor instead.
+func (Repo_Engine) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{2, 0}
+}
+
 type CommandPrefix_IONiceLevel int32
 
 const (
@@ -150,11 +199,11 @@ func (x CommandPrefix_IONiceLevel) String() string {
 }
 
 func (CommandPrefix_IONiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[1].Descriptor()
+	return file_v1_config_proto_enumTypes[2].Descriptor()
 }
 
 func (CommandPrefix_IONiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[1]
+	return &file_v1_config_proto_enumTypes[2]
 }
 
 func (x CommandPrefix_IONiceLevel) Number() protoreflect.EnumNumber {
@@ -199,11 +248,11 @@ func (x CommandPrefix_CPUNiceLevel) String() string {
 }
 
 func (CommandPrefix_CPUNiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[2].Descriptor()
+	return file_v1_config_proto_enumTypes[3].Descriptor()
 }
 
 func (CommandPrefix_CPUNiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[2]
+	return &file_v1_config_proto_enumTypes[3]
 }
 
 func (x CommandPrefix_CPUNiceLevel) Number() protoreflect.EnumNumber {
@@ -251,11 +300,11 @@ func (x Schedule_Clock) String() string {
 }
 
 func (Schedule_Clock) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[3].Descriptor()
+	return file_v1_config_proto_enumTypes[4].Descriptor()
 }
 
 func (Schedule_Clock) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[3]
+	return &file_v1_config_proto_enumTypes[4]
 }
 
 func (x Schedule_Clock) Number() protoreflect.EnumNumber {
@@ -345,11 +394,11 @@ func (x Hook_Condition) String() string {
 }
 
 func (Hook_Condition) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[4].Descriptor()
+	return file_v1_config_proto_enumTypes[5].Descriptor()
 }
 
 func (Hook_Condition) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[4]
+	return &file_v1_config_proto_enumTypes[5]
 }
 
 func (x Hook_Condition) Number() protoreflect.EnumNumber {
@@ -403,11 +452,11 @@ func (x Hook_OnError) String() string {
 }
 
 func (Hook_OnError) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[5].Descriptor()
+	return file_v1_config_proto_enumTypes[6].Descriptor()
 }
 
 func (Hook_OnError) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[5]
+	return &file_v1_config_proto_enumTypes[6]
 }
 
 func (x Hook_OnError) Number() protoreflect.EnumNumber {
@@ -452,11 +501,11 @@ func (x Hook_Webhook_Method) String() string {
 }
 
 func (Hook_Webhook_Method) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[6].Descriptor()
+	return file_v1_config_proto_enumTypes[7].Descriptor()
 }
 
 func (Hook_Webhook_Method) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[6]
+	return &file_v1_config_proto_enumTypes[7]
 }
 
 func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
@@ -507,11 +556,11 @@ func (x Hook_Docker_Action) String() string {
 }
 
 func (Hook_Docker_Action) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[7].Descriptor()
+	return file_v1_config_proto_enumTypes[8].Descriptor()
 }
 
 func (Hook_Docker_Action) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[7]
+	return &file_v1_config_proto_enumTypes[8]
 }
 
 func (x Hook_Docker_Action) Number() protoreflect.EnumNumber {
@@ -704,6 +753,7 @@ type Repo struct {
 	Shared           bool                   `protobuf:"varint,13,opt,name=shared,proto3" json:"shared,omitempty"`                                              // if true, this repo is pushed to all authorized clients with read-config permission
 	OriginInstanceId string                 `protobuf:"bytes,14,opt,name=origin_instance_id,json=originInstanceId,proto3" json:"origin_instance_id,omitempty"` // set when this repo was pushed from a remote instance; marks it as non-editable
 	ForgetPolicy     *ForgetPolicy          `protobuf:"bytes,15,opt,name=forget_policy,json=forgetPolicy,proto3" json:"forget_policy,omitempty"`               // optional repo-level forget policy. If set, overrides per-plan retention policies.
+	Engine           Repo_Engine            `protobuf:"varint,16,opt,name=engine,proto3,enum=v1.Repo_Engine" json:"engine,omitempty"`                          // backup engine used for this repo (defaults to restic if unspecified).
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -841,6 +891,13 @@ func (x *Repo) GetForgetPolicy() *ForgetPolicy {
 		return x.ForgetPolicy
 	}
 	return nil
+}
+
+func (x *Repo) GetEngine() Repo_Engine {
+	if x != nil {
+		return x.Engine
+	}
+	return Repo_ENGINE_UNSPECIFIED
 }
 
 type Plan struct {
@@ -2780,7 +2837,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x1aPERMISSION_READ_OPERATIONS\x10\x01\x12\x1a\n" +
 	"\x16PERMISSION_READ_CONFIG\x10\x02\x12 \n" +
 	"\x1cPERMISSION_READ_WRITE_CONFIG\x10\x03\x12#\n" +
-	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\x89\x04\n" +
+	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xfa\x04\n" +
 	"\x04Repo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03uri\x18\x02 \x01(\tR\x03uri\x12\x12\n" +
@@ -2798,7 +2855,12 @@ const file_v1_config_proto_rawDesc = "" +
 	" \x01(\v2\x11.v1.CommandPrefixR\rcommandPrefix\x12\x16\n" +
 	"\x06shared\x18\r \x01(\bR\x06shared\x12,\n" +
 	"\x12origin_instance_id\x18\x0e \x01(\tR\x10originInstanceId\x125\n" +
-	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\"\x87\x03\n" +
+	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\x12'\n" +
+	"\x06engine\x18\x10 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\"F\n" +
+	"\x06Engine\x12\x16\n" +
+	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rENGINE_RESTIC\x10\x01\x12\x11\n" +
+	"\rENGINE_RUSTIC\x10\x02\"\x87\x03\n" +
 	"\x04Plan\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x14\n" +
@@ -2985,96 +3047,98 @@ func file_v1_config_proto_rawDescGZIP() []byte {
 	return file_v1_config_proto_rawDescData
 }
 
-var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
 var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_v1_config_proto_goTypes = []any{
 	(Multihost_Permission_Type)(0),             // 0: v1.Multihost.Permission.Type
-	(CommandPrefix_IONiceLevel)(0),             // 1: v1.CommandPrefix.IONiceLevel
-	(CommandPrefix_CPUNiceLevel)(0),            // 2: v1.CommandPrefix.CPUNiceLevel
-	(Schedule_Clock)(0),                        // 3: v1.Schedule.Clock
-	(Hook_Condition)(0),                        // 4: v1.Hook.Condition
-	(Hook_OnError)(0),                          // 5: v1.Hook.OnError
-	(Hook_Webhook_Method)(0),                   // 6: v1.Hook.Webhook.Method
-	(Hook_Docker_Action)(0),                    // 7: v1.Hook.Docker.Action
-	(*Config)(nil),                             // 8: v1.Config
-	(*Multihost)(nil),                          // 9: v1.Multihost
-	(*Repo)(nil),                               // 10: v1.Repo
-	(*Plan)(nil),                               // 11: v1.Plan
-	(*DockerPlanConfig)(nil),                   // 12: v1.DockerPlanConfig
-	(*DockerContainerTarget)(nil),              // 13: v1.DockerContainerTarget
-	(*CommandPrefix)(nil),                      // 14: v1.CommandPrefix
-	(*RetentionPolicy)(nil),                    // 15: v1.RetentionPolicy
-	(*ForgetPolicy)(nil),                       // 16: v1.ForgetPolicy
-	(*PrunePolicy)(nil),                        // 17: v1.PrunePolicy
-	(*CheckPolicy)(nil),                        // 18: v1.CheckPolicy
-	(*Schedule)(nil),                           // 19: v1.Schedule
-	(*Hook)(nil),                               // 20: v1.Hook
-	(*Auth)(nil),                               // 21: v1.Auth
-	(*User)(nil),                               // 22: v1.User
-	(*Multihost_Peer)(nil),                     // 23: v1.Multihost.Peer
-	(*Multihost_PairingToken)(nil),             // 24: v1.Multihost.PairingToken
-	(*Multihost_Permission)(nil),               // 25: v1.Multihost.Permission
-	(*RetentionPolicy_TimeBucketedCounts)(nil), // 26: v1.RetentionPolicy.TimeBucketedCounts
-	(*Hook_Command)(nil),                       // 27: v1.Hook.Command
-	(*Hook_Webhook)(nil),                       // 28: v1.Hook.Webhook
-	(*Hook_Discord)(nil),                       // 29: v1.Hook.Discord
-	(*Hook_Gotify)(nil),                        // 30: v1.Hook.Gotify
-	(*Hook_Slack)(nil),                         // 31: v1.Hook.Slack
-	(*Hook_Shoutrrr)(nil),                      // 32: v1.Hook.Shoutrrr
-	(*Hook_Healthchecks)(nil),                  // 33: v1.Hook.Healthchecks
-	(*Hook_Telegram)(nil),                      // 34: v1.Hook.Telegram
-	(*Hook_Docker)(nil),                        // 35: v1.Hook.Docker
-	(*PrivateKey)(nil),                         // 36: v1.PrivateKey
+	(Repo_Engine)(0),                           // 1: v1.Repo.Engine
+	(CommandPrefix_IONiceLevel)(0),             // 2: v1.CommandPrefix.IONiceLevel
+	(CommandPrefix_CPUNiceLevel)(0),            // 3: v1.CommandPrefix.CPUNiceLevel
+	(Schedule_Clock)(0),                        // 4: v1.Schedule.Clock
+	(Hook_Condition)(0),                        // 5: v1.Hook.Condition
+	(Hook_OnError)(0),                          // 6: v1.Hook.OnError
+	(Hook_Webhook_Method)(0),                   // 7: v1.Hook.Webhook.Method
+	(Hook_Docker_Action)(0),                    // 8: v1.Hook.Docker.Action
+	(*Config)(nil),                             // 9: v1.Config
+	(*Multihost)(nil),                          // 10: v1.Multihost
+	(*Repo)(nil),                               // 11: v1.Repo
+	(*Plan)(nil),                               // 12: v1.Plan
+	(*DockerPlanConfig)(nil),                   // 13: v1.DockerPlanConfig
+	(*DockerContainerTarget)(nil),              // 14: v1.DockerContainerTarget
+	(*CommandPrefix)(nil),                      // 15: v1.CommandPrefix
+	(*RetentionPolicy)(nil),                    // 16: v1.RetentionPolicy
+	(*ForgetPolicy)(nil),                       // 17: v1.ForgetPolicy
+	(*PrunePolicy)(nil),                        // 18: v1.PrunePolicy
+	(*CheckPolicy)(nil),                        // 19: v1.CheckPolicy
+	(*Schedule)(nil),                           // 20: v1.Schedule
+	(*Hook)(nil),                               // 21: v1.Hook
+	(*Auth)(nil),                               // 22: v1.Auth
+	(*User)(nil),                               // 23: v1.User
+	(*Multihost_Peer)(nil),                     // 24: v1.Multihost.Peer
+	(*Multihost_PairingToken)(nil),             // 25: v1.Multihost.PairingToken
+	(*Multihost_Permission)(nil),               // 26: v1.Multihost.Permission
+	(*RetentionPolicy_TimeBucketedCounts)(nil), // 27: v1.RetentionPolicy.TimeBucketedCounts
+	(*Hook_Command)(nil),                       // 28: v1.Hook.Command
+	(*Hook_Webhook)(nil),                       // 29: v1.Hook.Webhook
+	(*Hook_Discord)(nil),                       // 30: v1.Hook.Discord
+	(*Hook_Gotify)(nil),                        // 31: v1.Hook.Gotify
+	(*Hook_Slack)(nil),                         // 32: v1.Hook.Slack
+	(*Hook_Shoutrrr)(nil),                      // 33: v1.Hook.Shoutrrr
+	(*Hook_Healthchecks)(nil),                  // 34: v1.Hook.Healthchecks
+	(*Hook_Telegram)(nil),                      // 35: v1.Hook.Telegram
+	(*Hook_Docker)(nil),                        // 36: v1.Hook.Docker
+	(*PrivateKey)(nil),                         // 37: v1.PrivateKey
 }
 var file_v1_config_proto_depIdxs = []int32{
-	10, // 0: v1.Config.repos:type_name -> v1.Repo
-	11, // 1: v1.Config.plans:type_name -> v1.Plan
-	21, // 2: v1.Config.auth:type_name -> v1.Auth
-	9,  // 3: v1.Config.multihost:type_name -> v1.Multihost
-	36, // 4: v1.Multihost.identity:type_name -> v1.PrivateKey
-	23, // 5: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
-	23, // 6: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
-	24, // 7: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
-	17, // 8: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
-	18, // 9: v1.Repo.check_policy:type_name -> v1.CheckPolicy
-	20, // 10: v1.Repo.hooks:type_name -> v1.Hook
-	14, // 11: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
-	16, // 12: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
-	19, // 13: v1.Plan.schedule:type_name -> v1.Schedule
-	15, // 14: v1.Plan.retention:type_name -> v1.RetentionPolicy
-	20, // 15: v1.Plan.hooks:type_name -> v1.Hook
-	12, // 16: v1.Plan.docker:type_name -> v1.DockerPlanConfig
-	13, // 17: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
-	1,  // 18: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
-	2,  // 19: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
-	26, // 20: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
-	19, // 21: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
-	15, // 22: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
-	19, // 23: v1.PrunePolicy.schedule:type_name -> v1.Schedule
-	19, // 24: v1.CheckPolicy.schedule:type_name -> v1.Schedule
-	3,  // 25: v1.Schedule.clock:type_name -> v1.Schedule.Clock
-	4,  // 26: v1.Hook.conditions:type_name -> v1.Hook.Condition
-	5,  // 27: v1.Hook.on_error:type_name -> v1.Hook.OnError
-	27, // 28: v1.Hook.action_command:type_name -> v1.Hook.Command
-	28, // 29: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
-	29, // 30: v1.Hook.action_discord:type_name -> v1.Hook.Discord
-	30, // 31: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
-	31, // 32: v1.Hook.action_slack:type_name -> v1.Hook.Slack
-	32, // 33: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
-	33, // 34: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
-	34, // 35: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
-	35, // 36: v1.Hook.action_docker:type_name -> v1.Hook.Docker
-	22, // 37: v1.Auth.users:type_name -> v1.User
-	25, // 38: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
-	25, // 39: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
-	0,  // 40: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
-	6,  // 41: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
-	7,  // 42: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
-	43, // [43:43] is the sub-list for method output_type
-	43, // [43:43] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	11, // 0: v1.Config.repos:type_name -> v1.Repo
+	12, // 1: v1.Config.plans:type_name -> v1.Plan
+	22, // 2: v1.Config.auth:type_name -> v1.Auth
+	10, // 3: v1.Config.multihost:type_name -> v1.Multihost
+	37, // 4: v1.Multihost.identity:type_name -> v1.PrivateKey
+	24, // 5: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
+	24, // 6: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
+	25, // 7: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
+	18, // 8: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
+	19, // 9: v1.Repo.check_policy:type_name -> v1.CheckPolicy
+	21, // 10: v1.Repo.hooks:type_name -> v1.Hook
+	15, // 11: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
+	17, // 12: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
+	1,  // 13: v1.Repo.engine:type_name -> v1.Repo.Engine
+	20, // 14: v1.Plan.schedule:type_name -> v1.Schedule
+	16, // 15: v1.Plan.retention:type_name -> v1.RetentionPolicy
+	21, // 16: v1.Plan.hooks:type_name -> v1.Hook
+	13, // 17: v1.Plan.docker:type_name -> v1.DockerPlanConfig
+	14, // 18: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
+	2,  // 19: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
+	3,  // 20: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
+	27, // 21: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
+	20, // 22: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
+	16, // 23: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
+	20, // 24: v1.PrunePolicy.schedule:type_name -> v1.Schedule
+	20, // 25: v1.CheckPolicy.schedule:type_name -> v1.Schedule
+	4,  // 26: v1.Schedule.clock:type_name -> v1.Schedule.Clock
+	5,  // 27: v1.Hook.conditions:type_name -> v1.Hook.Condition
+	6,  // 28: v1.Hook.on_error:type_name -> v1.Hook.OnError
+	28, // 29: v1.Hook.action_command:type_name -> v1.Hook.Command
+	29, // 30: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
+	30, // 31: v1.Hook.action_discord:type_name -> v1.Hook.Discord
+	31, // 32: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
+	32, // 33: v1.Hook.action_slack:type_name -> v1.Hook.Slack
+	33, // 34: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
+	34, // 35: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
+	35, // 36: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
+	36, // 37: v1.Hook.action_docker:type_name -> v1.Hook.Docker
+	23, // 38: v1.Auth.users:type_name -> v1.User
+	26, // 39: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
+	26, // 40: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
+	0,  // 41: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
+	7,  // 42: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
+	8,  // 43: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
+	44, // [44:44] is the sub-list for method output_type
+	44, // [44:44] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_v1_config_proto_init() }
@@ -3117,7 +3181,7 @@ func file_v1_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_config_proto_rawDesc), len(file_v1_config_proto_rawDesc)),
-			NumEnums:      8,
+			NumEnums:      9,
 			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   0,

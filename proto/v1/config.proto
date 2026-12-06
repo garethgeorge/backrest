@@ -99,6 +99,12 @@ message Multihost {
 }
 
 message Repo {
+  enum Engine {
+    ENGINE_UNSPECIFIED = 0; // defaults to restic for backwards compatibility
+    ENGINE_RESTIC = 1;
+    ENGINE_RUSTIC = 2;
+  }
+
   string id = 1 [json_name="id"]; // unique but human readable ID for this repo.
   string uri = 2 [json_name="uri"]; // URI of the repo.
   string guid = 11 [json_name="guid"]; // a globally unique ID for this repo. Should be derived as the 'id' field in `restic cat config --json`.
@@ -114,6 +120,7 @@ message Repo {
   bool shared = 13 [json_name="shared"]; // if true, this repo is pushed to all authorized clients with read-config permission
   string origin_instance_id = 14 [json_name="originInstanceId"]; // set when this repo was pushed from a remote instance; marks it as non-editable
   ForgetPolicy forget_policy = 15 [json_name="forgetPolicy"]; // optional repo-level forget policy. If set, overrides per-plan retention policies.
+  Engine engine = 16 [json_name="engine"]; // backup engine used for this repo (defaults to restic if unspecified).
 }
 
 message Plan {

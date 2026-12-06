@@ -22,6 +22,7 @@ import {
   CommandPrefix_IONiceLevel,
   Repo,
   RepoSchema,
+  Repo_Engine,
   Schedule_Clock,
 } from "../../../gen/ts/v1/config_pb";
 import {
@@ -30,7 +31,11 @@ import {
   RemoveRepoRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { useConfig } from "../../app/provider";
+import {
+  isEngineAvailable,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { DynamicList } from "../../components/common/DynamicList";
 import { EnumOption, EnumSelector } from "../../components/common/EnumSelector";
@@ -146,6 +151,8 @@ export const AddRepoModal = ({
   const [confirmLoading, setConfirmLoading] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
+  const capabilities = useCapabilities();
+  const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const isRemoteOrigin = !!template?.originInstanceId;
 
   const [formData, setFormData] = useState<any>(
@@ -153,6 +160,8 @@ export const AddRepoModal = ({
       ? toJson(RepoSchema, template, { alwaysEmitImplicit: true })
       : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
   );
+  const isRustic = isRusticForm(formData);
+  const showEngineSelector = rusticAvailable || isRustic;
 
   const [sftpIdentityFile, setSftpIdentityFile] = useState("");
   const [sftpPort, setSftpPort] = useState<number | null>(null);
@@ -166,7 +175,7 @@ export const AddRepoModal = ({
     setSftpKnownHostsPath(extracted.knownHostsPath);
   };
 
-  const isSftpUri = !!getAtPath(formData, ["uri"])?.startsWith("sftp:");
+  const isSftpUri = !isRustic && !!getAtPath(formData, ["uri"])?.startsWith("sftp:");
   const prevIsSftpRef = useRef(isSftpUri);
 
   useEffect(() => {
@@ -176,7 +185,8 @@ export const AddRepoModal = ({
         : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
     );
 
-    const templateIsSftp = !!template?.uri?.startsWith("sftp:");
+    const templateIsRustic = template?.engine === Repo_Engine.RUSTIC;
+    const templateIsSftp = !templateIsRustic && !!template?.uri?.startsWith("sftp:");
     prevIsSftpRef.current = templateIsSftp;
     if (templateIsSftp) {
       syncSftpStateFromFlags(template!.flags || []);
@@ -200,6 +210,21 @@ export const AddRepoModal = ({
   };
 
   const getField = (path: string[]) => getAtPath(formData, path);
+
+  const handleEngineChange = (val: string) => {
+    setFormData((prev: any) => {
+      let next = setAtPath(prev, ["engine"], val);
+      if (val === "ENGINE_RUSTIC") {
+        next = setAtPath(next, ["autoUnlock"], false);
+      }
+      return next;
+    });
+    if (val === "ENGINE_RUSTIC") {
+      setSftpIdentityFile("");
+      setSftpPort(null);
+      setSftpKnownHostsPath("");
+    }
+  };
 
   const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
     const nextFields: SftpFieldsState = {
@@ -428,6 +453,19 @@ export const AddRepoModal = ({
     },
   ];
 
+  const engineOptions: EnumOption<string>[] = [
+    {
+      label: "Restic",
+      value: "ENGINE_RESTIC",
+      description: m.add_repo_modal_engine_restic_desc(),
+    },
+    {
+      label: m.add_repo_modal_engine_rustic_label(),
+      value: "ENGINE_RUSTIC",
+      description: m.add_repo_modal_engine_rustic_desc(),
+    },
+  ];
+
   const sections: SectionDef[] = [
     { id: "identity", label: m.add_repo_modal_identity(), icon: <FiTag size={14} /> },
     { id: "connection", label: m.add_repo_modal_connection(), icon: <FiLink size={14} /> },
@@ -460,9 +498,13 @@ export const AddRepoModal = ({
         isOpen={true}
         onClose={() => showModal(null)}
         title={
-          template
-            ? m.add_repo_modal_title_edit()
-            : m.add_repo_modal_title_add()
+          isRustic
+            ? template
+              ? m.add_repo_modal_title_edit_rustic()
+              : m.add_repo_modal_title_add_rustic()
+            : template
+              ? m.add_repo_modal_title_edit()
+              : m.add_repo_modal_title_add()
         }
         headerIcon={<FiTag size={14} />}
         sections={sections}
@@ -560,13 +602,57 @@ export const AddRepoModal = ({
                   />
                 </Field>
 
-                <ToggleField
-                  checked={getField(["autoUnlock"]) || false}
-                  onChange={(v) => updateField(["autoUnlock"], v)}
-                  label={m.add_repo_modal_field_auto_unlock()}
-                  hint={m.add_repo_modal_field_auto_unlock_tooltip()}
-                  disabled={isRemoteOrigin}
-                />
+                {showEngineSelector && (
+                  <Field
+                    label={m.add_repo_modal_field_engine()}
+                    helperText={
+                      !template
+                        ? m.add_repo_modal_field_engine_tooltip()
+                        : undefined
+                    }
+                  >
+                    <Box data-testid="add-repo-engine" width="full">
+                      <EnumSelector
+                        ariaLabel={m.add_repo_modal_field_engine()}
+                        options={engineOptions}
+                        value={isRustic ? "ENGINE_RUSTIC" : "ENGINE_RESTIC"}
+                        disabled={!!template || isRemoteOrigin}
+                        portalled={false}
+                        onChange={(val) => handleEngineChange(val as string)}
+                      />
+                    </Box>
+                  </Field>
+                )}
+
+                {isRustic && (
+                  <StatusBanner
+                    status="warning"
+                    icon={<FiAlertTriangle />}
+                    data-testid="add-repo-rustic-experimental-warning"
+                  >
+                    <CText>{m.add_repo_modal_warning_rustic_experimental()}</CText>
+                  </StatusBanner>
+                )}
+
+                {isRustic && !rusticAvailable && (
+                  <StatusBanner
+                    status="warning"
+                    icon={<FiAlertTriangle />}
+                    data-testid="add-repo-rustic-unavailable"
+                  >
+                    <CText>{m.add_repo_modal_warning_rustic_unavailable()}</CText>
+                  </StatusBanner>
+                )}
+
+                {!isRustic && (
+                  <ToggleField
+                    checked={getField(["autoUnlock"]) || false}
+                    onChange={(v) => updateField(["autoUnlock"], v)}
+                    label={m.add_repo_modal_field_auto_unlock()}
+                    hint={m.add_repo_modal_field_auto_unlock_tooltip()}
+                    disabled={isRemoteOrigin}
+                  />
+                )}
 
                 <ToggleField
                   checked={getField(["shared"]) || false}
@@ -597,22 +683,42 @@ export const AddRepoModal = ({
                   helperText={
                     <>
                       {m.add_repo_modal_field_uri_tooltip_title()}
-                      <Box as="ul" ml={4} mt={1}>
-                        <li>{m.add_repo_modal_field_uri_tooltip_local()}</li>
-                        <li>{m.add_repo_modal_field_uri_tooltip_s3()}</li>
-                        <li>{m.add_repo_modal_field_uri_tooltip_sftp()}</li>
-                        <li>
-                          {m.add_repo_modal_guide_text_p1()}{" "}
-                          <a
-                            href="https://restic.readthedocs.io/en/latest/030_preparing_a_new_repo.html#preparing-a-new-repository"
-                            target="_blank"
-                            style={{ textDecoration: "underline" }}
-                          >
-                            {m.add_plan_modal_field_excludes_tooltip_link()}
-                          </a>{" "}
-                          {m.add_repo_modal_field_uri_tooltip_info()}
-                        </li>
-                      </Box>
+                      {isRustic ? (
+                        <Box as="ul" ml={4} mt={1}>
+                          <li>{m.add_repo_modal_field_uri_tooltip_rustic_local()}</li>
+                          <li>{m.add_repo_modal_field_uri_tooltip_rustic_opendal()}</li>
+                          <li>{m.add_repo_modal_field_uri_tooltip_rustic_rclone()}</li>
+                          <li>{m.add_repo_modal_field_uri_tooltip_rustic_rest()}</li>
+                          <li>
+                            {m.add_repo_modal_guide_text_p1()}{" "}
+                            <a
+                              href="https://rustic.cli.rs/docs/commands/config/backends.html"
+                              target="_blank"
+                              style={{ textDecoration: "underline" }}
+                            >
+                              {m.add_repo_modal_field_uri_tooltip_rustic_docs()}
+                            </a>{" "}
+                            {m.add_repo_modal_field_uri_tooltip_info()}
+                          </li>
+                        </Box>
+                      ) : (
+                        <Box as="ul" ml={4} mt={1}>
+                          <li>{m.add_repo_modal_field_uri_tooltip_local()}</li>
+                          <li>{m.add_repo_modal_field_uri_tooltip_s3()}</li>
+                          <li>{m.add_repo_modal_field_uri_tooltip_sftp()}</li>
+                          <li>
+                            {m.add_repo_modal_guide_text_p1()}{" "}
+                            <a
+                              href="https://restic.readthedocs.io/en/latest/030_preparing_a_new_repo.html#preparing-a-new-repository"
+                              target="_blank"
+                              style={{ textDecoration: "underline" }}
+                            >
+                              {m.add_plan_modal_field_excludes_tooltip_link()}
+                            </a>{" "}
+                            {m.add_repo_modal_field_uri_tooltip_info()}
+                          </li>
+                        </Box>
+                      )}
                       {template && !isRemoteOrigin && (
                         <Box mt={2} color="fg.muted">
                           {m.add_repo_modal_field_uri_edit_hint()}
@@ -630,6 +736,16 @@ export const AddRepoModal = ({
                     inputProps={{ "data-testid": "add-repo-uri" }}
                   />
                 </Field>
+
+                {isRustic && isResticSchemeForRustic(getField(["uri"])) && (
+                  <StatusBanner
+                    status="warning"
+                    icon={<FiAlertTriangle />}
+                    data-testid="add-repo-rustic-uri-warning"
+                  >
+                    <CText>{m.add_repo_modal_warning_rustic_restic_scheme()}</CText>
+                  </StatusBanner>
+                )}
 
                 {!!template &&
                   !isRemoteOrigin &&
@@ -666,7 +782,9 @@ export const AddRepoModal = ({
                             {m.add_repo_modal_field_password_tooltip_entropy()}
                           </li>
                           <li>
-                            {m.add_repo_modal_field_password_tooltip_env()}
+                            {isRustic
+                              ? m.add_repo_modal_field_password_tooltip_env_rustic()
+                              : m.add_repo_modal_field_password_tooltip_env()}
                           </li>
                           <li>
                             {m.add_repo_modal_field_password_tooltip_generate()}
@@ -707,7 +825,11 @@ export const AddRepoModal = ({
                     status="warning"
                     data-testid="add-repo-password-env-hint"
                   >
-                    <CText>{m.add_repo_modal_warning_missing_password()}</CText>
+                    <CText>
+                      {isRustic
+                        ? m.add_repo_modal_warning_missing_password_rustic()
+                        : m.add_repo_modal_warning_missing_password()}
+                    </CText>
                   </StatusBanner>
                 )}
 
@@ -717,8 +839,12 @@ export const AddRepoModal = ({
                   onUpdate={(items: string[]) => updateField(["env"], items)}
                   tooltip={
                     <Stack gap={2}>
-                      <CText>{m.add_repo_modal_field_env_vars_tooltip()}</CText>
-                      <EnvVarTooltip uri={getField(["uri"])} />
+                      <CText>
+                        {isRustic
+                          ? m.add_repo_modal_field_env_vars_tooltip_rustic()
+                          : m.add_repo_modal_field_env_vars_tooltip()}
+                      </CText>
+                      <EnvVarTooltip uri={getField(["uri"])} isRustic={isRustic} />
                     </Stack>
                   }
                   placeholder={"KEY=VALUE"}
@@ -862,7 +988,11 @@ export const AddRepoModal = ({
             <SectionCard
               icon={<FiSliders size={16} />}
               title={m.add_plan_modal_advanced()}
-              description={m.add_repo_modal_command_priority_extra_flags_and_raw_restic_options()}
+              description={
+                isRustic
+                  ? m.add_repo_modal_command_priority_extra_flags_and_raw_rustic_options()
+                  : m.add_repo_modal_command_priority_extra_flags_and_raw_restic_options()
+              }
             >
               <Stack gap={4} width="full">
                 {!isWindows && (
@@ -998,11 +1128,65 @@ const PASSWORD_ENV_VARS = new Set([
   "RESTIC_PASSWORD_FILE",
 ]);
 
+const RUSTIC_PASSWORD_ENV_VARS = new Set([
+  "RUSTIC_PASSWORD",
+  "RUSTIC_PASSWORD_COMMAND",
+  "RUSTIC_PASSWORD_FILE",
+  "RUSTIC_KEY",
+  "RUSTIC_KEY_COMMAND",
+  "RUSTIC_KEY_FILE",
+  "RUSTIC_USE_PROFILE",
+]);
+
+export const isRusticForm = (formData: any): boolean =>
+  formData?.engine === "ENGINE_RUSTIC" ||
+  formData?.engine === Repo_Engine.RUSTIC;
+
+const isResticSchemeForRustic = (uri: string | undefined): boolean =>
+  !!uri && /^(s3|b2|sftp|azure|gs|swift):/i.test(uri.trim());
+
+const hasFlagWithValue = (
+  flagTokens: string[],
+  longFlags: string[],
+  shortFlags: string[],
+): boolean => {
+  for (let i = 0; i < flagTokens.length; i++) {
+    const arg = flagTokens[i];
+    for (const longFlag of longFlags) {
+      if (arg === longFlag && i + 1 < flagTokens.length && flagTokens[i + 1].length > 0) {
+        return true;
+      }
+      if (arg.startsWith(`${longFlag}=`) && arg.length > longFlag.length + 1) {
+        return true;
+      }
+    }
+    for (const shortFlag of shortFlags) {
+      if (arg === shortFlag && i + 1 < flagTokens.length && flagTokens[i + 1].length > 0) {
+        return true;
+      }
+      if (arg.startsWith(`${shortFlag}=`) && arg.length > shortFlag.length + 1) {
+        return true;
+      }
+      if (
+        arg.startsWith(shortFlag) &&
+        arg.length > shortFlag.length &&
+        !arg.startsWith(`${shortFlag}=`)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
 export const hasLocalPasswordConfig = (formData: any): boolean => {
   const password = formData?.password;
   if (typeof password === "string" && password.length > 0) {
     return true;
   }
+
+  const isRustic = isRusticForm(formData);
+  const allowedEnvVars = isRustic ? RUSTIC_PASSWORD_ENV_VARS : PASSWORD_ENV_VARS;
 
   const envVars: string[] = Array.isArray(formData?.env) ? formData.env : [];
   for (const entry of envVars) {
@@ -1011,7 +1195,7 @@ export const hasLocalPasswordConfig = (formData: any): boolean => {
     if (idx === -1) continue;
     const name = entry.substring(0, idx);
     const val = entry.substring(idx + 1);
-    if (PASSWORD_ENV_VARS.has(name) && val.length > 0) {
+    if (allowedEnvVars.has(name) && val.length > 0) {
       return true;
     }
   }
@@ -1024,36 +1208,39 @@ export const hasLocalPasswordConfig = (formData: any): boolean => {
       if (token) flagTokens.push(token);
     }
   }
-  for (let i = 0; i < flagTokens.length; i++) {
-    const arg = flagTokens[i];
+
+  if (isRustic) {
+    return hasFlagWithValue(
+      flagTokens,
+      [
+        "--password",
+        "--password-file",
+        "--password-command",
+        "--key",
+        "--key-file",
+        "--key-command",
+        "--use-profile",
+      ],
+      ["-p", "-P"],
+    );
+  }
+
+  for (const arg of flagTokens) {
     if (arg === "--insecure-no-password") {
       return true;
     }
-    if (
-      (arg === "--password-file" ||
-        arg === "-p" ||
-        arg === "--password-command") &&
-      i + 1 < flagTokens.length &&
-      flagTokens[i + 1].length > 0
-    ) {
-      return true;
-    }
-    if (
-      (arg.startsWith("--password-file=") &&
-        arg.length > "--password-file=".length) ||
-      (arg.startsWith("--password-command=") &&
-        arg.length > "--password-command=".length) ||
-      (arg.startsWith("-p=") && arg.length > "-p=".length) ||
-      (arg.startsWith("-p") && arg.length > 2 && !arg.startsWith("-p="))
-    ) {
-      return true;
-    }
   }
-
-  return false;
+  return hasFlagWithValue(
+    flagTokens,
+    ["--password-file", "--password-command"],
+    ["-p"],
+  );
 };
 
 export const getMissingSchemeEnvVarsHint = (formData: any): string | null => {
+  if (isRusticForm(formData)) {
+    return null;
+  }
   const uri = formData?.uri;
   if (typeof uri !== "string" || !uri) {
     return null;
@@ -1119,10 +1306,42 @@ const formatMissingEnvVars = (partialMatches: string[][]): string => {
     .join(" or ");
 };
 
-const EnvVarTooltip = ({ uri }: { uri: string }) => {
+const rusticExpectedEnvVars: { [scheme: string]: string[][] } = {
+  "opendal:s3": [
+    [
+      "OPENDAL_BUCKET",
+      "OPENDAL_REGION",
+      "OPENDAL_ACCESS_KEY_ID",
+      "OPENDAL_SECRET_ACCESS_KEY",
+    ],
+  ],
+  "opendal:sftp": [
+    ["OPENDAL_ENDPOINT", "OPENDAL_ROOT", "OPENDAL_USER", "OPENDAL_KEY"],
+  ],
+  "opendal:b2": [
+    ["OPENDAL_BUCKET", "OPENDAL_APPLICATION_KEY_ID", "OPENDAL_APPLICATION_KEY"],
+  ],
+  "opendal:gcs": [["OPENDAL_BUCKET", "OPENDAL_CREDENTIAL"]],
+  "opendal:azblob": [
+    ["OPENDAL_CONTAINER", "OPENDAL_ACCOUNT_NAME", "OPENDAL_ACCOUNT_KEY"],
+  ],
+};
+
+const EnvVarTooltip = ({
+  uri,
+  isRustic,
+}: {
+  uri: string;
+  isRustic: boolean;
+}) => {
   if (!uri) return null;
-  const scheme = uri.split(":")[0];
-  const expected = expectedEnvVars[scheme];
+  let scheme = uri.split(":")[0];
+  let expected = expectedEnvVars[scheme];
+  if (isRustic) {
+    const parts = uri.toLowerCase().split(":");
+    scheme = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : parts[0];
+    expected = rusticExpectedEnvVars[scheme];
+  }
   if (!expected) return null;
   return (
     <Box mt={2} p={2} bg="bg.muted" borderRadius="md" borderWidth="1px">

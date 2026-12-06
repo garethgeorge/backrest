@@ -1,6 +1,7 @@
 package env
 
 import (
+	"flag"
 	"strings"
 	"testing"
 
@@ -153,4 +154,95 @@ func TestFormatBindAddress(t *testing.T) {
 			t.Errorf("formatBindAddress(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestEnableRustic(t *testing.T) {
+	t.Run("default false", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "")
+		t.Setenv(EnvVarRusticBinPath, "")
+		if EnableRustic() {
+			t.Fatalf("expected EnableRustic() to be false by default")
+		}
+	})
+
+	t.Run("env true", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "true")
+		t.Setenv(EnvVarRusticBinPath, "")
+		if !EnableRustic() {
+			t.Fatalf("expected EnableRustic() to be true when %s=true", EnvVarEnableRustic)
+		}
+	})
+
+	t.Run("env invalid returns false", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "not-a-bool")
+		t.Setenv(EnvVarRusticBinPath, "")
+		if EnableRustic() {
+			t.Fatalf("expected EnableRustic() to be false for invalid env value")
+		}
+	})
+
+	t.Run("rustic bin path implicitly enables rustic", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "")
+		t.Setenv(EnvVarRusticBinPath, "/custom/rustic")
+		if !EnableRustic() {
+			t.Fatalf("expected EnableRustic() to be true when %s is set", EnvVarRusticBinPath)
+		}
+	})
+
+	t.Run("explicit env false overrides rustic bin path", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "false")
+		t.Setenv(EnvVarRusticBinPath, "/custom/rustic")
+		if EnableRustic() {
+			t.Fatalf("expected %s=false to override implicit enable from %s", EnvVarEnableRustic, EnvVarRusticBinPath)
+		}
+	})
+
+	t.Run("flag overrides env", func(t *testing.T) {
+		t.Setenv(EnvVarEnableRustic, "true")
+
+		// Save/restore flag state: note flag.Visit still sees enable-rustic visited afterwards,
+		// so keep this subtest last.
+		orig := *flagEnableRustic
+		t.Cleanup(func() {
+			_ = flag.Set("enable-rustic", "false")
+			*flagEnableRustic = orig
+		})
+
+		if err := flag.Set("enable-rustic", "false"); err != nil {
+			t.Fatalf("flag.Set failed: %v", err)
+		}
+		if EnableRustic() {
+			t.Fatalf("expected explicit --enable-rustic=false flag to override env")
+		}
+
+		if err := flag.Set("enable-rustic", "true"); err != nil {
+			t.Fatalf("flag.Set failed: %v", err)
+		}
+		t.Setenv(EnvVarEnableRustic, "false")
+		if !EnableRustic() {
+			t.Fatalf("expected explicit --enable-rustic=true flag to override env")
+		}
+	})
+}
+
+func TestRusticBinPath(t *testing.T) {
+	t.Run("env var", func(t *testing.T) {
+		t.Setenv(EnvVarRusticBinPath, "/custom/rustic")
+		if got := RusticBinPath(); got != "/custom/rustic" {
+			t.Fatalf("RusticBinPath() = %q, want %q", got, "/custom/rustic")
+		}
+	})
+
+	t.Run("flag overrides env", func(t *testing.T) {
+		t.Setenv(EnvVarRusticBinPath, "/env/rustic")
+		orig := *flagRusticBinPath
+		*flagRusticBinPath = "/flag/rustic"
+		t.Cleanup(func() {
+			*flagRusticBinPath = orig
+		})
+
+		if got := RusticBinPath(); got != "/flag/rustic" {
+			t.Fatalf("RusticBinPath() = %q, want %q", got, "/flag/rustic")
+		}
+	})
 }

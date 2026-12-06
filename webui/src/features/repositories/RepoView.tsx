@@ -1,7 +1,8 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Code } from "@chakra-ui/react";
-import { FiEdit2 } from "react-icons/fi";
+import { FiAlertTriangle, FiEdit2 } from "react-icons/fi";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
@@ -9,10 +10,15 @@ import {
   OpSelectorSchema,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { useConfig } from "../../app/provider";
+import {
+  isEngineAvailable,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { StatusBanner } from "../../components/common/StatusBanner";
 import { StatusPill } from "../../components/common/StatusPill";
 import { Button } from "../../components/ui/button";
 import { MenuItem, MenuSeparator } from "../../components/ui/menu";
@@ -35,6 +41,8 @@ export const RepoView = ({
   repo,
 }: React.PropsWithChildren<{ repo: RepoProps }>) => {
   const [config] = useConfig();
+  const capabilities = useCapabilities();
+  const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const showModal = useShowModal();
 
   const handleIndexNow = async () => {
@@ -137,6 +145,7 @@ export const RepoView = ({
     return <Box>{m.repo_deleted_message()}</Box>;
   }
   repo = repoInConfig;
+  const isRustic = repo.engine === Repo_Engine.RUSTIC;
 
   const handleEditRepo = async () => {
     const { AddRepoModal } = await import("./AddRepoModal");
@@ -176,6 +185,11 @@ export const RepoView = ({
         onPrimaryClick={handleIndexNow}
         metadata={
           <>
+            {isRustic && (
+              <StatusPill size="xs" tone="warn">
+                {m.repo_badge_rustic_experimental()}
+              </StatusPill>
+            )}
             <Code
               fontSize="xs"
               maxW="320px"
@@ -226,9 +240,11 @@ export const RepoView = ({
             >
               {m.op_type_run_command()}
             </MenuItem>
-            <MenuItem value="unlock" onClick={handleUnlockNow}>
-              {m.repo_button_unlock()}
-            </MenuItem>
+            {!isRustic && (
+              <MenuItem value="unlock" onClick={handleUnlockNow}>
+                {m.repo_button_unlock()}
+              </MenuItem>
+            )}
             <MenuItem value="prune" onClick={handlePruneNow}>
               {m.repo_button_prune()}
             </MenuItem>
@@ -253,6 +269,17 @@ export const RepoView = ({
           </>
         }
       />
+
+      {isRustic && !rusticAvailable && (
+        <StatusBanner
+          status="warning"
+          icon={<FiAlertTriangle />}
+          mb={4}
+          data-testid="repo-rustic-unavailable"
+        >
+          {m.add_repo_modal_warning_rustic_unavailable()}
+        </StatusBanner>
+      )}
 
       <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>

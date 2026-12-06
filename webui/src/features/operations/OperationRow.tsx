@@ -643,7 +643,13 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
             />
             <StatCell
               label={m.op_row_files_done_total()}
-              value={`${Number(lastStatus.filesRestored)}/${Number(lastStatus.totalFiles)}`}
+              value={
+                lastStatus.totalFiles === 0n &&
+                lastStatus.filesRestored === 0n &&
+                lastStatus.bytesRestored > 0n
+                  ? "—"
+                  : `${Number(lastStatus.filesRestored)}/${Number(lastStatus.totalFiles)}`
+              }
             />
           </>
         )}
@@ -681,7 +687,11 @@ const BackupOperationStatus = ({
           />
           <StatCell
             label={m.op_row_files_done_total()}
-            value={`${Number(st.filesDone).toLocaleString()} / ${Number(st.totalFiles).toLocaleString()}`}
+            value={
+              st.totalFiles === 0n && st.filesDone === 0n && st.bytesDone > 0n
+                ? "—"
+                : `${Number(st.filesDone).toLocaleString()} / ${Number(st.totalFiles).toLocaleString()}`
+            }
           />
         </SimpleGrid>
         {st.currentFile && st.currentFile.length > 0 && (

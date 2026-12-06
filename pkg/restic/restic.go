@@ -572,8 +572,32 @@ type GenericOpts struct {
 
 func resolveOpts(opt *GenericOpts, opts []GenericOption) {
 	for _, o := range opts {
-		o(opt)
+		if o != nil {
+			o(opt)
+		}
 	}
+}
+
+// ResolveGenericOpts evaluates functional GenericOptions into a resolved GenericOpts value.
+func ResolveGenericOpts(opts ...GenericOption) GenericOpts {
+	var resolved GenericOpts
+	resolveOpts(&resolved, opts)
+	return resolved
+}
+
+// ExtraArgs returns a copy of extra CLI flags configured via GenericOptions.
+func (o GenericOpts) ExtraArgs() []string {
+	return slices.Clone(o.extraArgs)
+}
+
+// ExtraEnv returns a copy of extra environment KEY=VALUE entries configured via GenericOptions.
+func (o GenericOpts) ExtraEnv() []string {
+	return slices.Clone(o.extraEnv)
+}
+
+// PrefixCmd returns a copy of prefix command arguments configured via GenericOptions.
+func (o GenericOpts) PrefixCmd() []string {
+	return slices.Clone(o.prefixCmd)
 }
 
 type GenericOption func(opts *GenericOpts)

@@ -88,6 +88,9 @@ const (
 	// BackrestListDockerContainersProcedure is the fully-qualified name of the Backrest's
 	// ListDockerContainers RPC.
 	BackrestListDockerContainersProcedure = "/v1.Backrest/ListDockerContainers"
+	// BackrestGetCapabilitiesProcedure is the fully-qualified name of the Backrest's GetCapabilities
+	// RPC.
+	BackrestGetCapabilitiesProcedure = "/v1.Backrest/GetCapabilities"
 )
 
 // BackrestClient is a client for the v1.Backrest service.
@@ -129,6 +132,8 @@ type BackrestClient interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
+	// GetCapabilities returns server capabilities including available backup engines.
+	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 }
 
 // NewBackrestClient constructs a client for the v1.Backrest service. By default, it uses the
@@ -280,6 +285,12 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
 			connect.WithClientOptions(opts...),
 		),
+		getCapabilities: connect.NewClient[emptypb.Empty, v1.CapabilitiesResponse](
+			httpClient,
+			baseURL+BackrestGetCapabilitiesProcedure,
+			connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -308,6 +319,7 @@ type backrestClient struct {
 	getSummaryDashboard  *connect.Client[emptypb.Empty, v1.SummaryDashboardResponse]
 	generatePairingToken *connect.Client[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse]
 	listDockerContainers *connect.Client[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse]
+	getCapabilities      *connect.Client[emptypb.Empty, v1.CapabilitiesResponse]
 }
 
 // GetConfig calls v1.Backrest.GetConfig.
@@ -425,6 +437,11 @@ func (c *backrestClient) ListDockerContainers(ctx context.Context, req *connect.
 	return c.listDockerContainers.CallUnary(ctx, req)
 }
 
+// GetCapabilities calls v1.Backrest.GetCapabilities.
+func (c *backrestClient) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
+	return c.getCapabilities.CallUnary(ctx, req)
+}
+
 // BackrestHandler is an implementation of the v1.Backrest service.
 type BackrestHandler interface {
 	GetConfig(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.Config], error)
@@ -464,6 +481,8 @@ type BackrestHandler interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
+	// GetCapabilities returns server capabilities including available backup engines.
+	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 }
 
 // NewBackrestHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -611,6 +630,12 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
 		connect.WithHandlerOptions(opts...),
 	)
+	backrestGetCapabilitiesHandler := connect.NewUnaryHandler(
+		BackrestGetCapabilitiesProcedure,
+		svc.GetCapabilities,
+		connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/v1.Backrest/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BackrestGetConfigProcedure:
@@ -659,6 +684,8 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestGeneratePairingTokenHandler.ServeHTTP(w, r)
 		case BackrestListDockerContainersProcedure:
 			backrestListDockerContainersHandler.ServeHTTP(w, r)
+		case BackrestGetCapabilitiesProcedure:
+			backrestGetCapabilitiesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -758,4 +785,8 @@ func (UnimplementedBackrestHandler) GeneratePairingToken(context.Context, *conne
 
 func (UnimplementedBackrestHandler) ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.ListDockerContainers is not implemented"))
+}
+
+func (UnimplementedBackrestHandler) GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetCapabilities is not implemented"))
 }

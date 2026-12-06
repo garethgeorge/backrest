@@ -2,7 +2,8 @@ import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { ThemeProvider } from "next-themes";
 import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useUserPreferences } from "../lib/userPreferences";
-import { Config, Repo } from "../../gen/ts/v1/config_pb";
+import { Config, Repo, Repo_Engine } from "../../gen/ts/v1/config_pb";
+import { CapabilitiesResponse } from "../../gen/ts/v1/service_pb";
 import { backrestService } from "../api/client";
 
 // Config Context Logic
@@ -12,6 +13,41 @@ export const ConfigContext = React.createContext<ConfigCtx>([null, () => {}]);
 export const useConfig = (): ConfigCtx => {
   const context = useContext(ConfigContext);
   return context;
+};
+
+// Server Capabilities Context Logic
+type CapabilitiesCtx = [
+  CapabilitiesResponse | null,
+  (caps: CapabilitiesResponse | null) => void,
+];
+export const CapabilitiesContext = React.createContext<CapabilitiesCtx>([
+  null,
+  () => {},
+]);
+
+export const useCapabilitiesState = (): CapabilitiesCtx => {
+  return useContext(CapabilitiesContext);
+};
+
+export const useCapabilities = (): CapabilitiesResponse | null => {
+  return useContext(CapabilitiesContext)[0];
+};
+
+export const isEngineAvailable = (
+  caps: CapabilitiesResponse | null,
+  engine: Repo_Engine,
+): boolean => {
+  if (engine === Repo_Engine.RUSTIC) {
+    return !!caps?.engines.some(
+      (e) => e.engine === Repo_Engine.RUSTIC && e.available,
+    );
+  }
+  if (!caps) {
+    return true;
+  }
+  return caps.engines.some(
+    (e) => e.engine === Repo_Engine.RESTIC && e.available,
+  );
 };
 
 // Lookup of repos by their stable GUID, derived from the config. Cached on the
@@ -35,6 +71,9 @@ export const useReposByGuid = (): Map<string, Repo> => {
 export function AppProvider(props: { children: React.ReactNode }) {
   useUserPreferences(); // Ensure locale is synced on startup
   const [config, setConfig] = useState<Config | null>(null);
+  const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(
+    null,
+  );
   const configRef = useRef(config);
   configRef.current = config;
 
@@ -44,6 +83,11 @@ export function AppProvider(props: { children: React.ReactNode }) {
   const configValue = useMemo<[Config | null, (config: Config) => void]>(
     () => [config, setConfig],
     [config],
+  );
+
+  const capabilitiesValue = useMemo<CapabilitiesCtx>(
+    () => [capabilities, setCapabilities],
+    [capabilities],
   );
 
   // Refresh config from the backend when the window regains focus,
@@ -68,7 +112,9 @@ export function AppProvider(props: { children: React.ReactNode }) {
     <ChakraProvider value={defaultSystem}>
       <ThemeProvider attribute="class" disableTransitionOnChange>
         <ConfigContext.Provider value={configValue}>
-          {props.children}
+          <CapabilitiesContext.Provider value={capabilitiesValue}>
+            {props.children}
+          </CapabilitiesContext.Provider>
         </ConfigContext.Provider>
       </ThemeProvider>
     </ChakraProvider>

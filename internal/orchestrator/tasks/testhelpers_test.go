@@ -5,6 +5,7 @@ import (
 	"io"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
@@ -55,7 +56,7 @@ func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun
 	return f.backupResult, f.backupErr
 }
 
-func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...restic.GenericOption) ([]*v1.ResticSnapshot, error) {
+func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error) {
 	return f.forgetResult, f.forgetErr
 }
 

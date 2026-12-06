@@ -18,7 +18,8 @@ func ioniceAvailable() bool {
 	return err == nil
 }
 
-// resolveCommandPrefix returns a list of restic.GenericOption that should be applied to a restic command based on the given prefix.
+// resolveCommandPrefix returns a list of restic.GenericOption that should be applied
+// to a repository command based on the given CommandPrefix proto.
 func resolveCommandPrefix(prefix *v1.CommandPrefix) ([]restic.GenericOption, error) {
 	var opts []restic.GenericOption
 

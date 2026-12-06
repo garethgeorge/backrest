@@ -7,7 +7,12 @@ import {
   PlanSchema,
   Repo,
   RepoSchema,
+  Repo_Engine,
 } from "../../gen/ts/v1/config_pb";
+import {
+  CapabilitiesResponse,
+  CapabilitiesResponseSchema,
+} from "../../gen/ts/v1/service_pb";
 
 /** A configured instance: shouldShowSettings(makeConfig()) === false. */
 export const makeConfig = (
@@ -44,6 +49,32 @@ export const makePlan = (
     paths: ["/tmp/data-to-backup"],
     ...overrides,
   } as MessageInitShape<typeof PlanSchema>);
+
+export const makeCapabilities = ({
+  resticAvailable = true,
+  rusticAvailable = false,
+  resticVersion = "",
+  rusticVersion = "",
+}: {
+  resticAvailable?: boolean;
+  rusticAvailable?: boolean;
+  resticVersion?: string;
+  rusticVersion?: string;
+} = {}): CapabilitiesResponse =>
+  create(CapabilitiesResponseSchema, {
+    engines: [
+      {
+        engine: Repo_Engine.RESTIC,
+        available: resticAvailable,
+        version: resticVersion,
+      },
+      {
+        engine: Repo_Engine.RUSTIC,
+        available: rusticAvailable,
+        version: rusticVersion,
+      },
+    ],
+  });
 
 /**
  * Builds a ConnectError for mock rejections. AuthenticationBoundary branches

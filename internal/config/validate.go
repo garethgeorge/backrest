@@ -101,6 +101,10 @@ func validateRepo(repo *v1.Repo) error {
 		err = multierror.Append(err, errors.New("uri is required"))
 	}
 
+	if _, ok := v1.Repo_Engine_name[int32(repo.Engine)]; !ok {
+		err = multierror.Append(err, fmt.Errorf("unknown engine %v", repo.Engine))
+	}
+
 	if repo.PrunePolicy.GetSchedule() != nil {
 		if e := protoutil.ValidateSchedule(repo.PrunePolicy.GetSchedule()); e != nil {
 			err = multierror.Append(err, fmt.Errorf("prune policy schedule: %w", e))

@@ -54,7 +54,7 @@ type Orchestrator struct {
 	queueResetGen           uint64 // incremented on each scheduleDefaultTasksLocked; protected by scheduleMu.
 	stopped                 bool
 	logStore                *logstore.LogStore
-	resticBin               string
+	engines                 *repo.EngineRegistry
 	backupPreparer          tasks.BackupPreparer
 
 	taskCancelMu sync.Mutex
@@ -137,6 +137,16 @@ func (st stContainer) Less(other stContainer) bool {
 }
 
 func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{BinPath: resticBin})
+	return NewOrchestratorWithEngines(engines, cfgMgr, log, logStore)
+}
+
+// NewOrchestratorWithEngines creates an Orchestrator backed by the given EngineRegistry.
+func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
+	if engines == nil {
+		engines = repo.NewEngineRegistry()
+	}
+
 	// create the orchestrator.
 	o := &Orchestrator{
 		OpLog:                   log,
@@ -147,7 +157,7 @@ func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.
 		logStore:                logStore,
 		taskCancel:              make(map[int64]context.CancelFunc),
 		taskCancelStatus:        make(map[int64]v1.OperationStatus),
-		resticBin:               resticBin,
+		engines:                 engines,
 	}
 
 	// verify the operation log and mark any incomplete operations as failed.
@@ -219,7 +229,7 @@ func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.
 	// initialize any uninitialized repos. A repo that can't be initialized (e.g.
 	// its backend is temporarily unreachable) must not prevent startup: it keeps
 	// AutoInitialize set and is retried on the next start.
-	if err := o.autoInitReposIfNeeded(resticBin); err != nil {
+	if err := o.autoInitReposIfNeeded(); err != nil {
 		zap.L().Error("failed to auto-initialize some repos, will retry on next startup", zap.Error(err))
 	}
 
@@ -237,7 +247,26 @@ func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.
 	return o, nil
 }
 
-func (o *Orchestrator) autoInitReposIfNeeded(resticBin string) error {
+// Engines returns the orchestrator's EngineRegistry.
+func (o *Orchestrator) Engines() *repo.EngineRegistry {
+	if o == nil {
+		return nil
+	}
+	return o.engines
+}
+
+// Capabilities reports the backup engines currently available to this orchestrator.
+func (o *Orchestrator) Capabilities() *v1.CapabilitiesResponse {
+	return o.engines.Capabilities()
+}
+
+// NewRepoOrchestrator constructs a RepoOrchestrator for repoProto using the
+// configured engine binary.
+func (o *Orchestrator) NewRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo) (*repo.RepoOrchestrator, error) {
+	return o.engines.NewRepoOrchestrator(cfg, repoProto)
+}
+
+func (o *Orchestrator) autoInitReposIfNeeded() error {
 	var fullErr error
 	cfg, err := o.configMgr.Get()
 	if err != nil {
@@ -255,7 +284,7 @@ func (o *Orchestrator) autoInitReposIfNeeded(resticBin string) error {
 			continue
 		}
 		zap.L().Info("auto-initializing repo", zap.String("repo", r.Id))
-		rorch, err := repo.NewRepoOrchestrator(cfg, r, resticBin)
+		rorch, err := o.NewRepoOrchestrator(cfg, r)
 		if err != nil {
 			fullErr = multierr.Append(fullErr, fmt.Errorf("auto-initialize repo %q: %w", r.Id, err))
 			continue
@@ -626,7 +655,7 @@ func (o *Orchestrator) GetRepoOrchestrator(repoId string) (repoOrch *repo.RepoOr
 		return nil, fmt.Errorf("get repo %q: %w", repoId, ErrRepoNotFound)
 	}
 
-	r, err := repo.NewRepoOrchestrator(o.config, repoProto, o.resticBin)
+	r, err := o.NewRepoOrchestrator(o.config, repoProto)
 	if err != nil {
 		return nil, fmt.Errorf("get repo %q: %w", repoId, err)
 	}

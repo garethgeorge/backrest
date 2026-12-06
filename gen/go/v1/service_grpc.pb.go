@@ -44,6 +44,7 @@ const (
 	Backrest_GetSummaryDashboard_FullMethodName  = "/v1.Backrest/GetSummaryDashboard"
 	Backrest_GeneratePairingToken_FullMethodName = "/v1.Backrest/GeneratePairingToken"
 	Backrest_ListDockerContainers_FullMethodName = "/v1.Backrest/ListDockerContainers"
+	Backrest_GetCapabilities_FullMethodName      = "/v1.Backrest/GetCapabilities"
 )
 
 // BackrestClient is the client API for Backrest service.
@@ -87,6 +88,8 @@ type BackrestClient interface {
 	GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error)
+	// GetCapabilities returns server capabilities including available backup engines.
+	GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error)
 }
 
 type backrestClient struct {
@@ -345,6 +348,16 @@ func (c *backrestClient) ListDockerContainers(ctx context.Context, in *ListDocke
 	return out, nil
 }
 
+func (c *backrestClient) GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CapabilitiesResponse)
+	err := c.cc.Invoke(ctx, Backrest_GetCapabilities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackrestServer is the server API for Backrest service.
 // All implementations must embed UnimplementedBackrestServer
 // for forward compatibility.
@@ -386,6 +399,8 @@ type BackrestServer interface {
 	GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error)
+	// GetCapabilities returns server capabilities including available backup engines.
+	GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error)
 	mustEmbedUnimplementedBackrestServer()
 }
 
@@ -464,6 +479,9 @@ func (UnimplementedBackrestServer) GeneratePairingToken(context.Context, *Genera
 }
 func (UnimplementedBackrestServer) ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDockerContainers not implemented")
+}
+func (UnimplementedBackrestServer) GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCapabilities not implemented")
 }
 func (UnimplementedBackrestServer) mustEmbedUnimplementedBackrestServer() {}
 func (UnimplementedBackrestServer) testEmbeddedByValue()                  {}
@@ -886,6 +904,24 @@ func _Backrest_ListDockerContainers_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Backrest_GetCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(emptypb.Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestServer).GetCapabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Backrest_GetCapabilities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestServer).GetCapabilities(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Backrest_ServiceDesc is the grpc.ServiceDesc for Backrest service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -976,6 +1012,10 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListDockerContainers",
 			Handler:    _Backrest_ListDockerContainers_Handler,
+		},
+		{
+			MethodName: "GetCapabilities",
+			Handler:    _Backrest_GetCapabilities_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

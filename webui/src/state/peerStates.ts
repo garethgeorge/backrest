@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { PeerState } from "../../gen/ts/v1sync/syncservice_pb";
-import { Config } from "../../gen/ts/v1/config_pb";
+import { Config, Repo_Engine } from "../../gen/ts/v1/config_pb";
 import { syncStateService } from "../api/client";
 import { createTabStream } from "../api/streams/tabStream";
 import { useConfig } from "../app/provider";
@@ -9,6 +9,7 @@ import { useConfig } from "../app/provider";
 export interface RepoProps {
   id: string;
   guid: string;
+  engine?: Repo_Engine;
 }
 
 // Accumulated peer states, keyed by peer key id.
