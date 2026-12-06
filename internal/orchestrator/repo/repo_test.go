@@ -719,3 +719,27 @@ func TestValidateRepoPassword(t *testing.T) {
 		})
 	}
 }
+
+func TestUnlockReturnsErrorOnInaccessibleRepo(t *testing.T) {
+	t.Parallel()
+
+	r := &v1.Repo{
+		Id:         "missing",
+		Uri:        filepath.Join(t.TempDir(), "does-not-exist"),
+		Password:   "test",
+		AutoUnlock: true,
+		Flags:      []string{"--no-cache"},
+	}
+
+	orch, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+	if err != nil {
+		t.Fatalf("NewRepoOrchestrator() error: %v", err)
+	}
+
+	if err := orch.Unlock(context.Background()); err == nil {
+		t.Fatal("expected Unlock() to return error for inaccessible repo, got nil")
+	}
+	if err := orch.UnlockIfAutoEnabled(context.Background()); err == nil {
+		t.Fatal("expected UnlockIfAutoEnabled() to return error for inaccessible repo, got nil")
+	}
+}

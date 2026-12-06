@@ -15,9 +15,10 @@ import (
 func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType: "index_snapshots",
-			TaskName: fmt.Sprintf("index snapshots for repo %q", repo.Id),
-			TaskRepo: repo,
+			TaskType:   "index_snapshots",
+			TaskName:   fmt.Sprintf("index snapshots for repo %q", repo.Id),
+			TaskRepo:   repo,
+			TaskPlanID: PlanForSystemTasks,
 		},
 		RunAt:   at,
 		ProtoOp: nil,
@@ -121,7 +122,7 @@ func indexSnapshotsHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 
 	l.Sugar().Debugf("marked %v snapshots as forgotten", len(currentIds)-len(foundIds))
 
-	return err
+	return nil
 }
 
 // returns a map of current (e.g. not forgotten) snapshot IDs for the plan.

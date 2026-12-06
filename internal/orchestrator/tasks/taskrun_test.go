@@ -31,7 +31,9 @@ func setupTestRunner(t *testing.T, cfg *v1.Config, fake *fakeRepoOrchestrator) *
 	ol, err := oplog.NewOpLog(opstore)
 	require.NoError(t, err)
 	runner := newTestTaskRunner(t, cfg, ol)
-	runner.orchestrator = fake
+	if fake != nil {
+		runner.orchestrator = fake
+	}
 	return runner
 }
 
@@ -343,8 +345,10 @@ func TestBackupTaskRun(t *testing.T) {
 			plan:    &v1.Plan{Id: "plan1", Repo: "repo1"},
 			wantErr: true,
 			wantHooks: []v1.Hook_Condition{
+				v1.Hook_CONDITION_SNAPSHOT_START,
 				v1.Hook_CONDITION_SNAPSHOT_ERROR,
 				v1.Hook_CONDITION_ANY_ERROR,
+				v1.Hook_CONDITION_SNAPSHOT_END,
 			},
 		},
 		{

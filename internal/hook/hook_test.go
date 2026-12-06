@@ -129,3 +129,88 @@ func TestTasksTriggeredByEvent_CommandEscapesWhileNotificationRaw(t *testing.T) 
 		t.Errorf("healthchecks notification did not receive raw error:\ngot:  %q\nwant substring: %q", healthchecksBody, "Error: "+rawErr)
 	}
 }
+
+func TestTasksTriggeredByEvent_DefaultsEmptyPlanIDAndAvoidsDuplicates(t *testing.T) {
+	cfg := &v1.Config{
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{
+				Id: "repo1",
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{
+							v1.Hook_CONDITION_ANY_ERROR,
+							v1.Hook_CONDITION_SNAPSHOT_ERROR,
+							v1.Hook_CONDITION_SNAPSHOT_END,
+						},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: "https://example.invalid/repo",
+							},
+						},
+					},
+				},
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:   "plan1",
+				Repo: "repo1",
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{
+							v1.Hook_CONDITION_ANY_ERROR,
+							v1.Hook_CONDITION_SNAPSHOT_END,
+						},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: "https://example.invalid/plan",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	// Empty planID (e.g. index_snapshots) defaults hook task PlanID to PlanForSystemTasks.
+	hookTasks, err := TasksTriggeredByEvent(cfg, "repo1", "", nil, []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR}, tasks.HookVars{})
+	if err != nil {
+		t.Fatalf("TasksTriggeredByEvent(empty plan) error: %v", err)
+	}
+	if len(hookTasks) != 1 {
+		t.Fatalf("expected 1 repo hook task, got %d", len(hookTasks))
+	}
+	if hookTasks[0].PlanID() != tasks.PlanForSystemTasks {
+		t.Errorf("PlanID() = %q, want %q", hookTasks[0].PlanID(), tasks.PlanForSystemTasks)
+	}
+
+	// When both repo and plan hooks subscribe to multiple conditions, each hook runs once
+	// and matches the highest-priority condition in events.
+	events := []v1.Hook_Condition{
+		v1.Hook_CONDITION_SNAPSHOT_ERROR,
+		v1.Hook_CONDITION_ANY_ERROR,
+		v1.Hook_CONDITION_SNAPSHOT_END,
+	}
+	hookTasks, err = TasksTriggeredByEvent(cfg, "repo1", "plan1", &v1.Operation{Id: 1, FlowId: 1}, events, tasks.HookVars{})
+	if err != nil {
+		t.Fatalf("TasksTriggeredByEvent(repo+plan) error: %v", err)
+	}
+	if len(hookTasks) != 2 {
+		t.Fatalf("expected 2 hook tasks (1 repo + 1 plan), got %d", len(hookTasks))
+	}
+	st0, err := hookTasks[0].Next(time.Now(), nil)
+	if err != nil {
+		t.Fatalf("repo hook Next() error: %v", err)
+	}
+	if got := st0.Op.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_SNAPSHOT_ERROR {
+		t.Errorf("repo hook condition = %v, want CONDITION_SNAPSHOT_ERROR", got)
+	}
+	st1, err := hookTasks[1].Next(time.Now(), nil)
+	if err != nil {
+		t.Fatalf("plan hook Next() error: %v", err)
+	}
+	if got := st1.Op.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_ANY_ERROR {
+		t.Errorf("plan hook condition = %v, want CONDITION_ANY_ERROR", got)
+	}
+}

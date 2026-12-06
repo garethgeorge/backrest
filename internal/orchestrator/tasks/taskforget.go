@@ -41,7 +41,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			plan, err := runner.GetPlan(t.PlanID())
 			if err != nil {
-				return fmt.Errorf("get plan %q: %w", t.PlanID(), err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get plan %q: %w", t.PlanID(), err), v1.Hook_CONDITION_FORGET_ERROR)
 			}
 
 			if protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
@@ -50,7 +50,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			tags := []string{repo.TagForPlan(t.PlanID())}
 			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID()); err != nil {
-				return fmt.Errorf("check legacy compat mode: %w", err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("check legacy compat mode: %w", err), v1.Hook_CONDITION_FORGET_ERROR)
 			} else if !compat {
 				tags = append(tags, repo.TagForInstance(runner.Config().Instance))
 			} else {
@@ -198,14 +198,14 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 		return notifyError(fmt.Errorf("get repo %q: %w", t.RepoID(), err))
 	}
 
-	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
-	}
-
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_START,
 	}, HookVars{}); err != nil {
 		return notifyError(fmt.Errorf("forget start hook: %w", err))
+	}
+
+	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
+		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
 	}
 
 	forgot, err := r.Forget(ctx, policy, opts...)
@@ -216,7 +216,9 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 			Policy: policy,
 		},
 	}
-	st.Op.Op = forgetOp
+	if st.Op != nil {
+		st.Op.Op = forgetOp
+	}
 
 	// Mark forgotten snapshots in the oplog
 	var ops []*v1.Operation

@@ -73,6 +73,7 @@ func restoreHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner,
 			sendWg.Done()
 		}()
 	})
+	sendWg.Wait()
 
 	if err != nil {
 		return err
