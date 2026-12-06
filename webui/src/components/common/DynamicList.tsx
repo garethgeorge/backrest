@@ -46,8 +46,14 @@ interface DynamicListProps {
   placeholder?: string;
   required?: boolean;
   autocompleteType?: "uri" | "flag" | "none";
+  /**
+   * data-testid prefix for e2e tests. When set, the container gets
+   * `${testId}`, each item's input gets `${testId}-input` and the add
+   * button gets `${testId}-add`.
+   */
+  testId?: string;
 }
-import * as m from "../../paraglide/messages"
+import * as m from "../../paraglide/messages";
 
 const RESTIC_FLAGS = [
   { label: "--cacert <file>", value: "--cacert" },
@@ -81,11 +87,13 @@ const FlagAutocomplete = ({
   onChange,
   placeholder,
   id,
+  inputProps,
 }: {
   value: string;
   onChange: (val: string) => void;
   placeholder?: string;
   id?: string;
+  inputProps?: Record<string, any>;
 }) => {
   const [inputVal, setInputVal] = useState(value);
 
@@ -110,6 +118,7 @@ const FlagAutocomplete = ({
   return (
     <ComboboxRoot
       id={id}
+      size="sm"
       collection={collection}
       inputBehavior="autocomplete"
       inputValue={inputVal}
@@ -124,10 +133,10 @@ const FlagAutocomplete = ({
       width="full"
     >
       <ComboboxControl hideTrigger>
-        <ComboboxInput placeholder={placeholder} width="full" />
+        <ComboboxInput placeholder={placeholder} width="full" {...inputProps} />
       </ComboboxControl>
       <ComboboxContent zIndex={2000}>
-        <ComboboxEmpty>No flags found</ComboboxEmpty>
+        <ComboboxEmpty>{m.dynamic_list_no_flags_found()}</ComboboxEmpty>
         {collection.items.map((item) => (
           <ComboboxItem key={item.value} item={item}>
             {item.label}
@@ -148,6 +157,7 @@ export const DynamicList = ({
   placeholder,
   required,
   autocompleteType = "none",
+  testId,
 }: DynamicListProps) => {
   const sensors = useSensors(
     useSensor(PointerSensor),
@@ -158,11 +168,19 @@ export const DynamicList = ({
 
   const [ids, setIds] = useState<string[]>(() => items.map(() => uid()));
 
-  // Sync IDs if items length changes externally (e.g. reset/template load)
+  // Sync IDs via setIds when items length changes externally (e.g. reset/template load)
   useEffect(() => {
-    while (ids.length < items.length) ids.push(uid());
-    while (ids.length > items.length) ids.pop();
-  }, [items]);
+    setIds((prev) => {
+      if (prev.length === items.length) return prev;
+      if (prev.length < items.length) {
+        return [
+          ...prev,
+          ...Array.from({ length: items.length - prev.length }, uid),
+        ];
+      }
+      return prev.slice(0, items.length);
+    });
+  }, [items.length]);
 
   const handleChange = (index: number, val: string) => {
     const newItems = [...items];
@@ -200,7 +218,13 @@ export const DynamicList = ({
   };
 
   return (
-    <Stack gap={1.5} width="full">
+    <Stack
+      gap={1.5}
+      width="full"
+      data-testid={testId}
+      role={label ? "group" : undefined}
+      aria-label={label || undefined}
+    >
       {label && (
         <CText fontSize="sm" fontWeight="medium">
           {label}{" "}
@@ -228,9 +252,15 @@ export const DynamicList = ({
                       {autocompleteType === "uri" ? (
                         <URIAutocomplete
                           id={`${label}-${index}`}
+                          size="sm"
                           value={item}
                           onChange={(val: string) => handleChange(index, val)}
                           placeholder={placeholder}
+                          inputProps={
+                            testId
+                              ? { "data-testid": `${testId}-input` }
+                              : undefined
+                          }
                         />
                       ) : autocompleteType === "flag" ? (
                         <FlagAutocomplete
@@ -238,6 +268,11 @@ export const DynamicList = ({
                           value={item}
                           onChange={(val: string) => handleChange(index, val)}
                           placeholder={placeholder}
+                          inputProps={
+                            testId
+                              ? { "data-testid": `${testId}-input` }
+                              : undefined
+                          }
                         />
                       ) : (
                         <Input
@@ -246,6 +281,7 @@ export const DynamicList = ({
                           onChange={(e) => handleChange(index, e.target.value)}
                           placeholder={placeholder}
                           size="sm"
+                          data-testid={testId ? `${testId}-input` : undefined}
                         />
                       )}
                     </Box>
@@ -253,7 +289,7 @@ export const DynamicList = ({
                       size="sm"
                       variant="ghost"
                       onClick={() => handleRemove(index)}
-                      aria-label="Remove"
+                      aria-label={m.dynamic_list_remove()}
                     >
                       <Minus size={16} />
                     </IconButton>
@@ -262,25 +298,39 @@ export const DynamicList = ({
               );
             })}
           </SortableContext>
-          <Flex align="center" gap={2} width="full">
-            {/* Placeholder for drag handle */}
-            <Box width="16px" display="flex" justifyContent="center">
-              <FiMenu style={{ opacity: 0 }} />
-            </Box>
-            <HStack gap={2} flex={1}>
-              <Button
-                size="sm"
-                variant="outline"
-                borderStyle="dashed"
-                onClick={handleAdd}
-                flex={1}
-              >
-                <Plus size={16} /> {m.add_plan_modal_field_add()}
-              </Button>
-              {/* Placeholder for remove button */}
-              <Box width="32px" />
-            </HStack>
-          </Flex>
+          {items.length === 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              borderStyle="dashed"
+              onClick={handleAdd}
+              width="full"
+              data-testid={testId ? `${testId}-add` : undefined}
+            >
+              <Plus size={16} /> {m.add_plan_modal_field_add()}
+            </Button>
+          ) : (
+            <Flex align="center" gap={2} width="full">
+              {/* Placeholder for drag handle */}
+              <Box width="16px" display="flex" justifyContent="center" aria-hidden="true">
+                <FiMenu style={{ opacity: 0 }} />
+              </Box>
+              <HStack gap={2} flex={1}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  borderStyle="dashed"
+                  onClick={handleAdd}
+                  flex={1}
+                  data-testid={testId ? `${testId}-add` : undefined}
+                >
+                  <Plus size={16} /> {m.add_plan_modal_field_add()}
+                </Button>
+                {/* Placeholder for remove button */}
+                <Box width="36px" aria-hidden="true" />
+              </HStack>
+            </Flex>
+          )}
         </Stack>
       </DndContext>
       {tooltip && (

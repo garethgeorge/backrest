@@ -1,90 +1,1027 @@
 import {
-  Card,
-  Flex,
-  Stack,
-  Heading,
-  Text,
   Box,
+  Card,
+  Center,
+  Flex,
+  Heading,
   SimpleGrid,
   Spinner,
-  Center,
+  Stack,
+  Text,
+  chakra,
 } from "@chakra-ui/react";
+import cronstrue from "cronstrue";
+import { motion } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AccordionRoot,
-  AccordionItem,
-  AccordionItemTrigger,
-  AccordionItemContent,
-} from "../../components/ui/accordion";
-import React, { useEffect, useState, useMemo } from "react";
-import { useConfig } from "../../app/provider";
+  FiAlertTriangle,
+  FiCheck,
+  FiDatabase,
+  FiRefreshCw,
+  FiServer,
+} from "react-icons/fi";
+import { LuX } from "react-icons/lu";
+import { useNavigate } from "react-router";
+import { toJsonString } from "@bufbuild/protobuf";
 import {
+  ConfigSchema,
+  Multihost,
+  Repo,
+  RetentionPolicy,
+  Schedule,
+} from "../../../gen/ts/v1/config_pb";
+import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
+import {
+  GetOperationsRequestSchema,
+  OpSelectorSchema,
   SummaryDashboardResponse,
   SummaryDashboardResponse_Summary,
 } from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
-import { alerts } from "../../components/common/Alerts";
-import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
-import {
-  Bar,
-  BarChart,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { colorForStatus } from "../../api/flowDisplayAggregator";
-import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
-import { isMobile } from "../../lib/browserUtil";
-import { useNavigate } from "react-router";
-import { toJsonString } from "@bufbuild/protobuf";
-import { ConfigSchema, Multihost } from "../../../gen/ts/v1/config_pb";
-import { useSyncStates } from "../../state/peerStates";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
+import { create } from "@bufbuild/protobuf";
+import { backrestService } from "../../api/client";
+import { getOperations, operationsStream } from "../../api/oplog";
+import { matchSelector } from "../../api/logState";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { StatusPill } from "../../components/common/StatusPill";
 import { PeerStateConnectionStatusIcon } from "../../components/common/SyncStateIcon";
-import * as m from "../../paraglide/messages";
-import { DataListRoot, DataListItem } from "../../components/ui/data-list";
+import {
+  AccordionItem,
+  AccordionItemContent,
+  AccordionItemTrigger,
+  AccordionRoot,
+} from "../../components/ui/accordion";
+import { DataListItem, DataListRoot } from "../../components/ui/data-list";
 import { EmptyState } from "../../components/ui/empty-state";
-import { FiDatabase, FiServer } from "react-icons/fi";
+import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
+import { useConfig } from "../../app/provider";
+import { useSyncStates } from "../../state/peerStates";
+import * as m from "../../paraglide/messages";
+import { HistoryStrip } from "./HistoryStrip";
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+function prettyPlanId(id: string): string {
+  return id.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Relative "X ago" string.  ms = unix epoch in ms. */
+function agoText(ms: number): string {
+  if (!ms) return m.dashboard_time_never();
+  const s = Math.floor((Date.now() - ms) / 1000);
+  if (s < 45) return m.dashboard_time_just_now();
+  if (s < 90) return m.dashboard_time_a_minute_ago();
+  if (s < 3600)
+    return m.dashboard_time_minutes_ago({ count: Math.floor(s / 60) });
+  if (s < 5400) return m.dashboard_time_an_hour_ago();
+  if (s < 86400) {
+    const h = Math.floor(s / 3600);
+    return h === 1
+      ? m.dashboard_time_hour_ago({ count: h })
+      : m.dashboard_time_hours_ago({ count: h });
+  }
+  if (s < 172800) return m.dashboard_time_yesterday();
+  return m.dashboard_time_days_ago({ count: Math.floor(s / 86400) });
+}
+
+/** "in X" relative string for future times.  ms = unix epoch in ms. */
+function untilText(ms: number): string | null {
+  if (!ms) return null;
+  const s = Math.floor((ms - Date.now()) / 1000);
+  if (s <= 0) return m.dashboard_time_due_now();
+  if (s < 5400)
+    return m.dashboard_time_in_minutes({
+      count: Math.max(1, Math.round(s / 60)),
+    });
+  if (s < 172800)
+    return m.dashboard_time_in_hours({ count: Math.round(s / 3600) });
+  return m.dashboard_time_in_days({ count: Math.round(s / 86400) });
+}
+
+function formatHoursInterval(hours: number): string | null {
+  if (!hours) return null;
+  if (hours < 1)
+    return m.dashboard_schedule_every_minutes({
+      count: Math.round(hours * 60),
+    });
+  if (hours === 1) return m.dashboard_schedule_hourly();
+  if (hours === 24) return m.dashboard_schedule_daily();
+  return m.dashboard_schedule_every_hours({ count: hours });
+}
+
+function scheduleText(schedule?: Schedule): string | null {
+  if (!schedule) return null;
+  switch (schedule.schedule.case) {
+    case "maxFrequencyHours":
+      return formatHoursInterval(schedule.schedule.value);
+    case "maxFrequencyDays":
+      return schedule.schedule.value
+        ? formatHoursInterval(schedule.schedule.value * 24)
+        : null;
+    case "cron": {
+      if (!schedule.schedule.value) return null;
+      try {
+        return cronstrue.toString(schedule.schedule.value, { verbose: false });
+      } catch {
+        return schedule.schedule.value;
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+function hasScheduledForget(repoCfg?: Repo): boolean {
+  return (
+    !!repoCfg?.forgetPolicy?.schedule &&
+    repoCfg.forgetPolicy.schedule.schedule.case !== undefined &&
+    repoCfg.forgetPolicy.schedule.schedule.case !== "disabled"
+  );
+}
+
+function retentionText(policy?: RetentionPolicy): string | null {
+  if (!policy) return null;
+  switch (policy.policy.case) {
+    case "policyTimeBucketed": {
+      const r = policy.policy.value;
+      const buckets: [number, (p: { count: number }) => string][] = [
+        [r.hourly, m.dashboard_retention_hourly],
+        [r.daily, m.dashboard_retention_daily],
+        [r.weekly, m.dashboard_retention_weekly],
+        [r.monthly, m.dashboard_retention_monthly],
+        [r.yearly, m.dashboard_retention_yearly],
+        [r.keepLastN, m.dashboard_retention_latest],
+      ];
+      const parts = buckets
+        .filter(([count]) => count > 0)
+        .map(([count, fmt]) => fmt({ count }));
+      return parts.length
+        ? m.dashboard_card_retention({ parts: parts.join(", ") })
+        : null;
+    }
+    case "policyKeepLastN":
+      if (policy.policy.value <= 0) return null;
+      return policy.policy.value === 1
+        ? m.dashboard_retention_keep_last_one()
+        : m.dashboard_retention_keep_last_n({ count: policy.policy.value });
+    case "policyKeepAll":
+      return policy.policy.value ? m.dashboard_retention_keep_all() : null;
+    default:
+      return null;
+  }
+}
+
+// Derived state for one plan card
+type PlanState =
+  | "ok"
+  | "warn"
+  | "err"
+  | "run"
+  | "idle"
+  | "noSnapshots"
+  | "external";
+
+function planState(
+  latestStatus: OperationStatus | undefined,
+  running: boolean,
+): PlanState {
+  if (running) return "run";
+  if (latestStatus === OperationStatus.STATUS_SUCCESS) return "ok";
+  if (latestStatus === OperationStatus.STATUS_WARNING) return "warn";
+  if (
+    latestStatus === OperationStatus.STATUS_ERROR ||
+    latestStatus === OperationStatus.STATUS_SYSTEM_CANCELLED
+  )
+    return "err";
+  return "idle";
+}
+
+const STATE_COLORS: Record<PlanState, string> = {
+  ok: "green.fg",
+  warn: "orange.fg",
+  err: "red.fg",
+  run: "blue.fg",
+  idle: "fg.muted",
+  noSnapshots: "fg.muted",
+  external: "blue.fg",
+};
+
+const STATE_PILL_TONE: Record<
+  PlanState,
+  "neutral" | "ok" | "warn" | "error" | "info"
+> = {
+  ok: "ok",
+  warn: "warn",
+  err: "error",
+  run: "info",
+  idle: "neutral",
+  noSnapshots: "neutral",
+  external: "info",
+};
+
+const STATE_BG: Record<PlanState, string> = {
+  ok: "green.subtle",
+  warn: "orange.subtle",
+  err: "red.subtle",
+  run: "blue.subtle",
+  idle: "bg.muted",
+  noSnapshots: "bg.muted",
+  external: "blue.subtle",
+};
+
+// Worst-wins ordering used to derive the hero state across all plans.
+const STATE_SEVERITY: Record<PlanState, number> = {
+  err: 4,
+  warn: 3,
+  run: 2,
+  ok: 1,
+  noSnapshots: 0,
+  idle: -1,
+  external: -2,
+};
+
+const STATE_LABEL: Record<PlanState, () => string> = {
+  ok: m.dashboard_state_label_ok,
+  warn: m.dashboard_hero_warn,
+  err: m.dashboard_state_label_err,
+  run: m.dashboard_state_label_run,
+  idle: m.dashboard_state_label_idle,
+  noSnapshots: m.dashboard_state_label_no_snapshots,
+  external: m.dashboard_state_label_external,
+};
+
+// Status fields shared by plan cards, repo cards, and the hero banner,
+// derived from a summary's most recent backup and active snapshot counts.
+interface SummaryStatus {
+  latestTs: number;
+  running: boolean;
+  state: PlanState;
+  color: string;
+}
+
+function summaryStatus(
+  summary: SummaryDashboardResponse_Summary,
+): SummaryStatus {
+  const rb = summary.recentBackups;
+  const latestStatus = rb?.status[0];
+  const latestTs = Number(rb?.timestampMs[0] ?? 0);
+  const running =
+    latestStatus === OperationStatus.STATUS_INPROGRESS ||
+    latestStatus === OperationStatus.STATUS_PENDING;
+  const hasNoBackups = !rb || rb.timestampMs.length === 0;
+  const hasActiveData =
+    Number(summary.protectedBytes) > 0 || Number(summary.totalSnapshots) > 0;
+
+  let state: PlanState;
+  if (running) {
+    state = "run";
+  } else if (hasNoBackups && hasActiveData) {
+    state = "external";
+  } else if (
+    (latestStatus === OperationStatus.STATUS_SUCCESS ||
+      latestStatus === OperationStatus.STATUS_WARNING) &&
+    !hasActiveData
+  ) {
+    state = "noSnapshots";
+  } else {
+    state = planState(latestStatus, running);
+  }
+
+  return { latestTs, running, state, color: STATE_COLORS[state] };
+}
+
+// ─── Progress bar (animated shimmer) ─────────────────────────────────────────
+
+const ProgressBar = ({ pct }: { pct: number }) => (
+  <Box h="7px" borderRadius="full" bg="bg.muted" overflow="hidden" my={3}>
+    <motion.div
+      initial={{ width: 0 }}
+      animate={{ width: `${Math.max(2, pct)}%` }}
+      transition={{ duration: 0.6, ease: "easeOut" }}
+      style={{
+        height: "100%",
+        borderRadius: "999px",
+        background:
+          "linear-gradient(90deg, var(--chakra-colors-blue-500) 0%, var(--chakra-colors-blue-300) 100%)",
+      }}
+    />
+  </Box>
+);
+
+// ─── Hero banner ──────────────────────────────────────────────────────────────
+
+const HERO_ICON: Record<PlanState, React.ReactNode> = {
+  ok: <FiCheck strokeWidth={2.4} />,
+  run: <FiRefreshCw strokeWidth={2.4} />,
+  warn: <FiAlertTriangle strokeWidth={2.4} />,
+  err: <LuX strokeWidth={2.4} />,
+  idle: <FiDatabase strokeWidth={2.4} />,
+  noSnapshots: <FiDatabase strokeWidth={2.4} />,
+  external: <FiServer strokeWidth={2.4} />,
+};
+
+const HERO_TITLE: Record<PlanState, () => string> = {
+  ok: m.dashboard_hero_ok,
+  run: m.dashboard_hero_run,
+  warn: m.dashboard_hero_warn,
+  err: m.dashboard_hero_err,
+  idle: m.dashboard_hero_idle,
+  noSnapshots: m.dashboard_hero_no_snapshots,
+  external: m.dashboard_hero_external,
+};
+
+interface HeroStats {
+  state: PlanState;
+  newestMs: number;
+  nextMs: number | null;
+}
+
+// Worst state across all plans (a running backup takes over the hero), the
+// newest backup time, and the soonest upcoming backup time.
+function heroStats(plans: SummaryDashboardResponse_Summary[]): HeroStats {
+  let state: PlanState | undefined;
+  let newestMs = 0;
+  let nextMs: number | null = null;
+  let anyRunning = false;
+
+  for (const summary of plans) {
+    const status = summaryStatus(summary);
+    anyRunning ||= status.running;
+    newestMs = Math.max(newestMs, status.latestTs);
+    if (
+      state === undefined ||
+      STATE_SEVERITY[status.state] > STATE_SEVERITY[state]
+    ) {
+      state = status.state;
+    }
+    const next = Number(summary.nextBackupTimeMs ?? 0);
+    if (next > 0 && (nextMs === null || next < nextMs)) nextMs = next;
+  }
+
+  return {
+    state: anyRunning ? "run" : (state ?? "idle"),
+    newestMs,
+    nextMs,
+  };
+}
+
+const HeroBanner = ({ state, newestMs, nextMs }: HeroStats) => {
+  const nextIn = nextMs ? untilText(nextMs) : null;
+
+  return (
+    <Card.Root borderRadius="2xl" shadow="sm">
+      <Card.Body py={6} px={7}>
+        <Flex align="center" gap={5}>
+          <Flex
+            flexShrink={0}
+            w="60px"
+            h="60px"
+            borderRadius="full"
+            bg={STATE_BG[state]}
+            color={STATE_COLORS[state]}
+            align="center"
+            justify="center"
+            fontSize="2xl"
+          >
+            {HERO_ICON[state]}
+          </Flex>
+          <Box>
+            <Text
+              fontSize="23px"
+              fontWeight="650"
+              letterSpacing="-0.02em"
+              lineHeight={1.2}
+            >
+              {HERO_TITLE[state]()}
+            </Text>
+            <Text fontSize="14.5px" color="fg.muted" mt="3px">
+              {newestMs ? (
+                <Text as="span" fontWeight="semibold" color="fg.default">
+                  {m.dashboard_hero_last_backup({ ago: agoText(newestMs) })}
+                </Text>
+              ) : (
+                m.dashboard_hero_no_backups()
+              )}
+              {nextIn && ` · ${m.dashboard_hero_next({ when: nextIn })}`}
+            </Text>
+          </Box>
+        </Flex>
+      </Card.Body>
+    </Card.Root>
+  );
+};
+
+// ─── Live progress hook ───────────────────────────────────────────────────────
+
+interface LiveProgress {
+  pct: number;
+  done: number;
+  total: number;
+}
+
+// Pulls live backup progress out of a backup operation, if it carries any.
+function progressFromOp(op: Operation): LiveProgress | null {
+  if (op.op.case !== "operationBackup") return null;
+  const entry = op.op.value.lastStatus?.entry;
+  if (entry?.case !== "status") return null;
+  return {
+    pct: Math.round(entry.value.percentDone * 100),
+    done: Number(entry.value.bytesDone),
+    total: Number(entry.value.totalBytes),
+  };
+}
+
+const useLiveProgress = (
+  planId: string,
+  running: boolean,
+  onFinished?: () => void,
+) => {
+  const [progress, setProgress] = useState<LiveProgress | null>(null);
+
+  useEffect(() => {
+    if (!running) {
+      setProgress(null);
+      return;
+    }
+    let cancelled = false;
+    let finished = false;
+    const selector = create(OpSelectorSchema, { planId });
+
+    const apply = (op: Operation) => {
+      if (op.op.case !== "operationBackup") return;
+      // Once the backup leaves the in-progress/pending state it's done: clear the
+      // live bar and refresh the summary so the card leaves its running state.
+      if (
+        op.status !== OperationStatus.STATUS_INPROGRESS &&
+        op.status !== OperationStatus.STATUS_PENDING
+      ) {
+        if (finished) return;
+        finished = true;
+        setProgress(null);
+        onFinished?.();
+        return;
+      }
+      const p = progressFromOp(op);
+      if (p) setProgress(p);
+    };
+
+    // Seed with the in-flight operation so the bar isn't empty until the first event.
+    const seed = () => {
+      getOperations(create(GetOperationsRequestSchema, { lastN: 1n, selector }))
+        .then((ops) => {
+          if (!cancelled && ops[0]) apply(ops[0]);
+        })
+        .catch(() => {}); // best-effort; live updates follow
+    };
+
+    // The subscription seeds on connect (and re-seeds after a gap) via
+    // onConnectOrResync, then stays current from the event stream.
+    const unsubscribe = operationsStream.subscribe({
+      onMessage: (event) => {
+        if (
+          event.event.case !== "createdOperations" &&
+          event.event.case !== "updatedOperations"
+        ) {
+          return;
+        }
+        for (const op of event.event.value.operations) {
+          if (matchSelector(selector, op)) apply(op);
+        }
+      },
+      onConnectOrResync: () => seed(), // seed on connect, re-seed after a gap
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [planId, running, onFinished]);
+
+  return progress;
+};
+
+// ─── Shared card building blocks ─────────────────────────────────────────────
+
+const CardTitle = ({ children }: { children: React.ReactNode }) => (
+  <Text fontSize="16px" fontWeight="640" letterSpacing="-0.01em">
+    {children}
+  </Text>
+);
+
+const StatusDot = ({ color, pulsing }: { color: string; pulsing?: boolean }) =>
+  pulsing ? (
+    <motion.div
+      animate={{ opacity: [1, 0.4, 1], scale: [1, 0.82, 1] }}
+      transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+      style={{
+        width: 8,
+        height: 8,
+        borderRadius: "50%",
+        background: "currentColor",
+      }}
+    />
+  ) : (
+    <Box w="9px" h="9px" borderRadius="full" bg={color} />
+  );
+
+// One "Label value" pair in a card's meta row.
+const MetaItem = ({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) => (
+  <Box fontSize="12.5px" color="fg.muted">
+    {label}{" "}
+    <Text as="span" fontWeight="600" color="fg.default">
+      {children}
+    </Text>
+  </Box>
+);
+
+const RetentionFooter = ({ text }: { text: string | null }) =>
+  text ? (
+    <Box
+      mt={3}
+      pt={3}
+      borderTop="1px solid"
+      borderColor="border.subtle"
+      fontSize="12px"
+      color="fg.muted"
+    >
+      {text}
+    </Box>
+  ) : null;
+
+const SummaryCardShell = ({
+  to,
+  title,
+  subtitle,
+  status,
+  hasOlderBackups,
+  historyBuckets,
+  retentionTextLine,
+  children,
+}: {
+  to: string;
+  title: string;
+  subtitle?: string | null;
+  status: SummaryStatus;
+  hasOlderBackups: boolean;
+  historyBuckets: SummaryDashboardResponse_Summary["historyLast30days"];
+  retentionTextLine: string | null;
+  children: React.ReactNode;
+}) => {
+  const navigate = useNavigate();
+  const handleNavigate = () => navigate(to);
+  const pillLabel =
+    status.state === "idle" && hasOlderBackups
+      ? m.dashboard_history_no_backups_30d()
+      : STATE_LABEL[status.state]();
+
+  return (
+    <Card.Root
+      borderRadius="2xl"
+      shadow="sm"
+      overflow="hidden"
+      position="relative"
+      cursor="pointer"
+      transition="border-color 0.15s, box-shadow 0.15s"
+      _hover={{ borderColor: "border.emphasized", shadow: "md" }}
+      onClick={() => {
+        if (!window.getSelection()?.toString()) handleNavigate();
+      }}
+    >
+      <Card.Body px={5} py={5} display="flex" flexDirection="column" flex="1">
+        <Flex justify="space-between" align="flex-start" gap={3}>
+          <Box minW={0}>
+            <chakra.button
+              type="button"
+              bg="transparent"
+              border={0}
+              p={0}
+              textAlign="left"
+              cursor="pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNavigate();
+              }}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: "colorPalette.focusRing",
+                outlineOffset: "2px",
+                borderRadius: "sm",
+              }}
+            >
+              <CardTitle>{title}</CardTitle>
+            </chakra.button>
+            {subtitle && (
+              <Text fontSize="12.5px" color="fg.muted" mt="2px">
+                {subtitle}
+              </Text>
+            )}
+          </Box>
+          <Box flexShrink={0}>
+            <StatusPill
+              size="xs"
+              tone={STATE_PILL_TONE[status.state]}
+              icon={
+                status.running ? (
+                  <StatusDot color={status.color} pulsing />
+                ) : undefined
+              }
+            >
+              {pillLabel}
+            </StatusPill>
+          </Box>
+        </Flex>
+
+        {status.latestTs > 0 && !status.running && status.state !== "idle" && (
+          <Text fontSize="13px" color="fg.muted" mt={3}>
+            {agoText(status.latestTs)}
+          </Text>
+        )}
+
+        {children}
+
+        <Box mt="auto" pt={2}>
+          <HistoryStrip buckets={historyBuckets} />
+          <RetentionFooter text={retentionTextLine} />
+        </Box>
+      </Card.Body>
+    </Card.Root>
+  );
+};
+
+// ─── Plan card ────────────────────────────────────────────────────────────────
+
+const PlanCard = ({
+  summary,
+  onFinished,
+}: {
+  summary: SummaryDashboardResponse_Summary;
+  onFinished?: () => void;
+}) => {
+  const [config] = useConfig();
+  const status = summaryStatus(summary);
+  const { running } = status;
+
+  const progress = useLiveProgress(summary.id, running, onFinished);
+
+  // Plan config fields
+  const planCfg = useMemo(
+    () => config?.plans.find((p) => p.id === summary.id),
+    [config, summary.id],
+  );
+  const repoCfg = useMemo(
+    () => config?.repos.find((r) => r.id === planCfg?.repo),
+    [config, planCfg?.repo],
+  );
+  const schedLine = scheduleText(planCfg?.schedule);
+  const destLabel = planCfg?.repo ?? "";
+  const nextMs = Number(summary.nextBackupTimeMs ?? 0);
+  const protectedBytes = Number(summary.protectedBytes);
+  const lastUploadBytes = Number(summary.recentBackups?.bytesAdded[0] ?? 0);
+
+  const repoHasScheduledForget = hasScheduledForget(repoCfg);
+  const rawRetLine = retentionText(
+    repoHasScheduledForget
+      ? repoCfg?.forgetPolicy?.retention
+      : planCfg?.retention,
+  );
+  const retLine =
+    rawRetLine && repoHasScheduledForget
+      ? m.dashboard_card_retention_repo({ policy: rawRetLine })
+      : rawRetLine;
+
+  return (
+    <SummaryCardShell
+      to={`/plan/${summary.id}`}
+      title={prettyPlanId(summary.id)}
+      subtitle={schedLine}
+      status={status}
+      hasOlderBackups={summary.historyLast30days.length >= 30}
+      historyBuckets={summary.historyLast30days}
+      retentionTextLine={retLine}
+    >
+      {/* Progress bar when running */}
+      {running && (
+        <>
+          <ProgressBar pct={progress?.pct ?? 0} />
+          <Text fontSize="12.5px" color="fg.muted">
+            {progress
+              ? progress.total > 0
+                ? m.dashboard_card_progress_detail({
+                    pct: progress.pct,
+                    done: formatBytes(progress.done),
+                    total: formatBytes(progress.total),
+                  })
+                : m.dashboard_card_progress_pct({ pct: progress.pct })
+              : m.dashboard_card_progress_scanning()}
+          </Text>
+        </>
+      )}
+
+      {/* Meta row (not shown while running) */}
+      {!running && (
+        <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
+          {nextMs > 0 && (
+            <MetaItem label={m.dashboard_card_next_run()}>
+              {untilText(nextMs) ?? m.dashboard_time_soon()}
+            </MetaItem>
+          )}
+          {destLabel && (
+            <MetaItem label={m.dashboard_card_destination()}>
+              {destLabel}
+            </MetaItem>
+          )}
+          {protectedBytes > 0 && (
+            <MetaItem label={m.dashboard_card_protected()}>
+              {formatBytes(protectedBytes)}
+            </MetaItem>
+          )}
+          {lastUploadBytes > 0 && (
+            <MetaItem label={m.dashboard_card_last_upload()}>
+              {formatBytes(lastUploadBytes)}
+            </MetaItem>
+          )}
+        </Flex>
+      )}
+    </SummaryCardShell>
+  );
+};
+
+// ─── Repo card (slimmed — no schedule/next-run) ───────────────────────────────
+
+const RepoCard = ({
+  summary,
+}: {
+  summary: SummaryDashboardResponse_Summary;
+}) => {
+  const [config] = useConfig();
+  const status = summaryStatus(summary);
+  const protectedBytes = Number(summary.protectedBytes);
+  const totalSnapshots = Number(summary.totalSnapshots);
+  const bytesAdded30d = Number(summary.bytesAddedLast30days);
+
+  const repoCfg = useMemo(
+    () => config?.repos.find((r) => r.id === summary.id),
+    [config, summary.id],
+  );
+  const retLine = hasScheduledForget(repoCfg)
+    ? retentionText(repoCfg?.forgetPolicy?.retention)
+    : null;
+
+  return (
+    <SummaryCardShell
+      to={`/repo/${summary.id}`}
+      title={summary.id}
+      status={status}
+      hasOlderBackups={summary.historyLast30days.length >= 30}
+      historyBuckets={summary.historyLast30days}
+      retentionTextLine={retLine}
+    >
+      <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
+        {(summary.backupsSuccessLast30days > 0n ||
+          summary.backupsFailed30days > 0n) && (
+          <Box fontSize="12.5px" color="fg.muted">
+            {m.dashboard_repo_window_30d()}{" "}
+            {summary.backupsSuccessLast30days > 0n && (
+              <Text as="span" fontWeight="600" color="green.fg">
+                {m.dashboard_repo_ok({
+                  count: Number(summary.backupsSuccessLast30days),
+                })}
+              </Text>
+            )}
+            {summary.backupsFailed30days > 0n && (
+              <Text
+                as="span"
+                fontWeight="600"
+                color="red.fg"
+                ml={summary.backupsSuccessLast30days > 0n ? 2 : 0}
+              >
+                {m.dashboard_repo_failed({
+                  count: Number(summary.backupsFailed30days),
+                })}
+              </Text>
+            )}
+          </Box>
+        )}
+        {protectedBytes > 0 && (
+          <MetaItem label={m.dashboard_card_protected()}>
+            {formatBytes(protectedBytes)}
+          </MetaItem>
+        )}
+        {totalSnapshots > 0 && (
+          <MetaItem label={m.dashboard_card_snapshots()}>
+            {totalSnapshots}
+          </MetaItem>
+        )}
+        {bytesAdded30d > 0 && (
+          <MetaItem label={m.dashboard_repo_added()}>
+            {formatBytes(bytesAdded30d)}
+          </MetaItem>
+        )}
+      </Flex>
+    </SummaryCardShell>
+  );
+};
+
+// ─── Recent activity timeline ─────────────────────────────────────────────────
+
+interface ActivityRow {
+  planId: string;
+  flowId: bigint;
+  status: OperationStatus;
+  timestampMs: number;
+  durationMs: number;
+  bytesAdded: number;
+}
+
+function rowLabel(status: OperationStatus): string {
+  if (status === OperationStatus.STATUS_SUCCESS)
+    return m.dashboard_activity_row_completed();
+  if (status === OperationStatus.STATUS_WARNING)
+    return m.dashboard_activity_row_completed_warnings();
+  if (status === OperationStatus.STATUS_ERROR)
+    return m.dashboard_activity_row_failed();
+  return m.dashboard_activity_row_ran();
+}
+
+const RecentActivity = ({
+  summaries,
+}: {
+  summaries: SummaryDashboardResponse_Summary[];
+}) => {
+  const [config] = useConfig();
+  const navigate = useNavigate();
+
+  // planId -> destination repo ID, derived from config.
+  const destByPlan = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const plan of config?.plans ?? []) {
+      map.set(plan.id, plan.repo ?? "");
+    }
+    return map;
+  }, [config]);
+
+  const rows = useMemo<ActivityRow[]>(() => {
+    const all: ActivityRow[] = [];
+    for (const s of summaries) {
+      const rb = s.recentBackups;
+      if (!rb) continue;
+      for (let i = 0; i < rb.timestampMs.length; i++) {
+        const status = rb.status[i];
+        if (
+          status === OperationStatus.STATUS_INPROGRESS ||
+          status === OperationStatus.STATUS_PENDING
+        )
+          continue;
+        all.push({
+          planId: s.id,
+          flowId: rb.flowId[i],
+          status,
+          timestampMs: Number(rb.timestampMs[i]),
+          durationMs: Number(rb.durationMs[i]),
+          bytesAdded: Number(rb.bytesAdded[i]),
+        });
+      }
+    }
+    all.sort((a, b) => b.timestampMs - a.timestampMs);
+    return all.slice(0, 8);
+  }, [summaries]);
+
+  if (rows.length === 0) {
+    return (
+      <Card.Root borderRadius="2xl" shadow="sm">
+        <Card.Body>
+          <Text color="fg.muted" textAlign="center" py={8} fontSize="sm">
+            {m.dashboard_activity_no_backups()}
+          </Text>
+        </Card.Body>
+      </Card.Root>
+    );
+  }
+
+  return (
+    <Card.Root borderRadius="2xl" shadow="sm" overflow="hidden">
+      {rows.map((row, i) => {
+        const dotColor = STATE_COLORS[planState(row.status, false)];
+        const dest = destByPlan.get(row.planId);
+
+        // Muted secondary line: relative + absolute time, duration, destination.
+        const detailParts: string[] = [agoText(row.timestampMs)];
+        detailParts.push(formatTime(row.timestampMs));
+        if (row.durationMs > 0) {
+          detailParts.push(
+            m.op_subtitle_took({
+              duration: formatDuration(row.durationMs),
+            }),
+          );
+        }
+        if (dest) detailParts.push(dest);
+
+        return (
+          <chakra.button
+            key={`${row.planId}-${row.flowId}`}
+            type="button"
+            w="full"
+            textAlign="left"
+            display="block"
+            cursor="pointer"
+            bg="transparent"
+            border={0}
+            px={5}
+            py="13px"
+            borderTop={i === 0 ? "none" : "1px solid"}
+            borderColor="border.subtle"
+            _hover={{ bg: "bg.muted" }}
+            _focusVisible={{
+              outline: "2px solid",
+              outlineColor: "colorPalette.focusRing",
+              outlineOffset: "-2px",
+            }}
+            onClick={() => navigate(`/plan/${row.planId}`)}
+          >
+            <Flex align="center" gap="13px">
+              <Box
+                w="8px"
+                h="8px"
+                borderRadius="full"
+                bg={dotColor}
+                flexShrink={0}
+              />
+              <Box flex={1} minW={0}>
+                <Flex align="baseline" gap="7px" minW={0}>
+                  <Text fontSize="14px" fontWeight="550" truncate>
+                    {prettyPlanId(row.planId)}
+                  </Text>
+                  <Text
+                    fontSize="12.5px"
+                    fontWeight="600"
+                    color={dotColor}
+                    flexShrink={0}
+                  >
+                    {rowLabel(row.status)}
+                  </Text>
+                </Flex>
+                <Text fontSize="12.5px" color="fg.muted" truncate>
+                  {detailParts.join(" · ")}
+                </Text>
+              </Box>
+              {row.bytesAdded > 0 && (
+                <Text
+                  fontSize="12.5px"
+                  color="fg.muted"
+                  fontVariantNumeric="tabular-nums"
+                  flexShrink={0}
+                >
+                  +{formatBytes(row.bytesAdded)}
+                </Text>
+              )}
+            </Flex>
+          </chakra.button>
+        );
+      })}
+    </Card.Root>
+  );
+};
+
+// ─── Root component ───────────────────────────────────────────────────────────
 
 export const SummaryDashboard = () => {
   const [config] = useConfig();
   const navigate = useNavigate();
-
   const [summaryData, setSummaryData] =
-    useState<SummaryDashboardResponse | null>();
+    useState<SummaryDashboardResponse | null>(null);
 
-  useEffect(() => {
-    // Fetch summary data
-    const fetchData = async () => {
-      // check if the tab is in the foreground
-      if (document.hidden) {
-        return;
-      }
-
-      try {
-        const data = await backrestService.getSummaryDashboard({});
-        setSummaryData(data);
-      } catch (e: any) {
-        alerts.error(m.dashboard_error_fetch() + e);
-      }
-    };
-
-    fetchData();
-
-    document.addEventListener("visibilitychange", fetchData);
-    const interval = setInterval(fetchData, 60000);
-    return () => {
-      document.removeEventListener("visibilitychange", fetchData);
-      clearInterval(interval);
-    };
+  const refreshSummary = useCallback(async () => {
+    try {
+      const data = await backrestService.getSummaryDashboard({});
+      setSummaryData(data);
+    } catch (e: unknown) {
+      alerts.error(formatErrorAlert(e, m.dashboard_error_fetch()));
+    }
   }, []);
 
   useEffect(() => {
-    if (!config) {
-      return;
-    }
+    const fetchIfVisible = () => {
+      if (!document.hidden) {
+        void refreshSummary();
+      }
+    };
 
+    fetchIfVisible();
+    document.addEventListener("visibilitychange", fetchIfVisible);
+    const interval = setInterval(fetchIfVisible, 60000);
+    return () => {
+      document.removeEventListener("visibilitychange", fetchIfVisible);
+      clearInterval(interval);
+    };
+  }, [refreshSummary]);
+
+  useEffect(() => {
+    if (!config) return;
     if (
       config.repos.length === 0 &&
       config.plans.length === 0 &&
@@ -93,7 +1030,7 @@ export const SummaryDashboard = () => {
     ) {
       navigate("/getting-started");
     }
-  }, [config]);
+  }, [config, navigate]);
 
   if (!summaryData) {
     return (
@@ -103,259 +1040,118 @@ export const SummaryDashboard = () => {
     );
   }
 
+  const plans = summaryData.planSummaries;
+  const hero = heroStats(plans);
+
   return (
     <Stack gap={8} width="full">
-      {/* Multihost summary if any available */}
-      <MultihostSummary multihostConfig={config?.multihost || null} />
+      {/* Multihost summary */}
+      <MultihostSummary multihostConfig={config?.multihost ?? null} />
 
-      {/* Repos and plans section */}
+      {/* Hero */}
+      {plans.length > 0 && <HeroBanner {...hero} />}
+
+      {/* Plan cards */}
+      {plans.length > 0 && (
+        <Stack gap={4}>
+          <Heading size="md">{m.app_menu_plans()}</Heading>
+          <SimpleGrid columns={{ base: 1, xl: 2 }} gap={4}>
+            {plans.map((s) => (
+              <PlanCard
+                key={s.id}
+                summary={s}
+                onFinished={refreshSummary}
+              />
+            ))}
+          </SimpleGrid>
+        </Stack>
+      )}
+
+      {plans.length === 0 && (
+        <Stack gap={4}>
+          <Heading size="md">{m.app_menu_plans()}</Heading>
+          <EmptyState title={m.dashboard_plans_empty()} icon={<FiServer />} />
+        </Stack>
+      )}
+
+      {/* Recent activity */}
+      {plans.length > 0 && (
+        <Stack gap={4}>
+          <Heading size="md">{m.dashboard_activity_title()}</Heading>
+          <RecentActivity summaries={plans} />
+        </Stack>
+      )}
+
+      {/* Repos */}
       <Stack gap={4}>
         <Heading size="md">{m.dashboard_repos_title()}</Heading>
-        {summaryData && summaryData.repoSummaries.length > 0 ? (
-          summaryData.repoSummaries.map((summary) => (
-            <SummaryPanel summary={summary} key={summary.id} />
-          ))
+        {summaryData.repoSummaries.length > 0 ? (
+          <SimpleGrid columns={{ base: 1, xl: 2 }} gap={4}>
+            {summaryData.repoSummaries.map((s) => (
+              <RepoCard key={s.id} summary={s} />
+            ))}
+          </SimpleGrid>
         ) : (
           <EmptyState title={m.dashboard_repos_empty()} icon={<FiDatabase />} />
         )}
       </Stack>
 
-      <Stack gap={4}>
-        <Heading size="md">{m.dashboard_plans_title()}</Heading>
-        {summaryData && summaryData.planSummaries.length > 0 ? (
-          summaryData.planSummaries.map((summary) => (
-            <SummaryPanel summary={summary} key={summary.id} />
-          ))
-        ) : (
-          <EmptyState title={m.dashboard_plans_empty()} icon={<FiServer />} />
-        )}
-      </Stack>
-
-      {/* System Info Section */}
+      {/* System Info */}
       <Stack gap={4}>
         <Heading size="md">{m.dashboard_system_info_title()}</Heading>
-        <DataListRoot orientation="horizontal">
-          <DataListItem
-            label={m.dashboard_config_path()}
-            value={summaryData.configPath}
-          />
-          <DataListItem
-            label={m.dashboard_data_dir()}
-            value={summaryData.dataPath}
-          />
-        </DataListRoot>
+        <Card.Root borderRadius="2xl" shadow="sm" overflow="hidden">
+          <Card.Body px={5} py={5}>
+            <DataListRoot orientation="horizontal">
+              <DataListItem
+                label={m.dashboard_config_path()}
+                value={
+                  <Text fontFamily="mono" fontSize="sm" overflowWrap="anywhere">
+                    {summaryData.configPath}
+                  </Text>
+                }
+              />
+              <DataListItem
+                label={m.dashboard_data_dir()}
+                value={
+                  <Text fontFamily="mono" fontSize="sm" overflowWrap="anywhere">
+                    {summaryData.dataPath}
+                  </Text>
+                }
+              />
+            </DataListRoot>
 
-        <AccordionRoot collapsible variant="plain">
-          <AccordionItem value="config">
-            <AccordionItemTrigger>
-              {m.dashboard_config_json()}
-            </AccordionItemTrigger>
-            <AccordionItemContent>
-              <Box
-                as="pre"
-                p={2}
-                bg="gray.900"
-                color="white"
-                borderRadius="md"
-                fontSize="xs"
-                overflowX="auto"
-              >
-                {config &&
-                  toJsonString(ConfigSchema, config, { prettySpaces: 2 })}
-              </Box>
-            </AccordionItemContent>
-          </AccordionItem>
-        </AccordionRoot>
+            <AccordionRoot collapsible variant="plain" mt={3}>
+              <AccordionItem value="config">
+                <AccordionItemTrigger px={0}>
+                  {m.dashboard_config_json()}
+                </AccordionItemTrigger>
+                <AccordionItemContent px={0}>
+                  <Box
+                    as="pre"
+                    p={3}
+                    bg="bg.muted"
+                    color="fg.default"
+                    borderWidth="1px"
+                    borderColor="border.subtle"
+                    borderRadius="md"
+                    fontSize="xs"
+                    fontFamily="mono"
+                    overflowX="auto"
+                  >
+                    {config &&
+                      toJsonString(ConfigSchema, config, { prettySpaces: 2 })}
+                  </Box>
+                </AccordionItemContent>
+              </AccordionItem>
+            </AccordionRoot>
+          </Card.Body>
+        </Card.Root>
       </Stack>
     </Stack>
   );
 };
 
-const SummaryPanel = ({
-  summary,
-}: {
-  summary: SummaryDashboardResponse_Summary;
-}) => {
-  const recentBackupsChart: {
-    idx: number;
-    time: number;
-    durationMs: number;
-    color: string;
-    bytesAdded: number;
-  }[] = [];
-  const recentBackups = summary.recentBackups!;
-  for (let i = 0; i < recentBackups.timestampMs.length; i++) {
-    const color = colorForStatus(recentBackups.status[i]);
-    recentBackupsChart.push({
-      idx: i,
-      time: Number(recentBackups.timestampMs[i]),
-      durationMs: Number(recentBackups.durationMs[i]),
-      color: color,
-      bytesAdded: Number(recentBackups.bytesAdded[i]),
-    });
-  }
-  while (recentBackupsChart.length < 60) {
-    recentBackupsChart.push({
-      idx: recentBackupsChart.length,
-      time: 0,
-      durationMs: 0,
-      color: "transparent", // transparent instead of white for dark mode support
-      bytesAdded: 0,
-    });
-  }
-
-  const BackupChartTooltip = ({ active, payload, label }: any) => {
-    const idx = Number(label);
-
-    const entry = recentBackupsChart[idx];
-    if (!entry || entry.idx > recentBackups.timestampMs.length) {
-      return null;
-    }
-
-    const isPending =
-      recentBackups.status[idx] === OperationStatus.STATUS_PENDING;
-
-    return (
-      <Box bg="bg.panel" p={2} boxShadow="md" borderRadius="md" opacity={0.9}>
-        <Text fontSize="sm">
-          {m.dashboard_backup_tooltip_time({ time: formatTime(entry.time) })}
-        </Text>
-        <br />
-        {isPending ? (
-          <Text fontSize="xs" color="gray.500">
-            {m.dashboard_backup_tooltip_pending()}
-          </Text>
-        ) : (
-          <Text fontSize="xs" color="gray.500">
-            {m.dashboard_backup_tooltip_finished({
-              duration: formatDuration(entry.durationMs),
-              bytes: formatBytes(entry.bytesAdded),
-            })}
-          </Text>
-        )}
-      </Box>
-    );
-  };
-
-  const DataValue = ({ children }: { children: React.ReactNode }) => (
-    <Text fontWeight="medium">{children}</Text>
-  );
-
-  const CardInfo = () => (
-    <DataListRoot orientation="vertical" size="sm">
-      <SimpleGrid columns={2} gapX={8} gapY={2}>
-        <DataListItem
-          label={m.dashboard_card_backups_30d()}
-          value={
-            <Flex gap={2}>
-              {summary.backupsSuccessLast30days ? (
-                <Text color="green.500">
-                  {summary.backupsSuccessLast30days +
-                    " " +
-                    m.dashboard_card_backups_ok()}
-                </Text>
-              ) : undefined}
-              {summary.backupsFailed30days ? (
-                <Text color="red.500">
-                  {summary.backupsFailed30days +
-                    " " +
-                    m.dashboard_card_backups_failed()}
-                </Text>
-              ) : undefined}
-              {summary.backupsWarningLast30days ? (
-                <Text color="orange.500">
-                  {summary.backupsWarningLast30days +
-                    " " +
-                    m.dashboard_card_backups_warning()}
-                </Text>
-              ) : undefined}
-            </Flex>
-          }
-        />
-        <DataListItem
-          label={m.dashboard_card_bytes_scanned_30d()}
-          value={
-            <DataValue>
-              {formatBytes(Number(summary.bytesScannedLast30days))}
-            </DataValue>
-          }
-        />
-        <DataListItem
-          label={m.dashboard_card_bytes_added_30d()}
-          value={
-            <DataValue>
-              {formatBytes(Number(summary.bytesAddedLast30days))}
-            </DataValue>
-          }
-        />
-
-        {!isMobile() && (
-          <>
-            <DataListItem
-              label={m.dashboard_card_next_backup()}
-              value={
-                <DataValue>
-                  {summary.nextBackupTimeMs
-                    ? formatTime(Number(summary.nextBackupTimeMs))
-                    : m.dashboard_card_none_scheduled()}
-                </DataValue>
-              }
-            />
-            <DataListItem
-              label={m.dashboard_card_bytes_scanned_avg()}
-              value={
-                <DataValue>
-                  {formatBytes(Number(summary.bytesScannedAvg))}
-                </DataValue>
-              }
-            />
-            <DataListItem
-              label={m.dashboard_card_bytes_added_avg()}
-              value={
-                <DataValue>
-                  {formatBytes(Number(summary.bytesAddedAvg))}
-                </DataValue>
-              }
-            />
-          </>
-        )}
-      </SimpleGrid>
-    </DataListRoot>
-  );
-
-  return (
-    <Card.Root width="full">
-      <Card.Header>
-        <Card.Title>{summary.id}</Card.Title>
-      </Card.Header>
-      <Card.Body>
-        <SimpleGrid columns={[1, 1, 2]} gap={4}>
-          <Box>
-            <CardInfo />
-          </Box>
-          <Box height="140px">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={recentBackupsChart}>
-                <Bar dataKey="durationMs">
-                  {recentBackupsChart.map((entry, index) => (
-                    <Cell
-                      cursor="pointer"
-                      fill={entry.color}
-                      key={`${index}`}
-                    />
-                  ))}
-                </Bar>
-                <YAxis dataKey="durationMs" hide />
-                <XAxis dataKey="idx" hide />
-                <Tooltip content={<BackupChartTooltip />} cursor={false} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Box>
-        </SimpleGrid>
-      </Card.Body>
-    </Card.Root>
-  );
-};
+// ─── Multihost ────────────────────────────────────────────────────────────────
 
 const MultihostSummary = ({
   multihostConfig,
@@ -372,12 +1168,11 @@ const MultihostSummary = ({
     return map;
   }, [allPeerStates]);
 
-  // Build a map of host instance ID -> repo IDs shared by that host (repos in local config with originInstanceId set)
   const sharedReposByHost = useMemo(() => {
     const map = new Map<string, string[]>();
-    for (const repo of config?.repos || []) {
+    for (const repo of config?.repos ?? []) {
       if (repo.originInstanceId) {
-        const repos = map.get(repo.originInstanceId) || [];
+        const repos = map.get(repo.originInstanceId) ?? [];
         repos.push(repo.id);
         map.set(repo.originInstanceId, repos);
       }
@@ -385,12 +1180,10 @@ const MultihostSummary = ({
     return map;
   }, [config?.repos]);
 
-  const knownHostTiles: JSX.Element[] = [];
-  for (const cfgPeer of multihostConfig?.knownHosts || []) {
+  const knownHostTiles: React.JSX.Element[] = [];
+  for (const cfgPeer of multihostConfig?.knownHosts ?? []) {
     const peerState = peerStates.get(cfgPeer.keyid);
-    if (!peerState) {
-      continue;
-    }
+    if (!peerState) continue;
     knownHostTiles.push(
       <PeerStateTile
         peerState={peerState}
@@ -400,31 +1193,33 @@ const MultihostSummary = ({
     );
   }
 
-  const authorizedClientTiles: JSX.Element[] = [];
-  for (const cfgPeer of multihostConfig?.authorizedClients || []) {
+  const authorizedClientTiles: React.JSX.Element[] = [];
+  for (const cfgPeer of multihostConfig?.authorizedClients ?? []) {
     const peerState = peerStates.get(cfgPeer.keyid);
-    if (!peerState) {
-      continue;
-    }
+    if (!peerState) continue;
     authorizedClientTiles.push(
       <PeerStateTile peerState={peerState} key={peerState.peerKeyid} />,
     );
   }
 
+  if (knownHostTiles.length === 0 && authorizedClientTiles.length === 0) {
+    return null;
+  }
+
   return (
     <Stack gap={8}>
-      {knownHostTiles.length > 0 ? (
+      {knownHostTiles.length > 0 && (
         <Stack gap={4}>
           <Heading size="md">{m.dashboard_remote_hosts_title()}</Heading>
           <Stack gap={4}>{knownHostTiles}</Stack>
         </Stack>
-      ) : null}
-      {authorizedClientTiles.length > 0 ? (
+      )}
+      {authorizedClientTiles.length > 0 && (
         <Stack gap={4}>
           <Heading size="md">{m.dashboard_remote_clients_title()}</Heading>
           <Stack gap={4}>{authorizedClientTiles}</Stack>
         </Stack>
-      ) : null}
+      )}
     </Stack>
   );
 };
@@ -436,17 +1231,21 @@ const PeerStateTile = ({
   peerState: PeerState;
   sharedRepoIds?: string[];
 }) => {
-  const state = useState(1);
+  const tickState = useState(1);
   useEffect(() => {
-    // Force rerender every second to update the last heartbeat time
     const interval = setInterval(() => {
-      state[1]((prev) => prev + 1);
+      tickState[1]((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, [peerState.peerKeyid, peerState.lastHeartbeatMillis, state[1]]);
+  }, [peerState.peerKeyid, peerState.lastHeartbeatMillis, tickState[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Card.Root key={peerState.peerKeyid} width="full">
+    <Card.Root
+      key={peerState.peerKeyid}
+      width="full"
+      borderRadius="2xl"
+      shadow="sm"
+    >
       <Card.Header>
         <Flex justify="space-between" align="center">
           <Card.Title>{peerState.peerInstanceId}</Card.Title>
@@ -458,7 +1257,7 @@ const PeerStateTile = ({
       <Card.Body>
         <DataListRoot orientation="horizontal">
           <DataListItem
-            label={m.dashboard_peer_instance_id()}
+            label={m.settings_peer_instance_id()}
             value={peerState.peerInstanceId}
           />
           <DataListItem
@@ -469,13 +1268,13 @@ const PeerStateTile = ({
             label={m.dashboard_peer_last_state_update()}
             value={
               <TimeSinceLastHeartbeat
-                lastHeartbeatMillis={Number(peerState.lastHeartbeatMillis)}
+                lastHeartbeatMillis={Number(peerState.lastHeartbeatMillis ?? 0)}
               />
             }
           />
           {peerState.knownRepos.length > 0 && (
             <DataListItem
-              label="Shared Repos"
+              label={m.dashboard_peer_shared_repos()}
               value={
                 <Flex gap={1} flexWrap="wrap">
                   {peerState.knownRepos.map((repo) => (
@@ -496,7 +1295,7 @@ const PeerStateTile = ({
           )}
           {sharedRepoIds && sharedRepoIds.length > 0 && (
             <DataListItem
-              label="Shared Repos"
+              label={m.dashboard_peer_shared_repos()}
               value={
                 <Flex gap={1} flexWrap="wrap">
                   {sharedRepoIds.map((repoId) => (

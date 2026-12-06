@@ -2,9 +2,11 @@ package syncapi
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
@@ -250,7 +253,11 @@ func TestSyncConfigChange(t *testing.T) {
 		},
 	})
 	hostConfigChanged := proto.Clone(peerHostConfig).(*v1.Config)
-	hostConfigChanged.Repos[1].Env = []string{"SOME_ENV=VALUE"}
+	for _, r := range hostConfigChanged.Repos {
+		if r.Id == defaultRepoID {
+			r.Env = []string{"SOME_ENV=VALUE"}
+		}
+	}
 	hostConfigChanged.Modno += 1
 	zap.S().Infof("updating host config to: %s", protojson.Format(hostConfigChanged))
 	peerHost.configMgr.Update(hostConfigChanged)
@@ -268,6 +275,209 @@ func TestSyncConfigChange(t *testing.T) {
 				Env:  []string{"SOME_ENV=VALUE"},
 			},
 		},
+	})
+}
+
+func TestSyncReadWriteConfigScopes(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	repo1GUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	repo2GUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+
+	setupPeers := func(t *testing.T, scopes []string) (context.Context, *peerUnderTest, *peerUnderTest, *BackrestSyncStateHandler) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		t.Cleanup(cancel)
+
+		peerHostAddr := testutil.AllocOpenBindAddr(t)
+		peerClientAddr := testutil.AllocOpenBindAddr(t)
+
+		peerHostConfig := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: defaultHostID,
+			Multihost: &v1.Multihost{
+				Identity: identity1,
+				AuthorizedClients: []*v1.Multihost_Peer{
+					{
+						Keyid:      identity2.Keyid,
+						InstanceId: defaultClientID,
+					},
+				},
+			},
+		}
+
+		peerClientConfig := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: defaultClientID,
+			Repos: []*v1.Repo{
+				{Id: "repo1", Guid: repo1GUID, Uri: "local:///tmp/repo1"},
+				{Id: "repo2", Guid: repo2GUID, Uri: "local:///tmp/repo2"},
+			},
+			Plans: []*v1.Plan{
+				{Id: "plan1", Repo: "repo1", Paths: []string{"/data/p1"}},
+				{Id: "plan2", Repo: "repo2", Paths: []string{"/data/p2"}},
+			},
+			Multihost: &v1.Multihost{
+				Identity: identity2,
+				KnownHosts: []*v1.Multihost_Peer{
+					{
+						Keyid:       identity1.Keyid,
+						InstanceId:  defaultHostID,
+						InstanceUrl: fmt.Sprintf("http://%s", peerHostAddr),
+						Permissions: []*v1.Multihost_Permission{
+							{
+								Type:   v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG,
+								Scopes: scopes,
+							},
+						},
+					},
+				},
+			},
+		}
+
+		peerHost := newPeerUnderTest(t, peerHostConfig)
+		peerClient := newPeerUnderTest(t, peerClientConfig)
+
+		startRunningSyncAPI(t, peerHost, peerHostAddr)
+		startRunningSyncAPI(t, peerClient, peerClientAddr)
+		tryConnect(t, ctx, peerClient, peerClientConfig.Multihost.KnownHosts[0])
+
+		return ctx, peerHost, peerClient, NewBackrestSyncStateHandler(peerHost.manager)
+	}
+
+	assertHostPeerView := func(t *testing.T, ctx context.Context, peerHost *peerUnderTest, wantRepos, wantPlans []string) {
+		t.Helper()
+		testutil.Try(t, ctx, func() error {
+			state := peerHost.manager.peerStateManager.GetPeerState(identity2.Keyid)
+			if state == nil || state.Config == nil {
+				return errors.New("waiting for client remote config on host")
+			}
+			var gotRepos, gotPlans []string
+			for _, r := range state.Config.GetRepos() {
+				gotRepos = append(gotRepos, r.GetId())
+			}
+			for _, p := range state.Config.GetPlans() {
+				gotPlans = append(gotPlans, p.GetId())
+			}
+			slices.Sort(gotRepos)
+			slices.Sort(gotPlans)
+			if diff := cmp.Diff(wantRepos, gotRepos); diff != "" {
+				return fmt.Errorf("config repos mismatch (-want +got): %s", diff)
+			}
+			if diff := cmp.Diff(wantPlans, gotPlans); diff != "" {
+				return fmt.Errorf("config plans mismatch (-want +got): %s", diff)
+			}
+
+			var knownRepos, knownPlans []string
+			for id := range state.KnownRepos {
+				knownRepos = append(knownRepos, id)
+			}
+			for id := range state.KnownPlans {
+				knownPlans = append(knownPlans, id)
+			}
+			slices.Sort(knownRepos)
+			slices.Sort(knownPlans)
+			if diff := cmp.Diff(wantRepos, knownRepos); diff != "" {
+				return fmt.Errorf("known repos mismatch (-want +got): %s", diff)
+			}
+			if diff := cmp.Diff(wantPlans, knownPlans); diff != "" {
+				return fmt.Errorf("known plans mismatch (-want +got): %s", diff)
+			}
+			if peerHost.manager.GetConnectedPeer(identity2.Keyid) == nil {
+				return errors.New("waiting for connected peer handle on host")
+			}
+			return nil
+		})
+	}
+
+	t.Run("repo-only scope hides plans and rejects plan writes", func(t *testing.T) {
+		ctx, peerHost, peerClient, stateHandler := setupPeers(t, []string{"repo:repo1"})
+		assertHostPeerView(t, ctx, peerHost, []string{"repo1"}, nil)
+
+		if _, err := stateHandler.SetRemoteClientConfig(ctx, connect.NewRequest(&v1sync.SetRemoteClientConfigRequest{
+			PeerKeyid: identity2.Keyid,
+			Plans:     []*v1.Plan{{Id: "plan1", Repo: "repo1", Paths: []string{"/rejected"}}},
+		})); err != nil {
+			t.Fatalf("SetRemoteClientConfig RPC failed: %v", err)
+		}
+
+		testutil.Try(t, ctx, func() error {
+			state := peerClient.manager.peerStateManager.GetPeerState(identity1.Keyid)
+			if state == nil || state.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH {
+				return fmt.Errorf("expected auth error on client, got %v", state)
+			}
+			return nil
+		})
+
+		cfg, err := peerClient.configMgr.Get()
+		if err != nil {
+			t.Fatalf("get client config: %v", err)
+		}
+		for _, p := range cfg.Plans {
+			if p.Id == "plan1" && slices.Equal(p.Paths, []string{"/rejected"}) {
+				t.Fatalf("out-of-scope plan1 was unexpectedly modified")
+			}
+		}
+	})
+
+	t.Run("plan scope exposes and allows editing only in-scope plans", func(t *testing.T) {
+		ctx, peerHost, peerClient, stateHandler := setupPeers(t, []string{"repo:repo1", "plan:plan1"})
+		assertHostPeerView(t, ctx, peerHost, []string{"repo1"}, []string{"plan1"})
+
+		if _, err := stateHandler.SetRemoteClientConfig(ctx, connect.NewRequest(&v1sync.SetRemoteClientConfigRequest{
+			PeerKeyid: identity2.Keyid,
+			Plans:     []*v1.Plan{{Id: "plan1", Repo: "repo1", Paths: []string{"/updated-p1"}}},
+		})); err != nil {
+			t.Fatalf("SetRemoteClientConfig RPC failed: %v", err)
+		}
+
+		testutil.Try(t, ctx, func() error {
+			cfg, err := peerClient.configMgr.Get()
+			if err != nil {
+				return err
+			}
+			for _, p := range cfg.Plans {
+				if p.Id == "plan1" && slices.Equal(p.Paths, []string{"/updated-p1"}) {
+					return nil
+				}
+			}
+			return errors.New("waiting for plan1 update to apply on client")
+		})
+
+		// Wait for the client to reconnect and report the updated plan1 on the host.
+		testutil.Try(t, ctx, func() error {
+			state := peerHost.manager.peerStateManager.GetPeerState(identity2.Keyid)
+			if state == nil || state.Config == nil {
+				return errors.New("waiting for updated client remote config on host")
+			}
+			for _, p := range state.Config.GetPlans() {
+				if p.Id == "plan1" && slices.Equal(p.Paths, []string{"/updated-p1"}) {
+					if peerHost.manager.GetConnectedPeer(identity2.Keyid) == nil {
+						return errors.New("waiting for connected peer handle on host")
+					}
+					return nil
+				}
+			}
+			return errors.New("waiting for updated plan1 in host peer state")
+		})
+		if _, err := stateHandler.SetRemoteClientConfig(ctx, connect.NewRequest(&v1sync.SetRemoteClientConfigRequest{
+			PeerKeyid: identity2.Keyid,
+			Plans:     []*v1.Plan{{Id: "plan2", Repo: "repo2", Paths: []string{"/rejected"}}},
+		})); err != nil {
+			t.Fatalf("SetRemoteClientConfig RPC failed: %v", err)
+		}
+		testutil.Try(t, ctx, func() error {
+			state := peerClient.manager.peerStateManager.GetPeerState(identity1.Keyid)
+			if state == nil || state.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH {
+				return fmt.Errorf("expected auth error for out-of-scope plan2, got %v", state)
+			}
+			return nil
+		})
+	})
+
+	t.Run("wildcard scope exposes all repos and plans", func(t *testing.T) {
+		ctx, peerHost, _, _ := setupPeers(t, []string{"*"})
+		assertHostPeerView(t, ctx, peerHost, []string{"repo1", "repo2"}, []string{"plan1", "plan2"})
 	})
 }
 
@@ -640,20 +850,21 @@ func tryExpectConfigFromHost(t *testing.T, ctx context.Context, peer *peerUnderT
 }
 
 func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTest, hostPeer *v1.Multihost_Peer, wantState v1sync.ConnectionState) {
+	t.Helper()
 	ctx, cancel := testutil.WithDeadlineFromTest(t, ctx)
 	defer cancel()
 
 	// Important that we subscribe to the state change before we try the initial check to avoid races.
-	onStateChanged := peer.manager.peerStateManager.OnStateChanged().Subscribe()
+	onStateChanged := peer.manager.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 	defer peer.manager.peerStateManager.OnStateChanged().Unsubscribe(onStateChanged)
 
-	// First check if the peer is already connected.
+	// First check if the peer is already in the expected state.
 	state := peer.manager.peerStateManager.GetPeerState(hostPeer.Keyid)
-	if state != nil && state.ConnectionState == v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
-		return // Already connected, nothing to do
+	if state != nil && state.ConnectionState == wantState {
+		return
 	}
 
-	// If not connected, wait for a connection event
+	// Wait for the peer connection state to transition to wantState.
 	var lastState *PeerState
 	stop := false
 	for !stop {
@@ -665,7 +876,7 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 			}
 			if state.KeyID == hostPeer.Keyid && state.InstanceID == hostPeer.InstanceId {
 				lastState = state
-				if state.ConnectionState == v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+				if state.ConnectionState == wantState {
 					stop = true
 					continue
 				}
@@ -676,9 +887,9 @@ func waitForConnectionState(t *testing.T, ctx context.Context, peer *peerUnderTe
 		}
 	}
 	if lastState == nil {
-		t.Fatalf("timeout waiting for connection to host peer %s", hostPeer.InstanceId)
-	} else if lastState.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
-		t.Fatalf("expected connection state to be CONNECTED, got %v (reason: %q)", lastState.ConnectionState, lastState.ConnectionStateMessage)
+		t.Fatalf("timeout waiting for connection state %v for host peer %s", wantState, hostPeer.InstanceId)
+	} else if lastState.ConnectionState != wantState {
+		t.Fatalf("expected connection state to be %v, got %v (reason: %q)", wantState, lastState.ConnectionState, lastState.ConnectionStateMessage)
 	}
 }
 
@@ -690,6 +901,8 @@ func runSyncAPIWithCtx(ctx context.Context, peer *peerUnderTest, bindAddr string
 	mux := http.NewServeMux()
 	syncHandler := NewBackrestSyncHandler(peer.manager)
 	mux.Handle(v1syncconnect.NewBackrestSyncServiceHandler(syncHandler))
+	syncStateHandler := NewBackrestSyncStateHandler(peer.manager)
+	mux.Handle(v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler))
 
 	server := &http.Server{
 		Addr:    bindAddr,
@@ -727,11 +940,24 @@ func startRunningSyncAPI(t *testing.T, peer *peerUnderTest, bindAddr string) {
 	go runSyncAPIWithCtx(ctx, peer, bindAddr)
 }
 
+func newH2CClient() *http.Client {
+	return &http.Client{
+		Transport: &http2.Transport{
+			AllowHTTP: true,
+			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
+			},
+		},
+	}
+}
+
 type peerUnderTest struct {
-	manager   *SyncManager
-	oplog     *oplog.OpLog
-	opstore   oplog.OpStore
-	configMgr *config.ConfigManager
+	manager      *SyncManager
+	oplog        *oplog.OpLog
+	opstore      oplog.OpStore
+	configMgr    *config.ConfigManager
+	orchestrator *orchestrator.Orchestrator
 }
 
 func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
@@ -739,7 +965,11 @@ func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: initialConfig}}
+	var storeConfig *v1.Config
+	if initialConfig != nil {
+		storeConfig = proto.Clone(initialConfig).(*v1.Config)
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: storeConfig}}
 	opstore, err := sqlitestore.NewMemorySqliteStore(t)
 	t.Cleanup(func() { opstore.Close() })
 	if err != nil {
@@ -793,9 +1023,10 @@ func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
 	manager.syncClientRetryDelay = 250 * time.Millisecond
 
 	return &peerUnderTest{
-		manager:   manager,
-		oplog:     oplog,
-		opstore:   opstore,
-		configMgr: configMgr,
+		manager:      manager,
+		oplog:        oplog,
+		opstore:      opstore,
+		configMgr:    configMgr,
+		orchestrator: orchestrator,
 	}
 }

@@ -1,6 +1,7 @@
 package protoutil
 
 import (
+	"reflect"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -183,6 +184,79 @@ func TestRepoStatsToProto(t *testing.T) {
 			got := RepoStatsToProto(c.stats)
 			if !proto.Equal(got, c.want) {
 				t.Errorf("wanted: %+v, got: %+v", c.want, got)
+			}
+		})
+	}
+}
+
+func TestRetentionPolicyConversionAndKeepAll(t *testing.T) {
+	cases := []struct {
+		name        string
+		policy      *v1.RetentionPolicy
+		want        *restic.RetentionPolicy
+		wantKeepAll bool
+	}{
+		{
+			name:        "nil policy",
+			policy:      nil,
+			want:        nil,
+			wantKeepAll: false,
+		},
+		{
+			name:        "empty policy",
+			policy:      &v1.RetentionPolicy{},
+			want:        nil,
+			wantKeepAll: false,
+		},
+		{
+			name: "keep all",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+			},
+			want:        nil,
+			wantKeepAll: true,
+		},
+		{
+			name: "keep last n",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+			},
+			want:        &restic.RetentionPolicy{KeepLastN: 5},
+			wantKeepAll: false,
+		},
+		{
+			name: "time bucketed",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Hourly:    24,
+						Daily:     7,
+						Weekly:    4,
+						Monthly:   12,
+						Yearly:    2,
+						KeepLastN: 3,
+					},
+				},
+			},
+			want: &restic.RetentionPolicy{
+				KeepHourly:  24,
+				KeepDaily:   7,
+				KeepWeekly:  4,
+				KeepMonthly: 12,
+				KeepYearly:  2,
+				KeepLastN:   3,
+			},
+			wantKeepAll: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if gotKeepAll := IsRetentionPolicyKeepAll(c.policy); gotKeepAll != c.wantKeepAll {
+				t.Errorf("IsRetentionPolicyKeepAll() = %v, want %v", gotKeepAll, c.wantKeepAll)
+			}
+			if got := RetentionPolicyFromProto(c.policy); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("RetentionPolicyFromProto() = %+v, want %+v", got, c.want)
 			}
 		})
 	}

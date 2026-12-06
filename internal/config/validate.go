@@ -121,8 +121,7 @@ func validateRepo(repo *v1.Repo) error {
 			}
 		}
 		// Only require retention when the schedule is actually active.
-		scheduleActive := schedule != nil && schedule.GetDisabled() != true
-		if scheduleActive {
+		if protoutil.ScheduleEnabled(schedule) {
 			if repo.ForgetPolicy.GetRetention() == nil {
 				err = multierror.Append(err, errors.New("forget policy must specify a retention policy"))
 			} else if e := protoutil.ValidateRetentionPolicy(repo.ForgetPolicy.GetRetention()); e != nil {
@@ -260,6 +259,12 @@ func validateMultihost(config *v1.Config) (err error) {
 		}
 		if e := assertKeyIDNew(peer.GetKeyid()); e != nil {
 			err = multierror.Append(err, fmt.Errorf("known host %q: %w", peer.GetInstanceId(), e))
+		}
+	}
+
+	for i, token := range multihost.GetPairingTokens() {
+		if _, e := permissions.NewPermissionSet(token.GetPermissions()); e != nil {
+			err = multierror.Append(err, fmt.Errorf("pairing token %d (%q) permissions: %w", i, token.GetLabel(), e))
 		}
 	}
 

@@ -34,11 +34,9 @@ type Repo struct {
 
 	opts []GenericOption
 
-	exists           error
-	checkExists      sync.Once
-	initialized      error // nil or errAlreadyInitialized if initialized, error if initialization failed.
-	shouldInitialize sync.Once
-	repoConfig       RepoConfig // set by init (which calls Exists)
+	mu           sync.Mutex
+	existsCached bool       // true once Exists or init has populated repoConfig
+	repoConfig   RepoConfig // protected by mu
 }
 
 // NewRepo instantiates a new repository.
@@ -101,9 +99,10 @@ func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *out
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		logger := LoggerFromContext(ctx)
 		if logger != nil {
-			fmt.Fprintf(logger, "command: %q\n", cmd)
-			opts.stdErrWriters = append(opts.stdErrWriters, logger)
-			opts.stdOutWriters = append(opts.stdOutWriters, logger)
+			sw := &ioutil.SynchronizedWriter{W: logger}
+			fmt.Fprintf(sw, "command: %q\n", cmd)
+			opts.stdErrWriters = append(opts.stdErrWriters, sw)
+			opts.stdOutWriters = append(opts.stdOutWriters, sw)
 		}
 	}
 }
@@ -196,55 +195,75 @@ func parseJSONSkippingWarnings(stdOutBytes []byte, result interface{}) ([]byte, 
 }
 
 // Exists checks if the repository exists.
-// Returns true if exists, false if it does not exist OR an access error occurred.
+// Transient or not-found errors are not cached; only successful checks are cached.
 func (r *Repo) Exists(ctx context.Context, opts ...GenericOption) error {
-	r.checkExists.Do(func() {
-		output := bytes.NewBuffer(nil)
-		errorCollector := errorMessageCollector{}
-		cmd := r.commandWithContext(ctx, []string{"cat", "config"}, opts...)
-		r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
-		if err := cmd.Run(); err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) && exitErr.ExitCode() == 10 {
-				err = ErrRepoNotFound
-			}
-			r.exists = errorCollector.AddCmdOutputToError(cmd, err)
-		} else if err := json.Unmarshal(output.Bytes(), &r.repoConfig); err != nil {
-			r.exists = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
-		} else {
-			r.exists = nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.existsLocked(ctx, opts...)
+}
+
+func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
+	if r.existsCached {
+		return nil
+	}
+
+	output := bytes.NewBuffer(nil)
+	errorCollector := errorMessageCollector{}
+	cmd := r.commandWithContext(ctx, []string{"cat", "config"}, opts...)
+	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 10 {
+			err = ErrRepoNotFound
 		}
-	})
-	return r.exists
+		return errorCollector.AddCmdOutputToError(cmd, err)
+	}
+
+	var cfg RepoConfig
+	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
+	}
+
+	r.repoConfig = cfg
+	r.existsCached = true
+	return nil
 }
 
 // init initializes the repo, the command will be cancelled with the context.
 func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
-	if r.Exists(ctx, opts...) == nil {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err := r.existsLocked(ctx, opts...); err == nil {
 		return nil
 	}
 
-	r.shouldInitialize.Do(func() {
-		cmd := r.commandWithContext(ctx, []string{"init", "--json"}, opts...)
-		output := bytes.NewBuffer(nil)
-		errorCollector := errorMessageCollector{}
-		r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	cmd := r.commandWithContext(ctx, []string{"init", "--json"}, opts...)
+	output := bytes.NewBuffer(nil)
+	errorCollector := errorMessageCollector{}
+	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
 
-		if err := cmd.Run(); err != nil {
-			if strings.Contains(output.String(), "config file already exists") || strings.Contains(output.String(), "already initialized") {
-				r.initialized = errAlreadyInitialized
-			} else {
-				r.initialized = errorCollector.AddCmdOutputToError(cmd, err)
-			}
-		} else {
-			if err := json.Unmarshal(output.Bytes(), &r.repoConfig); err != nil {
-				r.initialized = errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
-			}
-			r.exists = r.initialized
+	if err := cmd.Run(); err != nil {
+		combined := output.String()
+		if errorCollector.Output != nil {
+			combined += "\n" + errorCollector.Output.String()
 		}
-	})
+		if strings.Contains(combined, "config file already exists") || strings.Contains(combined, "already initialized") {
+			r.existsCached = false
+			return errAlreadyInitialized
+		}
+		return errorCollector.AddCmdOutputToError(cmd, err)
+	}
 
-	return r.initialized
+	var cfg RepoConfig
+	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+		r.existsCached = false
+		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
+	}
+
+	r.repoConfig = cfg
+	r.existsCached = true
+	return nil
 }
 
 func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {
@@ -252,7 +271,10 @@ func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {
 }
 
 func (r *Repo) Config(ctx context.Context, opts ...GenericOption) (RepoConfig, error) {
-	if err := r.Exists(ctx, opts...); err != nil {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err := r.existsLocked(ctx, opts...); err != nil {
 		return RepoConfig{}, err
 	}
 	return r.repoConfig, nil
@@ -352,6 +374,10 @@ func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*Snapsho
 }
 
 func (r *Repo) Forget(ctx context.Context, policy *RetentionPolicy, opts ...GenericOption) (*ForgetResult, error) {
+	if policy == nil {
+		return nil, errors.New("forget called with nil retention policy")
+	}
+
 	args := []string{"forget", "--json"}
 	args = append(args, policy.toForgetFlags()...)
 
@@ -510,6 +536,9 @@ type RetentionPolicy struct {
 }
 
 func (r *RetentionPolicy) toForgetFlags() []string {
+	if r == nil {
+		return nil
+	}
 	flags := []string{}
 	if r.KeepLastN != 0 {
 		flags = append(flags, "--keep-last", fmt.Sprintf("%d", r.KeepLastN))

@@ -22,24 +22,32 @@ func NewSqliteDbForKvStore(db string) (*sql.DB, error) {
 	}
 	dbpool, err := sql.Open("sqlite3", db)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite pool: %v", err)
+		return nil, fmt.Errorf("open sqlite pool: %w", err)
 	}
+	if err := ConfigureSqlitePool(dbpool); err != nil {
+		_ = dbpool.Close()
+		return nil, err
+	}
+	return dbpool, nil
+}
+
+// ConfigureSqlitePool configures SQLite connection pool pragmas for WAL mode.
+func ConfigureSqlitePool(dbpool *sql.DB) error {
 	if vfs.SupportsSharedMemory {
-		_, err = dbpool.ExecContext(context.Background(), `
+		_, err := dbpool.ExecContext(context.Background(), `
 			PRAGMA journal_mode = WAL;
 			PRAGMA synchronous = NORMAL;
 		`)
 		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
+			return fmt.Errorf("run multiline query: %w", err)
 		}
 	}
 	if runtime.GOOS == "darwin" {
-		_, err = dbpool.ExecContext(context.Background(), "PRAGMA checkpoint_fullfsync = 1")
-		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
+		if _, err := dbpool.ExecContext(context.Background(), "PRAGMA checkpoint_fullfsync = 1"); err != nil {
+			return fmt.Errorf("run multiline query: %w", err)
 		}
 	}
-	return dbpool, nil
+	return nil
 }
 
 func NewInMemorySqliteDbForKvStore(t testing.TB) *sql.DB {

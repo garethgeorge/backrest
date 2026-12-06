@@ -1,42 +1,115 @@
-import React, { useEffect, useState } from "react";
-import { Plan } from "../../../gen/ts/v1/config_pb";
-import { Button } from "../../components/ui/button";
-import { Flex, Heading, Text, Box, Group, IconButton } from "@chakra-ui/react";
-import { FiChevronDown } from "react-icons/fi";
+import React from "react";
+import { create } from "@bufbuild/protobuf";
+import { Box, Flex, Heading } from "@chakra-ui/react";
+import cronstrue from "cronstrue";
+import { FiDatabase, FiEdit2 } from "react-icons/fi";
 import {
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TabsContent,
-  TabsRoot,
-} from "../../components/ui/tabs";
+  Plan,
+  RetentionPolicy,
+  Schedule,
+} from "../../../gen/ts/v1/config_pb";
 import {
-  MenuContent,
-  MenuItem,
-  MenuRoot,
-  MenuTrigger,
-} from "../../components/ui/menu";
-import { Tooltip } from "../../components/ui/tooltip";
-import { alerts } from "../../components/common/Alerts";
-import { MAX_OPERATION_HISTORY } from "../../constants";
-import { backrestService } from "../../api/client";
-import {
+  BackupRequestSchema,
   ClearHistoryRequestSchema,
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
   GetOperationsRequestSchema,
-  BackupRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
-import { SpinButton } from "../../components/common/SpinButton";
-import { useShowModal } from "../../components/common/ModalManager";
-import { create } from "@bufbuild/protobuf";
+import { backrestService } from "../../api/client";
 import { useConfig } from "../../app/provider";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { useShowModal } from "../../components/common/ModalManager";
+import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { StatusPill } from "../../components/common/StatusPill";
+import { Button } from "../../components/ui/button";
+import { Link } from "../../components/ui/link";
+import { MenuItem } from "../../components/ui/menu";
+import {
+  TabsContent,
+  TabsList,
+  TabsRoot,
+  TabsTrigger,
+} from "../../components/ui/tabs";
+import { MAX_OPERATION_HISTORY } from "../../constants";
+import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
-import * as m from "../../paraglide/messages";
+
+/** Formats a Schedule proto into a concise human-readable summary. */
+export const formatScheduleSummary = (schedule?: Schedule): string | null => {
+  if (!schedule) return null;
+  switch (schedule.schedule.case) {
+    case "disabled":
+      return m.add_plan_modal_schedule_disabled_label();
+    case "cron": {
+      const expr = schedule.schedule.value;
+      if (!expr) return null;
+      try {
+        return cronstrue.toString(expr);
+      } catch {
+        return expr;
+      }
+    }
+    case "maxFrequencyHours": {
+      const hours = schedule.schedule.value;
+      if (!hours) return null;
+      if (hours < 1) {
+        return m.dashboard_schedule_every_minutes({
+          count: Math.round(hours * 60),
+        });
+      }
+      if (hours === 1) return m.dashboard_schedule_hourly();
+      if (hours === 24) return m.dashboard_schedule_daily();
+      return m.dashboard_schedule_every_hours({ count: hours });
+    }
+    case "maxFrequencyDays": {
+      const days = schedule.schedule.value;
+      if (!days) return null;
+      if (days === 1) return m.dashboard_schedule_daily();
+      return m.dashboard_schedule_every_hours({ count: days * 24 });
+    }
+    default:
+      return null;
+  }
+};
+
+/** Formats a RetentionPolicy proto into a concise human-readable summary. */
+export const formatRetentionSummary = (
+  policy?: RetentionPolicy,
+): string | null => {
+  if (!policy) return null;
+  switch (policy.policy.case) {
+    case "policyTimeBucketed": {
+      const r = policy.policy.value;
+      const buckets: [number, (p: { count: number }) => string][] = [
+        [r.hourly, m.dashboard_retention_hourly],
+        [r.daily, m.dashboard_retention_daily],
+        [r.weekly, m.dashboard_retention_weekly],
+        [r.monthly, m.dashboard_retention_monthly],
+        [r.yearly, m.dashboard_retention_yearly],
+        [r.keepLastN, m.dashboard_retention_latest],
+      ];
+      const parts = buckets
+        .filter(([count]) => count > 0)
+        .map(([count, fmt]) => fmt({ count }));
+      return parts.length
+        ? m.dashboard_card_retention({ parts: parts.join(", ") })
+        : null;
+    }
+    case "policyKeepLastN":
+      if (policy.policy.value <= 0) return null;
+      return policy.policy.value === 1
+        ? m.dashboard_retention_keep_last_one()
+        : m.dashboard_retention_keep_last_n({ count: policy.policy.value });
+    case "policyKeepAll":
+      return policy.policy.value ? m.dashboard_retention_keep_all() : null;
+    default:
+      return null;
+  }
+};
 
 export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
-  const [config, _] = useConfig();
+  const [config] = useConfig();
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
 
@@ -47,7 +120,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_backup_scheduled());
     } catch (e: any) {
-      alerts.error(m.plan_error_backup() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_error_backup()));
     }
   };
 
@@ -58,7 +131,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_dry_run_scheduled());
     } catch (e: any) {
-      alerts.error(m.plan_dry_run_error() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_dry_run_error()));
     }
   };
 
@@ -73,7 +146,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.repo_success_unlocked());
     } catch (e: any) {
-      alerts.error(m.repo_error_unlock() + e.message);
+      alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }
   };
 
@@ -92,67 +165,137 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       );
       alerts.success(m.plan_history_cleared());
     } catch (e: any) {
-      alerts.error(m.plan_error_clear_history() + e.message);
+      alerts.error(formatErrorAlert(e, m.plan_error_clear_history()));
     }
+  };
+
+  const handleEditPlan = async () => {
+    const { AddPlanModal } = await import("./AddPlanModal");
+    showModal(<AddPlanModal template={plan} />);
   };
 
   if (!repo) {
     return (
-      <Heading size="lg" color="red.500">
-        {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
-      </Heading>
+      <Flex gap={4} align="center" wrap="wrap">
+        <Heading size="lg" color="fg.error" minW={0} overflowWrap="anywhere">
+          {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
+        </Heading>
+        <Button
+          variant="outline"
+          onClick={handleEditPlan}
+          data-testid="plan-edit"
+        >
+          <FiEdit2 />
+          {m.app_menu_edit_plan()}
+        </Button>
+      </Flex>
     );
   }
 
+  const pathCount = plan.paths?.length ?? 0;
+  const hookCount = plan.hooks?.length ?? 0;
+  const scheduleSummary = formatScheduleSummary(plan.schedule);
+  const repoHasScheduledForget =
+    !!repo.forgetPolicy?.schedule &&
+    repo.forgetPolicy.schedule.schedule.case !== undefined &&
+    repo.forgetPolicy.schedule.schedule.case !== "disabled";
+  const rawRetention = formatRetentionSummary(
+    repoHasScheduledForget ? repo.forgetPolicy?.retention : plan.retention,
+  );
+  const retentionSummary =
+    rawRetention && repoHasScheduledForget
+      ? m.dashboard_card_retention_repo({ policy: rawRetention })
+      : rawRetention;
+
   return (
     <Box>
-      <Flex gap={4} align="center" wrap="wrap" mb={4}>
-        <Heading size="xl">{plan.id}</Heading>
-        <Box flex="1" />
+      <ResourceActionHeader
+        title={plan.id}
+        secondaryAction={
+          <Button
+            variant="outline"
+            onClick={handleEditPlan}
+            data-testid="plan-edit"
+          >
+            <FiEdit2 />
+            {m.app_menu_edit_plan()}
+          </Button>
+        }
+        primaryLabel={m.plan_button_backup()}
+        onPrimaryClick={handleBackupNow}
+        primaryTestId="plan-backup-now"
+        metadata={
+          <>
+            <Link
+              href={`#/repo/${repo.id}`}
+              display="inline-flex"
+              alignItems="center"
+              gap={1}
+              color="fg.muted"
+              _hover={{ color: "fg", textDecoration: "underline" }}
+            >
+              <FiDatabase />
+              {repo.id}
+            </Link>
+            {pathCount > 0 && (
+              <StatusPill size="xs" tone="neutral">
+                {pathCount === 1
+                  ? m.resource_metadata_path_one()
+                  : m.resource_metadata_paths({ count: pathCount })}
+              </StatusPill>
+            )}
+            {scheduleSummary && (
+              <StatusPill size="xs" tone="neutral">
+                {scheduleSummary}
+              </StatusPill>
+            )}
+            {retentionSummary && (
+              <StatusPill size="xs" tone="neutral">
+                {retentionSummary}
+              </StatusPill>
+            )}
+            {hookCount > 0 && (
+              <StatusPill size="xs" tone="neutral">
+                {hookCount === 1
+                  ? m.resource_metadata_hook_one()
+                  : m.resource_metadata_hooks({ count: hookCount })}
+              </StatusPill>
+            )}
+          </>
+        }
+        menuItems={
+          <>
+            <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
+              {m.op_type_dry_run_backup()}
+            </MenuItem>
+            <MenuItem
+              value="run-command"
+              onClick={async () => {
+                const { RunCommandModal } =
+                  await import("../operations/RunCommandModal");
+                showModal(<RunCommandModal repo={repo} />);
+              }}
+            >
+              {m.op_type_run_command()}
+            </MenuItem>
+            <MenuItem value="unlock" onClick={handleUnlockNow}>
+              {m.repo_button_unlock()}
+            </MenuItem>
+            <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
+              {m.plan_button_clear_history()}
+            </MenuItem>
+          </>
+        }
+      />
 
-        <Group attached>
-          <SpinButton type="primary" onClickAsync={handleBackupNow}>
-            {m.plan_button_backup()}
-          </SpinButton>
-          <MenuRoot>
-            <MenuTrigger asChild>
-              <IconButton
-                variant="subtle"
-                colorPalette="blue"
-                aria-label="More actions"
-              >
-                <FiChevronDown />
-              </IconButton>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
-                {m.op_type_dry_run_backup()}
-              </MenuItem>
-              <MenuItem
-                value="run-command"
-                onClick={async () => {
-                  const { RunCommandModal } =
-                    await import("../operations/RunCommandModal");
-                  showModal(<RunCommandModal repo={repo} />);
-                }}
-              >
-                {m.repo_button_run_command()}
-              </MenuItem>
-              <MenuItem value="unlock" onClick={handleUnlockNow}>
-                {m.repo_button_unlock()}
-              </MenuItem>
-              <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
-                {m.plan_button_clear_history()}
-              </MenuItem>
-            </MenuContent>
-          </MenuRoot>
-        </Group>
-      </Flex>
-
-      <TabsRoot defaultValue="tree" lazyMount>
+      <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>
-          <TabsTrigger value="tree">{m.repo_tab_tree()}</TabsTrigger>
-          <TabsTrigger value="list">{m.repo_tab_list()}</TabsTrigger>
+          <TabsTrigger value="tree" data-testid="view-tab-tree">
+            {m.repo_tab_tree()}
+          </TabsTrigger>
+          <TabsTrigger value="list" data-testid="view-tab-list">
+            {m.repo_tab_list()}
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="tree">
@@ -170,9 +313,6 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         </TabsContent>
 
         <TabsContent value="list">
-          <Heading size="md" mb={4}>
-            {m.repo_history_title()}
-          </Heading>
           <OperationListView
             req={create(GetOperationsRequestSchema, {
               selector: {

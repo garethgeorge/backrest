@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -51,11 +50,16 @@ var (
 	commit  = "unknown"
 )
 
+// onOpLogReady, when set, is invoked with the OpLog once it is constructed.
+// The tray build (-tags tray) uses it to drive a status-reflecting menu bar
+// icon. It stays nil in non-tray builds, so this adds no behavior there.
+var onOpLogReady func(*oplog.OpLog)
+
 func runApp() {
 	flag.Parse()
 	if *printVersion {
 		fmt.Printf("backrest version: %s, commit: %s\n", version, commit)
-		return
+		os.Exit(0)
 	}
 	installLoggers(version, commit)
 
@@ -88,6 +92,13 @@ func runApp() {
 	}
 	defer opLogStore.Close()
 
+	// onOpLogReady lets the system tray (when built with -tags tray) observe
+	// operation status in-process to reflect backup state in its icon. It is
+	// nil in non-tray builds.
+	if onOpLogReady != nil {
+		onOpLogReady(opLog)
+	}
+
 	logStore, unsubscribeLogStore, err := newLogStore(opLog)
 	if err != nil {
 		zap.L().Fatal("error creating log store", zap.Error(err))
@@ -104,7 +115,7 @@ func runApp() {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}
 
-	kvdbPath := path.Join(env.DataDir(), "kvdb.sqlite")
+	kvdbPath := filepath.Join(env.DataDir(), "kvdb.sqlite")
 	sharedKvdb, err := kvstore.NewSqliteDbForKvStore(kvdbPath)
 	if err != nil {
 		zap.L().Fatal("error creating general kvstore database pool", zap.Error(err))
@@ -151,22 +162,37 @@ func createConfigStore() config.ConfigStore {
 }
 
 func newOpLog(cfg *v1.Config) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
-	oplogFile := path.Join(env.DataDir(), "oplog.sqlite")
-	opstore, err := sqlitestore.NewSqliteStore(oplogFile)
+	oplogFile := filepath.Join(env.DataDir(), "oplog.sqlite")
+	opLog, opstore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
 	if errors.Is(err, sqlitestore.ErrLocked) {
 		zap.L().Fatal("oplog is locked by another instance of backrest", zap.String("data_dir", env.DataDir()))
-	} else if err != nil {
-		zap.L().Warn("operation log may be corrupted, if errors recur delete the file and restart. Your backups stored in your repos are safe.", zap.String("oplog_file", oplogFile))
+	}
+	return opLog, opstore, err
+}
+
+func openOpLog(oplogFile string, cfg *v1.Config, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+	opstore, err := sqlitestore.OpenSqliteStoreWithMigration(oplogFile, func(store *sqlitestore.SqliteStore) error {
+		if err := migratePopulateGuids(store, cfg); err != nil {
+			return fmt.Errorf("populate repo GUIDs: %w", err)
+		}
+		log, err := oplog.NewOpLog(store)
+		if err != nil {
+			return fmt.Errorf("create oplog: %w", err)
+		}
+		if applyMigrations != nil {
+			if err := applyMigrations(log); err != nil {
+				return fmt.Errorf("apply oplog migrations: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, nil, err
 	}
-	migratePopulateGuids(opstore, cfg)
 	log, err := oplog.NewOpLog(opstore)
 	if err != nil {
-		opstore.Close()
+		_ = opstore.Close()
 		return nil, nil, err
-	}
-	if err := oplog.ApplyMigrations(log); err != nil {
-		zap.S().Fatalf("error applying oplog migrations: %v", err)
 	}
 	return log, opstore, nil
 }
@@ -198,7 +224,7 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 }
 
 func newAuthenticator(configMgr *config.ConfigManager) *auth.Authenticator {
-	secretFile := path.Join(env.DataDir(), "jwt-secret")
+	secretFile := filepath.Join(env.DataDir(), "jwt-secret")
 	data, err := os.ReadFile(secretFile)
 	if err != nil {
 		zap.L().Info("generating new auth secret")
@@ -381,11 +407,13 @@ func installLoggers(version, commit string) {
 	zap.L().Info("backrest starting", zap.String("version", version), zap.String("commit", commit), zap.String("log_dir", logsDir))
 }
 
-func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) {
+func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) error {
 	repoToGUID := make(map[string]string)
-	for _, repo := range cfg.Repos {
-		if repo.Guid != "" {
-			repoToGUID[repo.Id] = repo.Guid
+	if cfg != nil {
+		for _, repo := range cfg.Repos {
+			if repo.Guid != "" {
+				repoToGUID[repo.Id] = repo.Guid
+			}
 		}
 	}
 	getGuid := func(id string) string {
@@ -410,8 +438,9 @@ func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) {
 		migratedOpCount++
 		return op, nil
 	}); err != nil {
-		zap.L().Fatal("error populating repo GUIDs for existing operations", zap.Error(err))
+		return fmt.Errorf("error populating repo GUIDs for existing operations: %w", err)
 	} else if migratedOpCount > 0 {
 		zap.L().Info("populated repo GUIDs for existing operations", zap.Int("count", migratedOpCount))
 	}
+	return nil
 }

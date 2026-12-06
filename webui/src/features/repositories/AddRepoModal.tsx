@@ -1,16 +1,22 @@
 import {
-  Stack,
-  Flex,
-  Input,
-  Text as CText,
-  Grid,
-  Code,
   Box,
+  Code,
+  Flex,
+  Grid,
+  Input,
+  Stack,
+  Text as CText,
 } from "@chakra-ui/react";
-import { EnumSelector, EnumOption } from "../../components/common/EnumSelector";
-
+import { create, fromJson, toJson } from "@bufbuild/protobuf";
 import React, { useEffect, useRef, useState } from "react";
-import { useShowModal } from "../../components/common/ModalManager";
+import {
+  FiAlertTriangle,
+  FiClock,
+  FiLink,
+  FiSliders,
+  FiTag,
+  FiZap,
+} from "react-icons/fi";
 import {
   CommandPrefix_CPUNiceLevel,
   CommandPrefix_IONiceLevel,
@@ -21,33 +27,43 @@ import {
 import {
   AddRepoRequestSchema,
   CheckRepoExistsRequestSchema,
+  RemoveRepoRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
-import { StringValueSchema } from "../../../gen/ts/types/value_pb";
-import { URIAutocomplete } from "../../components/common/URIAutocomplete";
-import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { namePattern } from "../../lib/util";
 import { backrestService } from "../../api/client";
-import { ConfirmButton } from "../../components/common/SpinButton";
 import { useConfig } from "../../app/provider";
-import {
-  ScheduleFormItem,
-  ScheduleDefaultsInfrequent,
-  ScheduleDefaultsDaily,
-} from "../../components/common/ScheduleFormItem";
-import { isWindows } from "../../state/buildcfg";
-import { create, fromJson, toJson } from "@bufbuild/protobuf";
-import * as m from "../../paraglide/messages";
-import { Button } from "../../components/ui/button";
-import { Field } from "../../components/ui/field";
-import { PasswordInput } from "../../components/ui/password-input";
-import { NumberInputField } from "../../components/common/NumberInput";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { DynamicList } from "../../components/common/DynamicList";
+import { EnumOption, EnumSelector } from "../../components/common/EnumSelector";
 import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
-import { DynamicList } from "../../components/common/DynamicList";
+import { useShowModal } from "../../components/common/ModalManager";
+import { NumberInputField } from "../../components/common/NumberInput";
+import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
-  DialogActionTrigger,
+  ScheduleDefaultsDaily,
+  ScheduleDefaultsInfrequent,
+  ScheduleFormItem,
+} from "../../components/common/ScheduleFormItem";
+import { SectionCard } from "../../components/common/SectionCard";
+import { ConfirmButton } from "../../components/common/SpinButton";
+import { StatusBanner } from "../../components/common/StatusBanner";
+import { ToggleField } from "../../components/common/ToggleField";
+import {
+  TwoPaneModal,
+  TwoPaneSection,
+  type SectionDef,
+} from "../../components/common/TwoPaneModal";
+import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import {
+  AccordionItem,
+  AccordionItemContent,
+  AccordionItemTrigger,
+  AccordionRoot,
+} from "../../components/ui/accordion";
+import { Button } from "../../components/ui/button";
+import {
   DialogBody,
   DialogCloseTrigger,
   DialogContent,
@@ -56,27 +72,20 @@ import {
   DialogRoot,
   DialogTitle,
 } from "../../components/ui/dialog";
+import { Field } from "../../components/ui/field";
+import { PasswordInput } from "../../components/ui/password-input";
+import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import * as m from "../../paraglide/messages";
+import { isWindows } from "../../state/buildcfg";
 import {
-  FiTag,
-  FiLink,
-  FiClock,
-  FiZap,
-  FiSliders,
-} from "react-icons/fi";
-import {
-  TwoPaneModal,
-  TwoPaneSection,
-  type SectionDef,
-} from "../../components/common/TwoPaneModal";
-import { SectionCard } from "../../components/common/SectionCard";
-import { ToggleField } from "../../components/common/ToggleField";
-import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
-import {
-  AccordionRoot,
-  AccordionItem,
-  AccordionItemTrigger,
-  AccordionItemContent,
-} from "../../components/ui/accordion";
+  applySftpConfigToFlags,
+  extractSftpFieldsFromFlags,
+  hasCustomSftpFlags,
+  isHostKeyError,
+  splitShellTokens,
+  type SftpFieldsState,
+} from "./sftpFlags";
+import { SftpConfigSection } from "./SftpConfigSection";
 
 const repoDefaults = create(RepoSchema, {
   prunePolicy: {
@@ -127,189 +136,13 @@ const repoDefaults = create(RepoSchema, {
   },
 });
 
-interface ConfirmationState {
-  open: boolean;
-  title: string;
-  content: React.ReactNode;
-  onOk: () => void;
-}
-
-interface SftpConfigSectionProps {
-  uri: string | undefined;
-  identityFile: string;
-  onChangeIdentityFile: (path: string) => void;
-  port: number | null;
-  onChangePort: (port: number | null) => void;
-  knownHostsPath: string;
-  onChangeKnownHostsPath: (path: string) => void;
-  isWindows: boolean;
-}
-
-const SftpConfigSection = ({
-  uri,
-  identityFile,
-  onChangeIdentityFile,
-  port,
-  onChangePort,
-  knownHostsPath,
-  onChangeKnownHostsPath,
-  isWindows,
-}: SftpConfigSectionProps) => {
-  const [setupLoading, setSetupLoading] = useState(false);
-  const [generatedPublicKey, setGeneratedPublicKey] = useState<string | null>(null);
-  const [hostKeyWarning, setHostKeyWarning] = useState<string | null>(null);
-  const [keyCopied, setKeyCopied] = useState(false);
-
-  if (isWindows) return null;
-
-  const handleGenerateKey = async () => {
-    setSetupLoading(true);
-    setGeneratedPublicKey(null);
-    setHostKeyWarning(null);
-    try {
-      if (!uri) return;
-
-      const authority = uri.replace("sftp:", "").split("/")[0];
-      const hostPart = authority.includes("@") ? authority.split("@")[1] : authority;
-      let host = hostPart;
-      let defaultPort = "22";
-      if (hostPart.includes(":")) {
-        [host, defaultPort] = hostPart.split(":");
-      }
-
-      const res = await backrestService.setupSftp({
-        host,
-        port: port ? port.toString() : defaultPort,
-        username: "",
-      });
-
-      onChangeIdentityFile(res.keyPath);
-      onChangeKnownHostsPath(res.knownHostsPath);
-      if (res.publicKey) {
-        setGeneratedPublicKey(res.publicKey);
-      }
-      if (res.error) {
-        setHostKeyWarning(res.error);
-      }
-      alerts.success("Generated SSH keypair at " + res.keyPath);
-    } catch (e: any) {
-      alerts.error(formatErrorAlert(e, "SFTP Setup Failed"));
-    } finally {
-      setSetupLoading(false);
-    }
-  };
-
-  return (
-    <Stack gap={4} ml={2} borderLeftWidth={2} pl={4}>
-      {!generatedPublicKey && !identityFile && (
-        <AccordionRoot collapsible variant="enclosed">
-          <AccordionItem value="bootstrap">
-            <AccordionItemTrigger>
-              Setup SSH Key (Optional)
-            </AccordionItemTrigger>
-            <AccordionItemContent>
-              <Stack gap={3} p={2}>
-                <CText fontSize="sm">
-                  Click "Generate Key" to create an SSH key pair for this host.
-                  Backrest will attempt to scan the host key into known_hosts automatically.
-                  You will then need to add the generated public key to{" "}
-                  <Code>~/.ssh/authorized_keys</Code> on the remote server.
-                </CText>
-                <Button
-                  size="sm"
-                  onClick={handleGenerateKey}
-                  loading={setupLoading}
-                >
-                  Generate Key
-                </Button>
-              </Stack>
-            </AccordionItemContent>
-          </AccordionItem>
-        </AccordionRoot>
-      )}
-
-      {generatedPublicKey && (
-        <Box p={4} borderWidth={1} borderRadius="md" bg="bg.subtle">
-          <Stack gap={2}>
-            <CText fontWeight="bold" color="green.500">
-              Key Generated Successfully!
-            </CText>
-            <CText fontSize="sm">
-              Add the following public key to <Code>~/.ssh/authorized_keys</Code> on the remote server:
-            </CText>
-            <Box position="relative">
-              <Code
-                p={3}
-                display="block"
-                whiteSpace="pre-wrap"
-                wordBreak="break-all"
-              >
-                {generatedPublicKey}
-              </Code>
-              <Box position="absolute" top={1} right={1}>
-                <Button
-                  size="xs"
-                  onClick={() => {
-                    navigator.clipboard.writeText(generatedPublicKey || "");
-                    setKeyCopied(true);
-                    setTimeout(() => setKeyCopied(false), 2000);
-                  }}
-                  colorPalette={keyCopied ? "green" : undefined}
-                >
-                  {keyCopied ? "Copied!" : "Copy"}
-                </Button>
-              </Box>
-            </Box>
-            {hostKeyWarning && (
-              <Box p={3} borderWidth={1} borderRadius="md" borderColor="yellow.400" bg="yellow.subtle">
-                <CText fontSize="sm" color="yellow.700">
-                  <strong>Host key scan failed:</strong> {hostKeyWarning}
-                </CText>
-              </Box>
-            )}
-          </Stack>
-        </Box>
-      )}
-
-      <Field
-        label="SFTP Identity File"
-        helperText="Optional: Path to an SSH identity file for SFTP authentication. This path must be accessible on the machine running backrest."
-      >
-        <Input
-          placeholder="/home/user/.ssh/id_rsa"
-          value={identityFile}
-          onChange={(e) => onChangeIdentityFile(e.target.value)}
-        />
-      </Field>
-
-      <Field
-        label="SFTP Port"
-        helperText="Optional: Specify a custom port for SFTP connection. Defaults to 22."
-      >
-        <NumberInputField
-          value={port ? port.toString() : undefined}
-          onValueChange={(e) => onChangePort(e.valueAsNumber)}
-          min={1}
-          max={65535}
-          defaultValue={"22"}
-        />
-      </Field>
-
-      <Field
-        label="Known Hosts File"
-        helperText="Optional: Path to a known_hosts file for host key verification. Populated automatically by Setup Keys."
-      >
-        <Input
-          placeholder="/home/user/.ssh/known_hosts"
-          value={knownHostsPath}
-          onChange={(e) => onChangeKnownHostsPath(e.target.value)}
-        />
-      </Field>
-    </Stack>
-  );
-};
-
-export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | null, onSaveOverride?: (repo: Repo) => Promise<void> }) => {
+export const AddRepoModal = ({
+  template,
+  onSaveOverride,
+}: {
+  template: Repo | null;
+  onSaveOverride?: (repo: Repo) => Promise<void>;
+}) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
@@ -324,15 +157,17 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
   const [sftpIdentityFile, setSftpIdentityFile] = useState("");
   const [sftpPort, setSftpPort] = useState<number | null>(null);
   const [sftpKnownHostsPath, setSftpKnownHostsPath] = useState("");
+  const [hostKeyDialogOpen, setHostKeyDialogOpen] = useState(false);
 
-  const flagsRef = useRef<string[]>([]);
+  const syncSftpStateFromFlags = (flags: string[]) => {
+    const extracted = extractSftpFieldsFromFlags(flags);
+    setSftpIdentityFile(extracted.identityFile);
+    setSftpPort(extracted.port);
+    setSftpKnownHostsPath(extracted.knownHostsPath);
+  };
 
-  const [confirmation, setConfirmation] = useState<ConfirmationState>({
-    open: false,
-    title: "",
-    content: null,
-    onOk: () => { },
-  });
+  const isSftpUri = !!getAtPath(formData, ["uri"])?.startsWith("sftp:");
+  const prevIsSftpRef = useRef(isSftpUri);
 
   useEffect(() => {
     setFormData(
@@ -341,109 +176,87 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
         : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
     );
 
-    setSftpIdentityFile("");
-    setSftpPort(null);
-    setSftpKnownHostsPath("");
-
-    if (template?.uri?.startsWith("sftp:")) {
-      const sftpArgsFlag = (template.flags || []).find(
-        (f) => f.includes("sftp.args") || f.includes("sftp.command"),
-      );
-      if (sftpArgsFlag) {
-        const argsMatch = sftpArgsFlag.match(/sftp\.args=['"]?(.+?)['"]?\s*$/);
-        if (argsMatch) {
-          const argsStr = argsMatch[1].replace(/^'|'$/g, "");
-          const identityMatch = argsStr.match(/-i\s+["']?([^\s"']+)["']?/);
-          if (identityMatch) setSftpIdentityFile(identityMatch[1]);
-          const portMatch = argsStr.match(/-p\s+(\d+)/);
-          if (portMatch) setSftpPort(parseInt(portMatch[1], 10));
-          const knownHostsMatch = argsStr.match(
-            /-oUserKnownHostsFile=["']?([^\s"']+)["']?/,
-          );
-          if (knownHostsMatch) setSftpKnownHostsPath(knownHostsMatch[1]);
-        }
-      }
+    const templateIsSftp = !!template?.uri?.startsWith("sftp:");
+    prevIsSftpRef.current = templateIsSftp;
+    if (templateIsSftp) {
+      syncSftpStateFromFlags(template!.flags || []);
+    } else {
+      setSftpIdentityFile("");
+      setSftpPort(null);
+      setSftpKnownHostsPath("");
     }
   }, [template]);
 
-  const updateField = (path: string[], value: any) => {
+  useEffect(() => {
+    const wasSftp = prevIsSftpRef.current;
+    prevIsSftpRef.current = isSftpUri;
+    if (!wasSftp && isSftpUri) {
+      syncSftpStateFromFlags((getAtPath(formData, ["flags"]) as string[]) || []);
+    }
+  }, [isSftpUri]);
+
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
+  };
+
+  const getField = (path: string[]) => getAtPath(formData, path);
+
+  const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
+    const nextFields: SftpFieldsState = {
+      identityFile: updates.identityFile ?? sftpIdentityFile,
+      port: updates.port !== undefined ? updates.port : sftpPort,
+      knownHostsPath: updates.knownHostsPath ?? sftpKnownHostsPath,
+    };
+    if (updates.identityFile !== undefined) {
+      setSftpIdentityFile(updates.identityFile);
+    }
+    if (updates.port !== undefined) {
+      setSftpPort(updates.port);
+    }
+    if (updates.knownHostsPath !== undefined) {
+      setSftpKnownHostsPath(updates.knownHostsPath);
+    }
+
     setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        curr[path[i]] = curr[path[i]] ? { ...curr[path[i]] } : {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
+      if (!prev?.uri?.startsWith("sftp:")) return prev;
+      const nextFlags = applySftpConfigToFlags(prev.flags || [], nextFields);
+      return setAtPath(prev, ["flags"], nextFlags);
     });
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
-
-  flagsRef.current = (formData.flags as string[]) || [];
-
-  useEffect(() => {
-    const uri = getField(["uri"]);
-    if (!uri?.startsWith("sftp:")) {
-      return;
-    }
-
-    const currentFlags = flagsRef.current;
-    const newFlags = currentFlags.filter(
-      (f: string) =>
-        f && !f.includes("sftp.args") && !f.includes("sftp.command"),
-    );
-
-    let sftpArgs = "-oBatchMode=yes";
-
-    if (sftpIdentityFile) {
-      let cleanPath = sftpIdentityFile;
-      if (cleanPath.startsWith("@")) {
-        cleanPath = cleanPath.substring(1);
-      }
-      sftpArgs += ` -i "${cleanPath}"`;
-    }
-
-    if (sftpPort && sftpPort !== 0 && sftpPort !== 22) {
-      sftpArgs += ` -p ${sftpPort}`;
-    }
-
-    if (sftpKnownHostsPath) {
-      sftpArgs += ` -oUserKnownHostsFile="${sftpKnownHostsPath}"`;
-    }
-
-    newFlags.push(`--option=sftp.args='${sftpArgs}'`);
-
-    const sortedCurrent = [...currentFlags].sort();
-    const sortedNew = [...newFlags].sort();
-
-    if (JSON.stringify(sortedCurrent) !== JSON.stringify(sortedNew)) {
-      updateField(["flags"], newFlags);
-    }
-  }, [
-    getField(["uri"]),
-    sftpIdentityFile,
-    sftpPort,
-    sftpKnownHostsPath,
-  ]);
-
   if (!config) return null;
 
-  const validateLocal = async () => {
+  const hasCustomSftp = hasCustomSftpFlags(
+    (getField(["flags"]) as string[]) || [],
+  );
+
+  const renderHostKeyUntrustedContent = () => {
+    let guidance: string;
+    if (isWindows) {
+      guidance = m.add_repo_modal_to_proceed_known_hosts_windows();
+    } else if (!sftpIdentityFile && !hasCustomSftp) {
+      guidance =
+        m.add_repo_modal_to_proceed_manually_add_the_correct_host_key_to_your_known_h();
+    } else {
+      guidance = m.add_repo_modal_to_proceed_known_hosts_manual_unix();
+    }
+    return (
+      <>
+        {m.add_repo_modal_the_host_key_for_this_sftp_server_is_not_known_or_does_not_m()}
+        <br />
+        <br />
+        {guidance}
+      </>
+    );
+  };
+
+  const validateLocal = () => {
     const id = getField(["id"]);
     if (!id?.trim()) {
       throw new Error(m.add_repo_modal_error_repo_name_required());
     }
     if (!namePattern.test(id)) {
-      throw new Error(m.add_plan_modal_validation_plan_name_pattern());
+      throw new Error(m.settings_auth_name_pattern());
     }
     if (!template && config.repos.find((r) => r.id === id)) {
       throw new Error(m.add_repo_modal_error_repo_exists());
@@ -454,10 +267,13 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
       throw new Error(m.add_repo_modal_error_uri_required());
     }
 
-    await envVarSetValidator(formData);
+    const env = getField(["env"]);
+    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e.trim()))) {
+      throw new Error(m.add_repo_modal_error_env_format());
+    }
 
     const flags = getField(["flags"]);
-    if (flags && flags.some((f: string) => !/^\-\-?.*$/.test(f))) {
+    if (flags && flags.some((f: string) => !/^\-\-?.*$/.test(f.trim()))) {
       throw new Error(m.add_repo_modal_error_flag_format());
     }
   };
@@ -467,7 +283,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
     try {
       setConfig(
         await backrestService.removeRepo(
-          create(StringValueSchema, { value: template!.id }),
+          create(RemoveRepoRequestSchema, { repoId: template!.id }),
         ),
       );
       showModal(null);
@@ -489,73 +305,41 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
   const handleOk = async () => {
     setConfirmLoading(true);
     try {
-      await validateLocal();
+      validateLocal();
 
-      const doSubmit = async () => {
-        const repo = fromJson(RepoSchema, formData, {
-          ignoreUnknownFields: true,
-        });
+      const repo = fromJson(RepoSchema, formData, {
+        ignoreUnknownFields: true,
+      });
 
-        if (onSaveOverride) {
-          await onSaveOverride(repo);
-          showModal(null);
-          alerts.success(m.add_repo_modal_success_updated({ uri: repo.uri }));
-          return;
-        }
+      if (onSaveOverride) {
+        await onSaveOverride(repo);
+        showModal(null);
+        alerts.success(m.add_repo_modal_success_updated({ uri: repo.uri }));
+        return;
+      }
 
-        const req = create(AddRepoRequestSchema, {
-          repo: repo,
-        });
-
-        if (template !== null) {
-          setConfig(await backrestService.addRepo(req));
-          showModal(null);
-          alerts.success(m.add_repo_modal_success_updated({ uri: repo.uri }));
-        } else {
-          setConfig(await backrestService.addRepo(req));
-          showModal(null);
-          alerts.success(m.add_repo_modal_success_added({ uri: repo.uri }));
-        }
-
-        try {
-          await backrestService.listSnapshots({ repoId: repo.id });
-        } catch (e: any) {
-          alerts.error(
-            formatErrorAlert(e, m.add_repo_modal_error_list_snapshots()),
-          );
-        }
-      };
+      const req = create(AddRepoRequestSchema, { repo });
+      setConfig(await backrestService.addRepo(req));
+      showModal(null);
+      alerts.success(
+        template !== null
+          ? m.add_repo_modal_success_updated({ uri: repo.uri })
+          : m.add_repo_modal_success_added({ uri: repo.uri }),
+      );
 
       try {
-        await doSubmit();
+        await backrestService.listSnapshots({ repoId: repo.id });
       } catch (e: any) {
-        if (
-          e.message &&
-          e.message.includes("SFTP host key verification failed")
-        ) {
-          setConfirmation({
-            open: true,
-            title: "Unknown SFTP Host Key",
-            content: (
-              <>
-                The host key for this SFTP server is not known.
-                <br />
-                <br />
-                To proceed, please manually add the host key to your known_hosts file, or use the "Bootstrap SSH Key" section below to generate and authorize a key.
-              </>
-            ),
-            onOk: () => {
-              setConfirmation((prev) => ({ ...prev, open: false }));
-            },
-          });
-        } else {
-          throw e;
-        }
+        alerts.error(
+          formatErrorAlert(e, m.add_repo_modal_error_list_snapshots()),
+        );
       }
     } catch (e: any) {
-      alerts.error(
-        formatErrorAlert(e, m.add_plan_modal_error_operation_prefix()),
-      );
+      if (isHostKeyError(e?.message)) {
+        setHostKeyDialogOpen(true);
+      } else {
+        alerts.error(formatErrorAlert(e, m.settings_error_operation()));
+      }
     } finally {
       setConfirmLoading(false);
     }
@@ -564,56 +348,40 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
   const handleTest = async () => {
     setConfirmLoading(true);
     try {
-      await validateLocal();
-      const doCheck = async () => {
-        const repo = fromJson(RepoSchema, formData, {
-          ignoreUnknownFields: true,
-        });
-        const req = create(CheckRepoExistsRequestSchema, {
-          repo: repo,
-        });
+      validateLocal();
+      const repo = fromJson(RepoSchema, formData, {
+        ignoreUnknownFields: true,
+      });
+      const req = create(CheckRepoExistsRequestSchema, { repo });
 
-        const response = await backrestService.checkRepoExists(req);
+      const response = await backrestService.checkRepoExists(req);
 
-        if (response.hostKeyUntrusted) {
-          setConfirmation({
-            open: true,
-            title: "Unknown SFTP Host Key",
-            content: (
-              <>
-                The host key for this SFTP server is not known.
-                <br />
-                <br />
-                To proceed, please manually add the host key to your known_hosts file, or use the "Bootstrap SSH Key" section below to generate and authorize a key.
-              </>
-            ),
-            onOk: () => {
-              setConfirmation((prev) => ({ ...prev, open: false }));
-            },
-          });
-          return;
-        }
+      if (response.hostKeyUntrusted || isHostKeyError(response.error)) {
+        setHostKeyDialogOpen(true);
+        return;
+      }
 
-        if (response.error) {
-          throw new Error(response.error);
-        }
+      if (response.error) {
+        throw new Error(response.error);
+      }
 
-        if (response.exists) {
-          alerts.success(
-            m.add_repo_modal_test_success_existing({ uri: repo.uri }),
-          );
-        } else {
-          alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
-        }
-      };
-
-      try {
-        await doCheck();
-      } catch (e: any) {
-        alerts.error(formatErrorAlert(e, m.add_repo_modal_test_error()));
+      if (response.exists) {
+        alerts.success(
+          m.add_repo_modal_test_success_existing({ uri: repo.uri }),
+        );
+      } else if (template && repo.uri !== template.uri) {
+        alerts.error(
+          m.add_repo_modal_test_error_not_found_on_edit({ uri: repo.uri }),
+        );
+      } else {
+        alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
       }
     } catch (e: any) {
-      alerts.error(formatErrorAlert(e, m.add_repo_modal_test_error()));
+      if (isHostKeyError(e?.message)) {
+        setHostKeyDialogOpen(true);
+      } else {
+        alerts.error(formatErrorAlert(e, m.add_repo_modal_test_error()));
+      }
     } finally {
       setConfirmLoading(false);
     }
@@ -638,7 +406,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
     {
       label: "IO_DEFAULT",
       value: "IO_DEFAULT",
-      description: "Default system priority",
+      description: m.add_repo_modal_default_system_priority(),
     },
   ];
 
@@ -661,68 +429,30 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
   ];
 
   const sections: SectionDef[] = [
-    { id: "identity", label: "Identity", icon: <FiTag size={14} /> },
-    { id: "connection", label: "Connection", icon: <FiLink size={14} /> },
-    { id: "scheduling", label: "Scheduling", icon: <FiClock size={14} /> },
-    { id: "hooks", label: "Hooks", icon: <FiZap size={14} /> },
-    { id: "advanced", label: "Advanced", icon: <FiSliders size={14} /> },
+    { id: "identity", label: m.add_repo_modal_identity(), icon: <FiTag size={14} /> },
+    { id: "connection", label: m.add_repo_modal_connection(), icon: <FiLink size={14} /> },
+    { id: "scheduling", label: m.add_repo_modal_scheduling(), icon: <FiClock size={14} /> },
+    { id: "hooks", label: m.add_repo_modal_hooks(), icon: <FiZap size={14} /> },
+    { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
-
-  const footer = (
-    <Flex gap={2} justify="flex-end" width="full">
-      <Button
-        variant="outline"
-        disabled={confirmLoading}
-        onClick={() => showModal(null)}
-      >
-        {m.add_plan_modal_button_cancel()}
-      </Button>
-      {template && (
-        <ConfirmButton
-          danger
-          onClickAsync={handleDestroy}
-          confirmTitle={m.add_plan_modal_button_confirm_delete()}
-        >
-          {m.add_plan_modal_button_delete()}
-        </ConfirmButton>
-      )}
-      {!isRemoteOrigin && (
-        <>
-          <Button
-            variant="subtle"
-            loading={confirmLoading}
-            onClick={handleTest}
-          >
-            {m.add_repo_modal_test_config()}
-          </Button>
-          <Button loading={confirmLoading} onClick={handleOk}>
-            {m.add_plan_modal_button_submit()}
-          </Button>
-        </>
-      )}
-    </Flex>
-  );
 
   return (
     <>
       <DialogRoot
-        open={confirmation.open}
-        onOpenChange={(e) =>
-          setConfirmation((prev) => ({ ...prev, open: e.open }))
-        }
+        open={hostKeyDialogOpen}
+        onOpenChange={(e) => setHostKeyDialogOpen(e.open)}
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{confirmation.title}</DialogTitle>
+            <DialogTitle>{m.add_repo_modal_unknown_sftp_host_key()}</DialogTitle>
           </DialogHeader>
-          <DialogBody>{confirmation.content}</DialogBody>
+          <DialogBody>{renderHostKeyUntrustedContent()}</DialogBody>
           <DialogFooter>
-            <DialogActionTrigger asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogActionTrigger>
-            <Button onClick={confirmation.onOk}>Confirm</Button>
+            <Button size="sm" onClick={() => setHostKeyDialogOpen(false)}>
+              {m.button_close()}
+            </Button>
           </DialogFooter>
-          <DialogCloseTrigger />
+          <DialogCloseTrigger aria-label={m.button_close()} />
         </DialogContent>
       </DialogRoot>
 
@@ -736,23 +466,66 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
         }
         headerIcon={<FiTag size={14} />}
         sections={sections}
-        footer={footer}
+        footerMode="submit"
+        leftActions={
+          template ? (
+            <ConfirmButton
+              danger
+              variant="outline"
+              size="sm"
+              onClickAsync={handleDestroy}
+              confirmTitle={m.add_plan_modal_button_confirm_delete()}
+            >
+              {m.add_plan_modal_button_delete()}
+            </ConfirmButton>
+          ) : undefined
+        }
+        extraActions={
+          !isRemoteOrigin ? (
+            <Button
+              variant="outline"
+              size="sm"
+              loading={confirmLoading}
+              onClick={handleTest}
+              data-testid="add-repo-test-config"
+            >
+              {m.add_repo_modal_test_config()}
+            </Button>
+          ) : undefined
+        }
+        onSubmit={handleOk}
+        submitLabel={m.add_plan_modal_button_submit()}
+        submitting={confirmLoading}
+        hideSubmit={isRemoteOrigin}
+        submitTestId="add-repo-submit"
       >
-        <Box opacity={isRemoteOrigin ? 0.7 : 1} pointerEvents={isRemoteOrigin ? "none" : undefined}>
-          {isRemoteOrigin && (
-            <Box p={3} mb={4} borderWidth={1} borderRadius="md" bg="blue.subtle" borderColor="blue.400" pointerEvents="auto">
-              <CText fontSize="sm">
-                This repository is managed by remote instance <strong>{template?.originInstanceId}</strong> and cannot be edited. You may delete it to remove the local copy.
-              </CText>
-            </Box>
-          )}
+        {isRemoteOrigin && (
+          <StatusBanner status="info" mb={4}>
+            <CText>
+              {m.add_repo_modal_this_repository_is_managed_by_remote_instance()}{" "}
+              <strong>{template?.originInstanceId}</strong>{" "}
+              {m.add_repo_modal_and_cannot_be_edited_you_may_delete_it_to_remove_the_local_c()}
+            </CText>
+          </StatusBanner>
+        )}
 
+        <fieldset
+          disabled={isRemoteOrigin}
+          style={{
+            border: 0,
+            padding: 0,
+            margin: 0,
+            minWidth: 0,
+            opacity: isRemoteOrigin ? 0.7 : 1,
+            pointerEvents: isRemoteOrigin ? "none" : undefined,
+          }}
+        >
           {/* Identity Section */}
           <TwoPaneSection id="identity">
             <SectionCard
               icon={<FiTag size={16} />}
-              title="Identity"
-              description="Display name, identifiers, and unlock behaviour."
+              title={m.add_repo_modal_identity()}
+              description={m.add_repo_modal_display_name_identifiers_and_unlock_behaviour()}
             >
               <Stack gap={4}>
                 <Field
@@ -767,17 +540,17 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                     !!getField(["id"]) &&
                     (!namePattern.test(getField(["id"])) ||
                       (!template &&
-                        !!config.repos.find(
-                          (r) => r.id === getField(["id"]),
-                        )))
+                        !!config.repos.find((r) => r.id === getField(["id"]))))
                   }
                   errorText={
                     !!getField(["id"]) && !namePattern.test(getField(["id"]))
-                      ? m.add_plan_modal_validation_plan_name_pattern()
+                      ? m.settings_auth_name_pattern()
                       : m.add_repo_modal_error_repo_exists()
                   }
                 >
                   <Input
+                    size="sm"
+                    data-testid="add-repo-name"
                     value={getField(["id"])}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                       updateField(["id"], e.target.value)
@@ -792,18 +565,20 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                   onChange={(v) => updateField(["autoUnlock"], v)}
                   label={m.add_repo_modal_field_auto_unlock()}
                   hint={m.add_repo_modal_field_auto_unlock_tooltip()}
+                  disabled={isRemoteOrigin}
                 />
 
                 <ToggleField
                   checked={getField(["shared"]) || false}
                   onChange={(v) => updateField(["shared"], v)}
-                  label="Shared"
+                  label={m.add_repo_modal_shared()}
                   hint="If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
+                  disabled={isRemoteOrigin}
                 />
                 {getField(["shared"]) && (
-                  <CText fontSize="sm" color="orange.500">
-                    {m.add_repo_modal_shared_forget_hint()}
-                  </CText>
+                  <StatusBanner status="warning">
+                    <CText>{m.add_repo_modal_shared_forget_hint()}</CText>
+                  </StatusBanner>
                 )}
               </Stack>
             </SectionCard>
@@ -813,8 +588,8 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
           <TwoPaneSection id="connection">
             <SectionCard
               icon={<FiLink size={16} />}
-              title="Connection"
-              description="Where the repo lives and how Backrest authenticates."
+              title={m.add_repo_modal_connection()}
+              description={m.add_repo_modal_where_the_repo_lives_and_how_backrest_authenticates()}
             >
               <Stack gap={4}>
                 <Field
@@ -827,43 +602,61 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                         <li>{m.add_repo_modal_field_uri_tooltip_s3()}</li>
                         <li>{m.add_repo_modal_field_uri_tooltip_sftp()}</li>
                         <li>
-                          {m.add_repo_modal_field_uri_tooltip_see()}{" "}
+                          {m.add_repo_modal_guide_text_p1()}{" "}
                           <a
                             href="https://restic.readthedocs.io/en/latest/030_preparing_a_new_repo.html#preparing-a-new-repository"
                             target="_blank"
                             style={{ textDecoration: "underline" }}
                           >
-                            {m.add_repo_modal_field_uri_tooltip_restic_docs()}
+                            {m.add_plan_modal_field_excludes_tooltip_link()}
                           </a>{" "}
                           {m.add_repo_modal_field_uri_tooltip_info()}
                         </li>
                       </Box>
+                      {template && !isRemoteOrigin && (
+                        <Box mt={2} color="fg.muted">
+                          {m.add_repo_modal_field_uri_edit_hint()}
+                        </Box>
+                      )}
                     </>
                   }
                   required
                 >
                   <URIAutocomplete
-                    disabled={!!template}
+                    size="sm"
+                    disabled={isRemoteOrigin}
                     value={getField(["uri"])}
                     onChange={(val: string) => updateField(["uri"], val)}
+                    inputProps={{ "data-testid": "add-repo-uri" }}
                   />
                 </Field>
 
-                {getField(["uri"])?.startsWith("sftp:") && (
+                {!!template &&
+                  !isRemoteOrigin &&
+                  (getField(["uri"]) || "") !== template.uri && (
+                    <StatusBanner
+                      status="warning"
+                      icon={<FiAlertTriangle />}
+                      data-testid="add-repo-uri-change-warning"
+                    >
+                      <CText>{m.add_repo_modal_warning_uri_change()}</CText>
+                    </StatusBanner>
+                  )}
+
+                {isSftpUri && (
                   <SftpConfigSection
                     uri={getField(["uri"])}
                     identityFile={sftpIdentityFile}
-                    onChangeIdentityFile={setSftpIdentityFile}
                     port={sftpPort}
-                    onChangePort={setSftpPort}
                     knownHostsPath={sftpKnownHostsPath}
-                    onChangeKnownHostsPath={setSftpKnownHostsPath}
+                    hasCustomSftpFlags={hasCustomSftp}
+                    onUpdateSftpConfig={handleUpdateSftpConfig}
                     isWindows={isWindows}
                   />
                 )}
 
                 <Field
-                  label={m.add_repo_modal_field_password()}
+                  label={m.login_password_placeholder()}
                   helperText={
                     !template ? (
                       <>
@@ -886,6 +679,8 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                   <Flex gap={2} width="full">
                     <Box flex={1}>
                       <PasswordInput
+                        size="sm"
+                        data-testid="add-repo-password"
                         value={getField(["password"])}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           updateField(["password"], e.target.value)
@@ -895,6 +690,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                     </Box>
                     {!template && (
                       <Button
+                        size="sm"
                         variant="ghost"
                         onClick={() =>
                           updateField(["password"], cryptoRandomPassword())
@@ -906,20 +702,44 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                   </Flex>
                 </Field>
 
+                {!hasLocalPasswordConfig(formData) && (
+                  <StatusBanner
+                    status="warning"
+                    data-testid="add-repo-password-env-hint"
+                  >
+                    <CText>{m.add_repo_modal_warning_missing_password()}</CText>
+                  </StatusBanner>
+                )}
+
                 <DynamicList
                   label={m.add_repo_modal_field_env_vars()}
                   items={getField(["env"]) || []}
                   onUpdate={(items: string[]) => updateField(["env"], items)}
                   tooltip={
                     <Stack gap={2}>
-                      <CText>
-                        {m.add_repo_modal_field_env_vars_tooltip()}
-                      </CText>
+                      <CText>{m.add_repo_modal_field_env_vars_tooltip()}</CText>
                       <EnvVarTooltip uri={getField(["uri"])} />
                     </Stack>
                   }
-                  placeholder="KEY=VALUE"
+                  placeholder={"KEY=VALUE"}
+                  testId="add-repo-env"
                 />
+
+                {(() => {
+                  const missingSchemeEnvHint =
+                    getMissingSchemeEnvVarsHint(formData);
+                  return missingSchemeEnvHint ? (
+                    <StatusBanner
+                      status="info"
+                      data-testid="add-repo-scheme-env-hint"
+                    >
+                      <CText>
+                        {missingSchemeEnvHint}.{" "}
+                        {m.add_repo_modal_hint_external_env_vars()}
+                      </CText>
+                    </StatusBanner>
+                  ) : null;
+                })()}
               </Stack>
             </SectionCard>
           </TwoPaneSection>
@@ -928,7 +748,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
           <TwoPaneSection id="scheduling">
             <SectionCard
               icon={<FiClock size={16} />}
-              title="Prune Policy"
+              title={m.add_repo_modal_prune_policy()}
               description={m.add_repo_modal_field_prune_policy_help()}
             >
               <Stack gap={4}>
@@ -958,7 +778,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
 
             <SectionCard
               icon={<FiClock size={16} />}
-              title="Check Policy"
+              title={m.add_repo_modal_check_policy()}
               description={m.add_repo_modal_field_check_policy_help()}
             >
               <Stack gap={4}>
@@ -1007,6 +827,7 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
                       helperText={m.add_repo_modal_retention_policy_help()}
                     >
                       <RetentionPolicyView
+                        schedule={sched}
                         retention={getField(["forgetPolicy", "retention"])}
                         onChange={(v: any) =>
                           updateField(["forgetPolicy", "retention"], v)
@@ -1023,18 +844,16 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
           <TwoPaneSection id="hooks">
             <SectionCard
               icon={<FiZap size={16} />}
-              title="Hooks"
-              description="Run commands or send notifications on operation events."
+              title={m.add_repo_modal_hooks()}
+              description={m.add_repo_modal_run_commands_or_send_notifications_on_operation_events()}
             >
-              <Field
-                label={m.add_plan_modal_field_hooks()}
-                helperText={hooksListTooltipText}
-              >
-                <HooksFormList
-                  value={getField(["hooks"])}
-                  onChange={(v: any) => updateField(["hooks"], v)}
-                />
-              </Field>
+              <CText fontSize="xs" color="fg.muted" mb={3}>
+                {hooksListTooltipText}
+              </CText>
+              <HooksFormList
+                value={getField(["hooks"])}
+                onChange={(v: any) => updateField(["hooks"], v)}
+              />
             </SectionCard>
           </TwoPaneSection>
 
@@ -1042,95 +861,118 @@ export const AddRepoModal = ({ template, onSaveOverride }: { template: Repo | nu
           <TwoPaneSection id="advanced">
             <SectionCard
               icon={<FiSliders size={16} />}
-              title="Advanced"
-              description="Command priority, extra flags, and raw restic options."
+              title={m.add_plan_modal_advanced()}
+              description={m.add_repo_modal_command_priority_extra_flags_and_raw_restic_options()}
             >
               <Stack gap={4} width="full">
                 {!isWindows && (
-                  <Field label={m.add_repo_modal_field_command_modifiers()}>
-                    <Grid templateColumns="1fr 1fr" gap={4} width="full">
-                      <Field
-                        label={m.add_repo_modal_field_io_priority()}
-                        helperText={m.add_repo_modal_field_io_priority_tooltip_intro()}
-                      >
-                        <EnumSelector
-                          options={ioNiceOptions}
-                          size="sm"
-                          value={getField(["commandPrefix", "ioNice"])}
-                          onChange={(val) =>
-                            updateField(
-                              ["commandPrefix", "ioNice"],
-                              val as string,
-                            )
-                          }
-                          placeholder={m.add_repo_modal_field_io_priority_placeholder()}
-                        />
-                      </Field>
-                      <Field
-                        label={m.add_repo_modal_field_cpu_priority()}
-                        helperText={m.add_repo_modal_field_cpu_priority_tooltip_intro()}
-                      >
-                        <EnumSelector
-                          options={cpuNiceOptions}
-                          size="sm"
-                          value={getField(["commandPrefix", "cpuNice"])}
-                          onChange={(val) =>
-                            updateField(
-                              ["commandPrefix", "cpuNice"],
-                              val as string,
-                            )
-                          }
-                          placeholder={m.add_repo_modal_field_cpu_priority_placeholder()}
-                        />
-                      </Field>
-                    </Grid>
-                  </Field>
+                  <Grid
+                    templateColumns={{ base: "1fr", sm: "1fr 1fr" }}
+                    gap={4}
+                    width="full"
+                  >
+                    <Field
+                      label={m.add_repo_modal_field_io_priority().replace(/[:：]\s*$/, "")}
+                      helperText={m.add_repo_modal_field_io_priority_tooltip_intro()}
+                    >
+                      <EnumSelector
+                        options={ioNiceOptions}
+                        size="sm"
+                        value={getField(["commandPrefix", "ioNice"])}
+                        onChange={(val) =>
+                          updateField(
+                            ["commandPrefix", "ioNice"],
+                            val as string,
+                          )
+                        }
+                        placeholder={m.add_repo_modal_field_io_priority_placeholder()}
+                      />
+                    </Field>
+                    <Field
+                      label={m.add_repo_modal_field_cpu_priority().replace(/[:：]\s*$/, "")}
+                      helperText={m.add_repo_modal_field_cpu_priority_tooltip_intro()}
+                    >
+                      <EnumSelector
+                        options={cpuNiceOptions}
+                        size="sm"
+                        value={getField(["commandPrefix", "cpuNice"])}
+                        onChange={(val) =>
+                          updateField(
+                            ["commandPrefix", "cpuNice"],
+                            val as string,
+                          )
+                        }
+                        placeholder={m.add_repo_modal_field_cpu_priority_placeholder()}
+                      />
+                    </Field>
+                  </Grid>
                 )}
 
                 <DynamicList
                   label={m.add_repo_modal_field_flags()}
                   items={getField(["flags"]) || []}
-                  onUpdate={(items: string[]) =>
-                    updateField(["flags"], items)
-                  }
+                  onUpdate={(items: string[]) => {
+                    updateField(["flags"], items);
+                    if (isSftpUri) {
+                      syncSftpStateFromFlags(items);
+                    }
+                  }}
                   placeholder="--flag"
+                  autocompleteType="flag"
+                  testId="add-repo-flags"
                 />
               </Stack>
             </SectionCard>
           </TwoPaneSection>
+        </fieldset>
 
-          {/* JSON Preview */}
-          <AccordionRoot collapsible variant="plain">
-            <AccordionItem value="json-preview">
-              <AccordionItemTrigger>
-                <CText fontSize="sm" color="fg.muted">
-                  {m.add_repo_modal_preview_json()}
-                </CText>
-              </AccordionItemTrigger>
-              <AccordionItemContent>
-                <Code
-                  display="block"
-                  whiteSpace="pre"
-                  overflowX="auto"
-                  p={2}
-                  borderRadius="md"
-                  fontSize="xs"
-                >
-                  {JSON.stringify(formData, null, 2)}
-                </Code>
-              </AccordionItemContent>
-            </AccordionItem>
-          </AccordionRoot>
-        </Box>
+        {/* JSON Preview (kept outside disabled fieldset so remote-origin configs remain inspectable) */}
+        <AccordionRoot collapsible variant="plain">
+          <AccordionItem value="json-preview">
+            <AccordionItemTrigger>
+              <CText fontSize="sm" color="fg.muted">
+                {m.add_repo_modal_preview_json()}
+              </CText>
+            </AccordionItemTrigger>
+            <AccordionItemContent>
+              <Code
+                display="block"
+                whiteSpace="pre"
+                overflowX="auto"
+                p={2}
+                borderRadius="md"
+                fontSize="xs"
+              >
+                {JSON.stringify(formData, null, 2)}
+              </Code>
+            </AccordionItemContent>
+          </AccordionItem>
+        </AccordionRoot>
       </TwoPaneModal>
     </>
   );
 };
 
 // Utils
-const cryptoRandomPassword = (): string => {
-  let vals = crypto.getRandomValues(new Uint8Array(64));
-  return btoa(String.fromCharCode(...vals)).slice(0, 48);
+const PASSWORD_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const PASSWORD_LENGTH = 48;
+// Largest multiple of alphabet length (62) fitting in a byte (256): 62 * 4 = 248.
+const UNBIASED_BYTE_LIMIT =
+  Math.floor(256 / PASSWORD_ALPHABET.length) * PASSWORD_ALPHABET.length;
+
+export const cryptoRandomPassword = (length = PASSWORD_LENGTH): string => {
+  const chars: string[] = [];
+  const buf = new Uint8Array(Math.max(length * 2, 16));
+  while (chars.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < length; i++) {
+      if (buf[i] < UNBIASED_BYTE_LIMIT) {
+        chars.push(PASSWORD_ALPHABET[buf[i] % PASSWORD_ALPHABET.length]);
+      }
+    }
+  }
+  return chars.join("");
 };
 
 // Validation Logic
@@ -1150,58 +992,105 @@ const expectedEnvVars: { [scheme: string]: string[][] } = {
   ],
 };
 
-const envVarSetValidator = async (formData: any) => {
-  const envVars = formData.env || [];
-  const uri = formData.uri;
+const PASSWORD_ENV_VARS = new Set([
+  "RESTIC_PASSWORD",
+  "RESTIC_PASSWORD_COMMAND",
+  "RESTIC_PASSWORD_FILE",
+]);
 
-  if (!uri) {
-    return;
+export const hasLocalPasswordConfig = (formData: any): boolean => {
+  const password = formData?.password;
+  if (typeof password === "string" && password.length > 0) {
+    return true;
   }
 
-  const envVarNames = envVars.map((e: string) => {
-    if (!e) return "";
-    let idx = e.indexOf("=");
-    if (idx === -1) return "";
-    return e.substring(0, idx);
-  });
-
-  const password = formData.password;
-  if (
-    (!password || password.length === 0) &&
-    !envVarNames.includes("RESTIC_PASSWORD") &&
-    !envVarNames.includes("RESTIC_PASSWORD_COMMAND") &&
-    !envVarNames.includes("RESTIC_PASSWORD_FILE")
-  ) {
-    throw new Error(m.add_repo_modal_error_missing_password());
+  const envVars: string[] = Array.isArray(formData?.env) ? formData.env : [];
+  for (const entry of envVars) {
+    if (!entry) continue;
+    const idx = entry.indexOf("=");
+    if (idx === -1) continue;
+    const name = entry.substring(0, idx);
+    const val = entry.substring(idx + 1);
+    if (PASSWORD_ENV_VARS.has(name) && val.length > 0) {
+      return true;
+    }
   }
 
-  let schemeIdx = uri.indexOf(":");
-  if (schemeIdx === -1) {
-    return;
+  const flags: string[] = Array.isArray(formData?.flags) ? formData.flags : [];
+  const flagTokens: string[] = [];
+  for (const f of flags) {
+    if (!f) continue;
+    for (const token of splitShellTokens(f)) {
+      if (token) flagTokens.push(token);
+    }
+  }
+  for (let i = 0; i < flagTokens.length; i++) {
+    const arg = flagTokens[i];
+    if (arg === "--insecure-no-password") {
+      return true;
+    }
+    if (
+      (arg === "--password-file" ||
+        arg === "-p" ||
+        arg === "--password-command") &&
+      i + 1 < flagTokens.length &&
+      flagTokens[i + 1].length > 0
+    ) {
+      return true;
+    }
+    if (
+      (arg.startsWith("--password-file=") &&
+        arg.length > "--password-file=".length) ||
+      (arg.startsWith("--password-command=") &&
+        arg.length > "--password-command=".length) ||
+      (arg.startsWith("-p=") && arg.length > "-p=".length) ||
+      (arg.startsWith("-p") && arg.length > 2 && !arg.startsWith("-p="))
+    ) {
+      return true;
+    }
   }
 
-  let scheme = uri.substring(0, schemeIdx);
-  await checkSchemeEnvVars(scheme, envVarNames);
+  return false;
 };
 
-const checkSchemeEnvVars = async (
-  scheme: string,
-  envVarNames: string[],
-): Promise<void> => {
-  let expected = expectedEnvVars[scheme];
+export const getMissingSchemeEnvVarsHint = (formData: any): string | null => {
+  const uri = formData?.uri;
+  if (typeof uri !== "string" || !uri) {
+    return null;
+  }
+
+  const schemeIdx = uri.indexOf(":");
+  if (schemeIdx === -1) {
+    return null;
+  }
+
+  const scheme = uri.substring(0, schemeIdx);
+  const expected = expectedEnvVars[scheme];
   if (!expected) {
-    return;
+    return null;
+  }
+
+  const envVars: string[] = Array.isArray(formData?.env) ? formData.env : [];
+  const envVarNames = new Set<string>();
+  for (const entry of envVars) {
+    if (!entry) continue;
+    const idx = entry.indexOf("=");
+    if (idx <= 0) continue;
+    const name = entry.substring(0, idx).trim();
+    const val = entry.substring(idx + 1);
+    if (name.length > 0 && val.length > 0) {
+      envVarNames.add(name);
+    }
   }
 
   const missingVarsCollection: string[][] = [];
-
-  for (let possibility of expected) {
+  for (const possibility of expected) {
     const missingVars = possibility.filter(
-      (envVar) => !envVarNames.includes(envVar),
+      (envVar) => !envVarNames.has(envVar),
     );
 
     if (missingVars.length === 0) {
-      return;
+      return null;
     }
 
     if (missingVars.length < possibility.length) {
@@ -1213,12 +1102,10 @@ const checkSchemeEnvVars = async (
     missingVarsCollection.push(...expected);
   }
 
-  throw new Error(
-    "Missing env vars " +
-    formatMissingEnvVars(missingVarsCollection) +
-    " for scheme " +
+  return m.add_repo_modal_missing_env_vars_for_scheme({
+    missing: formatMissingEnvVars(missingVarsCollection),
     scheme,
-  );
+  });
 };
 
 const formatMissingEnvVars = (partialMatches: string[][]): string => {
@@ -1240,7 +1127,7 @@ const EnvVarTooltip = ({ uri }: { uri: string }) => {
   return (
     <Box mt={2} p={2} bg="bg.muted" borderRadius="md" borderWidth="1px">
       <CText fontWeight="bold" mb={1}>
-        Recommended for {scheme}:
+        {m.add_repo_modal_recommended_for()} {scheme}:
       </CText>
       <ul style={{ paddingLeft: "1.2em" }}>
         {expected.map((set, i) => (

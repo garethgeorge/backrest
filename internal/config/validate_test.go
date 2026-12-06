@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
 )
 
 func TestCleanupOrphanedRemoteReposAndPlans(t *testing.T) {
@@ -166,6 +167,16 @@ func TestValidateRepoForgetPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "valid forget policy with keep all",
+			repo: &v1.Repo{
+				Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID,
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule:  &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+					Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true}},
+				},
+			},
+		},
+		{
 			name: "forget policy with nil retention",
 			repo: &v1.Repo{
 				Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID,
@@ -222,6 +233,39 @@ func TestValidateRepoForgetPolicy(t *testing.T) {
 	}
 }
 
+func TestValidateMultihostPairingTokens(t *testing.T) {
+	id, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey() error = %v", err)
+	}
+	cfg := &v1.Config{
+		Instance: "test",
+		Multihost: &v1.Multihost{
+			Identity: id,
+			PairingTokens: []*v1.Multihost_PairingToken{
+				{
+					Secret: "secret",
+					Label:  "bad",
+					Permissions: []*v1.Multihost_Permission{
+						{
+							Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+							Scopes: []string{"bad-scope"},
+						},
+					},
+				},
+			},
+		},
+	}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected ValidateConfig error for invalid pairing token scope")
+	}
+
+	cfg.Multihost.PairingTokens[0].Permissions[0].Scopes = []string{"repo:my-repo"}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("unexpected ValidateConfig error for valid pairing token scope: %v", err)
+	}
+}
+
 func sliceEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -232,4 +276,60 @@ func sliceEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestValidateRepoWithoutInlinePassword(t *testing.T) {
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name       string
+		repo       *v1.Repo
+		processEnv map[string]string
+		wantErr    bool
+	}{
+		{
+			name: "repo with empty password (process env RESTIC_PASSWORD)",
+			repo: &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+			processEnv: map[string]string{
+				"RESTIC_PASSWORD": "container-password",
+			},
+		},
+		{
+			name: "repo with empty password and no process env still passes structural validation",
+			repo: &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+		},
+		{
+			name: "repo with RESTIC_PASSWORD_FILE in repo env",
+			repo: &v1.Repo{
+				Id:   "repo1",
+				Uri:  "file:///tmp/repo",
+				Guid: validGUID,
+				Env:  []string{"RESTIC_PASSWORD_FILE=/run/secrets/pw"},
+			},
+		},
+		{
+			name: "repo with invalid env entry is rejected",
+			repo: &v1.Repo{
+				Id:   "repo1",
+				Uri:  "file:///tmp/repo",
+				Guid: validGUID,
+				Env:  []string{"INVALID_NO_EQUALS"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.processEnv {
+				t.Setenv(k, v)
+			}
+			err := ValidateConfig(&v1.Config{
+				Instance: "test",
+				Repos:    []*v1.Repo{tc.repo},
+			})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
 }

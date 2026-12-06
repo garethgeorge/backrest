@@ -62,44 +62,82 @@ func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string
 	}
 
 	title = h.Name() + " hook " + title
+	if planID == "" {
+		planID = tasks.PlanForSystemTasks
+	}
 
 	return &tasks.GenericOneoffTask{
-		OneoffTask: tasks.OneoffTask{
-			BaseTask: tasks.BaseTask{
-				TaskType:   "hook",
-				TaskName:   fmt.Sprintf("run hook %v", title),
-				TaskRepo:   repo,
-				TaskPlanID: planID,
-			},
-			FlowID: parentOp.GetFlowId(),
-			RunAt:  at,
-			ProtoOp: &v1.Operation{
-				DisplayMessage: fmt.Sprintf("running %v triggered by %v", title, event.String()),
-				Op: &v1.Operation_OperationRunHook{
-					OperationRunHook: &v1.OperationRunHook{
-						Name:      title,
-						Condition: event,
-						ParentOp:  parentOp.GetId(),
-					},
+		BaseTask: tasks.BaseTask{
+			TaskType:   "hook",
+			TaskName:   fmt.Sprintf("run hook %v", title),
+			TaskRepo:   repo,
+			TaskPlanID: planID,
+		},
+		FlowID: parentOp.GetFlowId(),
+		RunAt:  at,
+		ProtoOp: &v1.Operation{
+			DisplayMessage: fmt.Sprintf("running %v triggered by %v", title, event.String()),
+			Op: &v1.Operation_OperationRunHook{
+				OperationRunHook: &v1.OperationRunHook{
+					Name:      title,
+					Condition: event,
+					ParentOp:  parentOp.GetId(),
 				},
 			},
 		},
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
-			// TODO: this is a hack to get around the fact that vars is an interface{} .
-			v := reflect.ValueOf(&vars).Elem()
-			clone := reflect.New(v.Elem().Type()).Elem()
-			clone.Set(v.Elem()) // copy vars to clone
-			if field := v.Elem().FieldByName("Event"); field.IsValid() {
-				clone.FieldByName("Event").Set(reflect.ValueOf(event))
-			}
-
-			if err := h.Execute(ctx, hook, clone, taskRunner, event); err != nil {
+			clonedVars := cloneVarsWithEvent(vars, event)
+			if err := h.Execute(ctx, hook, clonedVars, taskRunner, event); err != nil {
 				err = applyHookErrorPolicy(hook.OnError, err)
 				return err
 			}
 			return nil
 		},
 	}, nil
+}
+
+// cloneVarsWithEvent returns a shallow copy of vars with any exported Event field
+// set to event, avoiding caller mutation while safely handling nil, pointers, and non-structs.
+func cloneVarsWithEvent(vars interface{}, event v1.Hook_Condition) interface{} {
+	if vars == nil {
+		return nil
+	}
+	switch v := vars.(type) {
+	case tasks.HookVars:
+		v.Event = event
+		return v
+	case *tasks.HookVars:
+		if v == nil {
+			return v
+		}
+		cloned := *v
+		cloned.Event = event
+		return &cloned
+	}
+
+	rv := reflect.ValueOf(vars)
+	isPtr := rv.Kind() == reflect.Pointer
+	if isPtr {
+		if rv.IsNil() {
+			return vars
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return vars
+	}
+
+	clone := reflect.New(rv.Type()).Elem()
+	clone.Set(rv)
+	if field := clone.FieldByName("Event"); field.IsValid() && field.CanSet() && reflect.TypeOf(event).AssignableTo(field.Type()) {
+		field.Set(reflect.ValueOf(event))
+	}
+	if isPtr {
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(clone)
+		return ptr.Interface()
+	}
+	return clone.Interface()
 }
 
 func firstMatchingCondition(hook *v1.Hook, events []v1.Hook_Condition) v1.Hook_Condition {

@@ -792,6 +792,7 @@ func TestQueryMetadata(t *testing.T) {
 				RepoID:         "repo1",
 				RepoGUID:       "repo1-guid",
 				PlanID:         "plan1",
+				InstanceID:     "instance1",
 			}); diff != "" {
 				t.Errorf("unexpected diff: %v", diff)
 			}

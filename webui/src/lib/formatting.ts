@@ -130,3 +130,72 @@ export const formatDuration = (ms: number, options?: FormatDurationOptions) => {
 export const normalizeSnapshotId = (id: string) => {
   return id.substring(0, 8);
 };
+
+/**
+ * Converts a restic-normalized Windows drive path (e.g. "/A", "/A/foo/bar",
+ * "/a/foo/bar") into a native Windows path ("A:\\", "A:\\foo\\bar").
+ *
+ * Non-Windows environments, non-drive POSIX paths (e.g. "/home/user/foo"),
+ * UNC paths ("//server/share"), and non-letter prefixes ("/@/...", "/1/foo")
+ * are returned unchanged.
+ */
+export const denormalizeSnapshotPath = (
+  snapshotPath: string,
+  windows: boolean,
+): string => {
+  if (!windows || !snapshotPath) {
+    return snapshotPath;
+  }
+  const match = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(snapshotPath);
+  if (!match) {
+    return snapshotPath;
+  }
+  const drive = match[1].toUpperCase();
+  const rest = match[2];
+  if (!rest) {
+    return `${drive}:\\`;
+  }
+  const trimmedRest = rest.replace(/^\/+|\/+$/g, "");
+  if (!trimmedRest) {
+    return `${drive}:\\`;
+  }
+  return `${drive}:\\${trimmedRest.replace(/\//g, "\\")}`;
+};
+
+/**
+ * Computes the default target path populated in RestoreModal for a snapshot entry.
+ *
+ * Returns "" (restoring to Downloads) for the snapshot root "/" and on Windows
+ * when the snapshot path has no Windows drive letter (e.g. POSIX paths from a
+ * non-Windows snapshot) so Windows never resolves a leading "/" against an
+ * arbitrary working drive.
+ */
+export const formatRestoreTargetPath = (
+  snapshotPath: string,
+  snapshotId: string,
+  windows: boolean,
+): string => {
+  if (!snapshotPath || snapshotPath === "/" || snapshotPath === "\\") {
+    return "";
+  }
+  const suffix = `backrest-restore-${normalizeSnapshotId(snapshotId)}`;
+
+  if (windows) {
+    let winPath = denormalizeSnapshotPath(snapshotPath, true);
+    if (/^[a-zA-Z]:(?:[\\/].*)?$/.test(winPath)) {
+      winPath = winPath[0].toUpperCase() + winPath.slice(1).replace(/\//g, "\\");
+      if (/^[a-zA-Z]:\\?$/.test(winPath)) {
+        return `${winPath[0]}:\\${suffix}`;
+      }
+      winPath = winPath.replace(/\\+$/, "");
+      return `${winPath}-${suffix}`;
+    }
+    return "";
+  }
+
+  const trimmed = snapshotPath.replace(/\/+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  return `${trimmed}-${suffix}`;
+};

@@ -49,8 +49,11 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	// Subscribe to the peer state changes
-	onStateChangeChan := h.mgr.peerStateManager.OnStateChanged().Subscribe()
+	// Subscribe to peer state changes only for long-lived streams.
+	var onStateChangeChan chan *PeerState
+	if req.Msg.Subscribe {
+		onStateChangeChan = h.mgr.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
+	}
 
 	messagesToSend := make(chan *v1sync.PeerState, 100) // Buffered channel to allow sending items without blocking
 
@@ -60,7 +63,11 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 			if state == nil {
 				continue // Skip if the peer state is not found
 			}
-			messagesToSend <- peerStateToProto(state)
+			select {
+			case messagesToSend <- peerStateToProto(state):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 
@@ -71,6 +78,10 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 
 	// Start a goroutine to listen for state changes and send them to the stream
 	go func() {
+		if onStateChangeChan != nil {
+			defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
+		}
+
 		config, err := h.mgr.configMgr.Get()
 		if err != nil {
 			cancel(err)
@@ -81,10 +92,10 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 		sendAll(config)
 
 		if !req.Msg.Subscribe {
-			cancel(nil)
+			close(messagesToSend)
+			return
 		}
 
-		defer h.mgr.peerStateManager.OnStateChanged().Unsubscribe(onStateChangeChan)
 		for {
 			select {
 			case <-ctx.Done():
@@ -104,6 +115,8 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 					case <-time.After(100 * time.Millisecond):
 						cancel(nil)
 						return
+					case <-ctx.Done():
+						return
 					}
 				}
 			}
@@ -116,6 +129,9 @@ func (h *BackrestSyncStateHandler) GetPeerSyncStatesStream(ctx context.Context, 
 			return ctx.Err()
 		case item, ok := <-messagesToSend:
 			if !ok {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return nil
 			}
 			if err := stream.Send(item); err != nil {

@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/internal/api/sftputil"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
@@ -29,6 +32,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/pkg/restic"
@@ -73,16 +77,22 @@ func (s *BackrestHandler) GetConfig(ctx context.Context, req *connect.Request[em
 func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1.Config]) (*connect.Response[v1.Config], error) {
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		if cfg.Modno != req.Msg.Modno {
-			return nil, errors.New("config modno mismatch, reload and try again")
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("config modno mismatch, reload and try again"))
 		}
 		rehydrated := config.RehydrateNetworkSanitizedConfig(req.Msg, cfg)
 		if err := config.ValidateConfig(rehydrated); err != nil {
-			return nil, fmt.Errorf("validation error: %w", err)
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 		}
 		rehydrated.Modno++
 		return rehydrated, nil
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update config: %w", err)
+	}
+
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after SetConfig: %v", err)
+		}
 	}
 
 	newConfig, err := s.config.Get()
@@ -92,90 +102,195 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
 }
 
-func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
-	c, err := s.config.Get()
+// cloneConfigWithRepo fetches the current config, sanitizes and upserts r into a clone of it,
+// then locates the restic binary and builds a RepoOrchestrator for r against the cloned config.
+// oldRepo is the previously-existing repo with the same ID, or nil if r is new.
+func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRepo *v1.Repo, orch *repo.RepoOrchestrator, err error) {
+	cfg, err = s.config.Get()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
-	sanitizeRepoFlags(req.Msg.Repo)
-
-	c = proto.Clone(c).(*v1.Config)
-	if idx := slices.IndexFunc(c.Repos, func(r *v1.Repo) bool { return r.Id == req.Msg.Repo.Id }); idx != -1 {
-		c.Repos[idx] = req.Msg.Repo
+	cfg = proto.Clone(cfg).(*v1.Config)
+	if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == r.Id }); idx != -1 {
+		oldRepo = cfg.Repos[idx]
+		cfg.Repos[idx] = r
 	} else {
-		c.Repos = append(c.Repos, req.Msg.Repo)
-	}
-
-	if req.Msg.Repo.Guid == "" {
-		req.Msg.Repo.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
-	}
-
-	if err := config.ValidateConfig(c); err != nil {
-		return nil, fmt.Errorf("validation error: %w", err)
+		cfg.Repos = append(cfg.Repos, r)
 	}
 
 	bin, err := resticinstaller.FindOrInstallResticBinary()
 	if err != nil {
-		return nil, fmt.Errorf("failed to find or install restic binary: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to find or install restic binary: %w", err)
 	}
 
-	r, err := repo.NewRepoOrchestrator(c, req.Msg.Repo, bin)
+	orch, err = repo.NewRepoOrchestrator(cfg, r, bin)
 	if err != nil {
-		return nil, fmt.Errorf("failed to configure repo: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
+	}
+
+	return cfg, oldRepo, orch, nil
+}
+
+func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
+	if req.Msg.GetRepo() == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
+	}
+	repoCfg := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
+	if repoCfg.Guid == "" && !repoCfg.AutoInitialize {
+		repoCfg.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	}
+
+	c, oldRepo, r, err := s.cloneConfigWithRepo(repoCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := config.ValidateConfig(c); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+	}
+
+	if err := repo.ValidateRepoPassword(repoCfg); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	if err := r.Exists(ctx); err != nil {
-		zap.S().Debugf("repo %q exists or not: %v", req.Msg.Repo.Id, err)
-		if errors.Is(err, restic.ErrRepoNotFound) {
-			zap.S().Debugf("repo %q does not exist", req.Msg.Repo.Id)
-			return connect.NewResponse(&v1.CheckRepoExistsResponse{Exists: false}), nil
+		resp, err := classifyCheckRepoExistsError(ctx, r, repoCfg.Id, err)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
+		return connect.NewResponse(resp), nil
+	}
+	if oldRepo != nil && oldRepo.Uri != repoCfg.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
+		if guid, err := r.RepoGUID(); err == nil {
+			if err := validateRepoGUIDOnURIChange(oldRepo, repoCfg.Uri, guid); err != nil {
+				return connect.NewResponse(&v1.CheckRepoExistsResponse{
+					Exists: true,
+					Error:  err.Error(),
+				}), nil
+			}
+		}
 	}
 	return connect.NewResponse(&v1.CheckRepoExistsResponse{Exists: true}), nil
 }
 
+// hostKeyVerificationMarkers are substrings (matched case-insensitively) that
+// OpenSSH emits to stderr when it refuses to connect because the server's host
+// key is unknown or does not match the pinned known_hosts entry. restic's sftp
+// backend forwards ssh's stderr into the error it returns.
+var hostKeyVerificationMarkers = []string{
+	"host key verification failed",
+	"remote host identification has changed",
+}
+
+func classifyCheckRepoExistsError(ctx context.Context, r *repo.RepoOrchestrator, repoID string, err error) (*v1.CheckRepoExistsResponse, error) {
+	zap.S().Debugf("repo %q exists or not: %v", repoID, err)
+	if errors.Is(err, restic.ErrRepoNotFound) {
+		zap.S().Debugf("repo %q does not exist", repoID)
+		return &v1.CheckRepoExistsResponse{Exists: false}, nil
+	}
+	// restic's sftp backend shells out to ssh; with an unknown or mismatched
+	// host key (and BatchMode=yes) ssh prints a host-key verification failure
+	// to stderr, which surfaces inside the wrapped restic error. Report this
+	// to the UI so it can offer the host-key trust / Setup SSH Key flow instead
+	// of a generic error.
+	if isHostKeyVerificationError(err) {
+		zap.S().Debugf("repo %q host key untrusted", repoID)
+		return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+	}
+	if r != nil && isSFTPStartupError(err) {
+		stderr, probeErr := r.ProbeSFTPStderr(ctx)
+		if probeErr != nil {
+			if isHostKeyVerificationMessage(stderr) {
+				zap.S().Debugf("repo %q host key untrusted (detected via ssh probe)", repoID)
+				return &v1.CheckRepoExistsResponse{HostKeyUntrusted: true}, nil
+			}
+			if trimmed := strings.TrimSpace(stderr); trimmed != "" && !strings.Contains(err.Error(), "subprocess ") {
+				err = fmt.Errorf("%w\nssh stderr:\n%s", err, trimmed)
+			}
+		}
+	}
+	return nil, err
+}
+
+func isHostKeyVerificationMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, marker := range hostKeyVerificationMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHostKeyVerificationError reports whether err (anywhere in its chain of
+// wrapped messages) looks like an ssh host-key verification failure.
+func isHostKeyVerificationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isHostKeyVerificationMessage(err.Error())
+}
+
+func isSFTPStartupError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "unable to start the sftp session")
+}
+
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
-	c, err := s.config.Get()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
+	if req.Msg.GetRepo() == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
+	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
 
-	newRepo := req.Msg.Repo
-	sanitizeRepoFlags(newRepo)
-
-	// Deep copy the configuration
-	c = proto.Clone(c).(*v1.Config)
-
-	// Add or implicit update the repo
-	var oldRepo *v1.Repo
-	if idx := slices.IndexFunc(c.Repos, func(r *v1.Repo) bool { return r.Id == newRepo.Id }); idx != -1 {
-		oldRepo = c.Repos[idx]
-		c.Repos[idx] = newRepo
-	} else {
-		c.Repos = append(c.Repos, newRepo)
-	}
-
+	// Perform all of the (slow) restic I/O against a candidate config BEFORE
+	// committing any config mutation. This avoids clobbering a concurrent
+	// SetConfig that lands during the I/O window: the actual config mutation is
+	// applied atomically via s.config.Transform against the current config below.
+	//
 	// Ensure the Repo GUID is set to the correct value.
 	// This is derived from 'restic cat config' for local repos.
 	// For remote repos, the GUID is derived from the remote config's value for the repo.
-	bin, err := resticinstaller.FindOrInstallResticBinary()
+	c, oldRepoPre, r, err := s.cloneConfigWithRepo(newRepo)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find or install restic binary: %w", err)
+		return nil, err
 	}
 
-	r, err := repo.NewRepoOrchestrator(c, newRepo, bin)
-	if err != nil {
-		return nil, fmt.Errorf("failed to configure repo: %w", err)
+	if err := repo.ValidateRepoPassword(newRepo); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
 	}
 
-	if err := r.Init(ctx); err != nil {
-		return nil, fmt.Errorf("failed to init repo: %w", err)
+	// Pre-validate config fields before running restic init so invalid configs
+	// do not create an orphaned repository on the remote server.
+	validationCfg := proto.Clone(c).(*v1.Config)
+	if idx := slices.IndexFunc(validationCfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 && validationCfg.Repos[idx].Guid == "" {
+		validationCfg.Repos[idx].Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+		validationCfg.Repos[idx].AutoInitialize = false
+	}
+	if err := config.ValidateConfig(validationCfg); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+	}
+
+	// When changing the URI of an already-initialized repo, verify an existing
+	// restic repository is reachable at the new URI rather than running Init
+	// (which would silently create a brand-new empty repo at a typoed/unmounted path).
+	if oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != "" {
+		if err := r.Exists(ctx); err != nil {
+			if errors.Is(err, restic.ErrRepoNotFound) {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepoPre.Guid, err))
+			}
+			return nil, fmt.Errorf("failed to access repo at new URI %q: %w", newRepo.Uri, err)
+		}
+	} else {
+		if err := r.Init(ctx); err != nil {
+			return nil, fmt.Errorf("failed to init repo: %w", err)
+		}
 	}
 
 	guid, err := r.RepoGUID()
@@ -184,23 +299,46 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		return nil, fmt.Errorf("failed to get repo config: %w", err)
 	}
 
-	newRepo.Guid = guid
-
-	if err := config.ValidateConfig(c); err != nil {
-		return nil, fmt.Errorf("validation error: %w", err)
+	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
+		return nil, err
 	}
 
-	zap.L().Debug("updating config", zap.Int32("version", c.Version))
-	if err := s.config.Update(c); err != nil {
+	newRepo.Guid = guid
+	newRepo.AutoInitialize = false
+
+	// Commit the config mutation atomically. Re-upsert the GUID-stamped repo into
+	// the CURRENT config (not the pre-I/O snapshot) so a concurrent update during
+	// the restic I/O above is preserved. oldRepo and instanceID are captured from
+	// the transform-time config for correct GUID-change detection and oplog migration.
+	var oldRepo *v1.Repo
+	var instanceID string
+	zap.L().Debug("updating config")
+	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		instanceID = cfg.Instance
+		if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
+			oldRepo = cfg.Repos[idx]
+			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, newRepo.Guid); err != nil {
+				return nil, err
+			}
+			cfg.Repos[idx] = newRepo
+		} else {
+			oldRepo = nil
+			cfg.Repos = append(cfg.Repos, newRepo)
+		}
+		if err := config.ValidateConfig(cfg); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+		}
+		return cfg, nil
+	}); err != nil {
 		return nil, fmt.Errorf("failed to update config: %w", err)
 	}
 
 	// If the GUID has changed, and we just successfully updated the config in storage, then we need to migrate the oplog.
-	if oldRepo != nil && newRepo.Guid != oldRepo.Guid {
+	if oldRepo != nil && newRepo.Guid != oldRepo.Guid && s.oplog != nil {
 		migratedCount := 0
 
 		q := oplog.Query{}.
-			SetInstanceID(c.Instance)
+			SetInstanceID(instanceID)
 		// we use RepoID here to _ensure_ we consolidate all operations to the most recent GUID.
 		// this provides some resiliancy in the case of a previous partial update.
 		q.DeprecatedRepoID = &oldRepo.Id
@@ -215,20 +353,57 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		zap.S().Infof("updated GUID for repo %q from %q to %q, migrated %d operations to reference the new GUID", newRepo.Id, oldRepo.Guid, newRepo.Guid, migratedCount)
 	}
 
-	// index snapshots for the newly added repository.
-	zap.L().Debug("scheduling index snapshots task")
-	s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)
+	// Synchronously refresh the orchestrator before scheduling index snapshots or returning,
+	// so cached RepoOrchestrator instances holding an old URI are invalidated immediately.
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
+		}
 
+		// index snapshots for the newly added repository.
+		zap.L().Debug("scheduling index snapshots task")
+		s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)
+	}
+
+	newConfig, err := s.config.Get()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get newly set config: %w", err)
+	}
 	zap.L().Debug("done add repo")
-	return connect.NewResponse(config.SanitizeForNetwork(c)), nil
+	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
 }
 
-func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[v1.Config], error) {
+// isLegacyPlaceholderGUID reports whether r.Guid equals the deterministic
+// sha256(r.Id) placeholder generated by migration 004 before real restic
+// config GUIDs were populated.
+func isLegacyPlaceholderGUID(r *v1.Repo) bool {
+	if r == nil || r.Guid == "" {
+		return false
+	}
+	h := sha256.New()
+	h.Write([]byte(r.Id))
+	return r.Guid == hex.EncodeToString(h.Sum(nil))
+}
+
+// validateRepoGUIDOnURIChange verifies that updating an existing repo's URI
+// resolves to the same restic repository GUID rather than silently rebinding
+// history and plans to a different repository.
+func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newGUID string) error {
+	if oldRepo == nil || oldRepo.Uri == newURI {
+		return nil
+	}
+	if oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) && newGUID != oldRepo.Guid {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repository at %q has GUID %s which does not match existing repo %q (GUID %s); updated URI must point to the same restic repository", newURI, newGUID, oldRepo.Id, oldRepo.Guid))
+	}
+	return nil
+}
+
+func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v1.RemoveRepoRequest]) (*connect.Response[v1.Config], error) {
 	var instanceID string
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		instanceID = cfg.Instance
 		cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool {
-			return r.Id == req.Msg.Value
+			return r.Id == req.Msg.RepoId
 		})
 		return cfg, nil
 	}); err != nil {
@@ -237,7 +412,7 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[t
 
 	// Query for all operations for the repo
 	q := oplog.Query{}.SetInstanceID(instanceID)
-	q.DeprecatedRepoID = &req.Msg.Value
+	q.DeprecatedRepoID = &req.Msg.RepoId
 	var opIDs []int64
 	if err := s.oplog.Query(q, func(op *v1.Operation) error {
 		opIDs = append(opIDs, op.Id)
@@ -255,6 +430,12 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[t
 		opIDs = opIDs[batchSize:]
 	}
 
+	if s.orchestrator != nil {
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after RemoveRepo: %v", err)
+		}
+	}
+
 	newConfig, err := s.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config: %w", err)
@@ -264,10 +445,10 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[t
 
 // SetupSftp implements SetupSftp RPC
 func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1.SetupSftpRequest]) (*connect.Response[v1.SetupSftpResponse], error) {
-	host := req.Msg.Host
-	port := req.Msg.Port
-	if port == "" {
-		port = "22"
+	host := req.Msg.GetHost()
+	port := req.Msg.GetPort()
+	if err := sftputil.ValidateHostPort(host, port); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -280,17 +461,19 @@ func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1
 		return nil, fmt.Errorf("failed to generate key: %w", err)
 	}
 
-	// 2. Scan remote host key into known_hosts (network, non-fatal)
+	// 2. Resolve host / copy from existing known_hosts / scan remote host key (non-fatal)
 	var hostKeyWarning string
-	if err := sftputil.AddHostKey(host, port, env.SSHDir()); err != nil {
+	knownHostsPath := filepath.Join(env.SSHDir(), "known_hosts")
+	if err := sftputil.AddHostKeyContext(ctx, host, port, env.SSHDir()); err != nil {
 		zap.S().Warnf("SFTP host key scan failed for %s: %v", host, err)
 		hostKeyWarning = fmt.Sprintf("Could not scan host key (%v). Add the host key to known_hosts manually or ensure the host is reachable.", err)
+		knownHostsPath = ""
 	}
 
 	return connect.NewResponse(&v1.SetupSftpResponse{
 		PublicKey:      string(pubBytes),
 		KeyPath:        keyPath,
-		KnownHostsPath: filepath.Join(env.SSHDir(), "known_hosts"),
+		KnownHostsPath: knownHostsPath,
 		Error:          hostKeyWarning,
 	}), nil
 }
@@ -300,7 +483,7 @@ func (s *BackrestHandler) ListSnapshots(ctx context.Context, req *connect.Reques
 	query := req.Msg
 	repo, err := s.orchestrator.GetRepoOrchestrator(query.RepoId)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get repo: %w", err)
+		return nil, withLookupCode(fmt.Errorf("failed to get repo: %w", err))
 	}
 
 	var snapshots []*restic.Snapshot
@@ -308,7 +491,7 @@ func (s *BackrestHandler) ListSnapshots(ctx context.Context, req *connect.Reques
 		var plan *v1.Plan
 		plan, err = s.orchestrator.GetPlan(query.PlanId)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get plan %q: %w", query.PlanId, err)
+			return nil, withLookupCode(fmt.Errorf("failed to get plan %q: %w", query.PlanId, err))
 		}
 		snapshots, err = repo.SnapshotsForPlan(ctx, plan)
 	} else {
@@ -333,20 +516,9 @@ func (s *BackrestHandler) ListSnapshots(ctx context.Context, req *connect.Reques
 func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Request[v1.ListSnapshotFilesRequest]) (*connect.Response[v1.ListSnapshotFilesResponse], error) {
 	query := req.Msg
 
-	// Lookup the repo by GUID to handle reimports correctly.
-	cfg, err := s.config.Get()
+	repo, err := s.orchestrator.GetRepoOrchestrator(query.RepoId)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
-	}
-	repoCfg := config.FindRepoByGUID(cfg, query.RepoGuid)
-	if repoCfg == nil {
-		return nil, fmt.Errorf("repo not found: %q", query.RepoGuid)
-	}
-
-	// Get the orchestrator for the repo if its configuration is available.
-	repo, err := s.orchestrator.GetRepoOrchestrator(repoCfg.Id)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repo: %w", err)
+		return nil, withLookupCode(fmt.Errorf("failed to get repo: %w", err))
 	}
 
 	entries, err := repo.ListSnapshotFiles(ctx, query.SnapshotId, query.Path)
@@ -473,87 +645,78 @@ func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Reques
 	}), nil
 }
 
-func (s *BackrestHandler) IndexSnapshots(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[emptypb.Empty], error) {
-	// Ensure the repo is valid before scheduling the task
-	repo, err := s.orchestrator.GetRepo(req.Msg.Value)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repo %q: %w", req.Msg.Value, err)
+// scheduleTaskAndWait schedules the task and blocks until it completes or ctx is cancelled, returning the task's error.
+func (s *BackrestHandler) scheduleTaskAndWait(ctx context.Context, t tasks.Task, priority int) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	// Schedule the indexing task
-	if err := s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(repo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots); err != nil {
-		return nil, fmt.Errorf("failed to schedule indexing task: %w", err)
+	errCh := make(chan error, 1)
+	if _, err := s.orchestrator.ScheduleTask(t, priority, func(e error) {
+		errCh <- e
+	}); err != nil {
+		return err
 	}
-
-	return connect.NewResponse(&emptypb.Empty{}), nil
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		return err
+	}
 }
 
 func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.BackupRequest]) (*connect.Response[emptypb.Empty], error) {
 	plan, err := s.orchestrator.GetPlan(req.Msg.Value)
 	if err != nil {
-		return nil, err
+		return nil, withLookupCode(err)
 	}
 	repo, err := s.orchestrator.GetRepo(plan.Repo)
 	if err != nil {
-		return nil, err
+		return nil, withLookupCode(err)
 	}
-	wait := make(chan struct{})
-	if err := s.orchestrator.ScheduleTask(tasks.NewOneoffBackupTask(repo, plan, time.Now(), req.Msg.DryRun), tasks.TaskPriorityInteractive, func(e error) {
-		err = e
-		close(wait)
-	}); err != nil {
-		return nil, err
-	}
-	<-wait
-	return connect.NewResponse(&emptypb.Empty{}), err
-}
-
-func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.ForgetRequest]) (*connect.Response[emptypb.Empty], error) {
-	at := time.Now()
-	var err error
-
-	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.Msg.SnapshotId != "" && req.Msg.PlanId != "" && req.Msg.RepoId != "" {
-		wait := make(chan struct{})
-		if err := s.orchestrator.ScheduleTask(
-			tasks.NewOneoffForgetSnapshotTask(repo, req.Msg.PlanId, 0, at, req.Msg.SnapshotId),
-			tasks.TaskPriorityInteractive+tasks.TaskPriorityForget, func(e error) {
-				err = e
-				close(wait)
-			}); err != nil {
-			return nil, err
-		}
-		<-wait
-	} else if req.Msg.RepoId != "" && req.Msg.PlanId != "" {
-		wait := make(chan struct{})
-		if err := s.orchestrator.ScheduleTask(
-			tasks.NewOneoffForgetTask(repo, req.Msg.PlanId, 0, at),
-			tasks.TaskPriorityInteractive+tasks.TaskPriorityForget, func(e error) {
-				err = e
-				close(wait)
-			}); err != nil {
-			return nil, err
-		}
-		<-wait
-	} else {
-		return nil, errors.New("must specify repoId and planId and (optionally) snapshotId")
-	}
-	if err != nil {
-		return nil, err
+	if err := s.scheduleTaskAndWait(ctx, tasks.NewOneoffBackupTask(repo, plan, time.Now(), req.Msg.DryRun), tasks.TaskPriorityInteractive); err != nil {
+		return nil, withLookupCode(err)
 	}
 	return connect.NewResponse(&emptypb.Empty{}), nil
 }
 
-func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1.DoRepoTaskRequest]) (*connect.Response[emptypb.Empty], error) {
+func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.ForgetRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	at := time.Now()
+
+	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
+	if err != nil {
+		return nil, withLookupCode(err)
+	}
+
+	if req.Msg.PlanId == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("must specify repoId and planId and (optionally) snapshotId"))
+	}
+
+	var task tasks.Task
+	if req.Msg.SnapshotId != "" {
+		task = tasks.NewOneoffForgetSnapshotTask(repo, req.Msg.PlanId, 0, at, req.Msg.SnapshotId)
+	} else {
+		task = tasks.NewOneoffForgetTask(repo, req.Msg.PlanId, 0, at)
+	}
+
+	id, err := s.orchestrator.ScheduleTask(task, tasks.TaskPriorityInteractive+tasks.TaskPriorityForget)
+	if err != nil {
+		return nil, fmt.Errorf("failed to schedule forget task: %w", err)
+	}
+	return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: id}), nil
+}
+
+func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1.DoRepoTaskRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var task tasks.Task
 
 	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
 	if err != nil {
-		return nil, err
+		return nil, withLookupCode(err)
 	}
 
 	priority := tasks.TaskPriorityInteractive
@@ -578,59 +741,85 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 	case v1.DoRepoTaskRequest_TASK_UNLOCK:
 		repo, err := s.orchestrator.GetRepoOrchestrator(req.Msg.RepoId)
 		if err != nil {
-			return nil, err
+			return nil, withLookupCode(err)
 		}
 		if err := repo.Unlock(ctx); err != nil {
 			return nil, fmt.Errorf("failed to unlock repo %q: %w", req.Msg.RepoId, err)
 		}
-		return connect.NewResponse(&emptypb.Empty{}), nil
+		return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: 0}), nil
 	default:
-		return nil, fmt.Errorf("unknown task %v", req.Msg.Task.String())
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unknown task %v", req.Msg.Task.String()))
 	}
 
-	wait := make(chan struct{})
-	if err := s.orchestrator.ScheduleTask(task, priority, func(e error) {
-		err = e
-		close(wait)
-	}); err != nil {
+	id, err := s.orchestrator.ScheduleTask(task, priority)
+	if err != nil {
+		return nil, fmt.Errorf("failed to schedule task: %w", err)
+	}
+	return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: id}), nil
+}
+
+func resolveRestoreTarget(target string, isWindows bool, getHomeDir func() (string, error), now time.Time) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		homeDir, err := getHomeDir()
+		if err != nil || homeDir == "" {
+			if err != nil {
+				return "", connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot determine home directory for default restore target: %w", err))
+			}
+			return "", connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot determine home directory for default restore target"))
+		}
+		defaultName := fmt.Sprintf("restic-restore-%v", now.Format("2006-01-02T15-04-05"))
+		if isWindows {
+			return strings.TrimRight(homeDir, `\/`) + `\Downloads\` + defaultName, nil
+		}
+		return path.Join(homeDir, "Downloads", defaultName), nil
+	}
+
+	if isWindows {
+		target = platformutil.DenormalizeWindowsPath(target)
+		if !platformutil.IsWindowsAbsPath(target) {
+			return "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("restore target %q must be an absolute Windows path with a drive letter or UNC share (e.g. C:\\path)", target))
+		}
+		target = strings.ReplaceAll(target, "/", `\`)
+	}
+
+	return target, nil
+}
+
+func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.RestoreSnapshotRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	<-wait
+	now := time.Now()
+	target, err := resolveRestoreTarget(req.Msg.Target, runtime.GOOS == "windows", os.UserHomeDir, now)
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&emptypb.Empty{}), nil
-}
-
-func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.RestoreSnapshotRequest]) (*connect.Response[emptypb.Empty], error) {
-	req.Msg.Target = strings.TrimSpace(req.Msg.Target)
+	req.Msg.Target = target
 	req.Msg.Path = strings.TrimSpace(req.Msg.Path)
 
-	if req.Msg.Target == "" {
-		req.Msg.Target = path.Join(os.Getenv("HOME"), "Downloads", fmt.Sprintf("restic-restore-%v", time.Now().Format("2006-01-02T15-04-05")))
-	}
 	if req.Msg.Path == "" {
 		req.Msg.Path = "/"
 	}
 	// prevent restoring to a directory that already exists
 	if _, err := os.Stat(req.Msg.Target); err == nil {
-		return nil, fmt.Errorf("target directory %q already exists", req.Msg.Target)
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("target directory %q already exists", req.Msg.Target))
 	}
 
 	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
 	if err != nil {
-		return nil, err
+		return nil, withLookupCode(err)
 	}
 
-	at := time.Now()
-	if err := s.orchestrator.ScheduleTask(tasks.NewOneoffRestoreTask(repo, req.Msg.PlanId, 0 /* flowID */, at, req.Msg.SnapshotId, req.Msg.Path, req.Msg.Target), tasks.TaskPriorityInteractive+tasks.TaskPriorityDefault); err != nil {
+	id, err := s.orchestrator.ScheduleTask(tasks.NewOneoffRestoreTask(repo, req.Msg.PlanId, 0 /* flowID */, now, req.Msg.SnapshotId, req.Msg.Path, req.Msg.Target), tasks.TaskPriorityInteractive+tasks.TaskPriorityDefault)
+	if err != nil {
 		return nil, fmt.Errorf("failed to schedule restore task: %w", err)
 	}
 
-	return connect.NewResponse(&emptypb.Empty{}), nil
+	return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: id}), nil
 }
 
-func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v1.RunCommandRequest]) (*connect.Response[types.Int64Value], error) {
+func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v1.RunCommandRequest]) (*connect.Response[v1.RunCommandResponse], error) {
 	cfg, err := s.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config: %w", err)
@@ -664,11 +853,11 @@ func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v
 		return nil, fmt.Errorf("failed to run command: %w", err)
 	}
 
-	return connect.NewResponse(&types.Int64Value{Value: st.Op.GetId()}), nil
+	return connect.NewResponse(&v1.RunCommandResponse{OperationId: st.Op.GetId()}), nil
 }
 
-func (s *BackrestHandler) Cancel(ctx context.Context, req *connect.Request[types.Int64Value]) (*connect.Response[emptypb.Empty], error) {
-	if err := s.orchestrator.CancelOperation(req.Msg.Value, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+func (s *BackrestHandler) Cancel(ctx context.Context, req *connect.Request[v1.CancelOperationRequest]) (*connect.Response[emptypb.Empty], error) {
+	if err := s.orchestrator.CancelOperation(req.Msg.OperationId, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
 		return nil, err
 	}
 
@@ -763,9 +952,6 @@ func (s *BackrestHandler) GetLogs(ctx context.Context, req *connect.Request[v1.L
 				return nil
 			}
 			if err := resp.Send(&types.BytesValue{Value: data}); err != nil {
-				bufferMu.Lock()
-				buffer.Write(data)
-				bufferMu.Unlock()
 				return err
 			}
 		case err := <-errChan:
@@ -788,6 +974,9 @@ func (s *BackrestHandler) GetLogs(ctx context.Context, req *connect.Request[v1.L
 func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error) {
 	op, err := s.oplog.Get(req.Msg.OpId)
 	if err != nil {
+		if errors.Is(err, oplog.ErrNotExist) {
+			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err))
+		}
 		return nil, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err)
 	}
 
@@ -798,7 +987,7 @@ func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Reque
 	case *v1.Operation_OperationRestore:
 		opType = "restore"
 	default:
-		return nil, fmt.Errorf("operation %v is not a restore or snapshot operation", req.Msg.OpId)
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("operation %v is not a restore or snapshot operation", req.Msg.OpId))
 	}
 
 	token, err := signDownloadToken(DownloadTokenPayload{
@@ -830,118 +1019,19 @@ func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Re
 	return connect.NewResponse(&types.StringList{Values: paths}), nil
 }
 
-func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error) {
-	config, err := s.config.Get()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
-	}
-
-	generateSummaryHelper := func(id string, q oplog.Query) (*v1.SummaryDashboardResponse_Summary, error) {
-		var backupsExamined int64
-		var bytesScanned30 int64
-		var bytesAdded30 int64
-		var backupsFailed30 int64
-		var backupsSuccess30 int64
-		var backupsWarning30 int64
-		var nextBackupTime int64
-		backupChart := &v1.SummaryDashboardResponse_BackupChart{}
-
-		s.oplog.Query(q, func(op *v1.Operation) error {
-			t := time.UnixMilli(op.UnixTimeStartMs)
-
-			if backupOp := op.GetOperationBackup(); backupOp != nil {
-				if time.Since(t) > 30*24*time.Hour {
-					return oplog.ErrStopIteration
-				} else if op.GetStatus() == v1.OperationStatus_STATUS_PENDING {
-					nextBackupTime = op.UnixTimeStartMs
-					return nil
-				}
-				backupsExamined++
-
-				if op.Status == v1.OperationStatus_STATUS_SUCCESS {
-					backupsSuccess30++
-				} else if op.Status == v1.OperationStatus_STATUS_ERROR {
-					backupsFailed30++
-				} else if op.Status == v1.OperationStatus_STATUS_WARNING {
-					backupsWarning30++
-				}
-
-				if summary := backupOp.GetLastStatus().GetSummary(); summary != nil {
-					bytesScanned30 += summary.TotalBytesProcessed
-					bytesAdded30 += summary.DataAdded
-				}
-
-				// recent backups chart
-				if len(backupChart.TimestampMs) < 60 { // only include the latest 90 backups in the chart
-					duration := op.UnixTimeEndMs - op.UnixTimeStartMs
-					if duration <= 1000 {
-						duration = 1000
-					}
-
-					backupChart.FlowId = append(backupChart.FlowId, op.FlowId)
-					backupChart.TimestampMs = append(backupChart.TimestampMs, op.UnixTimeStartMs)
-					backupChart.DurationMs = append(backupChart.DurationMs, duration)
-					backupChart.Status = append(backupChart.Status, op.Status)
-					backupChart.BytesAdded = append(backupChart.BytesAdded, backupOp.GetLastStatus().GetSummary().GetDataAdded())
-				}
-			}
-
-			return nil
-		})
-
-		if backupsExamined == 0 {
-			backupsExamined = 1 // prevent division by zero for avg calculations
-		}
-
-		return &v1.SummaryDashboardResponse_Summary{
-			Id:                        id,
-			BytesScannedLast_30Days:   bytesScanned30,
-			BytesAddedLast_30Days:     bytesAdded30,
-			BackupsFailed_30Days:      backupsFailed30,
-			BackupsWarningLast_30Days: backupsWarning30,
-			BackupsSuccessLast_30Days: backupsSuccess30,
-			BytesScannedAvg:           bytesScanned30 / backupsExamined,
-			BytesAddedAvg:             bytesAdded30 / backupsExamined,
-			NextBackupTimeMs:          nextBackupTime,
-			RecentBackups:             backupChart,
-		}, nil
-	}
-
-	response := &v1.SummaryDashboardResponse{
-		ConfigPath: env.ConfigFilePath(),
-		DataPath:   env.DataDir(),
-	}
-
-	for _, repo := range config.Repos {
-		resp, err := generateSummaryHelper(repo.Id, oplog.Query{}.
-			SetInstanceID(config.Instance).
-			SetRepoGUID(repo.GetGuid()).
-			SetReversed(true).
-			SetLimit(1000))
-		if err != nil {
-			return nil, fmt.Errorf("summary for repo %q: %w", repo.Id, err)
-		}
-
-		response.RepoSummaries = append(response.RepoSummaries, resp)
-	}
-
-	for _, plan := range config.Plans {
-		resp, err := generateSummaryHelper(plan.Id, oplog.Query{}.
-			SetInstanceID(config.Instance).
-			SetPlanID(plan.Id).
-			SetReversed(true).
-			SetLimit(1000))
-		if err != nil {
-			return nil, fmt.Errorf("summary for plan %q: %w", plan.Id, err)
-		}
-
-		response.PlanSummaries = append(response.PlanSummaries, resp)
-	}
-
-	return connect.NewResponse(response), nil
-}
-
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
+	for _, perm := range req.Msg.Permissions {
+		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pairing token permission type must not be PERMISSION_UNKNOWN"))
+		}
+		if _, ok := v1.Multihost_Permission_Type_name[int32(perm.Type)]; !ok {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unknown pairing token permission type %d", perm.Type))
+		}
+	}
+	if _, err := permissions.NewPermissionSet(req.Msg.Permissions); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid pairing token permissions: %w", err))
+	}
+
 	// Generate the one-time secret before taking the lock.
 	secret, err := cryptoutil.GeneratePairingSecret()
 	if err != nil {
@@ -987,10 +1077,15 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 	}), nil
 }
 
-func sanitizeRepoFlags(repo *v1.Repo) {
-	for i, flag := range repo.Flags {
-		if strings.HasPrefix(flag, "--option=sftp.args=") {
-			repo.Flags[i] = strings.ReplaceAll(flag, "-i @", "-i ")
-		}
+// withLookupCode tags err with connect.CodeNotFound when it stems from a missing
+// repo or plan lookup (orchestrator.ErrRepoNotFound / ErrPlanNotFound), preserving
+// the original message. Other errors are returned unchanged.
+func withLookupCode(err error) error {
+	if err == nil {
+		return nil
 	}
+	if errors.Is(err, orchestrator.ErrRepoNotFound) || errors.Is(err, orchestrator.ErrPlanNotFound) {
+		return connect.NewError(connect.CodeNotFound, err)
+	}
+	return err
 }
