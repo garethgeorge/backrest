@@ -10,7 +10,7 @@ import {
   Text,
 } from "@chakra-ui/react";
 import { motion } from "framer-motion";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { FiCheck, FiDatabase, FiRefreshCw, FiServer } from "react-icons/fi";
 import { LuTriangle, LuX } from "react-icons/lu";
 import { useNavigate } from "react-router";
@@ -28,7 +28,7 @@ import { create } from "@bufbuild/protobuf";
 import { backrestService } from "../../api/client";
 import { getOperations, operationsStream } from "../../api/oplog";
 import { matchSelector } from "../../api/logState";
-import { alerts } from "../../components/common/Alerts";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { PeerStateConnectionStatusIcon } from "../../components/common/SyncStateIcon";
 import {
   AccordionItem,
@@ -143,11 +143,11 @@ const STATE_COLORS: Record<PlanState, string> = {
 };
 
 const STATE_BG: Record<PlanState, string> = {
-  ok: "green.50",
-  warn: "orange.50",
-  err: "red.50",
-  run: "blue.50",
-  idle: "gray.100",
+  ok: "green.subtle",
+  warn: "orange.subtle",
+  err: "red.subtle",
+  run: "blue.subtle",
+  idle: "bg.muted",
 };
 
 // Worst-wins ordering used to derive the hero state across all plans.
@@ -459,14 +459,16 @@ const MetaItem = ({
 
 const PlanCard = ({
   summary,
+  onFinished,
 }: {
   summary: SummaryDashboardResponse_Summary;
+  onFinished?: () => void;
 }) => {
   const [config] = useConfig();
   const status = summaryStatus(summary);
   const { running } = status;
 
-  const progress = useLiveProgress(summary.id, running);
+  const progress = useLiveProgress(summary.id, running, onFinished);
 
   // Plan config fields
   const planCfg = useMemo(
@@ -805,25 +807,30 @@ export const SummaryDashboard = () => {
   const [summaryData, setSummaryData] =
     useState<SummaryDashboardResponse | null>(null);
 
+  const refreshSummary = useCallback(async () => {
+    try {
+      const data = await backrestService.getSummaryDashboard({});
+      setSummaryData(data);
+    } catch (e: unknown) {
+      alerts.error(formatErrorAlert(e, m.dashboard_error_fetch()));
+    }
+  }, []);
+
   useEffect(() => {
-    const fetchData = async () => {
-      if (document.hidden) return;
-      try {
-        const data = await backrestService.getSummaryDashboard({});
-        setSummaryData(data);
-      } catch (e: unknown) {
-        alerts.error(m.dashboard_error_fetch() + e);
+    const fetchIfVisible = () => {
+      if (!document.hidden) {
+        void refreshSummary();
       }
     };
 
-    fetchData();
-    document.addEventListener("visibilitychange", fetchData);
-    const interval = setInterval(fetchData, 60000);
+    fetchIfVisible();
+    document.addEventListener("visibilitychange", fetchIfVisible);
+    const interval = setInterval(fetchIfVisible, 60000);
     return () => {
-      document.removeEventListener("visibilitychange", fetchData);
+      document.removeEventListener("visibilitychange", fetchIfVisible);
       clearInterval(interval);
     };
-  }, []);
+  }, [refreshSummary]);
 
   useEffect(() => {
     if (!config) return;
@@ -862,7 +869,11 @@ export const SummaryDashboard = () => {
           <Heading size="md">{m.app_menu_plans()}</Heading>
           <SimpleGrid columns={{ base: 1, md: 2 }} gap={4}>
             {plans.map((s) => (
-              <PlanCard key={s.id} summary={s} />
+              <PlanCard
+                key={s.id}
+                summary={s}
+                onFinished={refreshSummary}
+              />
             ))}
           </SimpleGrid>
         </Stack>

@@ -300,6 +300,79 @@ describe("flowDisplayAggregator snapshot deduplication", () => {
     expect(deduped.map((f) => f.snapshotID)).toEqual(["snap-live"]);
   });
 
+  it("does not resurface a GC'd snapshotForgot backup flow alongside a stale un-marked duplicate", () => {
+    const forgottenBackupOnly = displayInfoForFlow([
+      create(OperationSchema, {
+        id: 10n,
+        flowId: 10n,
+        repoId: "repo1",
+        repoGuid: "guid1",
+        planId: "plan1",
+        instanceId: "client-a",
+        unixTimeStartMs: 1_700_000_000_000n,
+        unixTimeEndMs: 1_700_000_002_000n,
+        status: OperationStatus.STATUS_SUCCESS,
+        snapshotId: "snap-gc-forgot",
+        op: {
+          case: "operationBackup",
+          value: { snapshotForgot: true },
+        },
+      }),
+    ]);
+    const staleUnmarkedIndex = displayInfoForFlow([
+      makeIndexOp({
+        id: 20n,
+        flowId: 20n,
+        snapshotId: "snap-gc-forgot",
+        forgot: false,
+      }),
+    ]);
+
+    const deduped = deduplicateFlowsForDisplay([
+      forgottenBackupOnly,
+      staleUnmarkedIndex,
+    ]);
+    expect(deduped).toEqual([]);
+  });
+
+  it("recomputes flow status when replacing a stale operationIndexSnapshot on a backup flow", () => {
+    const backupWithStaleErrorIndex = displayInfoForFlow([
+      makeBackupOp({
+        id: 10n,
+        flowId: 10n,
+        snapshotId: "snap-status",
+        status: OperationStatus.STATUS_SUCCESS,
+      }),
+      create(OperationSchema, {
+        ...makeIndexOp({
+          id: 11n,
+          flowId: 10n,
+          snapshotId: "snap-status",
+          originalInstanceKeyid: "",
+        }),
+        status: OperationStatus.STATUS_ERROR,
+      }),
+    ]);
+    expect(backupWithStaleErrorIndex.status).toBe(OperationStatus.STATUS_ERROR);
+
+    const healthyCanonicalIndex = displayInfoForFlow([
+      makeIndexOp({
+        id: 20n,
+        flowId: 20n,
+        snapshotId: "snap-status",
+        originalInstanceKeyid: "key-a",
+      }),
+    ]);
+
+    const deduped = deduplicateFlowsForDisplay([
+      backupWithStaleErrorIndex,
+      healthyCanonicalIndex,
+    ]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0].status).toBe(OperationStatus.STATUS_SUCCESS);
+    expect(deduped[0].operations.map((o) => o.id)).toEqual([10n, 20n]);
+  });
+
   it("prefers forgot=true even when it has a lower modno on the same instance", () => {
     const forgotLowModno = makeIndexOp({
       id: 1n,

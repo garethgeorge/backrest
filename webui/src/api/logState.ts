@@ -192,6 +192,7 @@ export class OplogState {
       flowIDs.add(op.flowId);
       this.removeHelper(op);
     }
+    if (ids.length === 0) return;
 
     for (let subscriber of this.subscribers) {
       subscriber(ids, Array.from(flowIDs), OperationEventType.EVENT_DELETED);

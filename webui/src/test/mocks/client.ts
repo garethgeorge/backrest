@@ -88,11 +88,20 @@ export const setAuthToken = (token: string) => {
 
 /**
  * Reinstalls the default implementations. Called from setup.tsx afterEach —
- * after vi.clearAllMocks() this restores the parked streams and the empty
- * getOperations default. Suites must never call vi.resetAllMocks(), which
- * would strip these implementations mid-file.
+ * after vi.clearAllMocks() this resets all mock functions and restores the
+ * parked streams and the empty getOperations default. Suites must never call
+ * vi.resetAllMocks(), which would strip these implementations mid-file.
  */
 export const resetClientMocks = () => {
+  for (const service of [
+    backrestService,
+    authenticationService,
+    syncStateService,
+  ]) {
+    for (const fn of Object.values(service)) {
+      fn.mockReset();
+    }
+  }
   backrestService.getOperationEvents.mockImplementation(neverStream);
   backrestService.getLogs.mockImplementation(neverStream);
   backrestService.getOperations.mockImplementation(async () =>

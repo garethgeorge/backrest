@@ -16,12 +16,14 @@ vi.mock("../../state/buildcfg", async (importOriginal) => {
 
 import {
   AddRepoModal,
-  applySftpConfigToFlags,
   hasLocalPasswordConfig,
+} from "./AddRepoModal";
+import {
+  applySftpConfigToFlags,
   hasSftpCommandFlag,
   parseSftpArgsFlag,
   parseSftpUri,
-} from "./AddRepoModal";
+} from "./sftpFlags";
 import { renderWithProviders } from "../../test/render";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
@@ -496,7 +498,7 @@ describe("AddRepoModal", () => {
     );
   });
 
-  it("keeps URI disabled for remote-origin read-only repositories", async () => {
+  it("keeps URI disabled for remote-origin read-only repositories while keeping JSON Preview accessible", async () => {
     const template = makeRepo({
       id: "remote-repo",
       uri: "/tmp/remote",
@@ -504,7 +506,7 @@ describe("AddRepoModal", () => {
       originInstanceId: "peer-1",
     });
 
-    renderWithProviders(<AddRepoModal template={template} />, {
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
       config: makeConfig({ repos: [template] }),
     });
 
@@ -516,6 +518,15 @@ describe("AddRepoModal", () => {
     expect(
       screen.queryByText(m.add_repo_modal_field_uri_edit_hint()),
     ).not.toBeInTheDocument();
+
+    const previewTrigger = screen.getByRole("button", {
+      name: m.add_repo_modal_preview_json(),
+    });
+    expect(previewTrigger).toBeEnabled();
+    await user.click(previewTrigger);
+    expect(
+      await screen.findByText(/"id": "remote-repo"/),
+    ).toBeInTheDocument();
   });
 
   it("shows error when Test Configuration finds no repo at a changed URI in edit mode", async () => {
@@ -622,6 +633,18 @@ describe("SFTP helpers", () => {
       user: undefined,
       host: "::1",
     });
+    expect(parseSftpUri("sftp:user@[::1]:/repo")).toEqual({
+      user: "user",
+      host: "::1",
+    });
+    expect(parseSftpUri("sftp:[::1]:/repo")).toEqual({
+      user: undefined,
+      host: "::1",
+    });
+    expect(parseSftpUri("sftp:user@")).toEqual({
+      user: "user",
+      host: "",
+    });
   });
 
   it("parseSftpArgsFlag and applySftpConfigToFlags preserve custom flags without duplicating sftp.args", () => {
@@ -642,6 +665,54 @@ describe("SFTP helpers", () => {
       extraTokens: ["-F", "/config/.ssh/config"],
     });
 
+    // Case-insensitive UserKnownHostsFile= matching
+    expect(
+      parseSftpArgsFlag(`-o sftp.args="-o userknownhostsfile=/kh1"`),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh1",
+      hasExplicitBatchMode: false,
+      extraTokens: [],
+    });
+    expect(
+      parseSftpArgsFlag(`-o sftp.args="-ouserknownhostsfile=/kh2"`),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh2",
+      hasExplicitBatchMode: false,
+      extraTokens: [],
+    });
+
+    // Multi-flag line: sibling flags before/after sftp.args stay outside sftp.args
+    const multiFlag = `--no-cache -o sftp.args="-F /config/.ssh/config" --verbose`;
+    expect(parseSftpArgsFlag(multiFlag)).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "",
+      hasExplicitBatchMode: false,
+      extraTokens: ["-F", "/config/.ssh/config"],
+    });
+    expect(
+      applySftpConfigToFlags([multiFlag], {
+        identityFile: "",
+        port: 23,
+        knownHostsPath: "",
+      }),
+    ).toEqual([
+      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 23' --verbose`,
+    ]);
+    expect(
+      applySftpConfigToFlags([multiFlag], {
+        identityFile: "",
+        port: null,
+        knownHostsPath: "",
+      }),
+    ).toEqual([
+      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config' --verbose`,
+    ]);
+
     expect(
       applySftpConfigToFlags([customFlag], {
         identityFile: "",
@@ -654,6 +725,9 @@ describe("SFTP helpers", () => {
 
     const cmdFlag = `-o sftp.command="ssh -i /key -s sftp"`;
     expect(hasSftpCommandFlag([cmdFlag])).toBe(true);
+    expect(
+      hasSftpCommandFlag([`--no-cache -o sftp.command="ssh -i /key -s sftp"`]),
+    ).toBe(true);
     expect(
       applySftpConfigToFlags([cmdFlag], {
         identityFile: "/ignored",
@@ -702,11 +776,13 @@ describe("AddRepoModal SFTP behavior", () => {
     });
 
     // Add custom -o sftp.args in Advanced -> Flags
-    const flagsAddButtons = screen.getAllByRole("button", {
-      name: m.add_plan_modal_field_add(),
-    });
-    await user.click(flagsAddButtons[flagsAddButtons.length - 1]);
-    const flagInput = await screen.findByPlaceholderText("--flag");
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
     await user.click(flagInput);
     await user.paste(`-o sftp.args="-F /config/.ssh/config"`);
 
@@ -880,5 +956,119 @@ describe("AddRepoModal SFTP behavior", () => {
     expect(
       within(alertDialog).queryByText(/Setup SSH Key/),
     ).not.toBeInTheDocument();
+  });
+
+  it("syncs SFTP fields when flags are entered before switching URI to sftp: and preserves them on subsequent edits", async () => {
+    vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig());
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "flags-first");
+    await user.type(getPasswordInput(), "secret");
+
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
+    await user.click(flagInput);
+    await user.paste(
+      `-o sftp.args="-i /my/key -o UserKnownHostsFile=/my/known_hosts"`,
+    );
+
+    await user.click(getUriInput());
+    await user.paste("sftp:user@host:/repo");
+
+    expect(
+      await screen.findByTestId("add-repo-sftp-identity"),
+    ).toHaveValue("/my/key");
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toHaveValue(
+      "/my/known_hosts",
+    );
+
+    const portInput = within(
+      screen.getByTestId("add-repo-sftp-port"),
+    ).getByRole("spinbutton");
+    await user.click(portInput);
+    await user.paste("2222");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0]
+      .repo!;
+    expect(submittedRepo.flags).toEqual([
+      `--option=sftp.args='-oBatchMode=yes -i /my/key -p 2222 -oUserKnownHostsFile=/my/known_hosts'`,
+    ]);
+  });
+
+  it("handles co-located flags on the same Flags entry without duplicating sftp.args or folding sibling flags", async () => {
+    vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig());
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "multi-flag-sftp",
+      uri: "sftp:storagebox:/repo",
+      password: "secret",
+    });
+
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
+    await user.click(flagInput);
+    await user.paste(`--no-cache -o sftp.args="-F /config/.ssh/config"`);
+
+    const portInput = within(
+      screen.getByTestId("add-repo-sftp-port"),
+    ).getByRole("spinbutton");
+    await user.click(portInput);
+    await user.paste("2222");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0]
+      .repo!;
+    expect(submittedRepo.flags).toEqual([
+      `--no-cache --option=sftp.args='-oBatchMode=yes -F /config/.ssh/config -p 2222'`,
+    ]);
+  });
+
+  it("disables Generate Key when SFTP URI lacks a host and enables it once host is present", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    await user.click(getUriInput());
+    await user.paste("sftp:user@");
+
+    await user.click(
+      await screen.findByText(m.add_repo_modal_setup_ssh_key_optional()),
+    );
+    expect(screen.getByTestId("add-repo-sftp-generate-key")).toBeDisabled();
+
+    await user.click(getUriInput());
+    await user.paste("host:/repo");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("add-repo-sftp-generate-key")).toBeEnabled(),
+    );
   });
 });

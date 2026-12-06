@@ -1,3 +1,4 @@
+import React, { useState } from "react";
 import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
@@ -65,5 +66,33 @@ describe("DynamicList", () => {
     // Each keystroke fires onChange against the original `items` prop (it does
     // not update local state), so the last call reflects "a" + "x" typed once.
     expect(onUpdate).toHaveBeenCalledWith(["ax", "b"]);
+  });
+
+  it("syncs rendered items when external state appends or shrinks items", async () => {
+    const ExternalHarness = () => {
+      const [items, setItems] = useState(["a"]);
+      return (
+        <>
+          <DynamicList label="Paths" items={items} onUpdate={setItems} />
+          <button type="button" onClick={() => setItems(["a", "b", "c"])}>
+            expand
+          </button>
+          <button type="button" onClick={() => setItems(["a"])}>
+            shrink
+          </button>
+        </>
+      );
+    };
+
+    const { user } = renderWithProviders(<ExternalHarness />);
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "expand" }));
+    const expanded = screen.getAllByRole("textbox");
+    expect(expanded).toHaveLength(3);
+    expect(expanded[2]).toHaveValue("c");
+
+    await user.click(screen.getByRole("button", { name: "shrink" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
   });
 });

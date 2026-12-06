@@ -197,6 +197,58 @@ describe("SettingsModal (first-run path)", () => {
     // A configured instance is past first-run: no initial-setup prompt.
     expect(screen.queryByText(initialSetupTitle)).not.toBeInTheDocument();
   });
+
+  it("blocks saving when auth is enabled and no users are configured", async () => {
+    primeDefaults();
+    const errorSpy = vi.spyOn(alerts, "error");
+
+    const { user } = renderWithProviders(<SettingsModal />, {
+      config: makeFirstRunConfig(),
+    });
+
+    const instanceInput =
+      await screen.findByPlaceholderText(instancePlaceholder);
+    await user.type(instanceInput, "my-instance");
+
+    await waitFor(() => expect(getSaveButton()).toBeEnabled());
+    await user.click(getSaveButton());
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
+    expect(String(content)).toContain(
+      m.settings_modal_at_least_one_user_must_be_configured_or_authentication_must(),
+    );
+    expect(backrestService.setConfig).not.toHaveBeenCalled();
+  });
+
+  it("discards unsaved user edits without mutating the initial user objects", async () => {
+    primeDefaults();
+    const { user } = renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        auth: {
+          disabled: false,
+          users: [{ name: "alice", password: { case: "passwordBcrypt", value: "hash" } }],
+        },
+      }),
+    });
+
+    const passwordInput = await screen.findByPlaceholderText(
+      m.login_password_placeholder(),
+    );
+    await user.clear(passwordInput);
+    await user.type(passwordInput, "edited-pw");
+
+    const discardButton = screen.getByRole("button", {
+      name: m.two_pane_modal_discard_changes(),
+    });
+    expect(discardButton).toBeEnabled();
+    await user.click(discardButton);
+
+    await waitFor(() => {
+      expect(passwordInput).toHaveValue("hash");
+    });
+    expect(getSaveButton()).toBeDisabled();
+  });
 });
 
 describe("SettingsModal (pairing token permissions)", () => {
@@ -481,6 +533,94 @@ describe("SettingsModal (pairing token permissions)", () => {
     expect(
       screen.getByText(m.settings_modal_pairing_token_no_permissions()),
     ).toBeInTheDocument();
+  });
+
+  it("keeps multiple newly generated pairing tokens independently displayed", async () => {
+    const baseCfg = multihostConfig();
+    const token1 = "server-keyid:sec-one#server-1";
+    const token2 = "server-keyid:sec-two#server-1";
+
+    vi.mocked(backrestService.generatePairingToken)
+      .mockResolvedValueOnce(
+        create(GeneratePairingTokenResponseSchema, { token: token1 }),
+      )
+      .mockResolvedValueOnce(
+        create(GeneratePairingTokenResponseSchema, { token: token2 }),
+      );
+
+    const tokenEntry = (secret: string, label: string) => ({
+      secret,
+      label,
+      createdAtUnix: 1000n,
+      expiresAtUnix: 0n,
+      maxUses: 1,
+      uses: 0,
+      permissions: [
+        {
+          type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+          scopes: ["*"],
+        },
+      ],
+    });
+
+    vi.mocked(backrestService.getConfig)
+      .mockResolvedValueOnce(
+        makeConfig({
+          instance: "server-1",
+          repos: baseCfg.repos,
+          multihost: {
+            identity: { keyid: "server-keyid" },
+            pairingTokens: [tokenEntry("sec-one", "first")],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeConfig({
+          instance: "server-1",
+          repos: baseCfg.repos,
+          multihost: {
+            identity: { keyid: "server-keyid" },
+            pairingTokens: [
+              tokenEntry("sec-one", "first"),
+              tokenEntry("sec-two", "second"),
+            ],
+          },
+        }),
+      );
+
+    renderWithProviders(<SettingsModal />, {
+      config: baseCfg,
+      statefulConfig: true,
+    });
+    const user = newUser();
+
+    // Generate first token
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+    expect(await screen.findByDisplayValue(token1)).toBeInTheDocument();
+
+    // Open form again and generate second token
+    await user.click(
+      screen.getByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+
+    expect(await screen.findByDisplayValue(token2)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(token1)).toBeInTheDocument();
   });
 });
 

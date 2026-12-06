@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Box, Flex, Text, Portal } from "@chakra-ui/react";
+import { Box, Flex, Text, Portal, chakra } from "@chakra-ui/react";
 import {
   DialogBackdrop,
   DialogContent,
@@ -7,8 +7,9 @@ import {
   DialogRoot,
 } from "@chakra-ui/react";
 import { Button } from "../ui/button";
+import { CloseButton } from "../ui/close-button";
 import { IconType } from "react-icons";
-import { FiAlertCircle, FiCheck, FiLoader, FiX } from "react-icons/fi";
+import { FiAlertCircle, FiCheck, FiLoader } from "react-icons/fi";
 
 import * as m from "../../paraglide/messages";
 // --- Section definition ---
@@ -175,47 +176,48 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   </Text>
                 )}
               </Box>
-              <Box
-                as="button"
+              <CloseButton
+                size="sm"
                 onClick={onClose}
-                bg="transparent"
-                border={0}
-                cursor="pointer"
-                color="fg.subtle"
-                p={1.5}
-                borderRadius="sm"
+                aria-label={m.button_close()}
                 flexShrink={0}
-                _hover={{ bg: "bg.muted" }}
-              >
-                <FiX size={16} />
-              </Box>
+              />
             </Flex>
 
             {/* Two-pane body */}
-            <Flex flex={1} minH={0}>
+            <Flex flex={1} minH={0} direction={{ base: "column", md: "row" }}>
               {/* Nav rail */}
               <Box
                 as="nav"
-                w="196px"
-                borderRightWidth="1px"
+                aria-label={title}
+                display="flex"
+                flexDirection={{ base: "row", md: "column" }}
+                gap={{ base: 1, md: 0 }}
+                w={{ base: "full", md: "196px" }}
+                borderRightWidth={{ base: 0, md: "1px" }}
+                borderBottomWidth={{ base: "1px", md: 0 }}
                 borderColor="border"
-                py={3}
+                py={{ base: 2, md: 3 }}
                 px={2}
                 flexShrink={0}
                 bg="bg.subtle"
-                overflowY="auto"
+                overflowX={{ base: "auto", md: "visible" }}
+                overflowY={{ base: "hidden", md: "auto" }}
               >
                 {sections.map((s) => {
                   const isActive = activeSection === s.id;
                   return (
-                    <Box
+                    <chakra.button
                       key={s.id}
-                      as="button"
+                      type="button"
                       onClick={() => scrollTo(s.id)}
+                      aria-current={isActive ? "step" : undefined}
                       display="flex"
                       alignItems="center"
                       gap={2}
-                      w="full"
+                      w={{ base: "auto", md: "full" }}
+                      flexShrink={0}
+                      whiteSpace={{ base: "nowrap", md: "normal" }}
                       py={1.5}
                       px={2.5}
                       bg={isActive ? "bg.muted" : "transparent"}
@@ -226,7 +228,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                       color="fg"
                       cursor="pointer"
                       textAlign="left"
-                      mb={0.5}
+                      mb={{ base: 0, md: 0.5 }}
                       _hover={{ bg: isActive ? "bg.muted" : "bg.emphasized" }}
                     >
                       <Box
@@ -240,7 +242,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                             })}
                       </Box>
                       <Text flex={1}>{s.label}</Text>
-                    </Box>
+                    </chakra.button>
                   );
                 })}
               </Box>

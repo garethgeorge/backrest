@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Box,
   Flex,
@@ -19,7 +19,6 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchIndentGuide,
   TreeViewBranchContent,
   TreeViewBranchTrigger,
 } from "../../components/ui/tree-view";
@@ -48,11 +47,8 @@ import {
   LuFile,
   LuChevronRight,
 } from "react-icons/lu";
-import {
-  OperationEventType,
-  OperationStatus,
-} from "../../../gen/ts/v1/operations_pb";
-import { alerts } from "../../components/common/Alerts";
+import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { OperationListView } from "./OperationListView";
 import {
   ClearHistoryRequestSchema,
@@ -66,10 +62,10 @@ import { ConfirmButton } from "../../components/common/SpinButton";
 import { OplogState, syncStateFromRequest } from "../../api/logState";
 import {
   FlowDisplayInfo,
-  colorForStatus,
   deduplicateFlowsForDisplay,
   displayInfoForFlow,
   displayTypeToString,
+  getSnapshotIDForOp,
 } from "../../api/flowDisplayAggregator";
 import { OperationIcon } from "./OperationIcon";
 import { shouldHideOperation } from "../../api/oplog";
@@ -123,7 +119,7 @@ export const OperationTreeView = ({
         if (
           !ops ||
           ops.length === 0 ||
-          ops[0].op.case === "operationRunHook"
+          ops.every((o) => o.op.case === "operationRunHook")
         ) {
           // sometimes hook operations become awkwardly orphaned. These are ignored.
           backupInfoByFlowID.delete(flowID);
@@ -141,7 +137,12 @@ export const OperationTreeView = ({
       logState,
       req,
       (err) => {
-        alerts.error(m.operation_tree_view_api_error_message({ message: err.message }));
+        alerts.error(
+          formatErrorAlert(
+            err,
+            m.operation_tree_view_api_error_message({ message: "" }),
+          ),
+        );
       },
       () => {
         setLoading(false);
@@ -198,7 +199,7 @@ export const OperationTreeView = ({
       />
     );
 
-    if (instance === config!.instance) {
+    if (instance === config?.instance) {
       primaryTree = instTree;
     } else {
       allTrees.push(
@@ -214,10 +215,10 @@ export const OperationTreeView = ({
 
   if (primaryTree) {
     allTrees.unshift(
-      <Box key={config!.instance} marginTop="4">
+      <Box key={config?.instance ?? "local"} marginTop="4">
         {allTrees.length > 0 ? (
           <Heading size="md" marginBottom="2">
-            {config!.instance}
+            {config?.instance}
           </Heading>
         ) : null}
         {primaryTree}
@@ -295,13 +296,24 @@ const DisplayOperationTree = React.memo(
       const leafGroupFn = (op: FlowDisplayInfo) => op.flowID.toString(16);
       const leafFn = (groupKey: string, ops: FlowDisplayInfo[]) => {
         const b = ops[0];
-        let iconColor = colorForStatus(b.status);
         let icon: React.ReactNode | null = <LuFileQuestion />;
         if (
           b.status === OperationStatus.STATUS_ERROR ||
           b.status === OperationStatus.STATUS_WARNING
         ) {
-          icon = <Box color={iconColor}>!</Box>;
+          icon = (
+            <Box
+              as="span"
+              fontWeight="bold"
+              color={
+                b.status === OperationStatus.STATUS_ERROR
+                  ? "fg.error"
+                  : "fg.warning"
+              }
+            >
+              !
+            </Box>
+          );
         } else {
           icon = <OperationIcon status={b.status} type={b.type} />;
         }
@@ -313,8 +325,23 @@ const DisplayOperationTree = React.memo(
           icon,
         };
       };
-      const leafSortFn = (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-        op1.displayTime > op2.displayTime;
+      const compareByTimeDesc = (
+        op1: FlowDisplayInfo,
+        op2: FlowDisplayInfo,
+      ): number => {
+        if (op1.displayTime !== op2.displayTime) {
+          return op2.displayTime - op1.displayTime;
+        }
+        if (op1.flowID === op2.flowID) return 0;
+        return op1.flowID < op2.flowID ? 1 : -1;
+      };
+      const compareByPlanAsc = (
+        op1: FlowDisplayInfo,
+        op2: FlowDisplayInfo,
+      ): number => {
+        if (op1.planID === op2.planID) return 0;
+        return op1.planID < op2.planID ? -1 : 1;
+      };
 
       const buildLevel = (
         ops: FlowDisplayInfo[],
@@ -324,7 +351,7 @@ const DisplayOperationTree = React.memo(
         if (levels.length === 0) {
           const groups = groupBy(ops, leafGroupFn);
           const sortedKeys = Object.keys(groups).sort((a, b) =>
-            leafSortFn(groups[a][0], groups[b][0]) ? -1 : 1,
+            compareByTimeDesc(groups[a][0], groups[b][0]),
           );
           return sortedKeys.map((key) =>
             leafFn(prefix + "\0" + key, groups[key]),
@@ -335,7 +362,7 @@ const DisplayOperationTree = React.memo(
         const nextLevels = levels.slice(1);
         const groups = groupBy(ops, currentLevel.groupingFn);
         const sortedKeys = Object.keys(groups).sort((a, b) =>
-          currentLevel.sortFn(groups[a][0], groups[b][0]) ? -1 : 1,
+          currentLevel.compareFn(groups[a][0], groups[b][0]),
         );
 
         return sortedKeys.map((key) => {
@@ -356,8 +383,7 @@ const DisplayOperationTree = React.memo(
       const planLayer = {
         groupingFn: (op: FlowDisplayInfo) => op.planID,
         titleFn: (exemplar: FlowDisplayInfo) => exemplar.planID,
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.planID < op2.planID,
+        compareFn: compareByPlanAsc,
       };
 
       const monthLayer = {
@@ -365,8 +391,7 @@ const DisplayOperationTree = React.memo(
           localISOTime(op.displayTime).slice(0, 7),
         titleFn: (exemplar: FlowDisplayInfo) =>
           formatMonth(exemplar.displayTime),
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.displayTime > op2.displayTime,
+        compareFn: compareByTimeDesc,
       };
 
       const dayLayer = {
@@ -374,8 +399,7 @@ const DisplayOperationTree = React.memo(
           localISOTime(op.displayTime).slice(0, 10),
         titleFn: (exemplar: FlowDisplayInfo) =>
           formatDate(exemplar.displayTime),
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.displayTime > op2.displayTime,
+        compareFn: compareByTimeDesc,
       };
 
       const spec = isPlanView
@@ -399,9 +423,13 @@ const DisplayOperationTree = React.memo(
 
       // Identify the 5 most recent operations
       const CACHE_SIZE = 5;
-      const sortedOps = [...operations].sort((a, b) =>
-        a.displayTime > b.displayTime ? -1 : 1,
-      );
+      const sortedOps = [...operations].sort((a, b) => {
+        if (a.displayTime !== b.displayTime) {
+          return b.displayTime - a.displayTime;
+        }
+        if (a.flowID === b.flowID) return 0;
+        return a.flowID < b.flowID ? 1 : -1;
+      });
       const recentFlowIds = new Set(
         sortedOps.slice(0, CACHE_SIZE).map((op) => op.flowID.toString()),
       );
@@ -428,20 +456,19 @@ const DisplayOperationTree = React.memo(
         return hasRecent;
       };
 
-      // Expand the very first branch (most recent) if nothing else is expanded.
-      if (nodes.length > 0) {
-        nodes.forEach((n) => expandRecent(n));
-      }
-
       const expandFirst = (node: OpTreeNode) => {
         toExpand.add(node.id);
         if (node.children && node.children.length > 0) {
           expandFirst(node.children[0]);
         }
       };
-      expandFirst(nodes[0]);
 
-      setExpandedValue(Array.from([...expandedValue, ...toExpand]));
+      if (nodes.length > 0) {
+        nodes.forEach((n) => expandRecent(n));
+        expandFirst(nodes[0]);
+      }
+
+      setExpandedValue((prev) => Array.from(new Set([...prev, ...toExpand])));
     }, [operations, isPlanView]);
 
     const renderNode = useCallback(
@@ -551,27 +578,33 @@ const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
       </EmptyState.Root>
     );
   } else {
+    const snapshotInFlow = backup.operations.find(
+      (op) => op.op.case === "operationIndexSnapshot",
+    );
+    const snapshotId = snapshotInFlow ? getSnapshotIDForOp(snapshotInFlow) : "";
+
     const doDeleteSnapshot = async () => {
       try {
         await backrestService.forget(
           create(ForgetRequestSchema, {
             planId: backup.planID!,
             repoId: backup.repoID!,
-            snapshotId: backup.snapshotID!,
+            snapshotId: backup.snapshotID || snapshotId,
           }),
         );
         alerts.success(m.operation_tree_view_snapshot_forget_scheduled());
       } catch (e: any) {
-        alerts.error(m.operation_tree_view_failed_to_forget_snapshot_e({ e: e }));
+        alerts.error(
+          formatErrorAlert(
+            e,
+            m.operation_tree_view_failed_to_forget_snapshot_e({ e: "" }),
+          ),
+        );
       }
     };
 
-    const snapshotInFlow = backup?.operations.find(
-      (op) => op.op.case === "operationIndexSnapshot",
-    );
-
     const deleteButton =
-      snapshotInFlow && snapshotInFlow.snapshotId ? (
+      snapshotInFlow && snapshotId ? (
         <ConfirmButton
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_forget()}
@@ -587,13 +620,17 @@ const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_clear()}
           onClickAsync={async () => {
-            backrestService.clearHistory(
-              create(ClearHistoryRequestSchema, {
-                selector: {
-                  flowId: backup.flowID,
-                },
-              }),
-            );
+            try {
+              await backrestService.clearHistory(
+                create(ClearHistoryRequestSchema, {
+                  selector: {
+                    flowId: backup.flowID,
+                  },
+                }),
+              );
+            } catch (e: any) {
+              alerts.error(formatErrorAlert(e, m.plan_error_clear_history()));
+            }
           }}
         >
           {m.operation_tree_view_delete_event()}

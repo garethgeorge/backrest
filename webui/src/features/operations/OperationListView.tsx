@@ -43,7 +43,10 @@ export const OperationListView = ({
   const [page, setPage] = useState(1);
   const pageSize = 25;
 
+  const reqKey = req ? toJsonString(GetOperationsRequestSchema, req) : "";
+
   useEffect(() => {
+    setPage(1);
     if (!req) return;
     setLoading(true);
     const logState = new OplogState(
@@ -66,7 +69,7 @@ export const OperationListView = ({
         setLoading(false);
       },
     );
-  }, [req ? toJsonString(GetOperationsRequestSchema, req) : ""]);
+  }, [reqKey]);
 
   const hookExecutionsForOperation: Map<bigint, Operation[]> = new Map();
   let operationsForDisplay: Operation[] = [];
@@ -99,6 +102,16 @@ export const OperationListView = ({
     return Number(b.unixTimeStartMs - a.unixTimeStartMs);
   });
 
+  const total = operationsForDisplay.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
+
   if (!operationsForDisplay || operationsForDisplay.length === 0) {
     if (loading) {
       return (
@@ -116,8 +129,7 @@ export const OperationListView = ({
     );
   }
 
-  const total = operationsForDisplay.length;
-  const start = (page - 1) * pageSize;
+  const start = (currentPage - 1) * pageSize;
   const pagedOperations = operationsForDisplay.slice(start, start + pageSize);
 
   return (
@@ -137,7 +149,7 @@ export const OperationListView = ({
           <PaginationRoot
             count={total}
             pageSize={pageSize}
-            page={page}
+            page={currentPage}
             onPageChange={(e: any) => setPage(e.page)}
           >
             <PaginationPrevTrigger />

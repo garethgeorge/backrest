@@ -1,5 +1,6 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import * as m from "../../paraglide/messages";
 import { FormModal } from "./FormModal";
 import { renderWithProviders } from "../../test/render";
 
@@ -55,15 +56,33 @@ describe("FormModal", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("Closable");
-    // DialogCloseTrigger (Chakra's Zag-based dialog close button, rendered
-    // via asChild) doesn't surface an accessible name/icon in this jsdom
-    // render, so target it inside the dialog by the part attribute Zag stamps.
-    const closeButton = dialog.querySelector(
-      "[data-part='close-trigger']",
-    ) as HTMLElement;
-    expect(closeButton).toBeTruthy();
+    const closeButton = within(dialog).getByRole("button", {
+      name: m.button_close(),
+    });
     await user.click(closeButton);
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the close trigger and ignores Escape when closable is false", async () => {
+    const onClose = vi.fn();
+    const { user } = renderWithProviders(
+      <FormModal
+        isOpen={true}
+        onClose={onClose}
+        title="Locked Modal"
+        closable={false}
+      >
+        <div>body</div>
+      </FormModal>,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).queryByRole("button", { name: m.button_close() }),
+    ).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

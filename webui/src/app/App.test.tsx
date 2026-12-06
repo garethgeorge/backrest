@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { useLocation } from "react-router";
 import * as m from "../paraglide/messages";
@@ -47,15 +47,21 @@ const expectTruncatedSidebarRow = (
   expect(wrapperStyle.minWidth).toMatch(/^0(px)?$/);
   expect(wrapperStyle.overflow).toBe("hidden");
 
+  const navButton = within(row).getByRole("button", {
+    name: new RegExp(fullText),
+    hidden: options?.hidden,
+  });
   const editButton = within(row).getByRole("button", {
     name: editLabel,
     hidden: options?.hidden,
   });
+  expect(navButton).toBeInTheDocument();
   expect(editButton).toBeInTheDocument();
+  expect(navButton.contains(editButton)).toBe(false);
   const editWrapper = editButton.parentElement as HTMLElement;
   expect(getComputedStyle(editWrapper).flexShrink).toBe("0");
 
-  return { textEl, editButton };
+  return { textEl, editButton, navButton };
 };
 
 const LocationProbe = () => {
@@ -64,6 +70,10 @@ const LocationProbe = () => {
 };
 
 describe("Sidebar navigation items", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("truncates long plan IDs while keeping edit button non-shrinking and opening AddPlanModal", async () => {
     const config = makeLongConfig();
     const { user } = renderWithProviders(
@@ -225,27 +235,61 @@ describe("Sidebar navigation items", () => {
 
     const { user } = renderWithProviders(<SidebarContent />, { config });
 
-    const peerHeader = await screen.findByText(longPeerInstanceId);
+    const peerButton = await screen.findByRole("button", {
+      name: longPeerInstanceId,
+    });
+    expect(peerButton).toHaveAttribute("aria-expanded", "false");
+    const peerHeader = within(peerButton).getByText(longPeerInstanceId);
     expect(getComputedStyle(peerHeader).textOverflow).toBe("ellipsis");
     expect(getComputedStyle(peerHeader).minWidth).toMatch(/^0(px)?$/);
-    await user.click(peerHeader);
+    await user.click(peerButton);
+    expect(peerButton).toHaveAttribute("aria-expanded", "true");
 
-    const peerPlanText = await screen.findByText(longPeerPlanId);
-    const peerPlanRow = peerPlanText.closest(".group") as HTMLElement;
-    expect(peerPlanRow).toBeTruthy();
+    const peerPlanRow = await screen.findByTestId(
+      `sidebar-item-peer-${longPeerInstanceId}-plan-${longPeerPlanId}`,
+    );
     expectTruncatedSidebarRow(
       peerPlanRow,
       longPeerPlanId,
       m.app_menu_edit_plan(),
     );
 
-    const peerRepoText = screen.getByText(longPeerRepoId);
-    const peerRepoRow = peerRepoText.closest(".group") as HTMLElement;
-    expect(peerRepoRow).toBeTruthy();
+    const peerRepoRow = screen.getByTestId(
+      `sidebar-item-peer-${longPeerInstanceId}-repo-${longPeerRepoId}`,
+    );
     expectTruncatedSidebarRow(
       peerRepoRow,
       longPeerRepoId,
       m.app_menu_edit_repo(),
     );
+  });
+
+  it("uses semantic button controls for Dashboard and logo navigation", async () => {
+    const config = makeLongConfig();
+    vi.mocked(backrestService.getConfig).mockResolvedValue(config);
+
+    const { user } = renderWithProviders(
+      <>
+        <App />
+        <SidebarContent />
+        <LocationProbe />
+      </>,
+      {
+        config,
+        statefulConfig: true,
+        route: `/plan/${LONG_PLAN_ID}`,
+      },
+    );
+
+    const logoBtn = await screen.findByRole("button", { name: "Backrest" });
+    expect(logoBtn).toBeInTheDocument();
+
+    const dashboardBtn = screen.getByRole("button", {
+      name: m.app_menu_dashboard(),
+    });
+    expect(dashboardBtn).toBeInTheDocument();
+    await user.click(dashboardBtn);
+    expect(screen.getByTestId("location-probe")).toHaveTextContent("/");
+    expect(dashboardBtn).toHaveAttribute("aria-current", "page");
   });
 });

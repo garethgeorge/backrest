@@ -121,6 +121,40 @@ export const deduplicateSnapshotOperations = (ops: Operation[]): Operation[] => 
   return result;
 };
 
+const computeFlowStatusAndHidden = (
+  initialStatus: OperationStatus,
+  ops: Operation[],
+): { status: OperationStatus; hidden: boolean } => {
+  let status = initialStatus;
+  let hidden = false;
+  for (const op of ops) {
+    if (op.op.case === "operationIndexSnapshot") {
+      if (op.op.value.forgot) {
+        hidden = true;
+      }
+    } else if (op.op.case === "operationBackup") {
+      if (op.op.value.snapshotForgot) {
+        hidden = true;
+      }
+    }
+    if (
+      op.op.case === "operationRunHook" &&
+      op.status === OperationStatus.STATUS_ERROR
+    ) {
+      if (status === OperationStatus.STATUS_SUCCESS) {
+        status = OperationStatus.STATUS_WARNING;
+      }
+    } else if (
+      op.status === OperationStatus.STATUS_INPROGRESS ||
+      op.status === OperationStatus.STATUS_ERROR ||
+      op.status === OperationStatus.STATUS_WARNING
+    ) {
+      status = op.status;
+    }
+  }
+  return { status, hidden };
+};
+
 export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
   const sortedOps = [...ops].sort((a, b) => Number(a.id - b.id));
   const dedupedOps = deduplicateSnapshotOperations(sortedOps);
@@ -266,31 +300,12 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       }
   }
 
-  for (let op of dedupedOps) {
-    if (op.op.case === "operationIndexSnapshot") {
-      if (op.op.value.forgot) {
-        info.hidden = true;
-      }
-    } else if (op.op.case === "operationBackup") {
-      if (op.op.value.snapshotForgot) {
-        info.hidden = true;
-      }
-    }
-    if (
-      op.op.case === "operationRunHook" &&
-      op.status === OperationStatus.STATUS_ERROR
-    ) {
-      if (info.status === OperationStatus.STATUS_SUCCESS) {
-        info.status = OperationStatus.STATUS_WARNING;
-      }
-    } else if (
-      op.status === OperationStatus.STATUS_INPROGRESS ||
-      op.status === OperationStatus.STATUS_ERROR ||
-      op.status === OperationStatus.STATUS_WARNING
-    ) {
-      info.status = op.status;
-    }
-  }
+  const { status, hidden } = computeFlowStatusAndHidden(
+    firstOp.status,
+    dedupedOps,
+  );
+  info.status = status;
+  info.hidden = hidden;
 
   return info;
 };
@@ -329,6 +344,10 @@ export const deduplicateFlowsForDisplay = (
   }
 
   for (const group of snapshotGroups.values()) {
+    if (group.some((f) => f.hidden)) {
+      continue;
+    }
+
     let canonicalSnapOp: Operation | undefined;
     for (const flow of group) {
       for (const op of flow.operations) {
@@ -380,29 +399,39 @@ export const deduplicateFlowsForDisplay = (
       canonicalSnapOp &&
       !primary.operations.some((op) => op.id === canonicalSnapOp!.id)
     ) {
-      const mergedOps = primary.operations.filter(
-        (op) => op.op.case !== "operationIndexSnapshot",
-      );
-      mergedOps.push(canonicalSnapOp);
-      result.push({
-        ...primary,
-        operations: mergedOps,
-      });
+      if (primary.type === DisplayType.SNAPSHOT) {
+        const refreshed = displayInfoForFlow([canonicalSnapOp]);
+        if (!refreshed.hidden) {
+          result.push(refreshed);
+        }
+      } else {
+        const mergedOps = [
+          ...primary.operations.filter(
+            (op) => op.op.case !== "operationIndexSnapshot",
+          ),
+          canonicalSnapOp,
+        ];
+        const { status, hidden } = computeFlowStatusAndHidden(
+          mergedOps[0]?.status ?? primary.status,
+          mergedOps,
+        );
+        if (!hidden) {
+          result.push({
+            ...primary,
+            status,
+            hidden,
+            snapshotID:
+              primary.snapshotID || getSnapshotIDForOp(canonicalSnapOp),
+            operations: mergedOps,
+          });
+        }
+      }
     } else {
       result.push(primary);
     }
   }
 
   return result;
-};
-
-export const shouldHideOperation = (operation: Operation) => {
-  return (
-    operation.op.case === "operationStats" || shouldHideStatus(operation.status)
-  );
-};
-export const shouldHideStatus = (status: OperationStatus) => {
-  return status === OperationStatus.STATUS_SYSTEM_CANCELLED;
 };
 
 export const getTypeForDisplay = (op: Operation) => {
