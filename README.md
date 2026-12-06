@@ -140,7 +140,6 @@ Image: `ghcr.io/garethgeorge/backrest` (also on [Docker Hub](https://hub.docker.
 ### Docker Compose
 
 ```yaml
-version: "3.8"
 services:
   backrest:
     image: ghcr.io/garethgeorge/backrest:latest
