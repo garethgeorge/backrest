@@ -223,6 +223,55 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 			wantPath:  "/uuid-123/start",
 			wantQuery: "create=1",
 		},
+		{
+			name:      "trailing slash before rid on error",
+			basePath:  "/uuid-123/?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			wantPath:  "/uuid-123/fail",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "trailing slash before rid on end",
+			basePath:  "/uuid-123/?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_END,
+			wantPath:  "/uuid-123/log",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "trailing slash before rid on success",
+			basePath:  "/uuid-123/?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			wantPath:  "/uuid-123/",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "slug URL with rid on start",
+			basePath:  "/project-key/my-backup?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_START,
+			wantPath:  "/project-key/my-backup/start",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "slug URL with rid on warning",
+			basePath:  "/project-key/my-backup?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_WARNING,
+			wantPath:  "/project-key/my-backup",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "existing /start segment preserves append behavior",
+			basePath:  "/project-key/start?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_START,
+			wantPath:  "/project-key/start/start",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
+		{
+			name:      "existing /start segment on success",
+			basePath:  "/project-key/start?rid=550e8400-e29b-41d4-a716-446655440000",
+			event:     v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			wantPath:  "/project-key/start",
+			wantQuery: "rid=550e8400-e29b-41d4-a716-446655440000",
+		},
 	}
 
 	for _, tc := range tests {
@@ -271,6 +320,183 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 			}
 			if !strings.HasPrefix(gotBody, "event=") {
 				t.Errorf("expected rendered payload body, got %q", gotBody)
+			}
+		})
+	}
+}
+
+func TestBuildHealthchecksPingURL(t *testing.T) {
+	const rid = "550e8400-e29b-41d4-a716-446655440000"
+
+	tests := []struct {
+		name    string
+		baseURL string
+		event   v1.Hook_Condition
+		want    string
+		wantErr bool
+	}{
+		{
+			name:    "standard slug URL without query on start",
+			baseURL: "https://hc-ping.com/project-key/backup-slug",
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "https://hc-ping.com/project-key/backup-slug/start",
+		},
+		{
+			name:    "standard slug URL without query on success",
+			baseURL: "https://hc-ping.com/project-key/backup-slug",
+			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			want:    "https://hc-ping.com/project-key/backup-slug",
+		},
+		{
+			name:    "rid query parameter preserved on start",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "https://hc-ping.com/slug/start?rid=" + rid,
+		},
+		{
+			name:    "rid query parameter preserved on error",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			want:    "https://hc-ping.com/slug/fail?rid=" + rid,
+		},
+		{
+			name:    "rid query parameter preserved on warning",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_WARNING,
+			want:    "https://hc-ping.com/slug?rid=" + rid,
+		},
+		{
+			name:    "rid query parameter preserved on end",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_END,
+			want:    "https://hc-ping.com/slug/log?rid=" + rid,
+		},
+		{
+			name:    "rid query parameter preserved on success",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			want:    "https://hc-ping.com/slug?rid=" + rid,
+		},
+		{
+			name:    "trailing slash before rid on start",
+			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "https://hc-ping.com/slug/start?rid=" + rid,
+		},
+		{
+			name:    "trailing slash before rid on error",
+			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
+			event:   v1.Hook_CONDITION_ANY_ERROR,
+			want:    "https://hc-ping.com/slug/fail?rid=" + rid,
+		},
+		{
+			name:    "trailing slash before rid on end",
+			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_END,
+			want:    "https://hc-ping.com/slug/log?rid=" + rid,
+		},
+		{
+			name:    "trailing slash before rid on success",
+			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			want:    "https://hc-ping.com/slug/?rid=" + rid,
+		},
+		{
+			name:    "preserves scheme host query and fragment",
+			baseURL: "http://hc.internal:8000/ping/uuid?create=1&rid=" + rid + "#anchor",
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "http://hc.internal:8000/ping/uuid/start?create=1&rid=" + rid + "#anchor",
+		},
+		{
+			name:    "preserves percent-encoded path segment",
+			baseURL: "https://hc-ping.com/team%2Fproj/slug?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			want:    "https://hc-ping.com/team%2Fproj/slug/fail?rid=" + rid,
+		},
+		{
+			name:    "empty path appends leading slash",
+			baseURL: "https://hc-ping.com?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "https://hc-ping.com/start?rid=" + rid,
+		},
+		{
+			name:    "existing /start segment keeps suffix append behavior",
+			baseURL: "https://hc-ping.com/slug/start?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			want:    "https://hc-ping.com/slug/start/start?rid=" + rid,
+		},
+		{
+			name:    "malformed missing protocol scheme",
+			baseURL: "://bad-url",
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			wantErr: true,
+		},
+		{
+			name:    "empty url",
+			baseURL: "",
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			wantErr: true,
+		},
+		{
+			name:    "missing scheme",
+			baseURL: "hc-ping.com/uuid?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			wantErr: true,
+		},
+		{
+			name:    "relative path only",
+			baseURL: "/uuid?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			wantErr: true,
+		},
+		{
+			name:    "opaque host:port without scheme",
+			baseURL: "hc-ping.com:8080/uuid?rid=" + rid,
+			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := buildHealthchecksPingURL(tc.baseURL, tc.event)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %q", tc.baseURL, got)
+				}
+				if !strings.Contains(err.Error(), "parsing webhook URL") {
+					t.Fatalf("expected parsing webhook URL error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("buildHealthchecksPingURL(%q, %v) = %q, want %q", tc.baseURL, tc.event, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHealthchecksHandlerInvalidWebhookURL(t *testing.T) {
+	for _, rawURL := range []string{"", "://bad-url", "hc-ping.com/uuid"} {
+		t.Run(rawURL, func(t *testing.T) {
+			h := healthchecksHandler{}
+			hook := &v1.Hook{
+				Action: &v1.Hook_ActionHealthchecks{
+					ActionHealthchecks: &v1.Hook_Healthchecks{
+						WebhookUrl: rawURL,
+						Template:   "ok",
+					},
+				},
+			}
+			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_START)
+			if err == nil {
+				t.Fatalf("expected error for invalid webhook URL %q, got nil", rawURL)
+			}
+			if !strings.Contains(err.Error(), "parsing webhook URL") {
+				t.Fatalf("expected parsing webhook URL error, got %v", err)
 			}
 		})
 	}
