@@ -82,7 +82,7 @@ It verifies that the configuration is successfully loaded into memory and that t
 ```json
 {
   "status": "DOWN",
-  "reason": "Database is locked or unresponsive"
+  "reason": "operation log unavailable"
 }
 
 ```
