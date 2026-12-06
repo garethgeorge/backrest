@@ -280,6 +280,9 @@ export const SettingsModal = () => {
       newConfig.multihost = fromJson(MultihostSchema, workingData.multihost, {
         ignoreUnknownFields: false,
       });
+      newConfig.multihost.pairingTokens = config.multihost?.pairingTokens
+        ? [...config.multihost.pairingTokens]
+        : [];
       newConfig.instance = workingData.instance;
 
       if (!newConfig.auth?.users?.length && !newConfig.auth?.disabled) {

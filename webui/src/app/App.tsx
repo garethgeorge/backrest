@@ -653,6 +653,12 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
   const configPlans = config.plans || [];
   const localRepos = (config.repos || []).filter((r) => !r.originInstanceId);
   const remoteRepos = (config.repos || []).filter((r) => !!r.originInstanceId);
+  const authorizedClientKeyids = new Set(
+    (config.multihost?.authorizedClients || []).map((c) => c.keyid),
+  );
+  const authorizedPeerStates = peerStates.filter((peerState) =>
+    authorizedClientKeyids.has(peerState.peerKeyid),
+  );
 
   return (
     <Box
@@ -820,7 +826,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
               </Flex>
             </AccordionItemTrigger>
             <AccordionItemContent pb={2}>
-              {peerStates.map((peerState) => {
+              {authorizedPeerStates.map((peerState) => {
                 const sel = create(OpSelectorSchema, {
                   originalInstanceKeyid: peerState.peerKeyid,
                 });

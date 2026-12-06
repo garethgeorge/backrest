@@ -622,6 +622,100 @@ describe("SettingsModal (pairing token permissions)", () => {
     expect(await screen.findByDisplayValue(token2)).toBeInTheDocument();
     expect(screen.getByDisplayValue(token1)).toBeInTheDocument();
   });
+
+  it("preserves existing and newly generated pairing tokens when saving other settings", async () => {
+    const baseCfg = multihostConfig();
+    const tokenString = "server-keyid:secret999#server-1";
+    const generatedTokenEntry = {
+      secret: "secret999",
+      label: "laptop-save",
+      createdAtUnix: 1000n,
+      expiresAtUnix: 0n,
+      maxUses: 1,
+      uses: 0,
+      permissions: [
+        {
+          type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+          scopes: ["*"],
+        },
+      ],
+    };
+
+    vi.mocked(backrestService.generatePairingToken).mockResolvedValue(
+      create(GeneratePairingTokenResponseSchema, { token: tokenString }),
+    );
+    vi.mocked(backrestService.getConfig).mockResolvedValue(
+      makeConfig({
+        instance: "server-1",
+        repos: baseCfg.repos,
+        multihost: {
+          identity: { keyid: "server-keyid" },
+          pairingTokens: [generatedTokenEntry],
+        },
+      }),
+    );
+    vi.mocked(backrestService.setConfig).mockImplementation(async (c: any) => c);
+
+    const { setConfig } = renderWithProviders(<SettingsModal />, {
+      config: baseCfg,
+      statefulConfig: true,
+    });
+    const user = newUser();
+
+    // Generate a pairing token first in this modal session.
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.settings_modal_generate_pairing_token(),
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${m.settings_modal_generate()}$`),
+      }),
+    );
+    expect(await screen.findByDisplayValue(tokenString)).toBeInTheDocument();
+
+    // Add a known host in the same modal session and save.
+    await user.click(
+      screen.getByRole("button", {
+        name: m.settings_peer_add_button({
+          itemTypeName: m.settings_multihost_known_host_item(),
+        }),
+      }),
+    );
+    await user.type(
+      screen.getByPlaceholderText(m.settings_modal_keyidsecretinstanceid()),
+      "peer-keyid:peer-sec#peer-host",
+    );
+    await user.type(
+      screen.getByPlaceholderText(
+        m.settings_modal_eg_laptop2({ example: "http://server:9898" }),
+      ),
+      "https://peer-host:9898",
+    );
+    await user.click(screen.getByRole("button", { name: "Pair" }));
+
+    await waitFor(() => expect(getSaveButton()).toBeEnabled());
+    await user.click(getSaveButton());
+
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalled());
+    const savedConfig = vi.mocked(backrestService.setConfig).mock.calls[0][0];
+    expect(savedConfig.multihost?.pairingTokens).toHaveLength(1);
+    expect(savedConfig.multihost?.pairingTokens?.[0]?.secret).toBe("secret999");
+    expect(savedConfig.multihost?.knownHosts).toEqual([
+      expect.objectContaining({
+        instanceId: "peer-host",
+        keyid: "peer-keyid",
+      }),
+    ]);
+    expect(setConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        multihost: expect.objectContaining({
+          pairingTokens: [expect.objectContaining({ secret: "secret999" })],
+        }),
+      }),
+    );
+  });
 });
 
 describe("SettingsModal (multihost permissions)", () => {
