@@ -6,9 +6,12 @@ import React, { useCallback, useMemo, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { vi, type Mock } from "vitest";
 import { Config } from "../../gen/ts/v1/config_pb";
-import { Toaster } from "../components/ui/toaster";
+import { Toaster, toaster } from "../components/ui/toaster";
 import { ModalContextProvider } from "../components/common/ModalManager";
 import { ConfigContext } from "../app/provider";
+import { registerToasterCleanup } from "./setup";
+
+registerToasterCleanup(() => toaster.dismiss());
 
 export interface RenderOptions {
   /** Value injected into ConfigContext (null = not yet loaded). */
