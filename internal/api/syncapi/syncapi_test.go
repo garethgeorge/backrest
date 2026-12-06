@@ -251,7 +251,11 @@ func TestSyncConfigChange(t *testing.T) {
 		},
 	})
 	hostConfigChanged := proto.Clone(peerHostConfig).(*v1.Config)
-	hostConfigChanged.Repos[1].Env = []string{"SOME_ENV=VALUE"}
+	for _, r := range hostConfigChanged.Repos {
+		if r.Id == defaultRepoID {
+			r.Env = []string{"SOME_ENV=VALUE"}
+		}
+	}
 	hostConfigChanged.Modno += 1
 	zap.S().Infof("updating host config to: %s", protojson.Format(hostConfigChanged))
 	peerHost.configMgr.Update(hostConfigChanged)
@@ -943,7 +947,11 @@ func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: initialConfig}}
+	var storeConfig *v1.Config
+	if initialConfig != nil {
+		storeConfig = proto.Clone(initialConfig).(*v1.Config)
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: storeConfig}}
 	opstore, err := sqlitestore.NewMemorySqliteStore(t)
 	t.Cleanup(func() { opstore.Close() })
 	if err != nil {
