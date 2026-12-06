@@ -60,6 +60,14 @@ func validatePort(port string) error {
 	return nil
 }
 
+// ValidateHostPort validates an SFTP host/alias and optional port string.
+func ValidateHostPort(host, port string) error {
+	if err := validateHost(host); err != nil {
+		return err
+	}
+	return validatePort(port)
+}
+
 func portOrDefault(port string) string {
 	if port == "" {
 		return "22"
@@ -86,10 +94,7 @@ func formatKnownHostsTarget(host, port string) string {
 // When port is empty, any Port configured in ssh config is preserved; otherwise port
 // overrides it. If `ssh -G` is unavailable or fails, it falls back to the input host/port.
 func ResolveHostConfig(ctx context.Context, host, port string) (HostConfig, error) {
-	if err := validateHost(host); err != nil {
-		return HostConfig{}, err
-	}
-	if err := validatePort(port); err != nil {
+	if err := ValidateHostPort(host, port); err != nil {
 		return HostConfig{}, err
 	}
 
