@@ -200,7 +200,7 @@ All build dependencies are defined in `shell.nix` and can be activated automatic
 
 If you prefer not to use Nix, install the following manually:
 
-- [Go](https://go.dev/) 1.24 or greater
+- [Go](https://go.dev/) 1.26 or greater
 - [Node.js](https://nodejs.org/en) 20.x and [pnpm](https://pnpm.io/) 9
 - [goreleaser](https://github.com/goreleaser/goreleaser) `go install github.com/goreleaser/goreleaser/v2@latest`
 

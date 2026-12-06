@@ -1,0 +1,241 @@
+name: Rebuild Docker Images
+
+on:
+  schedule:
+    # Weekly rebuild on Sundays at 03:00 UTC to pick up Alpine and Go security updates.
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to rebuild (defaults to latest v*.*.* tag)"
+        required: false
+        type: string
+      dry_run:
+        description: "Build multi-arch images without pushing to registries"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: docker-rebuild-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rebuild-docker:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          tag="${INPUT_TAG:-$latest_tag}"
+          if [ -z "$tag" ]; then
+            echo "::error::No release tag found matching v*.*.*"
+            exit 1
+          fi
+          if ! git rev-parse --verify "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Tag '${tag}' does not exist"
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Tag '${tag}' must match v<major>.<minor>.<patch>"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          version="${major}.${minor}.${patch}"
+          commit="$(git rev-list -n 1 "refs/tags/${tag}")"
+          is_latest="false"
+          if [ "$tag" = "$latest_tag" ]; then
+            is_latest="true"
+          fi
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "major=${major}"
+            echo "minor=${minor}"
+            echo "commit=${commit}"
+            echo "is_latest=${is_latest}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Rebuilding ${tag} (version=${version}, commit=${commit}, is_latest=${is_latest})"
+
+      - name: Check out release tag source
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach build-src "refs/tags/${TAG}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: build-src/go.sum
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup NodeJS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: build-src/webui/pnpm-lock.yaml
+
+      - name: Build WebUI
+        shell: bash
+        env:
+          BACKREST_BUILD_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd build-src/webui
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Build and stage Linux binaries
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p docker-ctx
+          cp Dockerfile.alpine Dockerfile.scratch .dockerignore docker-ctx/
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${build_date}"
+
+          platforms=(
+            "linux/amd64:amd64:"
+            "linux/arm64:arm64:"
+            "linux/arm/v6:arm:6"
+            "linux/arm/v7:arm:7"
+            "linux/386:386:"
+          )
+
+          cd build-src
+          for entry in "${platforms[@]}"; do
+            IFS=':' read -r platform goarch goarm <<< "$entry"
+            out="../docker-ctx/${platform}"
+            mkdir -p "$out"
+            echo "Building ${platform} (GOARCH=${goarch}, GOARM=${goarm})..."
+            CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" GOARM="$goarm" \
+              go build -tags tray -ldflags "$ldflags" -o "${out}/backrest" ./cmd/backrest
+            CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" GOARM="$goarm" \
+              go build -ldflags "-s -w" -o "${out}/docker-entrypoint" ./cmd/docker-entrypoint
+          done
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        if: ${{ inputs.dry_run != true }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Docker Hub
+        id: dockerhub_login
+        if: ${{ inputs.dry_run != true && github.repository == 'garethgeorge/backrest' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          MAJOR: ${{ steps.release.outputs.major }}
+          MINOR: ${{ steps.release.outputs.minor }}
+          IS_LATEST: ${{ steps.release.outputs.is_latest }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          PUSH_DOCKERHUB: ${{ steps.dockerhub_login.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          owner_lower="$(printf '%s' "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')"
+          repos=("ghcr.io/${owner_lower}/backrest")
+          if [ "${PUSH_DOCKERHUB}" = "true" ]; then
+            repos+=("garethgeorge/backrest")
+          fi
+
+          alpine_tags=("${TAG}" "${TAG}-alpine")
+          scratch_tags=("${TAG}-scratch")
+          if [ "${IS_LATEST}" = "true" ]; then
+            alpine_tags+=("latest" "latest-alpine" "v${MAJOR}" "v${MAJOR}.${MINOR}")
+            scratch_tags+=("scratch" "v${MAJOR}-scratch" "v${MAJOR}.${MINOR}-scratch")
+          fi
+
+          {
+            echo "alpine<<EOF"
+            for repo in "${repos[@]}"; do
+              for t in "${alpine_tags[@]}"; do
+                echo "${repo}:${t}"
+              done
+            done
+            echo "EOF"
+
+            echo "scratch<<EOF"
+            for repo in "${repos[@]}"; do
+              for t in "${scratch_tags[@]}"; do
+                echo "${repo}:${t}"
+              done
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Alpine image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker-ctx
+          file: docker-ctx/Dockerfile.alpine
+          platforms: linux/amd64,linux/arm64,linux/arm/v6,linux/arm/v7,linux/386
+          push: ${{ inputs.dry_run != true }}
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.alpine }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.commit }}
+
+      - name: Build and push Scratch image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker-ctx
+          file: docker-ctx/Dockerfile.scratch
+          platforms: linux/amd64,linux/arm64,linux/arm/v6,linux/arm/v7,linux/386
+          push: ${{ inputs.dry_run != true }}
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.scratch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.commit }}
