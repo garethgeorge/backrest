@@ -49,7 +49,7 @@ func ApplyMigrations(oplog *OpLog) error {
 }
 
 func transformOperations(oplog *OpLog, f func(op *v1.Operation) error) error {
-	oplog.store.Transform(SelectAll, func(op *v1.Operation) (*v1.Operation, error) {
+	return oplog.store.Transform(SelectAll, func(op *v1.Operation) (*v1.Operation, error) {
 		copy := proto.Clone(op).(*v1.Operation)
 		err := f(copy)
 		if err != nil {
@@ -62,8 +62,6 @@ func transformOperations(oplog *OpLog, f func(op *v1.Operation) error) error {
 
 		return copy, nil
 	})
-
-	return nil
 }
 
 // migration001FlowID sets the flow ID for operations that are missing it.

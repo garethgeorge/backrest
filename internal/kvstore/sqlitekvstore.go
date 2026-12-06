@@ -65,12 +65,12 @@ func NewSqliteKVStore(dbpool *sql.DB, basename string) (*sqliteKvStoreImpl, erro
 func (s *sqliteKvStoreImpl) init() error {
 	_, err := s.dbpool.ExecContext(context.Background(), s.createTableSQL)
 	if err != nil {
-		return fmt.Errorf("create %s table: %v", s.tableName, err)
+		return fmt.Errorf("create %s table: %w", s.tableName, err)
 	}
 
 	_, err = s.dbpool.ExecContext(context.Background(), s.createIndexSQL)
 	if err != nil {
-		return fmt.Errorf("create %s index: %v", s.indexName, err)
+		return fmt.Errorf("create %s index: %w", s.indexName, err)
 	}
 
 	return nil
@@ -83,7 +83,7 @@ func (s *sqliteKvStoreImpl) Get(key string) ([]byte, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotExist
 		}
-		return nil, fmt.Errorf("get from kvstore: %v", err)
+		return nil, fmt.Errorf("get from kvstore: %w", err)
 	}
 	return value, nil
 }
@@ -91,7 +91,7 @@ func (s *sqliteKvStoreImpl) Get(key string) ([]byte, error) {
 func (s *sqliteKvStoreImpl) Set(key string, value []byte) error {
 	_, err := s.dbpool.ExecContext(context.Background(), s.setSQL, key, value)
 	if err != nil {
-		return fmt.Errorf("set to kvstore: %v", err)
+		return fmt.Errorf("set to kvstore: %w", err)
 	}
 	return nil
 }
@@ -109,7 +109,7 @@ func (s *sqliteKvStoreImpl) ForEach(prefix string, onRow func(key string, value 
 
 	rows, err := s.dbpool.QueryContext(context.Background(), query, args...)
 	if err != nil {
-		return fmt.Errorf("foreach from kvstore: %v", err)
+		return fmt.Errorf("foreach from kvstore: %w", err)
 	}
 	defer rows.Close()
 
@@ -117,7 +117,7 @@ func (s *sqliteKvStoreImpl) ForEach(prefix string, onRow func(key string, value 
 		var key string
 		var value []byte
 		if err := rows.Scan(&key, &value); err != nil {
-			return fmt.Errorf("foreach from kvstore: %v", err)
+			return fmt.Errorf("foreach from kvstore: %w", err)
 		}
 		if err := onRow(key, value); err != nil {
 			return err
@@ -125,7 +125,7 @@ func (s *sqliteKvStoreImpl) ForEach(prefix string, onRow func(key string, value 
 	}
 
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("foreach from kvstore: %v", err)
+		return fmt.Errorf("foreach from kvstore: %w", err)
 	}
 
 	return nil
