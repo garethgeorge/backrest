@@ -34,6 +34,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/webui"
@@ -121,7 +122,17 @@ func runApp() {
 		}
 	}()
 
-	orch, err := orchestrator.NewOrchestratorWithEngines(resticPath, rusticPath, configMgr, opLog, logStore)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticPath,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	if rusticPath != "" {
+		engines.Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticPath,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	}
+	orch, err := orchestrator.NewOrchestratorWithEngines(engines, configMgr, opLog, logStore)
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}

@@ -81,18 +81,7 @@ func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Requ
 	if s.orchestrator != nil {
 		return connect.NewResponse(s.orchestrator.Capabilities()), nil
 	}
-	return connect.NewResponse(&v1.CapabilitiesResponse{
-		Engines: []*v1.CapabilitiesResponse_EngineInfo{
-			{
-				Engine:    v1.Repo_ENGINE_RESTIC,
-				Available: true,
-			},
-			{
-				Engine:    v1.Repo_ENGINE_RUSTIC,
-				Available: env.EnableRustic(),
-			},
-		},
-	}), nil
+	return connect.NewResponse(repo.NewEngineRegistry().Capabilities()), nil
 }
 
 // GetConfig implements GET /v1/config
@@ -151,27 +140,30 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		cfg.Repos = append(cfg.Repos, r)
 	}
 
+	if s.orchestrator != nil {
+		orch, err = s.orchestrator.NewRepoOrchestrator(cfg, r)
+		if err != nil {
+			if errors.Is(err, repo.ErrEngineNotAvailable) {
+				return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, err)
+			}
+			return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
+		}
+		return cfg, oldRepo, orch, nil
+	}
+
 	var bin string
 	if engine == repo.EngineRustic {
-		if s.orchestrator != nil && s.orchestrator.RusticBin() != "" {
-			bin = s.orchestrator.RusticBin()
-		} else if env.EnableRustic() {
-			bin, err = rusticinstaller.FindOrInstallRusticBinary()
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to find or install rustic binary: %w", err)
-			}
+		if !env.EnableRustic() {
+			return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("%w: rustic engine is not enabled on this server (start backrest with --enable-rustic or BACKREST_ENABLE_RUSTIC=true)", repo.ErrEngineNotAvailable))
 		}
-		if bin == "" {
-			return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("rustic engine is not enabled on this server (start backrest with --enable-rustic or BACKREST_ENABLE_RUSTIC=true)"))
+		bin, err = rusticinstaller.FindOrInstallRusticBinary()
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to find or install rustic binary: %w", err)
 		}
 	} else {
-		if s.orchestrator != nil && s.orchestrator.ResticBin() != "" {
-			bin = s.orchestrator.ResticBin()
-		} else {
-			bin, err = resticinstaller.FindOrInstallResticBinary()
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("failed to find or install restic binary: %w", err)
-			}
+		bin, err = resticinstaller.FindOrInstallResticBinary()
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to find or install restic binary: %w", err)
 		}
 	}
 

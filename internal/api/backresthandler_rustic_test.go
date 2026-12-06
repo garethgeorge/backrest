@@ -15,7 +15,9 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/test/helpers"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -48,7 +50,17 @@ func createSystemUnderTestWithRustic(t *testing.T, cfgMgr *config.ConfigManager,
 	}
 	t.Cleanup(func() { ls.Close() })
 
-	orch, err := orchestrator.NewOrchestratorWithEngines(resticBin, rusticBin, cfgMgr, opLog, ls)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticBin,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	if rusticBin != "" {
+		engines.Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticBin,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	}
+	orch, err := orchestrator.NewOrchestratorWithEngines(engines, cfgMgr, opLog, ls)
 	if err != nil {
 		t.Fatalf("NewOrchestratorWithEngines: %v", err)
 	}

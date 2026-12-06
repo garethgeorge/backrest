@@ -25,6 +25,18 @@ func EngineFromProto(r *v1.Repo) Engine {
 	return EngineRestic
 }
 
+// ToProto maps an Engine value to its protobuf Repo.Engine enum representation.
+func (e Engine) ToProto() v1.Repo_Engine {
+	switch e {
+	case EngineRustic:
+		return v1.Repo_ENGINE_RUSTIC
+	case EngineRestic:
+		return v1.Repo_ENGINE_RESTIC
+	default:
+		return v1.Repo_ENGINE_UNSPECIFIED
+	}
+}
+
 // CommandOpts holds engine-agnostic options resolved from variadic Option
 // builders for RepoClient operations.
 type CommandOpts struct {

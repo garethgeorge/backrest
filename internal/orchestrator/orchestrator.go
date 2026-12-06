@@ -18,8 +18,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/queue"
-	"github.com/garethgeorge/backrest/internal/resticinstaller"
-	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/google/uuid"
 	"go.uber.org/multierr"
 	"go.uber.org/zap"
@@ -56,10 +54,7 @@ type Orchestrator struct {
 	queueResetGen           uint64 // incremented on each scheduleDefaultTasksLocked; protected by scheduleMu.
 	stopped                 bool
 	logStore                *logstore.LogStore
-	resticBin               string
-	rusticBin               string
-	resticVersion           string
-	rusticVersion           string
+	engines                 *repo.EngineRegistry
 	backupPreparer          tasks.BackupPreparer
 
 	taskCancelMu sync.Mutex
@@ -142,21 +137,14 @@ func (st stContainer) Less(other stContainer) bool {
 }
 
 func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
-	return NewOrchestratorWithEngines(resticBin, "", cfgMgr, log, logStore)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{BinPath: resticBin})
+	return NewOrchestratorWithEngines(engines, cfgMgr, log, logStore)
 }
 
-// NewOrchestratorWithEngines creates an Orchestrator supporting both restic and optional rustic binaries.
-func NewOrchestratorWithEngines(resticBin, rusticBin string, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
-	var resticVer, rusticVer string
-	if resticBin != "" {
-		if v, err := resticinstaller.GetResticVersion(resticBin); err == nil {
-			resticVer = v
-		}
-	}
-	if rusticBin != "" {
-		if v, err := rusticinstaller.GetRusticVersion(rusticBin); err == nil {
-			rusticVer = v
-		}
+// NewOrchestratorWithEngines creates an Orchestrator backed by the given EngineRegistry.
+func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
+	if engines == nil {
+		engines = repo.NewEngineRegistry()
 	}
 
 	// create the orchestrator.
@@ -169,10 +157,7 @@ func NewOrchestratorWithEngines(resticBin, rusticBin string, cfgMgr *config.Conf
 		logStore:                logStore,
 		taskCancel:              make(map[int64]context.CancelFunc),
 		taskCancelStatus:        make(map[int64]v1.OperationStatus),
-		resticBin:               resticBin,
-		rusticBin:               rusticBin,
-		resticVersion:           resticVer,
-		rusticVersion:           rusticVer,
+		engines:                 engines,
 	}
 
 	// verify the operation log and mark any incomplete operations as failed.
@@ -262,45 +247,23 @@ func NewOrchestratorWithEngines(resticBin, rusticBin string, cfgMgr *config.Conf
 	return o, nil
 }
 
-func (o *Orchestrator) ResticBin() string {
-	return o.resticBin
-}
-
-func (o *Orchestrator) RusticBin() string {
-	return o.rusticBin
+// Engines returns the orchestrator's EngineRegistry.
+func (o *Orchestrator) Engines() *repo.EngineRegistry {
+	if o == nil {
+		return nil
+	}
+	return o.engines
 }
 
 // Capabilities reports the backup engines currently available to this orchestrator.
 func (o *Orchestrator) Capabilities() *v1.CapabilitiesResponse {
-	return &v1.CapabilitiesResponse{
-		Engines: []*v1.CapabilitiesResponse_EngineInfo{
-			{
-				Engine:    v1.Repo_ENGINE_RESTIC,
-				Available: o.resticBin != "",
-				Version:   o.resticVersion,
-			},
-			{
-				Engine:    v1.Repo_ENGINE_RUSTIC,
-				Available: o.rusticBin != "",
-				Version:   o.rusticVersion,
-			},
-		},
-	}
+	return o.engines.Capabilities()
 }
 
-func (o *Orchestrator) newRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo) (*repo.RepoOrchestrator, error) {
-	engine := repo.EngineFromProto(repoProto)
-	switch engine {
-	case repo.EngineRustic:
-		if o.rusticBin == "" {
-			return nil, fmt.Errorf("repo %q uses rustic engine, which is not enabled on this server (start backrest with --enable-rustic or BACKREST_ENABLE_RUSTIC=true)", repoProto.GetId())
-		}
-		return repo.NewRepoOrchestratorWithEngine(cfg, repoProto, repo.EngineRustic, o.rusticBin)
-	case repo.EngineRestic:
-		return repo.NewRepoOrchestratorWithEngine(cfg, repoProto, repo.EngineRestic, o.resticBin)
-	default:
-		return nil, fmt.Errorf("unsupported engine %q", engine)
-	}
+// NewRepoOrchestrator constructs a RepoOrchestrator for repoProto using the
+// configured engine binary.
+func (o *Orchestrator) NewRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo) (*repo.RepoOrchestrator, error) {
+	return o.engines.NewRepoOrchestrator(cfg, repoProto)
 }
 
 func (o *Orchestrator) autoInitReposIfNeeded() error {
@@ -321,7 +284,7 @@ func (o *Orchestrator) autoInitReposIfNeeded() error {
 			continue
 		}
 		zap.L().Info("auto-initializing repo", zap.String("repo", r.Id))
-		rorch, err := o.newRepoOrchestrator(cfg, r)
+		rorch, err := o.NewRepoOrchestrator(cfg, r)
 		if err != nil {
 			fullErr = multierr.Append(fullErr, fmt.Errorf("auto-initialize repo %q: %w", r.Id, err))
 			continue
@@ -692,7 +655,7 @@ func (o *Orchestrator) GetRepoOrchestrator(repoId string) (repoOrch *repo.RepoOr
 		return nil, fmt.Errorf("get repo %q: %w", repoId, ErrRepoNotFound)
 	}
 
-	r, err := o.newRepoOrchestrator(o.config, repoProto)
+	r, err := o.NewRepoOrchestrator(o.config, repoProto)
 	if err != nil {
 		return nil, fmt.Errorf("get repo %q: %w", repoId, err)
 	}

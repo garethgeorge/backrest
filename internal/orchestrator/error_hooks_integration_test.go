@@ -486,7 +486,7 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 		},
 	}
 
-	orch, _ := newTestOrchestratorWithRestic(t, "", cfg)
+	orch, _ := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
 	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
 	require.NoError(t, err)
 
@@ -581,7 +581,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		},
 	}
 
-	orch, opLog := newTestOrchestratorWithRestic(t, "", cfg)
+	orch, opLog := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
 
 	t.Run("ON_ERROR_CANCEL does not trigger error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)

@@ -19,6 +19,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"google.golang.org/protobuf/proto"
@@ -347,7 +348,7 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 		Repos:    []*v1.Repo{repo1},
 	}
 	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
-	orch.resticBin = fakeRestic
+	orch.engines.Register(repo.EngineRestic, repo.EngineConfig{BinPath: fakeRestic})
 
 	st, err := orch.CreateUnscheduledTask(
 		tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"),

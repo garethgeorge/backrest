@@ -15,8 +15,10 @@ import (
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/test/helpers"
 )
 
@@ -79,7 +81,16 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ls.Close() })
 
-	orch, err := NewOrchestratorWithEngines(resticBin, rusticBin, cfgMgr, opLog, ls)
+	engines := repo.NewEngineRegistry().
+		Register(repo.EngineRestic, repo.EngineConfig{
+			BinPath:      resticBin,
+			VersionProbe: resticinstaller.GetResticVersion,
+		}).
+		Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticBin,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	orch, err := NewOrchestratorWithEngines(engines, cfgMgr, opLog, ls)
 	if err != nil {
 		t.Fatalf("NewOrchestratorWithEngines() error = %v", err)
 	}
@@ -157,7 +168,11 @@ func TestOrchestrator_RusticDisabledReturnsClearError(t *testing.T) {
 	}
 
 	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	orch, err := NewOrchestratorWithEngines(resticBin, "", cfgMgr, nil, nil)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticBin,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	orch, err := NewOrchestratorWithEngines(engines, cfgMgr, nil, nil)
 	if err != nil {
 		t.Fatalf("NewOrchestratorWithEngines() error = %v", err)
 	}
