@@ -1341,7 +1341,7 @@ test_e2e_root_without_sudo() {
   assert_no_sudo_called "$MOCK_LOG" "--root uninstall must not call sudo"
 
   # 3. Mock root with SUDO_USER in tray mode without sudo binary (uses runuser)
-  make_mock_id "$no_sudo_bin" "0" "users"
+  make_mock_id "$no_sudo_bin" "0" "$(PATH="$ORIG_PATH" id -gn)"
   make_mock_runuser "$no_sudo_bin"
   : > "$MOCK_LOG"
   out="$(
@@ -1578,15 +1578,39 @@ EOF
   assert_eq "$orig_desktop" "$(cat "$desktop_file")" "desktop preserved after failing --version"
   assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after failing --version"
 
-  # 5. Service-mode (--no-tray) upgrade with failed download never calls remove_binary / rm -f
+  # 5. Service-mode (--no-tray) upgrade with failed download preserves desktop & binary
   : > "$MOCK_LOG"
   export MOCK_RELEASE_TARBALL=""
   rc=0
   TMPDIR="$case_tmp" run_with_tty_fallback "$CASE_STAGE/install.sh" --no-tray --bin-dir "$bin_dir" --from-release >/dev/null 2>&1 || rc=$?
   assert_eq "22" "$rc" "service-mode failed curl exits 22"
+  assert_executable "$bin_dir/backrest" "v1.0.0 binary still executable after service-mode failed upgrade"
   assert_eq "v1.0.0" "$("$bin_dir/backrest" --version)" "v1.0.0 preserved in service-mode failed upgrade"
-  assert_not_contains "$(cat "$MOCK_LOG")" "rm -f" "remove_binary not called before download succeeds"
+  assert_file_exists "$desktop_file" "desktop entry still exists after service-mode failed upgrade"
+  assert_eq "$orig_desktop" "$(cat "$desktop_file")" "desktop entry preserved in service-mode failed upgrade"
+  assert_not_contains "$(cat "$MOCK_LOG")" "pkill" "remove_all (pkill) not called before download succeeds"
+  assert_not_contains "$(cat "$MOCK_LOG")" "systemctl" "systemctl not called before download succeeds"
+  assert_not_contains "$(cat "$MOCK_LOG")" "sudo tee" "sudo tee not called before download succeeds"
   assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after service-mode failed curl"
+
+  # 5b. Locked system dir (--no-tray) upgrade with failed download never calls sudo rm -f
+  local locked_sys_dir="$CASE_DIR/locked_sys_bin"
+  mkdir -p "$locked_sys_dir"
+  make_mock_backrest "$locked_sys_dir/backrest" "v1.0.0"
+  chmod 555 "$locked_sys_dir"
+  : > "$MOCK_LOG"
+  rc=0
+  TMPDIR="$case_tmp" run_with_tty_fallback "$CASE_STAGE/install.sh" --no-tray --bin-dir "$locked_sys_dir" --from-release >/dev/null 2>&1 || rc=$?
+  assert_eq "22" "$rc" "locked system-dir service-mode failed curl exits 22"
+  assert_executable "$locked_sys_dir/backrest" "locked system-dir v1.0.0 binary preserved"
+  assert_eq "v1.0.0" "$("$locked_sys_dir/backrest" --version)" "locked system-dir v1.0.0 version preserved"
+  assert_mock_logged "$MOCK_LOG" "sudo -v" "locked system-dir upgrade authenticates sudo before acquisition"
+  assert_not_contains "$(cat "$MOCK_LOG")" "sudo rm -f $locked_sys_dir/backrest" "remove_binary (sudo rm -f) not called before download succeeds"
+  assert_not_contains "$(cat "$MOCK_LOG")" "pkill" "remove_all (pkill) not called on locked system-dir failed upgrade"
+  assert_not_contains "$(cat "$MOCK_LOG")" "systemctl" "systemctl not called on locked system-dir failed upgrade"
+  assert_not_contains "$(cat "$MOCK_LOG")" "sudo tee" "sudo tee not called on locked system-dir failed upgrade"
+  assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after locked system-dir failed curl"
+  chmod 755 "$locked_sys_dir"
 
   # 6. Valid binary packaged as 0644 (non-executable) gets chmod 755 during validation and upgrades cleanly
   build_dir="$("$REAL_MKTEMP" -d "$SANDBOX_ROOT/tmp/nonexecok.XXXXXX")"
