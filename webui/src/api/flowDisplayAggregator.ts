@@ -177,6 +177,10 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       if (op.op.value.forgot) {
         info.hidden = true;
       }
+    } else if (op.op.case === "operationBackup") {
+      if (op.op.value.snapshotForgot) {
+        info.hidden = true;
+      }
     }
     if (
       op.op.case === "operationRunHook" &&

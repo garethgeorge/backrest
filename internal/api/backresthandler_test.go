@@ -2966,3 +2966,221 @@ func TestGetSummaryDashboardOldBackups(t *testing.T) {
 		t.Errorf("never-backed-up: expected 1 history bucket (today), got %d", len(emptyPlan.HistoryLast_30Days))
 	}
 }
+
+// TestGetSummaryDashboardAfterForgottenSnapshotGC verifies end-to-end that running
+// CollectGarbageTask after snapshots are forgotten under retention deletes the
+// forgotten OperationIndexSnapshot metadata while retaining OperationBackup records
+// across the 30-day window (including >100 hourly backups and the #1414 pre-window anchor).
+func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
+	t.Parallel()
+
+	dailyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	hourlyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	archiveRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id: "repo-daily", Guid: dailyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+					Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+						PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{Daily: 7},
+					}},
+				},
+			},
+			{Id: "repo-hourly", Guid: hourlyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-archive", Guid: archiveRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "daily-plan",
+				Repo:     "repo-daily",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+			},
+			{
+				Id:       "hourly-plan",
+				Repo:     "repo-hourly",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1}},
+			},
+			{
+				Id:       "archive-plan",
+				Repo:     "repo-archive",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		},
+	}))
+
+	now := time.Now()
+	midnight := localMidnight(now)
+
+	var flowSeq int
+	seedFlow := func(planID, repoID, repoGUID string, startMs int64, forgot bool, totalBytes int64) (int64, int64) {
+		flowSeq++
+		snapID := fmt.Sprintf("%064x", flowSeq)
+		bOp := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: startMs,
+			UnixTimeEndMs:   startMs + 1000,
+			SnapshotId:      snapID,
+			Op: &v1.Operation_OperationBackup{
+				OperationBackup: &v1.OperationBackup{
+					LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+						Summary: &v1.BackupProgressSummary{
+							SnapshotId:          snapID,
+							TotalBytesProcessed: totalBytes,
+							DataAdded:           100,
+						},
+					}},
+				},
+			},
+		}
+		if err := sut.oplog.Add(bOp); err != nil {
+			t.Fatalf("add backup op: %v", err)
+		}
+		iOp := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			FlowId:          bOp.FlowId,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: startMs + 1000,
+			UnixTimeEndMs:   startMs + 2000,
+			SnapshotId:      snapID,
+			Op: &v1.Operation_OperationIndexSnapshot{
+				OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+					Snapshot: &v1.ResticSnapshot{Id: snapID, UnixTimeMs: startMs},
+					Forgot:   forgot,
+				},
+			},
+		}
+		if err := sut.oplog.Add(iOp); err != nil {
+			t.Fatalf("add index snapshot op: %v", err)
+		}
+		return bOp.Id, iOp.Id
+	}
+
+	// Daily plan: 10 days ago through today (days 7..10 forgotten), plus a 35-day-old forgotten backup.
+	oldDailyBackupID, oldDailyIdxID := seedFlow("daily-plan", "repo-daily", dailyRepoGUID, midnight.AddDate(0, 0, -35).Add(2*time.Hour).UnixMilli(), true, 1000)
+	var recentDailyIdxIDs []int64
+	var recentDailyForgottenBackupIDs []int64
+	for daysAgo := 10; daysAgo >= 0; daysAgo-- {
+		forgot := daysAgo >= 7
+		bID, iID := seedFlow("daily-plan", "repo-daily", dailyRepoGUID, midnight.AddDate(0, 0, -daysAgo).Add(2*time.Hour).UnixMilli(), forgot, 2000)
+		if forgot {
+			recentDailyIdxIDs = append(recentDailyIdxIDs, iID)
+			recentDailyForgottenBackupIDs = append(recentDailyForgottenBackupIDs, bID)
+		}
+	}
+
+	// Hourly plan: 120 hourly backups (5 days), oldest 96 forgotten.
+	for h := 119; h >= 0; h-- {
+		ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
+		seedFlow("hourly-plan", "repo-hourly", hourlyRepoGUID, ts, h >= 24, 3000)
+	}
+
+	// Archive plan (#1414): only pre-window backups at 40d and 50d ago, both forgotten.
+	archive40BackupID, archive40IdxID := seedFlow("archive-plan", "repo-archive", archiveRepoGUID, midnight.AddDate(0, 0, -40).Add(2*time.Hour).UnixMilli(), true, 4200)
+	archive50BackupID, archive50IdxID := seedFlow("archive-plan", "repo-archive", archiveRepoGUID, midnight.AddDate(0, 0, -50).Add(2*time.Hour).UnixMilli(), true, 4100)
+
+	// Run CollectGarbageTask.
+	gcTask := tasks.NewCollectGarbageTask(sut.logStore)
+	st, err := sut.orch.CreateUnscheduledTask(gcTask, tasks.TaskPriorityDefault, now)
+	if err != nil {
+		t.Fatalf("CreateUnscheduledTask(gc): %v", err)
+	}
+	if err := sut.orch.RunTask(context.Background(), st); err != nil {
+		t.Fatalf("RunTask(gc): %v", err)
+	}
+
+	// Verify GC outcomes in oplog.
+	for _, id := range append([]int64{oldDailyBackupID, oldDailyIdxID, archive40IdxID, archive50BackupID, archive50IdxID}, recentDailyIdxIDs...) {
+		if _, err := sut.oplog.Get(id); !errors.Is(err, oplog.ErrNotExist) {
+			t.Errorf("expected op %d to be GC'd, got err=%v", id, err)
+		}
+	}
+	for _, id := range recentDailyForgottenBackupIDs {
+		op, err := sut.oplog.Get(id)
+		if err != nil {
+			t.Fatalf("expected recent forgotten backup %d to survive GC: %v", id, err)
+		}
+		if !op.GetOperationBackup().GetSnapshotForgot() {
+			t.Errorf("expected backup %d to have SnapshotForgot=true", id)
+		}
+	}
+	if op, err := sut.oplog.Get(archive40BackupID); err != nil || !op.GetOperationBackup().GetSnapshotForgot() {
+		t.Fatalf("expected archive 40d anchor backup %d to survive with SnapshotForgot=true, op=%v err=%v", archive40BackupID, op, err)
+	}
+
+	// Call GetSummaryDashboard and verify plan & repo summaries.
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	findSummary := func(list []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range list {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("missing summary %q", id)
+		return nil
+	}
+
+	dailySummary := findSummary(resp.Msg.PlanSummaries, "daily-plan")
+	if dailySummary.BackupsSuccessLast_30Days != 11 {
+		t.Errorf("daily-plan: expected 11 30d successes, got %d", dailySummary.BackupsSuccessLast_30Days)
+	}
+	if len(dailySummary.HistoryLast_30Days) != 11 {
+		t.Fatalf("daily-plan: expected 11 history buckets (since 35d-old backup was GC'd), got %d", len(dailySummary.HistoryLast_30Days))
+	}
+	for i, b := range dailySummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("daily-plan day %d: unexpected Overdue=true", i)
+		}
+		if len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+			t.Errorf("daily-plan day %d: expected STATUS_SUCCESS, got %+v", i, b.StatusCounts)
+		}
+	}
+
+	dailyRepoSummary := findSummary(resp.Msg.RepoSummaries, "repo-daily")
+	if dailyRepoSummary.BackupsSuccessLast_30Days != 11 {
+		t.Errorf("repo-daily: expected 11 30d successes, got %d", dailyRepoSummary.BackupsSuccessLast_30Days)
+	}
+	for i, b := range dailyRepoSummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("repo-daily day %d: unexpected Overdue=true", i)
+		}
+	}
+
+	hourlySummary := findSummary(resp.Msg.PlanSummaries, "hourly-plan")
+	if hourlySummary.BackupsSuccessLast_30Days != 120 {
+		t.Errorf("hourly-plan: expected 120 30d successes, got %d", hourlySummary.BackupsSuccessLast_30Days)
+	}
+	for i, b := range hourlySummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("hourly-plan day %d: unexpected Overdue=true", i)
+		}
+	}
+
+	archiveSummary := findSummary(resp.Msg.PlanSummaries, "archive-plan")
+	if archiveSummary.ProtectedBytes != 4200 || archiveSummary.BackupsSuccessLast_30Days != 0 {
+		t.Errorf("archive-plan: expected ProtectedBytes=4200 and 0 30d successes, got %d / %d",
+			archiveSummary.ProtectedBytes, archiveSummary.BackupsSuccessLast_30Days)
+	}
+	if len(archiveSummary.RecentBackups.GetTimestampMs()) != 1 {
+		t.Errorf("archive-plan: expected 1 recent_backups anchor, got %d", len(archiveSummary.RecentBackups.GetTimestampMs()))
+	}
+}
