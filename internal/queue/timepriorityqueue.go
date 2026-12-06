@@ -72,12 +72,7 @@ func (t *TimePriorityQueue[T]) Filter(keep func(*T) bool) []T {
 	heap.Init(&t.tqueue.heap)
 
 	if len(removed) > 0 {
-		if n := t.tqueue.notify.Load(); n != nil {
-			select {
-			case *n <- struct{}{}:
-			default:
-			}
-		}
+		t.tqueue.signalNotify()
 	}
 
 	return removed
@@ -111,12 +106,7 @@ func (t *TimePriorityQueue[T]) RemoveFunc(match func(T) bool) (T, bool) {
 		if match(t.tqueue.heap[idx].v.v) {
 			removed := heap.Remove(&t.tqueue.heap, idx).(timeQueueEntry[priorityEntry[T]]).v.v
 			if idx == 0 {
-				if n := t.tqueue.notify.Load(); n != nil {
-					select {
-					case *n <- struct{}{}:
-					default:
-					}
-				}
+				t.tqueue.signalNotify()
 			}
 			return removed, true
 		}
@@ -138,11 +128,25 @@ func (t *TimePriorityQueue[T]) Enqueue(at time.Time, priority int, v T) {
 }
 
 func (t *TimePriorityQueue[T]) Dequeue(ctx context.Context) T {
+	t.tqueue.dequeueMu.Lock()
+	defer t.tqueue.dequeueMu.Unlock()
+
+	notify := make(chan struct{}, 1)
+	t.tqueue.notify.Store(&notify)
+	defer t.tqueue.notify.Store(nil)
+
 	t.tqueue.mu.Lock()
 	for {
+		if ctx.Err() != nil {
+			t.tqueue.mu.Unlock()
+			var zero T
+			return zero
+		}
+
+		now := time.Now()
 		for t.tqueue.heap.Len() > 0 {
 			thead := t.tqueue.heap.Peek() // peek at the head of the time queue
-			if thead.at.Before(time.Now()) {
+			if !thead.at.After(now) {
 				tqe := heap.Pop(&t.tqueue.heap).(timeQueueEntry[priorityEntry[T]])
 				heap.Push(&t.ready, tqe.v)
 			} else {
@@ -150,14 +154,23 @@ func (t *TimePriorityQueue[T]) Dequeue(ctx context.Context) T {
 			}
 		}
 		if t.ready.Len() > 0 {
-			defer t.tqueue.mu.Unlock()
-			return heap.Pop(&t.ready).(priorityEntry[T]).v
+			val := heap.Pop(&t.ready).(priorityEntry[T]).v
+			t.tqueue.mu.Unlock()
+			return val
+		}
+
+		var wait time.Duration
+		if t.tqueue.heap.Len() > 0 {
+			wait = t.tqueue.heap.Peek().at.Sub(now)
 		}
 		t.tqueue.mu.Unlock()
-		// wait for the next element to be ready
-		val := t.tqueue.Dequeue(ctx)
+
+		if !t.tqueue.wait(ctx, notify, wait) {
+			var zero T
+			return zero
+		}
+
 		t.tqueue.mu.Lock()
-		heap.Push(&t.ready, val)
 	}
 }
 
