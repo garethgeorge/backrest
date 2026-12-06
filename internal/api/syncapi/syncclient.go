@@ -51,9 +51,7 @@ type SyncClient struct {
 	l                   *zap.Logger
 
 	reconnectAttempts int
-
-	pairingSecretMu sync.Mutex
-	pairingSecret   string
+	pairingSecret     string
 }
 
 type syncTransportOptions struct {
@@ -264,17 +262,13 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 			})
 		}
 
-		c.pairingSecretMu.Lock()
-		pairingSecret := c.pairingSecret
-		c.pairingSecretMu.Unlock()
-
 		syncSessionHandler := newSyncHandlerClient(
 			c.l,
 			c.mgr,
 			c.syncConfigSnapshot,
 			c.oplog,
 			c.peer,
-			pairingSecret != "",
+			c.pairingSecret != "",
 			func() error {
 				if handshakeTimer != nil && !handshakeTimer.Stop() {
 					return NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout))
@@ -283,11 +277,6 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 					return NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout))
 				}
 				return nil
-			},
-			func() {
-				c.pairingSecretMu.Lock()
-				c.pairingSecret = ""
-				c.pairingSecretMu.Unlock()
 			},
 		)
 
@@ -304,7 +293,7 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 				cmdStream,
 				syncSessionHandler,
 				c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts(),
-				pairingSecret,
+				c.pairingSecret,
 				nil, // client never handles unknown peers
 			)
 			cmdStream.SendErrorAndTerminate(err)
@@ -341,6 +330,9 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 		// Wait for the runSync goroutine (and its deferred OnConnectionDisconnected)
 		// to fully exit before closing connections and publishing peer state.
 		wg.Wait()
+		if syncSessionHandler.pairingSecretCleared {
+			c.pairingSecret = ""
+		}
 		httpClient.CloseIdleConnections()
 		connTracker.closeAll()
 
@@ -429,10 +421,9 @@ type syncSessionHandlerClient struct {
 	// manifestMu prevents sendManifest flow from racing with operations forwarded from the server, sendManifest deletes missing operations so we'd miss any operations created while a flow is in progress.
 	manifestMu sync.Mutex
 
-	hasPairingSecret       bool
-	onHandshakeComplete    func() error
-	onPairingSecretCleared func()
-	clearPairingSecretOnce sync.Once
+	hasPairingSecret     bool
+	pairingSecretCleared bool
+	onHandshakeComplete  func() error
 }
 
 func newSyncHandlerClient(
@@ -443,18 +434,16 @@ func newSyncHandlerClient(
 	peer *v1.Multihost_Peer, // The peer this handler is associated with, must be set before calling OnConnectionEstablished.
 	hasPairingSecret bool,
 	onHandshakeComplete func() error,
-	onPairingSecretCleared func(),
 ) *syncSessionHandlerClient {
 	return &syncSessionHandlerClient{
-		l:                      l,
-		mgr:                    mgr,
-		syncConfigSnapshot:     snapshot,
-		localInstanceID:        snapshot.config.Instance,
-		oplog:                  oplog,
-		peer:                   peer,
-		hasPairingSecret:       hasPairingSecret,
-		onHandshakeComplete:    onHandshakeComplete,
-		onPairingSecretCleared: onPairingSecretCleared,
+		l:                   l,
+		mgr:                 mgr,
+		syncConfigSnapshot:  snapshot,
+		localInstanceID:     snapshot.config.Instance,
+		oplog:               oplog,
+		peer:                peer,
+		hasPairingSecret:    hasPairingSecret,
+		onHandshakeComplete: onHandshakeComplete,
 
 		canForwardReposSet: make(map[string]struct{}),
 		canForwardPlansSet: make(map[string]struct{}),
@@ -653,58 +642,40 @@ func (c *syncSessionHandlerClient) OnConnectionDisconnected() {
 	}
 }
 
-// clearPairingSecretIfNeeded clears the one-time initial pairing secret from
-// the client's known host entry once the server has confirmed authorization by
-// delivering post-handshake stream items (which only happens after
-// handleUnknownPeerPairing commits).
-func (c *syncSessionHandlerClient) clearPairingSecretIfNeeded() {
-	c.clearPairingSecretOnce.Do(func() {
-		if !c.hasPairingSecret {
-			return
-		}
-		snapshotHosts := c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts()
-		khIdx := slices.IndexFunc(snapshotHosts, func(kh *v1.Multihost_Peer) bool {
+// OnPeerConfirmed clears the one-time initial pairing secret from config once
+// the server has confirmed authorization by delivering post-handshake stream items.
+func (c *syncSessionHandlerClient) OnPeerConfirmed() {
+	if !c.hasPairingSecret || c.pairingSecretCleared {
+		return
+	}
+	var cleared bool
+	if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
 			return kh.GetKeyid() == c.peer.GetKeyid()
 		})
-		if khIdx < 0 || snapshotHosts[khIdx].GetInitialPairingSecret() == "" {
-			if c.onPairingSecretCleared != nil {
-				c.onPairingSecretCleared()
-			}
-			return
+		if idx < 0 || cfg.GetMultihost().GetKnownHosts()[idx].GetInitialPairingSecret() == "" {
+			return nil, nil
 		}
-		var cleared bool
-		if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
-			idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
-				return kh.GetKeyid() == c.peer.GetKeyid()
-			})
-			if idx < 0 || cfg.GetMultihost().GetKnownHosts()[idx].GetInitialPairingSecret() == "" {
-				return nil, nil
-			}
-			cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
-			cfg.Modno++
-			cleared = true
-			return cfg, nil
-		}); err != nil {
-			c.l.Sugar().Warnf("failed to clear pairing secret after successful pairing: %v", err)
-			return
-		}
-		if c.onPairingSecretCleared != nil {
-			c.onPairingSecretCleared()
-		}
-		if cleared {
-			c.l.Sugar().Infof("cleared pairing secret for peer %q after successful connection", c.peer.InstanceId)
-		}
-	})
+		cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
+		cfg.Modno++
+		cleared = true
+		return cfg, nil
+	}); err != nil {
+		c.l.Sugar().Warnf("failed to clear pairing secret after successful pairing: %v", err)
+		return
+	}
+	c.pairingSecretCleared = true
+	if cleared {
+		c.l.Sugar().Infof("cleared pairing secret for peer %q after successful connection", c.peer.InstanceId)
+	}
 }
 
 func (c *syncSessionHandlerClient) HandleRequestResources(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionRequestResources) error {
-	c.clearPairingSecretIfNeeded()
 	_, _, err := c.sendResourceList(ctx, stream)
 	return err
 }
 
 func (c *syncSessionHandlerClient) HandleHeartbeat(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionHeartbeat) error {
-	c.clearPairingSecretIfNeeded()
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
 	if peerState == nil {
 		return NewSyncErrorInternal(fmt.Errorf("peer state not found for peer %q", c.peer.InstanceId))
@@ -715,7 +686,6 @@ func (c *syncSessionHandlerClient) HandleHeartbeat(ctx context.Context, stream *
 }
 
 func (c *syncSessionHandlerClient) HandleOperationManifest(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionOperationManifest) error {
-	c.clearPairingSecretIfNeeded()
 	// Server re-requested a manifest (e.g. after reconnect). Respond with a fresh one.
 	opCount, err := c.sendManifest(stream)
 	if err != nil {
@@ -726,7 +696,6 @@ func (c *syncSessionHandlerClient) HandleOperationManifest(ctx context.Context, 
 }
 
 func (c *syncSessionHandlerClient) HandleRequestOperationData(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionRequestOperationData) error {
-	c.clearPairingSecretIfNeeded()
 	for idBatch := range ioutil.Batchify(item.GetOpIds(), ioutil.DefaultBatchSize) {
 		ops := make([]*v1.Operation, 0, len(idBatch))
 		for _, id := range idBatch {
@@ -762,7 +731,6 @@ func (c *syncSessionHandlerClient) HandleReceiveOperations(ctx context.Context, 
 }
 
 func (c *syncSessionHandlerClient) HandleReceiveResources(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveResources) error {
-	c.clearPairingSecretIfNeeded()
 	c.l.Sugar().Debugf("received resource list from server: %d repos, %d plans", len(item.GetRepos()), len(item.GetPlans()))
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
 	if peerState == nil {
@@ -782,7 +750,6 @@ func (c *syncSessionHandlerClient) HandleReceiveResources(ctx context.Context, s
 
 // Note unused: there isn't a situation where the host would send its config for information, the host will only call 'SetConfig' to update the config.
 func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveConfig) error {
-	c.clearPairingSecretIfNeeded()
 	c.l.Sugar().Debugf("received remote config: %d repos, %d plans, modno=%d",
 		len(item.GetConfig().GetRepos()), len(item.GetConfig().GetPlans()), item.GetConfig().GetModno())
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
@@ -799,7 +766,6 @@ func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stre
 }
 
 func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionSetConfig) error {
-	c.clearPairingSecretIfNeeded()
 	return c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		snapshot := proto.Clone(cfg).(*v1.Config) // snapshot for change detection
 
