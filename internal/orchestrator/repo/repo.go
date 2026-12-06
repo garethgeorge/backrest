@@ -2,12 +2,14 @@ package repo
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,13 +80,9 @@ func ValidateRepoPassword(repoConfig *v1.Repo) error {
 		}
 	}
 
-	var flagArgs []string
-	for _, f := range repoConfig.GetFlags() {
-		args, err := shlex.Split(ExpandEnv(f))
-		if err != nil {
-			return fmt.Errorf("parse flag %q for repo %q: %w", f, repoConfig.GetId(), err)
-		}
-		flagArgs = append(flagArgs, args...)
+	flagArgs, err := parseResticFlags(repoConfig.GetFlags(), repoConfig.GetId())
+	if err != nil {
+		return err
 	}
 
 	for i := 0; i < len(flagArgs); i++ {
@@ -566,7 +564,7 @@ func escapeGlob(s string) string {
 	return globEscapeReplacer.Replace(s)
 }
 
-func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error) {
+func parseResticFlags(rawFlags []string, repoID string) ([]string, error) {
 	var parsedFlags []string
 	for _, f := range rawFlags {
 		args, err := shlex.Split(ExpandEnv(f))
@@ -574,6 +572,49 @@ func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error)
 			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoID, err)
 		}
 		parsedFlags = append(parsedFlags, args...)
+	}
+	return parsedFlags, nil
+}
+
+// SanitizeRepoFlags normalizes legacy sftp.args quoting and `-i @` syntax in
+// repository flags while preserving shell quoting and unexpanded env vars.
+func SanitizeRepoFlags(rawFlags []string) []string {
+	if len(rawFlags) == 0 {
+		return slices.Clone(rawFlags)
+	}
+	out := make([]string, len(rawFlags))
+	for i, f := range rawFlags {
+		out[i] = sanitizeSingleRepoFlag(f)
+	}
+	return out
+}
+
+func sanitizeSingleRepoFlag(f string) string {
+	args, err := shlex.Split(f)
+	if err != nil {
+		return f
+	}
+	changed := mapResticOptionSegments(args, func(seg string) (string, bool) {
+		val, ok := strings.CutPrefix(strings.TrimSpace(seg), "sftp.args=")
+		if !ok {
+			return seg, false
+		}
+		sanitized := sanitizeSftpArgsValue(val)
+		if sanitized == val {
+			return seg, false
+		}
+		return "sftp.args=" + sanitized, true
+	}, true)
+	if !changed {
+		return f
+	}
+	return formatShellArgs(args)
+}
+
+func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error) {
+	parsedFlags, err := parseResticFlags(rawFlags, repoID)
+	if err != nil {
+		return nil, err
 	}
 
 	hasSftpCommand := false
@@ -589,10 +630,10 @@ func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error)
 	})
 
 	if hasSftpArgs && !hasSftpCommand {
-		forEachResticOption(parsedFlags, func(opt string) string {
-			val, ok := strings.CutPrefix(opt, "sftp.args=")
+		mapResticOptionSegments(parsedFlags, func(seg string) (string, bool) {
+			val, ok := strings.CutPrefix(strings.TrimSpace(seg), "sftp.args=")
 			if !ok {
-				return opt
+				return seg, false
 			}
 			val = sanitizeSftpArgsValue(val)
 			if !strings.Contains(strings.ToLower(val), "batchmode") {
@@ -602,12 +643,8 @@ func prepareResticFlags(uri, repoID string, rawFlags []string) ([]string, error)
 					val = "-oBatchMode=yes " + val
 				}
 			}
-			out := "sftp.args=" + val
-			if strings.Contains(out, `"`) {
-				out = `"` + strings.ReplaceAll(out, `"`, `""`) + `"`
-			}
-			return out
-		})
+			return "sftp.args=" + val, true
+		}, true)
 	} else if !hasSftpArgs && !hasSftpCommand && strings.HasPrefix(uri, "sftp:") {
 		parsedFlags = append(parsedFlags, "-o", "sftp.args=-oBatchMode=yes")
 	}
@@ -633,16 +670,129 @@ func forEachResticOption(args []string, fn func(opt string) string) {
 	}
 }
 
-func hasOptionKey(opt, key string) bool {
-	if strings.HasPrefix(opt, key+"=") {
-		return true
+func mapResticOptionSegments(args []string, fn func(seg string) (string, bool), csvQuote bool) bool {
+	anyChanged := false
+	forEachResticOption(args, func(opt string) string {
+		segments := splitResticCSVOptions(opt)
+		optChanged := false
+		for i, seg := range segments {
+			if updated, ok := fn(seg); ok {
+				segments[i] = updated
+				optChanged = true
+			}
+		}
+		if !optChanged {
+			return opt
+		}
+		anyChanged = true
+		if csvQuote {
+			for i, seg := range segments {
+				segments[i] = quoteResticCSVField(seg)
+			}
+		}
+		return strings.Join(segments, ",")
+	})
+	return anyChanged
+}
+
+func splitResticCSVOptions(opt string) []string {
+	if opt == "" {
+		return []string{""}
 	}
-	for _, part := range strings.Split(opt, ",") {
-		if strings.HasPrefix(strings.TrimSpace(part), key+"=") {
+	r := csv.NewReader(strings.NewReader(opt))
+	r.FieldsPerRecord = -1
+	if fields, err := r.Read(); err == nil {
+		return fields
+	}
+	return splitCSVOptionsFallback(opt)
+}
+
+func splitCSVOptionsFallback(opt string) []string {
+	var segments []string
+	start := 0
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(opt); i++ {
+		c := opt[i]
+		switch {
+		case c == '\'' && !inDouble:
+			if inSingle || strings.IndexByte(opt[i+1:], '\'') != -1 {
+				inSingle = !inSingle
+			}
+		case c == '"' && !inSingle:
+			if inDouble || strings.IndexByte(opt[i+1:], '"') != -1 {
+				inDouble = !inDouble
+			}
+		case c == ',' && !inSingle && !inDouble:
+			segments = append(segments, opt[start:i])
+			start = i + 1
+		}
+	}
+	segments = append(segments, opt[start:])
+	return segments
+}
+
+func quoteResticCSVField(field string) string {
+	if strings.ContainsAny(field, `",`) {
+		return `"` + strings.ReplaceAll(field, `"`, `""`) + `"`
+	}
+	return field
+}
+
+func hasOptionKey(opt, key string) bool {
+	prefix := key + "="
+	for _, part := range splitResticCSVOptions(opt) {
+		if strings.HasPrefix(strings.TrimSpace(part), prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func formatShellArgs(args []string) string {
+	formatted := make([]string, len(args))
+	for i, arg := range args {
+		formatted[i] = formatShellArg(arg)
+	}
+	return strings.Join(formatted, " ")
+}
+
+func formatShellArg(arg string) string {
+	if arg == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(arg, " \t\r\n'\"\\#") {
+		return arg
+	}
+	for _, prefix := range []string{"--option=sftp.args=", "-osftp.args=", "sftp.args=", "--option="} {
+		if val, ok := strings.CutPrefix(arg, prefix); ok && val != "" {
+			return prefix + quoteShellValue(val)
+		}
+	}
+	return quoteShellValue(arg)
+}
+
+func quoteShellValue(val string) string {
+	if !strings.ContainsAny(val, " \t\r\n'\"\\#") {
+		return val
+	}
+	if !strings.Contains(val, "'") && !strings.ContainsAny(val, "\r\n") {
+		return "'" + val + "'"
+	}
+	var b strings.Builder
+	b.Grow(len(val) + 4)
+	b.WriteByte('"')
+	for i := 0; i < len(val); i++ {
+		switch val[i] {
+		case '\\', '"':
+			b.WriteByte('\\')
+			b.WriteByte(val[i])
+		default:
+			b.WriteByte(val[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // sanitizeSftpArgsValue rewrites legacy double-quoted paths inside sftp.args
@@ -653,6 +803,10 @@ func hasOptionKey(opt, key string) bool {
 // single quotes so OpenSSH does not split the option value on whitespace.
 func sanitizeSftpArgsValue(val string) string {
 	val = strings.ReplaceAll(val, "-i @", "-i ")
+	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' &&
+		strings.HasPrefix(val[1:], "-") && !strings.Contains(val[1:len(val)-1], `"`) {
+		val = val[1 : len(val)-1]
+	}
 	if !strings.Contains(val, `"`) {
 		return val
 	}
