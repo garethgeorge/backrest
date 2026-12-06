@@ -135,11 +135,15 @@ func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.
 
 		if len(incompleteRepos) > 0 {
 			defer func() {
+				if o.Config() == nil {
+					return
+				}
 				for _, repoId := range incompleteRepos {
 					repo, err := o.GetRepoOrchestrator(repoId)
 					if err != nil {
 						if errors.Is(err, ErrRepoNotFound) {
 							zap.L().Warn("repo not found for incomplete operation. Possibly just deleted.", zap.String("repo", repoId))
+							continue
 						}
 						zap.L().Error("failed to unlock repo", zap.String("repo", repoId), zap.Error(err))
 						continue
@@ -202,20 +206,22 @@ func (o *Orchestrator) autoInitReposIfNeeded(resticBin string) error {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultAutoInitTimeout)
-		defer cancel()
-		if err := rorch.Init(ctx); err != nil {
+		err = rorch.Init(ctx)
+		cancel()
+		if err != nil {
 			fullErr = multierr.Append(fullErr, fmt.Errorf("auto-initialize repo %q: %w", r.Id, err))
 			continue
 		}
 
 		guid, err := rorch.RepoGUID()
 		if err != nil {
-			return fmt.Errorf("get repo %q guid: %w", r.Id, err)
+			fullErr = multierr.Append(fullErr, fmt.Errorf("get repo %q guid: %w", r.Id, err))
+			continue
 		}
 		results = append(results, initResult{repoID: r.Id, guid: guid})
 	}
 
-	if len(results) > 0 && fullErr == nil {
+	if len(results) > 0 {
 		if err := o.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 			for _, res := range results {
 				for _, r := range cfg.Repos {
@@ -229,7 +235,7 @@ func (o *Orchestrator) autoInitReposIfNeeded(resticBin string) error {
 			cfg.Modno++
 			return cfg, nil
 		}); err != nil {
-			return fmt.Errorf("update config: %w", err)
+			fullErr = multierr.Append(fullErr, fmt.Errorf("update config: %w", err))
 		}
 	}
 
@@ -322,7 +328,7 @@ func (o *Orchestrator) rescheduleOnClockJump() error {
 }
 
 func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discardedTask, error) {
-	if o.OpLog == nil {
+	if o.OpLog == nil || config == nil {
 		return nil, nil
 	}
 
@@ -820,6 +826,7 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetryError, originalOp *v1.Operation) {
 	t.retryCount++
 	delay := retryErr.Backoff(t.retryCount)
+	t.RunAt = time.Now().Add(delay)
 
 	// Update operation state if present
 	if t.Op != nil {
@@ -834,7 +841,6 @@ func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetry
 	}
 
 	// Enqueue the task for retry
-	t.RunAt = time.Now().Add(delay)
 	o.taskQueue.Enqueue(t.RunAt, t.priority, *t)
 
 	zap.L().Info("retrying task",
@@ -982,9 +988,10 @@ func (o *Orchestrator) updateOperationStatus(ctx context.Context, op *v1.Operati
 		op.Status = v1.OperationStatus_STATUS_SUCCESS
 	}
 
-	// Update the operation in the log
-	if err := o.OpLog.Update(op); err != nil {
-		zap.S().Errorf("failed to update operation in oplog: %v", err)
+	// Update the operation in the log; ignore ErrNotExist when a task (e.g.
+	// forgetSnapshotHelper) intentionally deleted its own operation.
+	if updateErr := o.OpLog.Update(op); updateErr != nil && !errors.Is(updateErr, oplog.ErrNotExist) {
+		zap.S().Errorf("failed to update operation in oplog: %v", updateErr)
 	}
 }
 

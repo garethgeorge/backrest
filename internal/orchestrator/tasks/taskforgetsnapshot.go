@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"go.uber.org/zap"
 )
 
 func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at time.Time, snapshotID string) Task {
@@ -50,8 +51,13 @@ func forgetSnapshotHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 		return fmt.Errorf("forget %q: %w", snapshotID, err)
 	}
 
-	taskRunner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), time.Now()), TaskPriorityIndexSnapshots)
-	taskRunner.DeleteOperation(st.Op.Id)
-	st.Op = nil
-	return err
+	if err := taskRunner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), time.Now()), TaskPriorityIndexSnapshots); err != nil {
+		taskRunner.Logger(ctx).Error("schedule index snapshots task", zap.Error(err))
+	}
+	if st.Op != nil {
+		if err := taskRunner.DeleteOperation(st.Op.Id); err != nil {
+			taskRunner.Logger(ctx).Warn("delete forget snapshot operation", zap.Error(err))
+		}
+	}
+	return nil
 }

@@ -255,7 +255,7 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	if e := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_SUCCESS,
 	}, HookVars{}); e != nil {
-		return fmt.Errorf("forget end hook: %w", e)
+		return PostCompletionHookError(l, "forget end hook", e)
 	}
 
 	return nil

@@ -90,12 +90,17 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 
 	vars.CurTime = time.Now()
 
+	cfg := t.orchestrator.Config()
+	if cfg == nil {
+		cfg = t.Config()
+	}
+
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
 	var plan *v1.Plan
 	if repo, err := t.GetRepo(repoID); err == nil && repo != nil {
 		vars.Repo = repo
-	} else if repo := config.FindRepo(t.Config(), repoID); repo != nil {
+	} else if repo := config.FindRepo(cfg, repoID); repo != nil {
 		vars.Repo = repo
 	}
 	if planID != "" {
@@ -108,7 +113,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 		}
 	}
 
-	hookTasks, err := hook.TasksTriggeredByEvent(t.Config(), repoID, planID, t.op, events, vars)
+	hookTasks, err := hook.TasksTriggeredByEvent(cfg, repoID, planID, t.op, events, vars)
 	if err != nil {
 		return err
 	}
@@ -136,13 +141,14 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 }
 
 func (t *taskRunnerImpl) GetRepo(repoID string) (*v1.Repo, error) {
-	if r, err := t.orchestrator.GetRepo(repoID); err == nil {
+	r, err := t.orchestrator.GetRepo(repoID)
+	if err == nil {
 		return r, nil
 	}
 	if repoID == t.t.RepoID() && t.t.Repo() != nil {
 		return t.t.Repo(), nil
 	}
-	return t.orchestrator.GetRepo(repoID)
+	return nil, err
 }
 
 func (t *taskRunnerImpl) GetPlan(planID string) (*v1.Plan, error) {

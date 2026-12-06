@@ -274,12 +274,12 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		if !protoutil.ScheduleEnabled(repoConfig.GetForgetPolicy().GetSchedule()) {
 			if plan.Retention != nil && !protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
 				if schedErr := runner.ScheduleTask(NewOneoffForgetTask(t.Repo(), t.PlanID(), op.FlowId, at), TaskPriorityForget); schedErr != nil {
-					return notifyError(fmt.Errorf("failed to schedule forget task: %w", schedErr), vars)
+					l.Error("failed to schedule forget task", zap.Error(schedErr))
 				}
 			}
 		}
 		if schedErr := runner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), at), TaskPriorityIndexSnapshots); schedErr != nil {
-			return notifyError(fmt.Errorf("failed to schedule index snapshots task: %w", schedErr), vars)
+			l.Error("failed to schedule index snapshots task", zap.Error(schedErr))
 		}
 	}
 
@@ -290,7 +290,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	}
 	conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_END)
 	if err := runner.ExecuteHooks(ctx, conditions, vars); err != nil {
-		return fmt.Errorf("snapshot end hook: %w", err)
+		return PostCompletionHookError(l, "snapshot end hook", err)
 	}
 
 	return nil

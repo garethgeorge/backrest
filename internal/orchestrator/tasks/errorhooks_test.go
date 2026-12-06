@@ -136,43 +136,6 @@ func TestBackupTaskErrorHookPaths(t *testing.T) {
 			wantEndAfter:   true,
 			wantNonNilStat: true,
 		},
-		{
-			name: "schedule forget failure triggers error and end hooks",
-			setup: func(repo *v1.Repo, plan *v1.Plan, runner *testTaskRunner, fake *fakeRepoOrchestrator) {
-				plan.Retention = &v1.RetentionPolicy{
-					Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1},
-				}
-				fake.backupResult = &restic.BackupProgressEntry{
-					MessageType: "summary",
-					SnapshotId:  testSnapshotID,
-				}
-				runner.scheduleTaskErr = errors.New("queue stopped")
-			},
-			wantErrSubstr:  "failed to schedule forget task",
-			wantAnyErrCnt:  1,
-			wantSpecErrCnt: 1,
-			wantStartCnt:   1,
-			wantEndCnt:     1,
-			wantEndAfter:   true,
-			wantNonNilStat: true,
-		},
-		{
-			name: "schedule index snapshots failure triggers error and end hooks",
-			setup: func(repo *v1.Repo, plan *v1.Plan, runner *testTaskRunner, fake *fakeRepoOrchestrator) {
-				fake.backupResult = &restic.BackupProgressEntry{
-					MessageType: "summary",
-					SnapshotId:  testSnapshotID,
-				}
-				runner.scheduleTaskErr = errors.New("queue stopped")
-			},
-			wantErrSubstr:  "failed to schedule index snapshots task",
-			wantAnyErrCnt:  1,
-			wantSpecErrCnt: 1,
-			wantStartCnt:   1,
-			wantEndCnt:     1,
-			wantEndAfter:   true,
-			wantNonNilStat: true,
-		},
 	}
 
 	for _, tc := range tests {
@@ -612,5 +575,252 @@ func TestStatsAndIndexSnapshotsErrorHooks(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, task.Name(), call.Vars.Task)
 		assert.Contains(t, call.Vars.Error, "403 Forbidden")
+	})
+}
+
+func TestBackupTaskFollowUpScheduleErrorsPreserveOutcome(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schedule forget failure after full backup logs without error hooks", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{
+			Id:   "plan1",
+			Repo: "repo1",
+			Retention: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1},
+			},
+		}
+		fake := &fakeRepoOrchestrator{
+			backupResult: &restic.BackupProgressEntry{
+				MessageType: "summary",
+				SnapshotId:  testSnapshotID,
+			},
+		}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), fake)
+		runner.scheduleTaskErr = errors.New("queue stopped")
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_ERROR))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_START))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_SUCCESS))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_END))
+	})
+
+	t.Run("schedule index failure after partial backup preserves STATUS_WARNING", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{Id: "plan1", Repo: "repo1"}
+		fake := &fakeRepoOrchestrator{
+			backupErr: restic.ErrPartialBackup,
+			backupResult: &restic.BackupProgressEntry{
+				MessageType: "summary",
+				SnapshotId:  testSnapshotID,
+			},
+		}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), fake)
+		runner.scheduleTaskErr = errors.New("queue stopped")
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, st.Op.Status)
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_ERROR))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_WARNING))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_END))
+	})
+}
+
+func TestContextCancellationSuppressesErrorHooks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("backup cancelled after snapshot start suppresses error hooks and runs SNAPSHOT_END with active ctx", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{Id: "plan1", Repo: "repo1"}
+
+		for _, backupErr := range []error{
+			context.Canceled,
+			errors.New("command killed: exit code -1"),
+		} {
+			fake := &fakeRepoOrchestrator{backupErr: backupErr}
+			runner := setupTestRunner(t, newTestConfig(repo, plan), fake)
+
+			var endHookCtxErr error
+			ctx, cancel := context.WithCancel(context.Background())
+			runner.onExecuteHooks = func(hCtx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+				if slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_START) {
+					cancel() // cancel task ctx during execution
+				}
+				if slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_END) {
+					endHookCtxErr = hCtx.Err()
+				}
+				return nil
+			}
+
+			task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+			st := nextAndCreate(t, task, runner)
+			err := task.Run(ctx, st, runner)
+			require.Error(t, err)
+
+			assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_START))
+			assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_END))
+			assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_ERROR))
+			assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+			assert.NoError(t, endHookCtxErr, "SNAPSHOT_END hook must receive non-cancelled context")
+		}
+	})
+
+	t.Run("check, prune, forget, restore suppress error hooks on cancelled ctx", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{
+			Id: "repo1", Guid: "guid1",
+			ForgetPolicy: &v1.ForgetPolicy{
+				Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}},
+			},
+		}
+		plan := &v1.Plan{
+			Id: "plan1", Repo: "repo1",
+			Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}},
+		}
+		cfg := newTestConfig(repo, plan)
+
+		tasksToTest := []struct {
+			name    string
+			make    func() Task
+			errCond v1.Hook_Condition
+		}{
+			{"check", func() Task { return NewCheckTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_CHECK_ERROR},
+			{"prune", func() Task { return NewPruneTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_PRUNE_ERROR},
+			{"oneoff_forget", func() Task { return NewOneoffForgetTask(repo, plan.Id, 1, time.Now()) }, v1.Hook_CONDITION_FORGET_ERROR},
+			{"scheduled_forget", func() Task { return NewScheduledForgetTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_FORGET_ERROR},
+			{"restore", func() Task { return NewOneoffRestoreTask(repo, plan.Id, 1, time.Now(), testSnapshotID, "/", t.TempDir()) }, v1.Hook_CONDITION_ANY_ERROR},
+		}
+
+		for _, tc := range tasksToTest {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fake := &fakeRepoOrchestrator{
+					checkErr:   context.Canceled,
+					pruneErr:   context.Canceled,
+					forgetErr:  context.Canceled,
+					restoreErr: context.Canceled,
+				}
+				runner := setupTestRunner(t, cfg, fake)
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+
+				task := tc.make()
+				st := nextAndCreate(t, task, runner)
+				err := task.Run(ctx, st, runner)
+				require.Error(t, err)
+				assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+				assert.Equal(t, 0, countConditionCalls(runner.hookCalls, tc.errCond))
+			})
+		}
+	})
+
+	t.Run("deadline exceeded still triggers error hooks", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{checkErr: context.DeadlineExceeded})
+
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		task := NewCheckTask(repo, PlanForSystemTasks, true)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(ctx, st, runner)
+		require.Error(t, err)
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_CHECK_ERROR))
+	})
+}
+
+func TestPostCompletionHooksDisallowRetry(t *testing.T) {
+	t.Parallel()
+
+	underlying := errors.New("webhook 500")
+	makeRetryErr := func() error {
+		return fmt.Errorf("hook: %w", &TaskRetryError{
+			Err:     underlying,
+			Backoff: func(int) time.Duration { return time.Minute },
+		})
+	}
+
+	t.Run("backup SNAPSHOT_SUCCESS and SNAPSHOT_END disallow retry", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{Id: "plan1", Repo: "repo1"}
+		fake := &fakeRepoOrchestrator{
+			backupResult: &restic.BackupProgressEntry{MessageType: "summary", SnapshotId: testSnapshotID},
+		}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), fake)
+		runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+			if slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_SUCCESS) || slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_END) {
+				return makeRetryErr()
+			}
+			return nil
+		}
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), st, runner)
+		require.Error(t, err)
+		var retryErr *TaskRetryError
+		assert.False(t, errors.As(err, &retryErr), "post-completion backup hook must not return TaskRetryError")
+		assert.ErrorIs(t, err, underlying)
+	})
+
+	t.Run("forget FORGET_SUCCESS disallows retry", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{
+			Id: "repo1", Guid: "guid1",
+			ForgetPolicy: &v1.ForgetPolicy{
+				Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}},
+			},
+		}
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+		runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+			if slices.Contains(events, v1.Hook_CONDITION_FORGET_SUCCESS) {
+				return makeRetryErr()
+			}
+			return nil
+		}
+
+		task := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), st, runner)
+		require.Error(t, err)
+		var retryErr *TaskRetryError
+		assert.False(t, errors.As(err, &retryErr), "post-completion forget hook must not return TaskRetryError")
+		assert.ErrorIs(t, err, underlying)
+	})
+
+	t.Run("prune PRUNE_SUCCESS disallows retry", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+		runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+			if slices.Contains(events, v1.Hook_CONDITION_PRUNE_SUCCESS) {
+				return makeRetryErr()
+			}
+			return nil
+		}
+
+		task := NewPruneTask(repo, PlanForSystemTasks, true)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), st, runner)
+		require.Error(t, err)
+		var retryErr *TaskRetryError
+		assert.False(t, errors.As(err, &retryErr), "post-completion prune hook must not return TaskRetryError")
+		assert.ErrorIs(t, err, underlying)
 	})
 }

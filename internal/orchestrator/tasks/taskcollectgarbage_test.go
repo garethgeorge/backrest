@@ -425,3 +425,40 @@ func TestScheduledForgetThenCollectGarbage(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectGarbageHandlesNilOpPayload(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+	runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+
+	// Add an operation with nil Op payload from an unknown peer and one aged-out nil-Op op.
+	unknownPeerOp := addFlowOp(t, runner, &v1.Operation{
+		RepoId: repo.Id, RepoGuid: repo.Guid, PlanId: "plan1",
+		Status:                v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs:       time.Now().UnixMilli(),
+		OriginalInstanceKeyid: "removed-peer-key",
+		Op:                    nil,
+	})
+	oldKeepOp := addFlowOp(t, runner, &v1.Operation{
+		RepoId: repo.Id, RepoGuid: repo.Guid, PlanId: "plan1",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: time.Now().UnixMilli(),
+		Op:              nil,
+	})
+	oldDeleteOp := addFlowOp(t, runner, &v1.Operation{
+		RepoId: repo.Id, RepoGuid: repo.Guid, PlanId: "plan1",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: time.Now().Add(-40 * 24 * time.Hour).UnixMilli(),
+		Op:              nil,
+	})
+
+	require.NoError(t, NewCollectGarbageTask(nil).gcOperations(runner))
+
+	_, err := runner.GetOperation(unknownPeerOp.Id)
+	assert.ErrorIs(t, err, oplog.ErrNotExist)
+	_, err = runner.GetOperation(oldDeleteOp.Id)
+	assert.ErrorIs(t, err, oplog.ErrNotExist)
+	_, err = runner.GetOperation(oldKeepOp.Id)
+	assert.NoError(t, err)
+}
