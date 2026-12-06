@@ -21,6 +21,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/internal/api/sftputil"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
@@ -855,6 +856,18 @@ func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Re
 }
 
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
+	for _, perm := range req.Msg.Permissions {
+		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pairing token permission type must not be PERMISSION_UNKNOWN"))
+		}
+		if _, ok := v1.Multihost_Permission_Type_name[int32(perm.Type)]; !ok {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unknown pairing token permission type %d", perm.Type))
+		}
+	}
+	if _, err := permissions.NewPermissionSet(req.Msg.Permissions); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid pairing token permissions: %w", err))
+	}
+
 	// Generate the one-time secret before taking the lock.
 	secret, err := cryptoutil.GeneratePairingSecret()
 	if err != nil {

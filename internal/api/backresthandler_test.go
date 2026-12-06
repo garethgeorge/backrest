@@ -2420,3 +2420,129 @@ func TestBackupReturnsPromptlyOnOrchestratorShutdown(t *testing.T) {
 		t.Fatalf("Restore(cancelledCtx): expected context.Canceled, got %v", err)
 	}
 }
+
+func TestGeneratePairingToken(t *testing.T) {
+	t.Parallel()
+
+	identity, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey() error = %v", err)
+	}
+
+	tests := []struct {
+		name        string
+		permissions []*v1.Multihost_Permission
+		wantCode    connect.Code
+	}{
+		{
+			name:        "empty permissions allowed",
+			permissions: nil,
+		},
+		{
+			name: "receive shared repos with wildcard scope",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"*"},
+				},
+			},
+		},
+		{
+			name: "receive shared repos with repo scope",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"repo:shared-nas", "!repo:excluded"},
+				},
+			},
+		},
+		{
+			name: "read config permission",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_READ_CONFIG,
+					Scopes: []string{"*"},
+				},
+			},
+		},
+		{
+			name: "rejects unknown permission type",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_UNKNOWN,
+					Scopes: []string{"*"},
+				},
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects invalid scope format",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"invalid-scope"},
+				},
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfgMgr := createConfigManager(&v1.Config{
+				Version:  migrations.CurrentVersion,
+				Modno:    1,
+				Instance: "server-1",
+				Multihost: &v1.Multihost{
+					Identity: identity,
+				},
+			})
+			sut := createSystemUnderTest(t, cfgMgr)
+
+			resp, err := sut.handler.GeneratePairingToken(context.Background(), connect.NewRequest(&v1.GeneratePairingTokenRequest{
+				Label:       "laptop",
+				TtlSeconds:  3600,
+				MaxUses:     1,
+				Permissions: tc.permissions,
+			}))
+			if tc.wantCode != 0 {
+				if err == nil {
+					t.Fatalf("expected error with code %v, got nil", tc.wantCode)
+				}
+				if got := connect.CodeOf(err); got != tc.wantCode {
+					t.Fatalf("expected error code %v, got %v (%v)", tc.wantCode, got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GeneratePairingToken() error = %v", err)
+			}
+
+			parsed, err := cryptoutil.ParsePairingToken(resp.Msg.Token)
+			if err != nil {
+				t.Fatalf("ParsePairingToken() error = %v", err)
+			}
+			if parsed.KeyID != identity.Keyid || parsed.InstanceID != "server-1" {
+				t.Errorf("parsed token mismatch: %+v", parsed)
+			}
+
+			cfg, err := cfgMgr.Get()
+			if err != nil {
+				t.Fatalf("cfgMgr.Get() error = %v", err)
+			}
+			if len(cfg.Multihost.PairingTokens) != 1 {
+				t.Fatalf("expected 1 pairing token, got %d", len(cfg.Multihost.PairingTokens))
+			}
+			saved := cfg.Multihost.PairingTokens[0]
+			if len(saved.Permissions) != len(tc.permissions) {
+				t.Fatalf("saved permissions len = %d, want %d", len(saved.Permissions), len(tc.permissions))
+			}
+			for i := range tc.permissions {
+				if !proto.Equal(saved.Permissions[i], tc.permissions[i]) {
+					t.Errorf("saved permission[%d] = %v, want %v", i, saved.Permissions[i], tc.permissions[i])
+				}
+			}
+		})
+	}
+}

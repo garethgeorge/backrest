@@ -262,6 +262,12 @@ func validateMultihost(config *v1.Config) (err error) {
 		}
 	}
 
+	for i, token := range multihost.GetPairingTokens() {
+		if _, e := permissions.NewPermissionSet(token.GetPermissions()); e != nil {
+			err = multierror.Append(err, fmt.Errorf("pairing token %d (%q) permissions: %w", i, token.GetLabel(), e))
+		}
+	}
+
 	return
 }
 
