@@ -973,6 +973,79 @@ func TestSummaryAllSnapshotsForgottenZeroesProtectedBytes(t *testing.T) {
 			t.Errorf("ProtectedBytes = %d, want 123456 from repo stats fallback", s.ProtectedBytes)
 		}
 	})
+
+	t.Run("post-GC all OperationBackup ops SnapshotForgot=true with zero index ops zeroes ProtectedBytes without resurrecting stats", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		for i := 0; i < 2; i++ {
+			ts := now.AddDate(0, 0, -i).UnixMilli()
+			acc.observeBackup(&v1.Operation{
+				PlanId:          "p1",
+				FlowId:          int64(2 - i),
+				SnapshotId:      fmt.Sprintf("%064x", i+1),
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: ts,
+				UnixTimeEndMs:   ts + 1000,
+			}, &v1.OperationBackup{
+				SnapshotForgot: true,
+				LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+					Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 8192, DataAdded: 512},
+				}},
+			})
+		}
+		acc.resolve(&v1.RepoStats{TotalSize: 999999, SnapshotCount: 9})
+
+		s := acc.finalize("repo1", now, 0)
+		if s.ProtectedBytes != 0 || s.TotalSnapshots != 0 {
+			t.Errorf("got ProtectedBytes=%d TotalSnapshots=%d, want 0/0 after post-GC full forget", s.ProtectedBytes, s.TotalSnapshots)
+		}
+		if s.BackupsSuccessLast_30Days != 2 {
+			t.Errorf("BackupsSuccessLast_30Days = %d, want 2 (history preserved)", s.BackupsSuccessLast_30Days)
+		}
+		if len(s.RecentBackups.GetTimestampMs()) != 2 {
+			t.Errorf("RecentBackups len = %d, want 2", len(s.RecentBackups.GetTimestampMs()))
+		}
+		if len(s.HistoryLast_30Days) != 2 {
+			t.Errorf("HistoryLast_30Days len = %d, want 2", len(s.HistoryLast_30Days))
+		}
+	})
+
+	t.Run("post-GC newer SnapshotForgot=true and older SnapshotForgot=false with zero index ops picks active backup", func(t *testing.T) {
+		acc := newSummaryAcc(cutoff)
+		// Newer backup (today): forgotten & GC'd.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "p1",
+			FlowId:          2,
+			SnapshotId:      fmt.Sprintf("%064x", 2),
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.UnixMilli(),
+			UnixTimeEndMs:   now.UnixMilli() + 1000,
+		}, &v1.OperationBackup{
+			SnapshotForgot: true,
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 9000},
+			}},
+		})
+		// Older backup (yesterday): still active.
+		acc.observeBackup(&v1.Operation{
+			PlanId:          "p1",
+			FlowId:          1,
+			SnapshotId:      fmt.Sprintf("%064x", 1),
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: now.AddDate(0, 0, -1).UnixMilli(),
+			UnixTimeEndMs:   now.AddDate(0, 0, -1).UnixMilli() + 1000,
+		}, &v1.OperationBackup{
+			SnapshotForgot: false,
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 3300},
+			}},
+		})
+		acc.resolve(nil)
+
+		s := acc.finalize("p1", now, 0)
+		if s.ProtectedBytes != 3300 {
+			t.Errorf("ProtectedBytes = %d, want 3300 from active backup", s.ProtectedBytes)
+		}
+	})
 }
 
 func TestGetSummaryDashboardExternalStatsForgottenAndUnmatchedIntegration(t *testing.T) {
@@ -1204,5 +1277,136 @@ func TestGetSummaryDashboardExternalStatsForgottenAndUnmatchedIntegration(t *tes
 			t.Errorf("%s: expected 1 30d success and 1 recent backup preserved, got %d/%d",
 				s.Id, s.BackupsSuccessLast_30Days, len(s.RecentBackups.GetTimestampMs()))
 		}
+	}
+}
+
+func TestGetSummaryDashboardSharedRepoPostGCPlanIsolation(t *testing.T) {
+	t.Parallel()
+
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{Id: "shared-repo", Guid: repoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{Id: "plan-a", Repo: "shared-repo", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+			{Id: "plan-b", Repo: "shared-repo", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+		},
+	}))
+
+	now := time.Now()
+	addOp := func(op *v1.Operation) {
+		t.Helper()
+		if err := sut.oplog.Add(op); err != nil {
+			t.Fatalf("oplog.Add() error = %v", err)
+		}
+	}
+
+	snapA := fmt.Sprintf("%064x", 101)
+	snapB := fmt.Sprintf("%064x", 102)
+
+	// plan-b: active snapshot from 2 hours ago.
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "shared-repo",
+		RepoGuid:        repoGUID,
+		PlanId:          "plan-b",
+		FlowId:          1,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-2 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-2*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      snapB,
+		Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{SnapshotId: snapB, TotalBytesProcessed: 4200, DataAdded: 400},
+			}},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "shared-repo",
+		RepoGuid:        repoGUID,
+		PlanId:          "plan-b",
+		FlowId:          1,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-2 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-2*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      snapB,
+		Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+			Snapshot: &v1.ResticSnapshot{Id: snapB, UnixTimeMs: now.Add(-2 * time.Hour).UnixMilli()},
+		}},
+	})
+
+	// plan-a: newer backup (1 hour ago) whose snapshot was forgotten AND GC'd (no index op remains).
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "shared-repo",
+		RepoGuid:        repoGUID,
+		PlanId:          "plan-a",
+		FlowId:          2,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-1 * time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-1*time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      snapA,
+		Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{
+			SnapshotForgot: true,
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{SnapshotId: snapA, TotalBytesProcessed: 9900, DataAdded: 900},
+			}},
+		}},
+	})
+
+	// Stale stats op on shared-repo must not resurrect plan-a or override plan-b.
+	addOp(&v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "shared-repo",
+		RepoGuid:        repoGUID,
+		PlanId:          "_system_",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-30 * time.Minute).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-30 * time.Minute).UnixMilli(),
+		Op: &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{
+			Stats: &v1.RepoStats{TotalSize: 9900, SnapshotCount: 2},
+		}},
+	})
+
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	findSummary := func(list []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range list {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("missing summary %q", id)
+		return nil
+	}
+
+	planA := findSummary(resp.Msg.PlanSummaries, "plan-a")
+	if planA.ProtectedBytes != 0 || planA.TotalSnapshots != 0 {
+		t.Errorf("plan-a: expected ProtectedBytes=0 TotalSnapshots=0 after forget+GC, got %d/%d",
+			planA.ProtectedBytes, planA.TotalSnapshots)
+	}
+	if planA.BackupsSuccessLast_30Days != 1 || len(planA.RecentBackups.GetTimestampMs()) != 1 {
+		t.Errorf("plan-a: expected 30d history preserved (1/1), got %d/%d",
+			planA.BackupsSuccessLast_30Days, len(planA.RecentBackups.GetTimestampMs()))
+	}
+
+	planB := findSummary(resp.Msg.PlanSummaries, "plan-b")
+	if planB.ProtectedBytes != 4200 || planB.TotalSnapshots != 1 {
+		t.Errorf("plan-b: expected ProtectedBytes=4200 TotalSnapshots=1, got %d/%d",
+			planB.ProtectedBytes, planB.TotalSnapshots)
+	}
+
+	repo := findSummary(resp.Msg.RepoSummaries, "shared-repo")
+	if repo.ProtectedBytes != 4200 || repo.TotalSnapshots != 1 {
+		t.Errorf("shared-repo: expected ProtectedBytes=4200 TotalSnapshots=1, got %d/%d",
+			repo.ProtectedBytes, repo.TotalSnapshots)
 	}
 }
