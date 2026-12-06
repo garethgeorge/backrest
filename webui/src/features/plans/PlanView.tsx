@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
@@ -14,6 +14,7 @@ import {
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
   GetOperationsRequestSchema,
+  type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import { useConfig } from "../../app/provider";
@@ -34,6 +35,9 @@ import { MAX_OPERATION_HISTORY } from "../../constants";
 import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
+import { DockerContainerBanner } from "../containers/DockerPlanControls";
+import { normalizeContainerName } from "../containers/dockerPlanUtils";
+import { useDockerContainers } from "../containers/useDockerContainers";
 
 /** Formats a Schedule proto into a concise human-readable summary. */
 export const formatScheduleSummary = (schedule?: Schedule): string | null => {
@@ -112,6 +116,14 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const [config] = useConfig();
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
+  const { containers } = useDockerContainers(Boolean(plan.docker));
+  const containersByName = useMemo(() => {
+    const map: Record<string, DockerContainer> = {};
+    for (const c of containers) {
+      map[normalizeContainerName(c.name)] = c;
+    }
+    return map;
+  }, [containers]);
 
   const handleBackupNow = async () => {
     try {
@@ -171,7 +183,9 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
 
   const handleEditPlan = async () => {
     const { AddPlanModal } = await import("./AddPlanModal");
-    showModal(<AddPlanModal template={plan} />);
+    showModal(
+      <AddPlanModal template={plan} dockerMode={Boolean(plan.docker)} />,
+    );
   };
 
   if (!repo) {
@@ -287,6 +301,17 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           </>
         }
       />
+
+      {plan.docker && (
+        <Box mb={4}>
+          <DockerContainerBanner
+            dockerCfg={plan.docker}
+            containersByName={containersByName}
+            paths={plan.paths}
+            showMounts
+          />
+        </Box>
+      )}
 
       <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>

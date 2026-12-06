@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { PlanView } from "./PlanView";
 import { renderWithProviders } from "../../test/render";
@@ -12,7 +13,14 @@ import {
 } from "../../test/proto";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
-import { DoRepoTaskRequest_Task } from "../../../gen/ts/v1/service_pb";
+import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  DoRepoTaskRequest_Task,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/service_pb";
+import { resetDockerContainersStore } from "../containers/useDockerContainers";
 
 // The tree/list views pull in Chakra TreeView/Splitter machinery that isn't
 // relevant to the action-button behavior under test here, and jsdom lacks
@@ -40,6 +48,14 @@ const openMenu = async (
 };
 
 describe("PlanView", () => {
+  beforeEach(() => {
+    resetDockerContainersStore();
+  });
+
+  afterEach(() => {
+    resetDockerContainersStore();
+  });
+
   it("renders the plan heading, Edit Plan button, and backup button", async () => {
     renderWithProviders(<PlanView plan={plan} />, { config });
 
@@ -195,5 +211,55 @@ describe("PlanView", () => {
       );
     });
     expect(successSpy).toHaveBeenCalledWith(m.plan_history_cleared());
+  });
+
+  it("renders DockerContainerBanner with container details and mounts when viewing a Docker plan", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-pg",
+            name: "pg",
+            image: "postgres:16",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/srv/pg",
+                destination: "/var/lib/postgresql/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/srv/pg",
+                recommended: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-pg",
+      repo: "test-repo",
+      paths: ["/srv/pg"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [{ containerName: "pg", autoSyncMounts: true }],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const banner = await screen.findByTestId("docker-container-banner");
+    expect(within(banner).getByTestId("docker-banner-container-pg")).toBeInTheDocument();
+    expect(
+      await within(banner).findByText("/var/lib/postgresql/data"),
+    ).toBeInTheDocument();
   });
 });

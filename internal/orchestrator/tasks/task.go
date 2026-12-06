@@ -28,6 +28,22 @@ type RepoOrchestrator interface {
 	RunCommand(ctx context.Context, command string, writer io.Writer) error
 }
 
+// BackupPreparation holds resolved paths and an optional cleanup hook produced before backup runs.
+type BackupPreparation struct {
+	Paths   []string
+	Cleanup func() error
+}
+
+// BackupPreparer prepares backup sources (such as Docker containers and mounts) before restic runs.
+type BackupPreparer interface {
+	PrepareBackup(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error)
+}
+
+// BackupPreparerProvider is optionally implemented by a TaskRunner to expose a BackupPreparer.
+type BackupPreparerProvider interface {
+	BackupPreparer() BackupPreparer
+}
+
 var NeverScheduledTask = ScheduledTask{}
 
 const (

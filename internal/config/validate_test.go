@@ -333,3 +333,279 @@ func TestValidateRepoWithoutInlinePassword(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateDockerPlan(t *testing.T) {
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	baseRepo := &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID}
+
+	tests := []struct {
+		name    string
+		plan    *v1.Plan
+		wantErr bool
+		check   func(t *testing.T, plan *v1.Plan)
+	}{
+		{
+			name: "multi-container plan with auto_sync_mounts and empty paths",
+			plan: &v1.Plan{
+				Id:   "docker-hourly",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{
+							ContainerName:  "/redis",
+							AutoSyncMounts: false,
+							MountDestinations: []string{
+								"/data",
+								"/config",
+							},
+						},
+						{
+							ContainerName:  "postgres",
+							AutoSyncMounts: true,
+						},
+					},
+				},
+			},
+			check: func(t *testing.T, plan *v1.Plan) {
+				t.Helper()
+				got := plan.GetDocker().GetContainers()
+				if len(got) != 2 {
+					t.Fatalf("got %d containers, want 2", len(got))
+				}
+				if got[0].ContainerName != "postgres" || got[1].ContainerName != "redis" {
+					t.Fatalf("containers not normalized/sorted: %+v", got)
+				}
+				if !sliceEqual(got[1].MountDestinations, []string{"/config", "/data"}) {
+					t.Fatalf("mount destinations not sorted: %v", got[1].MountDestinations)
+				}
+			},
+		},
+		{
+			name: "docker plan with empty containers slice",
+			plan: &v1.Plan{
+				Id:     "docker-empty",
+				Repo:   "repo1",
+				Docker: &v1.DockerPlanConfig{},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan missing container_name",
+			plan: &v1.Plan{
+				Id:   "docker-missing-name",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{AutoSyncMounts: true},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan duplicate container names",
+			plan: &v1.Plan{
+				Id:   "docker-dup",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+						{ContainerName: "/postgres", AutoSyncMounts: true},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan manual mode without mount destinations",
+			plan: &v1.Plan{
+				Id:   "docker-no-mounts",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{
+							ContainerName:  "nginx",
+							AutoSyncMounts: false,
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan rejects dotdot plan ID",
+			plan: &v1.Plan{
+				Id:   "..",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan rejects dotdot container name",
+			plan: &v1.Plan{
+				Id:   "docker-dotdot",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "..", AutoSyncMounts: true},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan rejects slash in container name",
+			plan: &v1.Plan{
+				Id:   "docker-slash",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "stack/postgres", AutoSyncMounts: true},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker plan rejects empty mount destination",
+			plan: &v1.Plan{
+				Id:   "docker-empty-dest",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{
+							ContainerName:     "postgres",
+							AutoSyncMounts:    false,
+							MountDestinations: []string{"/data", "   "},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "valid action_docker hook normalizes explicit containers",
+			plan: &v1.Plan{
+				Id:   "docker-hook-ok",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action: &v1.Hook_ActionDocker{
+							ActionDocker: &v1.Hook_Docker{
+								Action:             v1.Hook_Docker_ACTION_STOP,
+								Containers:         []string{"/postgres", "postgres"},
+								StopTimeoutSeconds: 15,
+							},
+						},
+					},
+				},
+			},
+			check: func(t *testing.T, plan *v1.Plan) {
+				t.Helper()
+				got := plan.Hooks[0].GetActionDocker().GetContainers()
+				if !sliceEqual(got, []string{"postgres"}) {
+					t.Fatalf("expected deduplicated normalized hook containers [postgres], got %v", got)
+				}
+			},
+		},
+		{
+			name: "action_docker hook with ACTION_UNKNOWN rejected",
+			plan: &v1.Plan{
+				Id:   "docker-hook-bad-action",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action: &v1.Hook_ActionDocker{
+							ActionDocker: &v1.Hook_Docker{
+								Action: v1.Hook_Docker_ACTION_UNKNOWN,
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "action_docker hook with negative timeout rejected",
+			plan: &v1.Plan{
+				Id:   "docker-hook-bad-timeout",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action: &v1.Hook_ActionDocker{
+							ActionDocker: &v1.Hook_Docker{
+								Action:             v1.Hook_Docker_ACTION_STOP,
+								StopTimeoutSeconds: -1,
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "action_docker hook with traversal container rejected",
+			plan: &v1.Plan{
+				Id:   "docker-hook-bad-container",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action: &v1.Hook_ActionDocker{
+							ActionDocker: &v1.Hook_Docker{
+								Action:     v1.Hook_Docker_ACTION_STOP,
+								Containers: []string{".."},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &v1.Config{
+				Instance: "test",
+				Repos:    []*v1.Repo{baseRepo},
+				Plans:    []*v1.Plan{tc.plan},
+			}
+			err := ValidateConfig(cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.check != nil && err == nil {
+				tc.check(t, tc.plan)
+			}
+		})
+	}
+}

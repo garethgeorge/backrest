@@ -4353,3 +4353,51 @@ func TestEditRepoURI(t *testing.T) {
 		}
 	})
 }
+
+type fakeDockerProvider struct {
+	resp     *v1.ListDockerContainersResponse
+	gotForce bool
+}
+
+func (f *fakeDockerProvider) ListContainers(ctx context.Context, forceRefresh bool) *v1.ListDockerContainersResponse {
+	f.gotForce = forceRefresh
+	return f.resp
+}
+
+func TestListDockerContainersHandler(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "test",
+	}))
+
+	// Without a DockerProvider set, returns available=false cleanly.
+	resp, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+	if err != nil {
+		t.Fatalf("ListDockerContainers() without provider error = %v", err)
+	}
+	if resp.Msg.Available {
+		t.Fatalf("expected Available=false when no DockerProvider is configured")
+	}
+
+	provider := &fakeDockerProvider{
+		resp: &v1.ListDockerContainersResponse{
+			Available:     true,
+			ServerVersion: "29.0.0",
+			Containers: []*v1.DockerContainer{
+				{Id: "c1", Name: "postgres", IsDatabase: true},
+			},
+		},
+	}
+	sut.handler.SetDockerProvider(provider)
+
+	resp2, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
+	if err != nil {
+		t.Fatalf("ListDockerContainers() with provider error = %v", err)
+	}
+	if !provider.gotForce || !resp2.Msg.Available || len(resp2.Msg.Containers) != 1 || resp2.Msg.Containers[0].Name != "postgres" {
+		t.Fatalf("unexpected ListDockerContainers response: %+v", resp2.Msg)
+	}
+}

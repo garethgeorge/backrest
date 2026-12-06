@@ -41,6 +41,11 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// DockerProvider serves Docker container discovery snapshots to the API layer.
+type DockerProvider interface {
+	ListContainers(ctx context.Context, forceRefresh bool) *v1.ListDockerContainersResponse
+}
+
 type BackrestHandler struct {
 	v1connect.UnimplementedBackrestHandler
 	config           config.ConfigStore
@@ -48,6 +53,7 @@ type BackrestHandler struct {
 	oplog            *oplog.OpLog
 	logStore         *logstore.LogStore
 	peerStateManager syncapi.PeerStateManager
+	dockerProvider   DockerProvider
 }
 
 var _ v1connect.BackrestHandler = &BackrestHandler{}
@@ -62,6 +68,11 @@ func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.Peer
 	}
 
 	return s
+}
+
+// SetDockerProvider attaches a DockerProvider used by ListDockerContainers.
+func (s *BackrestHandler) SetDockerProvider(p DockerProvider) {
+	s.dockerProvider = p
 }
 
 // GetConfig implements GET /v1/config
@@ -1075,6 +1086,15 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 	return connect.NewResponse(&v1.GeneratePairingTokenResponse{
 		Token: tokenStr,
 	}), nil
+}
+
+func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
+	if s.dockerProvider == nil {
+		return connect.NewResponse(&v1.ListDockerContainersResponse{
+			Available: false,
+		}), nil
+	}
+	return connect.NewResponse(s.dockerProvider.ListContainers(ctx, req.Msg.GetForceRefresh())), nil
 }
 
 // withLookupCode tags err with connect.CodeNotFound when it stems from a missing

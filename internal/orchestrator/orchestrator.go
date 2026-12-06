@@ -55,6 +55,7 @@ type Orchestrator struct {
 	stopped                 bool
 	logStore                *logstore.LogStore
 	resticBin               string
+	backupPreparer          tasks.BackupPreparer
 
 	taskCancelMu sync.Mutex
 	taskCancel   map[int64]context.CancelFunc
@@ -1219,4 +1220,11 @@ func (o *Orchestrator) Config() *v1.Config {
 		return nil
 	}
 	return proto.Clone(o.config).(*v1.Config)
+}
+
+// SetBackupPreparer configures an optional BackupPreparer (e.g. Docker container mount preparation).
+func (o *Orchestrator) SetBackupPreparer(p tasks.BackupPreparer) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.backupPreparer = p
 }

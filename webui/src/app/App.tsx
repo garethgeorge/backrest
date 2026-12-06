@@ -10,12 +10,9 @@ import {
   FiCalendar,
   FiDatabase,
   FiPlus,
-  FiCheckCircle,
   FiAlertTriangle,
   FiSettings,
-  FiLoader,
   FiServer,
-  FiEdit2,
   FiMenu,
   FiHome,
   FiChevronRight,
@@ -30,8 +27,6 @@ import {
   IconButton,
   chakra,
 } from "@chakra-ui/react";
-import { Tooltip } from "../components/ui/tooltip";
-import { keyframes } from "@emotion/react";
 
 import {
   AccordionRoot,
@@ -55,8 +50,11 @@ import { useShowModal } from "../components/common/ModalManager";
 import { StatusBanner } from "../components/common/StatusBanner";
 import { uiBuildVersion } from "../state/buildcfg";
 import { ActivityBar } from "../components/layout/ActivityBar";
-import { OperationStatus } from "../../gen/ts/v1/operations_pb";
-import { useResourceStatus } from "../api/resourceStatus";
+import {
+  IconForResource,
+  SidebarIconSlot,
+  SidebarNavRow,
+} from "../components/layout/SidebarNavRow";
 import LogoSvg from "../../assets/logo.svg";
 import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
@@ -65,7 +63,6 @@ import { backrestService, syncStateService, setAuthToken } from "../api/client";
 import { useConfig } from "./provider";
 import { shouldShowSettings } from "../state/configutil";
 import { OpSelector, OpSelectorSchema } from "../../gen/ts/v1/service_pb";
-import { colorForStatus } from "../api/flowDisplayAggregator";
 import {
   Route,
   Routes,
@@ -86,11 +83,7 @@ import * as m from "../paraglide/messages";
 import { Link } from "../components/ui/link";
 import { EmptyState } from "../components/ui/empty-state";
 import { ColorModeButton } from "../components/ui/color-mode";
-
-const spin = keyframes`
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-`;
+import { SidebarContainersSection } from "../features/containers/SidebarContainersSection";
 
 const SummaryDashboard = React.lazy(() =>
   import("../features/dashboard/SummaryDashboard").then((m) => ({
@@ -262,136 +255,6 @@ const PlanViewContainer = () => {
         <EmptyState title={m.app_plan_not_found({ planId: planId || "" })} />
       )}
     </MainContentAreaTemplate>
-  );
-};
-
-const SidebarIconSlot = ({ children }: { children: React.ReactNode }) => (
-  <Box
-    as="span"
-    display="inline-flex"
-    alignItems="center"
-    justifyContent="center"
-    w="18px"
-    flexShrink={0}
-  >
-    {children}
-  </Box>
-);
-
-const SidebarNavRow = ({
-  pl = 6,
-  icon,
-  typeLabel,
-  label,
-  subtitle,
-  tooltipContent,
-  active,
-  onClick,
-  onEdit,
-  editLabel,
-  testId,
-}: {
-  pl?: number;
-  icon: React.ReactNode;
-  typeLabel?: string;
-  label: string;
-  subtitle?: string;
-  tooltipContent?: React.ReactNode;
-  active: boolean;
-  onClick: () => void;
-  onEdit?: (e: React.MouseEvent) => void;
-  editLabel?: string;
-  testId?: string;
-}) => {
-  const labelContent = (
-    <Box flex="1" minW={0} overflow="hidden" userSelect="none">
-      <Text
-        fontSize="sm"
-        fontWeight={active ? "semibold" : "normal"}
-        overflow="hidden"
-        textOverflow="ellipsis"
-        whiteSpace="nowrap"
-        title={tooltipContent ? undefined : label}
-      >
-        {label}
-      </Text>
-      {subtitle && (
-        <Text
-          fontSize="xs"
-          color="fg.muted"
-          overflow="hidden"
-          textOverflow="ellipsis"
-          whiteSpace="nowrap"
-          title={tooltipContent ? undefined : subtitle}
-        >
-          {subtitle}
-        </Text>
-      )}
-    </Box>
-  );
-
-  return (
-    <Flex
-      align="center"
-      w="full"
-      minW={0}
-      pl={pl}
-      pr={3}
-      gap={1}
-      borderLeftWidth="3px"
-      borderLeftColor={active ? "blue.500" : "transparent"}
-      bg={active ? "bg.emphasized" : "transparent"}
-      _hover={{ bg: active ? "bg.emphasized" : "bg.muted" }}
-      className="group"
-      data-testid={testId}
-    >
-      <chakra.button
-        type="button"
-        display="flex"
-        alignItems="center"
-        gap={2}
-        flex="1"
-        minW={0}
-        py={1.5}
-        bg="transparent"
-        border={0}
-        textAlign="left"
-        cursor="pointer"
-        onClick={onClick}
-        aria-current={active ? "page" : undefined}
-      >
-        <SidebarIconSlot>{icon}</SidebarIconSlot>
-        {typeLabel && (
-          <Text color="fg.muted" fontSize="xs" flexShrink={0}>
-            {typeLabel}
-          </Text>
-        )}
-        {tooltipContent ? (
-          <Tooltip content={tooltipContent}>{labelContent}</Tooltip>
-        ) : (
-          labelContent
-        )}
-      </chakra.button>
-      {onEdit && (
-        <Box
-          flexShrink={0}
-          opacity={{ base: 0.75, lg: 0 }}
-          _groupHover={{ opacity: 1 }}
-          _focusWithin={{ opacity: 1 }}
-          transition="opacity 0.2s"
-        >
-          <IconButton
-            size="xs"
-            variant="ghost"
-            aria-label={editLabel}
-            title={editLabel}
-            onClick={onEdit}
-          >
-            <FiEdit2 />
-          </IconButton>
-        </Box>
-      )}
-    </Flex>
   );
 };
 
@@ -661,10 +524,19 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
     [config?.repos],
   );
 
+  const configPlans = config?.plans || [];
+  const regularPlans = useMemo(
+    () => configPlans.filter((p) => !p.docker),
+    [configPlans],
+  );
+  const containerPlans = useMemo(
+    () => configPlans.filter((p) => !!p.docker),
+    [configPlans],
+  );
+
   // Replicate getSidenavItems functionality with Chakra components
   if (!config) return null;
 
-  const configPlans = config.plans || [];
   const localRepos = (config.repos || []).filter((r) => !r.originInstanceId);
   const remoteRepos = (config.repos || []).filter((r) => !!r.originInstanceId);
   const authorizedClientKeyids = new Set(
@@ -687,7 +559,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
       <Box flex="1" minW={0} overflowY="auto" overflowX="hidden" py={2}>
         <AccordionRoot
           multiple
-          defaultValue={["plans", "repos", "authorized-clients"]}
+          defaultValue={["plans", "containers", "repos", "authorized-clients"]}
           variant="plain"
           lazyMount
           w="full"
@@ -779,7 +651,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
                   {m.app_menu_add_plan()}
                 </Text>
               </Button>
-              {configPlans.map((plan) => (
+              {regularPlans.map((plan) => (
                 <SidebarPlanItem
                   key={plan.id}
                   plan={plan}
@@ -796,6 +668,15 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
               ))}
             </AccordionItemContent>
           </AccordionItem>
+
+          {/* CONTAINERS SECTION */}
+          <SidebarContainersSection
+            containerPlans={containerPlans}
+            reposById={reposById}
+            isActive={isActive}
+            onNav={handleNav}
+            onClose={onClose}
+          />
 
           {/* REPOS SECTION */}
           <AccordionItem value="repos">
@@ -1353,29 +1234,4 @@ export const AuthenticationBoundary = ({
   }
 
   return <>{children}</>;
-};
-
-const IconForResource = React.memo(({ selector }: { selector: OpSelector }) => {
-  const status = useResourceStatus(selector);
-  return iconForStatus(status);
-});
-
-const iconForStatus = (status: OperationStatus) => {
-  const color = colorForStatus(status);
-  switch (status) {
-    case OperationStatus.STATUS_ERROR:
-      return <FiAlertTriangle style={{ color }} />;
-    case OperationStatus.STATUS_WARNING:
-      return <FiAlertTriangle style={{ color }} />; // Using AlertTriangle for warning too
-    case OperationStatus.STATUS_INPROGRESS:
-      return (
-        <Box animation={`${spin} 2s linear infinite`} lineHeight={0}>
-          <FiLoader style={{ color }} />
-        </Box>
-      );
-    case OperationStatus.STATUS_UNKNOWN:
-      return <FiLoader style={{ color }} />;
-    default:
-      return <FiCheckCircle style={{ color }} />;
-  }
 };

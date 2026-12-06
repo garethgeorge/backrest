@@ -14,6 +14,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 )
 
 var maxBackupErrorHistoryLength = 20 // arbitrary limit on the number of file read errors recorded in a backup operation to prevent it from growing too large.
@@ -165,11 +166,38 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})
 	}
 
+	effectivePlan := plan
+	var prepCleanup func() error
+	var cleanupOnce sync.Once
+	var cleanupErr error
+	runCleanup := func() {
+		cleanupOnce.Do(func() {
+			if prepCleanup != nil {
+				cleanupErr = prepCleanup()
+			}
+		})
+	}
+	defer runCleanup()
+
+	if provider, ok := runner.(BackupPreparerProvider); ok {
+		if preparer := provider.BackupPreparer(); preparer != nil {
+			prep, prepErr := preparer.PrepareBackup(ctx, plan, t.dryRun)
+			if prepErr != nil {
+				return notifyError(fmt.Errorf("prepare backup: %w", prepErr), HookVars{})
+			}
+			if prep != nil {
+				prepCleanup = prep.Cleanup
+				effectivePlan = proto.Clone(plan).(*v1.Plan)
+				effectivePlan.Paths = prep.Paths
+			}
+		}
+	}
+
 	var sendWg sync.WaitGroup
 	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
 	var lastFiles []string
 	fileErrorCount := 0
-	summary, err := repo.Backup(ctx, plan, t.dryRun, func(entry *restic.BackupProgressEntry) {
+	summary, err := repo.Backup(ctx, effectivePlan, t.dryRun, func(entry *restic.BackupProgressEntry) {
 		sendWg.Wait()
 		if entry.MessageType == "status" {
 			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
@@ -213,6 +241,11 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		}()
 	})
 	sendWg.Wait()
+
+	runCleanup()
+	if cleanupErr != nil {
+		l.Warn("backup preparation cleanup failed", zap.Error(cleanupErr))
+	}
 
 	if summary == nil {
 		summary = &restic.BackupProgressEntry{}

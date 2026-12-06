@@ -85,6 +85,9 @@ const (
 	// BackrestGeneratePairingTokenProcedure is the fully-qualified name of the Backrest's
 	// GeneratePairingToken RPC.
 	BackrestGeneratePairingTokenProcedure = "/v1.Backrest/GeneratePairingToken"
+	// BackrestListDockerContainersProcedure is the fully-qualified name of the Backrest's
+	// ListDockerContainers RPC.
+	BackrestListDockerContainersProcedure = "/v1.Backrest/ListDockerContainers"
 )
 
 // BackrestClient is a client for the v1.Backrest service.
@@ -124,6 +127,8 @@ type BackrestClient interface {
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
+	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
 }
 
 // NewBackrestClient constructs a client for the v1.Backrest service. By default, it uses the
@@ -269,6 +274,12 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("GeneratePairingToken")),
 			connect.WithClientOptions(opts...),
 		),
+		listDockerContainers: connect.NewClient[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse](
+			httpClient,
+			baseURL+BackrestListDockerContainersProcedure,
+			connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -296,6 +307,7 @@ type backrestClient struct {
 	pathAutocomplete     *connect.Client[types.StringValue, types.StringList]
 	getSummaryDashboard  *connect.Client[emptypb.Empty, v1.SummaryDashboardResponse]
 	generatePairingToken *connect.Client[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse]
+	listDockerContainers *connect.Client[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse]
 }
 
 // GetConfig calls v1.Backrest.GetConfig.
@@ -408,6 +420,11 @@ func (c *backrestClient) GeneratePairingToken(ctx context.Context, req *connect.
 	return c.generatePairingToken.CallUnary(ctx, req)
 }
 
+// ListDockerContainers calls v1.Backrest.ListDockerContainers.
+func (c *backrestClient) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
+	return c.listDockerContainers.CallUnary(ctx, req)
+}
+
 // BackrestHandler is an implementation of the v1.Backrest service.
 type BackrestHandler interface {
 	GetConfig(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.Config], error)
@@ -445,6 +462,8 @@ type BackrestHandler interface {
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
+	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
 }
 
 // NewBackrestHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -586,6 +605,12 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("GeneratePairingToken")),
 		connect.WithHandlerOptions(opts...),
 	)
+	backrestListDockerContainersHandler := connect.NewUnaryHandler(
+		BackrestListDockerContainersProcedure,
+		svc.ListDockerContainers,
+		connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/v1.Backrest/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BackrestGetConfigProcedure:
@@ -632,6 +657,8 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestGetSummaryDashboardHandler.ServeHTTP(w, r)
 		case BackrestGeneratePairingTokenProcedure:
 			backrestGeneratePairingTokenHandler.ServeHTTP(w, r)
+		case BackrestListDockerContainersProcedure:
+			backrestListDockerContainersHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -727,4 +754,8 @@ func (UnimplementedBackrestHandler) GetSummaryDashboard(context.Context, *connec
 
 func (UnimplementedBackrestHandler) GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GeneratePairingToken is not implemented"))
+}
+
+func (UnimplementedBackrestHandler) ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.ListDockerContainers is not implemented"))
 }

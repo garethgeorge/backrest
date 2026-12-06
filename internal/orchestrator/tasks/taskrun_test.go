@@ -1070,3 +1070,91 @@ func TestIndexSnapshotsDeduplicationAndForget(t *testing.T) {
 		assert.Equal(t, realBackup1.FlowId, flowID)
 	})
 }
+
+type fakeBackupPreparer struct {
+	prepareFn func(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error)
+}
+
+func (f *fakeBackupPreparer) PrepareBackup(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error) {
+	return f.prepareFn(ctx, plan, dryRun)
+}
+
+func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
+	runCase := func(t *testing.T, backupErr error) []string {
+		t.Helper()
+		var events []string
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{
+			Id:    "docker-plan",
+			Repo:  "repo1",
+			Paths: []string{"/original/direct"},
+			Docker: &v1.DockerPlanConfig{
+				Containers: []*v1.DockerContainerTarget{
+					{
+						ContainerName:  "pg",
+						AutoSyncMounts: true,
+					},
+				},
+			},
+		}
+		cfg := newTestConfig(repo, plan)
+		var capturedPaths []string
+		fake := &fakeRepoOrchestrator{
+			backupResult: &restic.BackupProgressEntry{
+				MessageType: "summary",
+				SnapshotId:  testSnapshotID,
+			},
+			backupErr: backupErr,
+			onBackup: func(p *v1.Plan) {
+				events = append(events, "backup")
+				capturedPaths = append([]string(nil), p.Paths...)
+			},
+		}
+		runner := setupTestRunner(t, cfg, fake)
+		runner.onExecuteHooks = func(ctx context.Context, conds []v1.Hook_Condition, vars HookVars) error {
+			for _, c := range conds {
+				if c == v1.Hook_CONDITION_SNAPSHOT_START {
+					events = append(events, "hook_start")
+				}
+				if c == v1.Hook_CONDITION_SNAPSHOT_END {
+					events = append(events, "hook_end")
+				}
+			}
+			return nil
+		}
+		runner.backupPreparer = &fakeBackupPreparer{
+			prepareFn: func(ctx context.Context, p *v1.Plan, dryRun bool) (*BackupPreparation, error) {
+				events = append(events, "prepare")
+				return &BackupPreparation{
+					Paths: []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"},
+					Cleanup: func() error {
+						events = append(events, "cleanup")
+						return nil
+					},
+				}, nil
+			},
+		}
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), st, runner)
+		if backupErr != nil {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
+		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
+		return events
+	}
+
+	t.Run("success ordering", func(t *testing.T) {
+		events := runCase(t, nil)
+		assert.Equal(t, []string{"hook_start", "prepare", "backup", "cleanup", "hook_end"}, events)
+	})
+
+	t.Run("cleanup runs before end hook on backup error", func(t *testing.T) {
+		events := runCase(t, fmt.Errorf("restic failed"))
+		assert.Equal(t, []string{"hook_start", "prepare", "backup", "cleanup", "hook_end"}, events)
+	})
+}
