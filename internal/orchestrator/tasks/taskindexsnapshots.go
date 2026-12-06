@@ -60,16 +60,6 @@ func indexSnapshotsHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 		return fmt.Errorf("get known snapshot IDs for repo %q: %w", t.RepoID(), err)
 	}
 
-	peerKeyByInstance := make(map[string]string)
-	if cfg := taskRunner.Config(); cfg != nil {
-		for _, peer := range cfg.GetMultihost().GetAuthorizedClients() {
-			if peer.GetInstanceId() != "" && peer.GetKeyid() != "" {
-				peerKeyByInstance[peer.GetInstanceId()] = peer.GetKeyid()
-			}
-		}
-	}
-	localInstanceID := taskRunner.InstanceID()
-
 	foundIds := make(map[string]struct{}, len(snapshots))
 	var duplicateDeleteIDs []int64
 	var indexOps []*v1.Operation
@@ -90,11 +80,7 @@ func indexSnapshotsHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 				}
 			}
 			if len(existingOps) > 1 {
-				expectedInstance := repo.InstanceIDFromTags(snapshot.Tags)
-				if expectedInstance == "" {
-					expectedInstance = InstanceIDForUnassociatedOperations
-				}
-				keep = pickCanonicalIndexedSnapshot(existingOps, backupFlowID, expectedInstance, localInstanceID, peerKeyByInstance)
+				keep = pickCanonicalIndexedSnapshot(existingOps, backupFlowID)
 				for _, cand := range existingOps {
 					if cand.id != keep.id {
 						duplicateDeleteIDs = append(duplicateDeleteIDs, cand.id)
@@ -204,42 +190,23 @@ func indexSnapshotsHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 	return nil
 }
 
-func pickCanonicalIndexedSnapshot(
-	ops []indexedSnapshotOp,
-	backupFlowID int64,
-	expectedInstance string,
-	localInstanceID string,
-	peerKeyByInstance map[string]string,
-) indexedSnapshotOp {
-	score := func(c indexedSnapshotOp) int {
-		s := 0
+func pickCanonicalIndexedSnapshot(ops []indexedSnapshotOp, backupFlowID int64) indexedSnapshotOp {
+	rank := func(c indexedSnapshotOp) int {
 		if backupFlowID != 0 && c.flowID == backupFlowID {
-			s += 4
-		}
-		if expectedInstance == localInstanceID {
-			if c.originalInstanceKeyid == "" {
-				s += 2
-			}
-		} else if ownerKey, ok := peerKeyByInstance[expectedInstance]; ok {
-			if c.originalInstanceKeyid == ownerKey {
-				s += 2
-			}
-		} else if c.originalInstanceKeyid != "" {
-			s += 2
+			return 2
 		}
 		if c.originalInstanceKeyid != "" {
-			s += 1
+			return 1
 		}
-		return s
+		return 0
 	}
 
 	best := ops[0]
-	bestScore := score(best)
+	bestRank := rank(best)
 	for _, cand := range ops[1:] {
-		candScore := score(cand)
-		if candScore > bestScore || (candScore == bestScore && cand.id < best.id) {
+		if r := rank(cand); r > bestRank || (r == bestRank && cand.id < best.id) {
 			best = cand
-			bestScore = candScore
+			bestRank = r
 		}
 	}
 	return best
