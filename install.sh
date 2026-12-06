@@ -12,6 +12,15 @@ else
 fi
 
 # --- Defaults ---
+DEFAULT_BIN_DIR="/usr/local/bin"
+BIN_DIR="$DEFAULT_BIN_DIR"
+BIN_DIR_EXPLICIT=false
+if [ -n "${BACKREST_BIN_DIR:-}" ]; then
+  BIN_DIR="$BACKREST_BIN_DIR"
+  BIN_DIR_EXPLICIT=true
+fi
+BIN_PATH=""           # resolved after BIN_DIR validation / fallback
+BIN_DIR_USE_SUDO=false
 ALLOW_REMOTE_ACCESS=false
 INSTALL_MODE=""       # "tray", "service", or "" (auto-detect)
 UNINSTALL_ONLY=false
@@ -19,56 +28,111 @@ ACQUISITION_MODE=""   # "local", "source", "release", or "" (auto-detect)
 RELEASE_BINARY=""     # set by acquire_binary in release mode
 ROOT_INSTALL=false    # acknowledged install as root (services run as root)
 
+print_usage() {
+  local progname="$0"
+  [ "$PIPED_INVOCATION" = true ] && progname="install.sh"
+  echo "Usage: $progname [OPTIONS]"
+  echo ""
+  echo "Options:"
+  echo "  --uninstall                 Uninstall backrest (remove all artifacts, don't reinstall)"
+  echo "  --bin-dir <dir>             Install binary into <dir> (default: /usr/local/bin; env: BACKREST_BIN_DIR)"
+  echo "  --experimental-linux-tray   Install as desktop tray app (Linux only, XDG autostart; experimental)"
+  echo "  --no-tray                   Install as system service (Linux: systemd/openrc; skip tray)"
+  echo "  --allow-remote-access       Bind to 0.0.0.0:9898 instead of 127.0.0.1:9898"
+  echo "  --from-local                Use ./backrest binary in script directory (default if present)"
+  echo "  --from-source               Build from source"
+  echo "  --from-release              Download latest release from GitHub"
+  echo "  --root                      Acknowledge install as root (services run as root)"
+  echo "  -h, --help                  Show this help message and exit"
+  echo ""
+  echo "Curl-piped invocation:"
+  echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash"
+  echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash -s -- --no-tray"
+}
+
 # --- Parse arguments ---
-for arg in "$@"; do
-  case $arg in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --uninstall)
       UNINSTALL_ONLY=true
+      shift
+      ;;
+    --bin-dir)
+      if [ $# -lt 2 ]; then
+        echo "Error: --bin-dir requires a directory argument." >&2
+        exit 1
+      fi
+      BIN_DIR="$2"
+      BIN_DIR_EXPLICIT=true
+      shift 2
+      ;;
+    --bin-dir=*)
+      BIN_DIR="${1#--bin-dir=}"
+      BIN_DIR_EXPLICIT=true
+      shift
       ;;
     --allow-remote-access)
       ALLOW_REMOTE_ACCESS=true
+      shift
       ;;
     --experimental-linux-tray)
       INSTALL_MODE="tray"
+      shift
       ;;
     --no-tray)
       INSTALL_MODE="service"
+      shift
       ;;
     --from-local)
       ACQUISITION_MODE="local"
+      shift
       ;;
     --from-source)
       ACQUISITION_MODE="source"
+      shift
       ;;
     --from-release)
       ACQUISITION_MODE="release"
+      shift
       ;;
     --root)
       ROOT_INSTALL=true
+      shift
+      ;;
+    -h|--help)
+      print_usage
+      exit 0
       ;;
     *)
-      progname="$0"
-      [ "$PIPED_INVOCATION" = true ] && progname="install.sh"
-      echo "Unknown option: $arg"
-      echo "Usage: $progname [OPTIONS]"
-      echo ""
-      echo "Options:"
-      echo "  --uninstall                 Uninstall backrest (remove all artifacts, don't reinstall)"
-      echo "  --experimental-linux-tray   Install as desktop tray app (Linux only, XDG autostart; experimental)"
-      echo "  --no-tray                   Install as system service (Linux: systemd/openrc; skip tray)"
-      echo "  --allow-remote-access       Bind to 0.0.0.0:9898 instead of 127.0.0.1:9898"
-      echo "  --from-local                Use ./backrest binary in script directory (default if present)"
-      echo "  --from-source               Build from source"
-      echo "  --from-release              Download latest release from GitHub"
-      echo "  --root                      Acknowledge install as root (services run as root)"
-      echo ""
-      echo "Curl-piped invocation:"
-      echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash"
-      echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash -s -- --no-tray"
+      echo "Unknown option: $1"
+      print_usage
       exit 1
       ;;
   esac
 done
+
+normalize_dir_path() {
+  local dir="$1"
+  while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
+    dir="${dir%/}"
+  done
+  echo "$dir"
+}
+
+set_bin_dir() {
+  BIN_DIR="$(normalize_dir_path "$1")"
+  if [ "$BIN_DIR" = "/" ]; then
+    BIN_PATH="/backrest"
+  else
+    BIN_PATH="$BIN_DIR/backrest"
+  fi
+}
+
+if [ -z "$BIN_DIR" ] || [[ "$BIN_DIR" != /* ]] || [[ "$BIN_DIR" == *$'\n'* ]]; then
+  echo "Error: --bin-dir / BACKREST_BIN_DIR must be a non-empty absolute path (got: '$BIN_DIR')." >&2
+  exit 1
+fi
+set_bin_dir "$BIN_DIR"
 
 # --- Curl-piped invocation guards ---
 if [ "$PIPED_INVOCATION" = true ]; then
@@ -86,6 +150,31 @@ if [ "$PIPED_INVOCATION" = true ]; then
   fi
 fi
 
+resolve_user_home() {
+  local user="$1"
+  local home_dir=""
+
+  if command -v getent &>/dev/null; then
+    home_dir="$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)"
+  fi
+
+  if [ -z "$home_dir" ]; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+      if command -v dscl &>/dev/null; then
+        home_dir="$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '/^NFSHomeDirectory:/ { sub(/^NFSHomeDirectory:[[:space:]]*/, ""); print; exit }' || true)"
+      fi
+      [ -z "$home_dir" ] && home_dir="/Users/$user"
+    else
+      if [ -r /etc/passwd ]; then
+        home_dir="$(awk -F: -v u="$user" '$1 == u { print $6; exit }' /etc/passwd || true)"
+      fi
+      [ -z "$home_dir" ] && home_dir="/home/$user"
+    fi
+  fi
+
+  echo "$home_dir"
+}
+
 # --- Determine the install user (whose name goes into service units / autostart) ---
 # When invoked via sudo, $(whoami) is "root" but $SUDO_USER points at the real user;
 # we want services owned by that user, not root. Bare-root installs require --root.
@@ -95,8 +184,7 @@ if [ "$(id -u)" -eq 0 ]; then
     INSTALL_HOME="/root"
   elif [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     INSTALL_USER="$SUDO_USER"
-    INSTALL_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
-    [ -z "$INSTALL_HOME" ] && INSTALL_HOME="/home/$SUDO_USER"
+    INSTALL_HOME="$(resolve_user_home "$SUDO_USER")"
   else
     echo "Error: this script is being run as root directly."
     echo ""
@@ -110,6 +198,7 @@ else
   INSTALL_USER="$(whoami)"
   INSTALL_HOME="$HOME"
 fi
+INSTALL_HOME="$(normalize_dir_path "$INSTALL_HOME")"
 
 # Resolve the install user's XDG config dir. Don't honor $XDG_CONFIG_HOME from
 # the current env when running via sudo -- that value belongs to root.
@@ -126,6 +215,56 @@ run_as_install_user() {
   else
     "$@"
   fi
+}
+
+is_in_install_home() {
+  local path="$1"
+  if [ "$INSTALL_USER" != "root" ] && [ -n "$INSTALL_HOME" ] && [ "$INSTALL_HOME" != "/" ]; then
+    case "$path" in
+      "$INSTALL_HOME"|"$INSTALL_HOME"/*)
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+is_in_path() {
+  local dir="$1"
+  local remaining="${PATH:-}"
+  local entry
+  while [ -n "$remaining" ]; do
+    case "$remaining" in
+      *:*)
+        entry="${remaining%%:*}"
+        remaining="${remaining#*:}"
+        ;;
+      *)
+        entry="$remaining"
+        remaining=""
+        ;;
+    esac
+    entry="$(normalize_dir_path "$entry")"
+    if [ "$entry" = "$dir" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+quote_if_spaces() {
+  case "$1" in
+    *[[:space:]]*)
+      printf '"%s"' "$1"
+      ;;
+    *)
+      printf '%s' "$1"
+      ;;
+  esac
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
 # --- Bind address ---
@@ -162,15 +301,294 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # =============================================================================
+# Binary directory writability / read-only filesystem handling
+# =============================================================================
+
+PROBE_ERR=""
+PROBE_USED_SUDO=false
+
+probe_bin_dir_writable() {
+  local dir="$1"
+  local probe_dir="$dir"
+  local tmpfile
+
+  PROBE_ERR=""
+  PROBE_USED_SUDO=false
+
+  while [ ! -e "$probe_dir" ] && [ ! -L "$probe_dir" ] && [ "$probe_dir" != "/" ]; do
+    probe_dir="$(dirname "$probe_dir")"
+  done
+
+  if [ -L "$probe_dir" ] && [ ! -e "$probe_dir" ]; then
+    PROBE_ERR="broken symlink at '$probe_dir'"
+    return 1
+  fi
+
+  if [ ! -d "$probe_dir" ]; then
+    PROBE_ERR="'$probe_dir' exists and is not a directory"
+    return 1
+  fi
+
+  if is_in_install_home "$dir"; then
+    if tmpfile="$(run_as_install_user env LC_ALL=C mktemp "$probe_dir/.backrest-write-test.XXXXXX" 2>&1)"; then
+      run_as_install_user rm -f "$tmpfile" 2>/dev/null || true
+      return 0
+    fi
+    PROBE_ERR="$tmpfile"
+    return 1
+  fi
+
+  if [ "$(id -u)" -eq 0 ]; then
+    if tmpfile="$(LC_ALL=C mktemp "$probe_dir/.backrest-write-test.XXXXXX" 2>&1)"; then
+      rm -f "$tmpfile" 2>/dev/null || true
+      return 0
+    fi
+    PROBE_ERR="$tmpfile"
+    return 1
+  fi
+
+  if tmpfile="$(LC_ALL=C mktemp "$probe_dir/.backrest-write-test.XXXXXX" 2>/dev/null)"; then
+    rm -f "$tmpfile" 2>/dev/null || true
+    PROBE_USED_SUDO=false
+    return 0
+  fi
+
+  if tmpfile="$(sudo env LC_ALL=C mktemp "$probe_dir/.backrest-write-test.XXXXXX" 2>&1)"; then
+    sudo rm -f "$tmpfile" 2>/dev/null || true
+    PROBE_USED_SUDO=true
+    return 0
+  fi
+  PROBE_ERR="$tmpfile"
+  return 1
+}
+
+is_readonly_err() {
+  case "$1" in
+    *[Rr]ead-only*|*EROFS*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+resolve_bin_dir() {
+  if probe_bin_dir_writable "$BIN_DIR"; then
+    BIN_DIR_USE_SUDO="$PROBE_USED_SUDO"
+    return 0
+  fi
+
+  local orig_err="$PROBE_ERR"
+
+  if [ "$BIN_DIR_EXPLICIT" = true ]; then
+    echo "Error: cannot install binary to '$BIN_DIR': $orig_err" >&2
+    if is_readonly_err "$orig_err"; then
+      echo "The target filesystem appears to be read-only." >&2
+    fi
+    echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
+    exit 1
+  fi
+
+  if is_readonly_err "$orig_err"; then
+    echo "Notice: default binary directory '$BIN_DIR' is on a read-only filesystem."
+  else
+    echo "Error: cannot install binary to default directory '$BIN_DIR': $orig_err" >&2
+    echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
+    exit 1
+  fi
+
+  local candidates
+  if [ "$INSTALL_USER" != "root" ]; then
+    candidates="$INSTALL_HOME/.local/bin"$'\n'"/var/local/bin"$'\n'"/opt/backrest/bin"
+  else
+    candidates="/var/local/bin"$'\n'"/opt/backrest/bin"$'\n'"$INSTALL_HOME/.local/bin"
+  fi
+
+  local candidate
+  while IFS= read -r candidate; do
+    [ -z "$candidate" ] && continue
+    if probe_bin_dir_writable "$candidate"; then
+      echo "Falling back to '$candidate'."
+      set_bin_dir "$candidate"
+      BIN_DIR_USE_SUDO="$PROBE_USED_SUDO"
+      return 0
+    fi
+  done <<< "$candidates"
+
+  echo "Error: default binary directory '$BIN_DIR' is read-only and no writable fallback directory was found." >&2
+  echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
+  exit 1
+}
+
+# =============================================================================
 # Detection helpers
 # =============================================================================
 
-detect_previous_version() {
-  if [ -x /usr/local/bin/backrest ]; then
-    /usr/local/bin/backrest --version 2>/dev/null || echo "unknown"
-  else
-    echo ""
+extract_systemd_bin() {
+  local file="$1"
+  [ -r "$file" ] || return 0
+  awk '
+    /^[[:space:]]*ExecStart=/ {
+      val = $0
+      sub(/^[[:space:]]*ExecStart=[[:space:]]*/, "", val)
+      sub(/^[-@:+!]+/, "", val)
+      if (substr(val, 1, 1) == "\"") {
+        sub(/^"/, "", val)
+        sub(/".*/, "", val)
+      } else {
+        sub(/[[:space:]].*/, "", val)
+      }
+      if (val ~ /^\//) print val
+      exit
+    }
+  ' "$file"
+}
+
+extract_openrc_bin() {
+  local file="$1"
+  [ -r "$file" ] || return 0
+  awk -v sq="'" '
+    /^[[:space:]]*command=/ {
+      val = $0
+      sub(/^[[:space:]]*command=[[:space:]]*/, "", val)
+      if (substr(val, 1, 1) == "\"") {
+        sub(/^"/, "", val)
+        sub(/".*/, "", val)
+      } else if (substr(val, 1, 1) == sq) {
+        val = substr(val, 2)
+        idx = index(val, sq)
+        if (idx > 0) val = substr(val, 1, idx - 1)
+      } else {
+        sub(/[[:space:]].*/, "", val)
+      }
+      if (val ~ /^\//) print val
+      exit
+    }
+  ' "$file"
+}
+
+extract_desktop_bin() {
+  local file="$1"
+  [ -r "$file" ] || return 0
+  awk '
+    /^[[:space:]]*Exec=/ {
+      val = $0
+      sub(/^[[:space:]]*Exec=[[:space:]]*/, "", val)
+      if (val ~ /^env[[:space:]]+/) {
+        sub(/^env[[:space:]]+/, "", val)
+        while (val ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+          if (val ~ /^[A-Za-z_][A-Za-z0-9_]*="[^"]*"[[:space:]]*/) {
+            sub(/^[A-Za-z_][A-Za-z0-9_]*="[^"]*"[[:space:]]*/, "", val)
+          } else {
+            sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*/, "", val)
+          }
+        }
+      }
+      if (substr(val, 1, 1) == "\"") {
+        sub(/^"/, "", val)
+        sub(/".*/, "", val)
+      } else {
+        sub(/[[:space:]].*/, "", val)
+      }
+      if (val ~ /^\//) print val
+      exit
+    }
+  ' "$file"
+}
+
+extract_launchd_bin() {
+  local file="$1"
+  [ -r "$file" ] || return 0
+  awk '
+    /<key>ProgramArguments<\/key>/ { in_prog=1; next }
+    in_prog && /<\/array>/ { in_prog=0 }
+    in_prog && /<string>.*<\/string>/ {
+      val = $0
+      sub(/.*<string>/, "", val)
+      sub(/<\/string>.*/, "", val)
+      gsub(/&lt;/, "<", val)
+      gsub(/&gt;/, ">", val)
+      gsub(/&amp;/, "\\&", val)
+      if (val ~ /^\//) print val
+      exit
+    }
+  ' "$file"
+}
+
+PREV_BINARIES=""
+
+add_prev_binary_if_exists() {
+  local candidate="$1"
+  [ -n "$candidate" ] || return 0
+  if [ ! -f "$candidate" ] && [ ! -L "$candidate" ]; then
+    return 0
   fi
+  local existing
+  while IFS= read -r existing; do
+    [ -z "$existing" ] && continue
+    [ "$existing" = "$candidate" ] && return 0
+  done <<< "$PREV_BINARIES"
+  if [ -n "$PREV_BINARIES" ]; then
+    PREV_BINARIES="${PREV_BINARIES}"$'\n'"${candidate}"
+  else
+    PREV_BINARIES="$candidate"
+  fi
+}
+
+detect_previous_binaries() {
+  PREV_BINARIES=""
+  local p=""
+
+  if [ -f /etc/systemd/system/backrest.service ]; then
+    p="$(extract_systemd_bin /etc/systemd/system/backrest.service)"
+    add_prev_binary_if_exists "$p"
+  fi
+  if [ -f /etc/init.d/backrest ]; then
+    p="$(extract_openrc_bin /etc/init.d/backrest)"
+    add_prev_binary_if_exists "$p"
+  fi
+  if [ -f /Library/LaunchAgents/com.backrest.plist ]; then
+    p="$(extract_launchd_bin /Library/LaunchAgents/com.backrest.plist)"
+    add_prev_binary_if_exists "$p"
+  fi
+  local desktop_file="$INSTALL_XDG_CONFIG_HOME/autostart/backrest.desktop"
+  if [ -f "$desktop_file" ]; then
+    p="$(extract_desktop_bin "$desktop_file")"
+    add_prev_binary_if_exists "$p"
+  fi
+
+  add_prev_binary_if_exists "$BIN_PATH"
+
+  if [ "$BIN_DIR_EXPLICIT" = false ]; then
+    add_prev_binary_if_exists "/usr/local/bin/backrest"
+    if [ "$INSTALL_USER" != "root" ]; then
+      add_prev_binary_if_exists "$INSTALL_HOME/.local/bin/backrest"
+    else
+      add_prev_binary_if_exists "/root/.local/bin/backrest"
+    fi
+    add_prev_binary_if_exists "/var/local/bin/backrest"
+    add_prev_binary_if_exists "/opt/backrest/bin/backrest"
+  fi
+}
+
+detect_previous_version() {
+  local bin
+  while IFS= read -r bin; do
+    [ -z "$bin" ] && continue
+    if [ -x "$bin" ]; then
+      "$bin" --version 2>/dev/null || echo "unknown"
+      return 0
+    fi
+  done <<< "$PREV_BINARIES"
+
+  while IFS= read -r bin; do
+    [ -z "$bin" ] && continue
+    if [ -f "$bin" ] || [ -L "$bin" ]; then
+      echo "unknown"
+      return 0
+    fi
+  done <<< "$PREV_BINARIES"
+
+  echo ""
 }
 
 detect_previous_mode() {
@@ -258,10 +676,24 @@ remove_autostart_desktop() {
 }
 
 remove_binary() {
-  if [ -f /usr/local/bin/backrest ]; then
-    sudo rm -f /usr/local/bin/backrest
-    echo "Removed /usr/local/bin/backrest"
-  fi
+  local bin
+  while IFS= read -r bin; do
+    [ -z "$bin" ] && continue
+    if [ -f "$bin" ] || [ -L "$bin" ]; then
+      if is_in_install_home "$bin"; then
+        if ! run_as_install_user rm -f "$bin" 2>/dev/null; then
+          sudo rm -f "$bin"
+        fi
+      elif [ "$(id -u)" -eq 0 ]; then
+        rm -f "$bin"
+      elif [ -w "$(dirname "$bin")" ] && rm -f "$bin" 2>/dev/null; then
+        :
+      else
+        sudo rm -f "$bin"
+      fi
+      echo "Removed $bin"
+    fi
+  done <<< "$PREV_BINARIES"
 }
 
 # Remove all known install artifacts
@@ -373,9 +805,21 @@ install_binary() {
   else
     src="$SCRIPT_DIR/backrest"
   fi
-  echo "Installing backrest to /usr/local/bin"
-  sudo mkdir -p /usr/local/bin
-  sudo install -m 755 "$src" /usr/local/bin/backrest
+  echo "Installing backrest to $BIN_DIR"
+  if is_in_install_home "$BIN_DIR"; then
+    run_as_install_user mkdir -p "$BIN_DIR"
+    if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
+      install -m 755 -o "$INSTALL_USER" -g "$(id -gn "$INSTALL_USER")" "$src" "$BIN_PATH"
+    else
+      install -m 755 "$src" "$BIN_PATH"
+    fi
+  elif [ "$(id -u)" -eq 0 ] || [ "$BIN_DIR_USE_SUDO" = false ]; then
+    mkdir -p "$BIN_DIR"
+    install -m 755 "$src" "$BIN_PATH"
+  else
+    sudo mkdir -p "$BIN_DIR"
+    sudo install -m 755 "$src" "$BIN_PATH"
+  fi
 }
 
 # =============================================================================
@@ -393,7 +837,7 @@ After=network.target
 Type=simple
 User=${INSTALL_USER}
 Group=${INSTALL_USER}
-ExecStart=/usr/local/bin/backrest
+ExecStart=$(quote_if_spaces "$BIN_PATH")
 Restart=on-failure
 Environment="BACKREST_PORT=$BACKREST_PORT"
 
@@ -416,7 +860,7 @@ depend() {
 
 export BACKREST_PORT="${BACKREST_PORT}"
 
-command=/usr/local/bin/backrest
+command=$(quote_if_spaces "$BIN_PATH")
 command_background=true
 pidfile="/run/\${RC_SVCNAME}.pid"
 command_user="${INSTALL_USER}:${INSTALL_USER}"
@@ -435,7 +879,7 @@ create_autostart_desktop() {
 [Desktop Entry]
 Name=Backrest
 Comment=Backrest backup manager tray applet
-Exec=env BACKREST_PORT=$BACKREST_PORT /usr/local/bin/backrest --tray
+Exec=env BACKREST_PORT=$BACKREST_PORT $(quote_if_spaces "$BIN_PATH") --tray
 Icon=backrest
 Type=Application
 Categories=Utility;
@@ -445,6 +889,12 @@ EOM
 }
 
 create_launchd_plist() {
+  local launchd_path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  case ":$launchd_path:" in
+    *":$BIN_DIR:"*) ;;
+    *) launchd_path="${BIN_DIR}:${launchd_path}" ;;
+  esac
+
   echo "Creating launchd plist at /Library/LaunchAgents/com.backrest.plist"
   sudo tee /Library/LaunchAgents/com.backrest.plist >/dev/null <<-EOM
 <?xml version="1.0" encoding="UTF-8"?>
@@ -455,14 +905,14 @@ create_launchd_plist() {
     <string>com.backrest</string>
     <key>ProgramArguments</key>
     <array>
-    <string>/usr/local/bin/backrest</string>
+    <string>$(xml_escape "$BIN_PATH")</string>
     </array>
     <key>KeepAlive</key>
     <true/>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>PATH</key>        
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>PATH</key>
+        <string>$(xml_escape "$launchd_path")</string>
         <key>BACKREST_PORT</key>
         <string>$BACKREST_PORT</string>
     </dict>
@@ -526,15 +976,15 @@ install_linux() {
         echo "Starting backrest tray as $INSTALL_USER..."
         sudo -u "$INSTALL_USER" \
           env BACKREST_PORT="$BACKREST_PORT" \
-          nohup /usr/local/bin/backrest --tray >/dev/null 2>&1 &
+          nohup "$BIN_PATH" --tray >/dev/null 2>&1 &
         disown 2>/dev/null || true
         echo "(If the tray icon doesn't appear, your graphical session may not be"
         echo " reachable from this shell -- log out/in and the autostart entry will"
-        echo " launch it. Or run manually: /usr/local/bin/backrest --tray &)"
+        echo " launch it. Or run manually: $(quote_if_spaces "$BIN_PATH") --tray &)"
       else
         echo "Starting backrest tray..."
         BACKREST_PORT="$BACKREST_PORT" \
-          nohup /usr/local/bin/backrest --tray >/dev/null 2>&1 &
+          nohup "$BIN_PATH" --tray >/dev/null 2>&1 &
         disown 2>/dev/null || true
       fi
       ;;
@@ -561,7 +1011,13 @@ install_linux() {
 
 install_darwin() {
   install_binary
-  sudo xattr -d com.apple.quarantine /usr/local/bin/backrest 2>/dev/null || true
+  if is_in_install_home "$BIN_PATH"; then
+    run_as_install_user xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
+  elif [ "$(id -u)" -eq 0 ] || [ "$BIN_DIR_USE_SUDO" = false ]; then
+    xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
+  else
+    sudo xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
+  fi
   create_launchd_plist
   enable_launchd_plist
 }
@@ -576,7 +1032,14 @@ if [ "$OS" != "Darwin" ] && [ "$OS" != "Linux" ]; then
   exit 1
 fi
 
+# Verify target binary directory is writable (and fall back if default is read-only)
+# before touching any existing installation or downloading artifacts.
+if [ "$UNINSTALL_ONLY" = false ]; then
+  resolve_bin_dir
+fi
+
 # Step 1: Detect previous installation
+detect_previous_binaries
 PREV_VERSION="$(detect_previous_version)"
 PREV_MODE="$(detect_previous_mode)"
 
@@ -652,7 +1115,7 @@ elif [ "$OS" = "Linux" ]; then
 fi
 
 # Step 5: Summary
-NEW_VERSION="$(/usr/local/bin/backrest --version 2>/dev/null || echo "unknown")"
+NEW_VERSION="$("$BIN_PATH" --version 2>/dev/null || echo "unknown")"
 
 echo ""
 echo "=== Installation Summary ==="
@@ -662,6 +1125,7 @@ if [ -n "$PREV_VERSION" ]; then
 else
   echo "  Version          : $NEW_VERSION"
 fi
+echo "  Installed binary : $BIN_PATH"
 echo "  Install mode     : $EFFECTIVE_MODE"
 echo "  Logs             : ~/.local/share/backrest/processlogs/backrest.log"
 if [ "$ALLOW_REMOTE_ACCESS" = true ]; then
@@ -671,3 +1135,10 @@ else
   echo "  Access URL       : http://localhost:9898"
 fi
 echo "============================"
+
+if ! is_in_path "$BIN_DIR"; then
+  echo ""
+  echo "Note: '$BIN_DIR' is not in your current PATH."
+  echo "Add it to your shell profile (e.g. ~/.bashrc or ~/.zshrc) to invoke 'backrest' directly:"
+  echo "  export PATH=\"$BIN_DIR:\$PATH\""
+fi
