@@ -20,6 +20,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -28,6 +29,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
+	"google.golang.org/protobuf/proto"
 )
 
 func waitForPeerStateMatch(
@@ -42,7 +44,7 @@ func waitForPeerStateMatch(
 	ctx, cancel := testutil.WithDeadlineFromTest(t, ctx)
 	defer cancel()
 
-	ch := peer.manager.peerStateManager.OnStateChanged().Subscribe()
+	ch := peer.manager.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 	defer peer.manager.peerStateManager.OnStateChanged().Unsubscribe(ch)
 
 	if st := peer.manager.peerStateManager.GetPeerState(keyID); st != nil && pred(st) {
@@ -739,7 +741,7 @@ func TestSyncClient_HealthyIdleStreamNotInterruptedByHandshakeDeadline(t *testin
 
 	tryConnect(t, ctx, peerClient, peerClientConfig.Multihost.KnownHosts[0])
 
-	stateEvents := peerClient.manager.peerStateManager.OnStateChanged().Subscribe()
+	stateEvents := peerClient.manager.peerStateManager.OnStateChanged().SubscribeWithCapacity(64)
 	defer peerClient.manager.peerStateManager.OnStateChanged().Unsubscribe(stateEvents)
 
 	idleWait := time.NewTimer(450 * time.Millisecond)
@@ -1065,4 +1067,203 @@ func TestSyncServer_RapidDisplacementPeerStateRemainsConnected(t *testing.T) {
 	})
 }
 
+type countingConfigStore struct {
+	inner       config.ConfigStore
+	updateCalls atomic.Int32
+	updateErr   atomic.Pointer[error]
+}
 
+func (s *countingConfigStore) Get() (*v1.Config, error) {
+	return s.inner.Get()
+}
+
+func (s *countingConfigStore) Update(cfg *v1.Config) error {
+	if errPtr := s.updateErr.Load(); errPtr != nil && *errPtr != nil {
+		return *errPtr
+	}
+	s.updateCalls.Add(1)
+	return s.inner.Update(cfg)
+}
+
+func (s *countingConfigStore) Transform(fn func(cfg *v1.Config) (*v1.Config, error)) error {
+	return s.inner.Transform(fn)
+}
+
+func TestSyncClient_ClearPairingSecretIdempotent(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	knownHost := &v1.Multihost_Peer{
+		Keyid:                hostKey.Keyid,
+		InstanceId:           defaultHostID,
+		InstanceUrl:          "http://127.0.0.1:19898",
+		InitialPairingSecret: "one-time-secret",
+	}
+	initialCfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    10,
+		Instance: defaultClientID,
+		Multihost: &v1.Multihost{
+			Identity:   clientKey,
+			KnownHosts: []*v1.Multihost_Peer{knownHost},
+		},
+	}
+
+	store := &countingConfigStore{inner: &config.MemoryStore{Config: proto.Clone(initialCfg).(*v1.Config)}}
+	cfgMgr := &config.ConfigManager{Store: store}
+	mgr := &SyncManager{
+		configMgr:        cfgMgr,
+		peerStateManager: NewInMemoryPeerStateManager(),
+	}
+
+	snapshot := syncConfigSnapshot{
+		config: proto.Clone(initialCfg).(*v1.Config),
+	}
+	client, err := NewSyncClient(mgr, snapshot, proto.Clone(knownHost).(*v1.Multihost_Peer), nil)
+	if err != nil {
+		t.Fatalf("NewSyncClient: %v", err)
+	}
+
+	newHandlerForSession := func() *syncSessionHandlerClient {
+		client.pairingSecretMu.Lock()
+		secret := client.pairingSecret
+		client.pairingSecretMu.Unlock()
+		return newSyncHandlerClient(
+			client.l,
+			mgr,
+			client.syncConfigSnapshot,
+			nil,
+			client.peer,
+			secret != "",
+			nil,
+			func() {
+				client.pairingSecretMu.Lock()
+				client.pairingSecret = ""
+				client.pairingSecretMu.Unlock()
+			},
+		)
+	}
+
+	// 1. If Transform fails, pairingSecret remains set so a retry can clear it.
+	saveErr := errors.New("disk full")
+	store.updateErr.Store(&saveErr)
+	h1 := newHandlerForSession()
+	h1.clearPairingSecretIfNeeded()
+
+	client.pairingSecretMu.Lock()
+	gotSecret := client.pairingSecret
+	client.pairingSecretMu.Unlock()
+	if gotSecret != "one-time-secret" {
+		t.Fatalf("expected pairingSecret to stay set after Transform failure, got %q", gotSecret)
+	}
+	if cfg, _ := cfgMgr.Get(); cfg.Modno != 10 {
+		t.Fatalf("expected Modno to remain 10 after Transform failure, got %d", cfg.Modno)
+	}
+
+	// 2. Retry succeeds: clears InitialPairingSecret, bumps Modno once, clears SyncClient.pairingSecret.
+	var nilErr error
+	store.updateErr.Store(&nilErr)
+	h2 := newHandlerForSession()
+	h2.clearPairingSecretIfNeeded()
+
+	if got := store.updateCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 store.Update call, got %d", got)
+	}
+	cfg, err := cfgMgr.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Modno != 11 {
+		t.Fatalf("expected Modno 11 after clearing pairing secret, got %d", cfg.Modno)
+	}
+	if cfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+		t.Fatalf("expected InitialPairingSecret to be cleared in config")
+	}
+	client.pairingSecretMu.Lock()
+	gotSecret = client.pairingSecret
+	client.pairingSecretMu.Unlock()
+	if gotSecret != "" {
+		t.Fatalf("expected SyncClient.pairingSecret to be cleared, got %q", gotSecret)
+	}
+
+	// 3. Even if a handler with hasPairingSecret=true runs when config already has "",
+	// Transform returns (nil, nil) without bumping Modno or writing config.
+	h3 := newSyncHandlerClient(client.l, mgr, client.syncConfigSnapshot, nil, client.peer, true, nil, nil)
+	h3.clearPairingSecretIfNeeded()
+	if got := store.updateCalls.Load(); got != 1 {
+		t.Fatalf("expected no store.Update when already cleared, got %d", got)
+	}
+	if cfg, _ := cfgMgr.Get(); cfg.Modno != 11 {
+		t.Fatalf("expected Modno to stay 11 when already cleared, got %d", cfg.Modno)
+	}
+
+	// 4. Subsequent reconnect handler from SyncClient short-circuits without calling Transform at all
+	// (verified by observing a sentinel value in configMgr is untouched).
+	if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		c.GetMultihost().GetKnownHosts()[0].InitialPairingSecret = "sentinel"
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updatesBeforeReconnect := store.updateCalls.Load()
+	h4 := newHandlerForSession()
+	h4.clearPairingSecretIfNeeded()
+	if store.updateCalls.Load() != updatesBeforeReconnect {
+		t.Fatalf("expected reconnect handler to short-circuit without calling Transform")
+	}
+	if cfg, _ := cfgMgr.Get(); cfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "sentinel" {
+		t.Fatalf("expected sentinel secret not to be modified by short-circuited reconnect handler")
+	}
+}
+
+func TestSyncServer_SlowSubscriberDoesNotDeadlockSyncManager(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	psm := NewInMemoryPeerStateManager()
+	mgr := &SyncManager{
+		connectedPeers:   make(map[string]*connectedPeerHandle),
+		serverPeerSeq:    make(map[string]uint64),
+		peerStateManager: psm,
+	}
+
+	// Subscribe with capacity 1 and never drain it.
+	unbufferedLikeSub := psm.OnStateChanged().SubscribeWithCapacity(1)
+	defer psm.OnStateChanged().Unsubscribe(unbufferedLikeSub)
+
+	const peerKey = "ed25519.slow-sub-peer"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			h := &connectedPeerHandle{stream: newBidiSyncCommandStream()}
+			st := newPeerState("client", peerKey)
+			st.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
+			st.ConnectionStateMessage = "connected"
+			mgr.connectServerPeer(peerKey, h, st)
+			_ = mgr.updateServerPeerState(peerKey, h, func(ps *PeerState) {
+				ps.LastHeartbeat = time.Now()
+			})
+			mgr.unregisterConnectedPeer(peerKey, h)
+			mgr.disconnectServerPeer(peerKey, h, func() *PeerState {
+				ds := newPeerState("client", peerKey)
+				ds.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
+				ds.ConnectionStateMessage = "disconnected"
+				return ds
+			})
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SyncManager state transitions deadlocked on slow OnStateChanged subscriber")
+	}
+}

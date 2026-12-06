@@ -150,37 +150,20 @@ func (m *SyncManager) RunSync(ctx context.Context) {
 		} else {
 			zap.L().Info("syncmanager applying new config, starting sync goroutines")
 		}
-		syncCtx, cancel := context.WithCancel(ctx)
-		cancelLastSync = cancel
 
-		if config.Multihost.GetIdentity() == nil {
-			zap.S().Info("syncmanager no identity key configured, sync feature is disabled.")
-			m.mu.Lock()
-			m.snapshot = nil // Clear the snapshot to indicate sync is disabled
-			m.mu.Unlock()
+		snapshot, ok := m.setSyncConfigSnapshot(config)
+		if !ok {
 			return
 		}
-
-		// Pull out configuration from the new config and cache it for sync handler e.g. the config and identity key.
-		identityKey, err := cryptoutil.NewPrivateKey(config.Multihost.GetIdentity())
-		if err != nil {
-			zap.S().Warnf("syncmanager failed to load local instance identity key, synchandler will reject requests: %v", err)
-			return
-		}
-
-		snapshot := syncConfigSnapshot{
-			config:      config,
-			identityKey: identityKey,
-		}
-		m.mu.Lock()
-		m.snapshot = &snapshot
-		m.mu.Unlock()
 
 		// Past this point, determine if sync clients are configured and start threads for any.
 		if len(config.Multihost.GetKnownHosts()) == 0 {
 			zap.L().Info("syncmanager no known host peers declared, sync client exiting early")
 			return
 		}
+
+		syncCtx, cancel := context.WithCancel(ctx)
+		cancelLastSync = cancel
 
 		zap.S().Infof("sync using identity %v, spawning goroutines for %d known peers",
 			config.Multihost.GetIdentity().GetKeyid(), len(config.Multihost.GetKnownHosts()))
@@ -379,7 +362,7 @@ func (m *SyncManager) disconnectServerPeer(keyID string, handle *connectedPeerHa
 	if m.GetConnectedPeer(keyID) != nil {
 		return
 	}
-	if handle != nil && m.serverPeerSeq[keyID] != handle.seq {
+	if handle == nil || m.serverPeerSeq[keyID] != handle.seq {
 		return
 	}
 	if m.peerStateManager != nil {
@@ -413,6 +396,35 @@ func (m *SyncManager) updateServerPeerState(keyID string, handle *connectedPeerH
 type syncConfigSnapshot struct {
 	config      *v1.Config
 	identityKey *cryptoutil.PrivateKey // the local instance's identity key, used for signing sync messages
+}
+
+func (m *SyncManager) setSyncConfigSnapshot(cfg *v1.Config) (syncConfigSnapshot, bool) {
+	if cfg.GetMultihost().GetIdentity() == nil {
+		zap.S().Info("syncmanager no identity key configured, sync feature is disabled.")
+		m.mu.Lock()
+		m.snapshot = nil // Clear the snapshot to indicate sync is disabled
+		m.mu.Unlock()
+		return syncConfigSnapshot{}, false
+	}
+
+	// Pull out configuration from the new config and cache it for sync handler e.g. the config and identity key.
+	identityKey, err := cryptoutil.NewPrivateKey(cfg.GetMultihost().GetIdentity())
+	if err != nil {
+		zap.S().Warnf("syncmanager failed to load local instance identity key, synchandler will reject requests: %v", err)
+		m.mu.Lock()
+		m.snapshot = nil
+		m.mu.Unlock()
+		return syncConfigSnapshot{}, false
+	}
+
+	snapshot := syncConfigSnapshot{
+		config:      cfg,
+		identityKey: identityKey,
+	}
+	m.mu.Lock()
+	m.snapshot = &snapshot
+	m.mu.Unlock()
+	return snapshot, true
 }
 
 func (m *SyncManager) getSyncConfigSnapshot() *syncConfigSnapshot {

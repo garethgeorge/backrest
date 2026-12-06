@@ -370,31 +370,35 @@ func newRemoteOpIDMapper(oplog *oplog.OpLog, cacheSize int) (*remoteOpIDMapper, 
 	}, nil
 }
 
-// translateOpID translates a remote operation ID to a local one.
-func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, originalOpId int64) (int64, error) {
-	if originalOpId == 0 {
+func (om *remoteOpIDMapper) translateID(
+	cache *lru.Cache[remoteOpIdCacheKey, int64],
+	originalInstanceKeyid string,
+	originalID int64,
+	buildQuery func(q oplog.Query) oplog.Query,
+	extractID func(op oplog.OpMetadata) int64,
+) (int64, error) {
+	if originalID == 0 {
 		return 0, nil
 	}
 
 	cacheKey := remoteOpIdCacheKey{
 		OriginalInstanceKeyid: unique.Make(originalInstanceKeyid),
-		ID:                    originalOpId,
+		ID:                    originalID,
 	}
 
 	// Check cache first
-	if translatedID, ok := om.opIDLru.Get(cacheKey); ok {
+	if translatedID, ok := cache.Get(cacheKey); ok {
 		return translatedID, nil
 	}
 
 	// Cache miss - query the database. Use QueryMetadata directly to handle
 	// the case where duplicates already exist (return the first match).
 	var translatedID int64
-	err := om.oplog.QueryMetadata(oplog.Query{
+	err := om.oplog.QueryMetadata(buildQuery(oplog.Query{
 		OriginalInstanceKeyid: &originalInstanceKeyid,
-		OriginalID:            &originalOpId,
-	}, func(op oplog.OpMetadata) error {
+	}), func(op oplog.OpMetadata) error {
 		if translatedID == 0 {
-			translatedID = op.ID
+			translatedID = extractID(op)
 		}
 		return oplog.ErrStopIteration
 	})
@@ -406,48 +410,28 @@ func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, original
 	}
 
 	// Cache the result and return
-	om.opIDLru.Add(cacheKey, translatedID)
+	cache.Add(cacheKey, translatedID)
 	return translatedID, nil
+}
+
+// translateOpID translates a remote operation ID to a local one.
+func (om *remoteOpIDMapper) translateOpID(originalInstanceKeyid string, originalOpId int64) (int64, error) {
+	return om.translateID(om.opIDLru, originalInstanceKeyid, originalOpId, func(q oplog.Query) oplog.Query {
+		q.OriginalID = &originalOpId
+		return q
+	}, func(op oplog.OpMetadata) int64 {
+		return op.ID
+	})
 }
 
 // translateFlowID translates a remote flow ID to a local one.
 func (om *remoteOpIDMapper) translateFlowID(originalInstanceKeyid string, originalFlowId int64) (int64, error) {
-	if originalFlowId == 0 {
-		return 0, nil
-	}
-
-	cacheKey := remoteOpIdCacheKey{
-		OriginalInstanceKeyid: unique.Make(originalInstanceKeyid),
-		ID:                    originalFlowId,
-	}
-
-	// Check cache first
-	if translatedID, ok := om.flowIDLru.Get(cacheKey); ok {
-		return translatedID, nil
-	}
-
-	// Cache miss - query the database. Use QueryMetadata directly to handle
-	// the case where duplicates already exist (return the first match).
-	var translatedID int64
-	err := om.oplog.QueryMetadata(oplog.Query{
-		OriginalInstanceKeyid: &originalInstanceKeyid,
-		OriginalFlowID:        &originalFlowId,
-	}, func(op oplog.OpMetadata) error {
-		if translatedID == 0 {
-			translatedID = op.FlowID
-		}
-		return oplog.ErrStopIteration
+	return om.translateID(om.flowIDLru, originalInstanceKeyid, originalFlowId, func(q oplog.Query) oplog.Query {
+		q.OriginalFlowID = &originalFlowId
+		return q
+	}, func(op oplog.OpMetadata) int64 {
+		return op.FlowID
 	})
-	if err != nil {
-		return 0, err
-	}
-	if translatedID == 0 {
-		return 0, nil // No results means the ID is not found
-	}
-
-	// Cache the result and return
-	om.flowIDLru.Add(cacheKey, translatedID)
-	return translatedID, nil
 }
 
 func (om *remoteOpIDMapper) TranslateOpIdAndFlowID(originalInstanceKeyid string, originalOpId int64, originalFlowId int64) (int64, int64, error) {

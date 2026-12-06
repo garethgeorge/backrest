@@ -67,7 +67,7 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 			sessionHandler,
 			snapshot.config.GetMultihost().GetAuthorizedClients(),
 			"", // server never sends a pairing secret
-			h.handleUnknownPeerPairing(snapshot),
+			h.handleUnknownPeerPairing(),
 		)
 		cmdStream.SendErrorAndTerminate(err)
 	}()
@@ -83,7 +83,7 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 	isSyncErr := errors.As(err, &syncErr)
 
 	// Only mark the peer disconnected if no newer session has already displaced it.
-	if sessionHandler.peer != nil {
+	if sessionHandler.peer != nil && sessionHandler.handle != nil {
 		h.mgr.disconnectServerPeer(sessionHandler.peer.Keyid, sessionHandler.handle, func() *PeerState {
 			peerState := h.mgr.peerStateManager.GetPeerState(sessionHandler.peer.Keyid).Clone()
 			if peerState == nil {
@@ -170,16 +170,16 @@ func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, 
 		return NewSyncErrorAuth(errors.New("client is not an authorized peer"))
 	}
 
-	h.peer = cfg.Multihost.AuthorizedClients[authorizedClientPeerIdx]
-	h.l = zap.L().Named(fmt.Sprintf("syncserver handler for peer %q", h.peer.InstanceId))
-
-	var err error
-	h.permissions, err = permissions.NewPermissionSet(h.peer.GetPermissions())
+	peerCfg := cfg.Multihost.AuthorizedClients[authorizedClientPeerIdx]
+	perms, err := permissions.NewPermissionSet(peerCfg.GetPermissions())
 	if err != nil {
 		h.l.Sugar().Warnf("failed to create permission set for client %q: %v", peer.InstanceId, err)
 		return NewSyncErrorInternal(fmt.Errorf("failed to create permission set for client %q: %w", peer.InstanceId, err))
 	}
 
+	h.peer = peerCfg
+	h.permissions = perms
+	h.l = zap.L().Named(fmt.Sprintf("syncserver handler for peer %q", h.peer.InstanceId))
 	h.l.Sugar().Infof("accepted a connection from client instance ID %q", h.peer.InstanceId)
 
 	// Register this peer's stream handle and publish CONNECTED atomically before
@@ -280,14 +280,14 @@ func (h *syncSessionHandlerServer) HandleReceiveOperations(ctx context.Context, 
 	case *v1.OperationEvent_CreatedOperations:
 		h.l.Debug("received created operations", zap.Any("operations", event.CreatedOperations.GetOperations()))
 		for _, op := range event.CreatedOperations.GetOperations() {
-			if err := h.insertOrUpdate(op, false /* isUpdate */); err != nil {
+			if err := h.insertOrUpdate(op); err != nil {
 				return fmt.Errorf("action ReceiveOperations: operation event create %+v: %w", op, err)
 			}
 		}
 	case *v1.OperationEvent_UpdatedOperations:
 		h.l.Debug("received update operations", zap.Any("operations", event.UpdatedOperations.GetOperations()))
 		for _, op := range event.UpdatedOperations.GetOperations() {
-			if err := h.insertOrUpdate(op, true /* isUpdate */); err != nil {
+			if err := h.insertOrUpdate(op); err != nil {
 				return fmt.Errorf("action ReceiveOperations: operation event update %+v: %w", op, err)
 			}
 		}
@@ -325,7 +325,7 @@ func (h *syncSessionHandlerServer) HandleReceiveResources(ctx context.Context, s
 	})
 }
 
-func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation, isUpdate bool) error {
+func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation) error {
 	// Returns a localOpID and localFlowID or 0 if not found in which case a new ID will be assigned by the insert.
 	origOpID := op.Id
 	origFlowID := op.FlowId
@@ -513,7 +513,7 @@ func ValidatePairingSecret(secret string, tokens []*v1.Multihost_PairingToken, n
 // therefore the client's possession of the private key) is established by
 // the time we get here. The pairing token check below is the only remaining
 // authorization step.
-func (h *BackrestSyncHandler) handleUnknownPeerPairing(snapshot *syncConfigSnapshot) onUnknownPeerFunc {
+func (h *BackrestSyncHandler) handleUnknownPeerPairing() onUnknownPeerFunc {
 	return func(handshake *v1sync.SyncStreamItem) (*v1.Multihost_Peer, error) {
 		pairingSecret := handshake.GetHandshake().GetPairingSecret()
 		if pairingSecret == "" {
