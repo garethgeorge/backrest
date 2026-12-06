@@ -8,6 +8,7 @@ import { renderWithProviders } from "../../test/render";
 import {
   makeConfig,
   makeFirstRunConfig,
+  makePlan,
   makeRepo,
   connectError,
   Code,
@@ -479,6 +480,295 @@ describe("SettingsModal (pairing token permissions)", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(m.settings_modal_pairing_token_no_permissions()),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("SettingsModal (multihost permissions)", () => {
+  const newUser = () => userEvent.setup({ pointerEventsCheck: 0 });
+
+  const makeKnownHostConfig = (
+    permissions: Array<{
+      type: Multihost_Permission_Type;
+      scopes: string[];
+    }>,
+  ) =>
+    makeConfig({
+      repos: [
+        makeRepo({ id: "repo-alpha", guid: "guid-alpha" }),
+        makeRepo({ id: "repo-beta", guid: "guid-beta" }),
+      ],
+      plans: [
+        makePlan({ id: "plan-daily", repo: "repo-alpha" }),
+        makePlan({ id: "plan-weekly", repo: "repo-beta" }),
+      ],
+      multihost: {
+        identity: { keyid: "ed25519.local" },
+        knownHosts: [
+          {
+            instanceId: "remote-host",
+            keyid: "ed25519.remote",
+            instanceUrl: "https://remote.example:9898",
+            permissions,
+          },
+        ],
+      },
+    });
+
+  it("labels PERMISSION_READ_WRITE_CONFIG and its wildcard scope to reflect both repos and plans", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeKnownHostConfig([
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+          scopes: ["*"],
+        },
+      ]),
+    });
+
+    const typeTrigger = await screen.findByRole("combobox", {
+      name: m.settings_peer_permission_type(),
+    });
+    expect(typeTrigger).toHaveTextContent(m.settings_permission_edit_config());
+    expect(typeTrigger).not.toHaveTextContent("Edit Repo Configuration");
+
+    const scopeTrigger = screen.getByRole("combobox", {
+      name: m.settings_peer_permission_scopes(),
+    });
+    expect(scopeTrigger).toHaveAttribute(
+      "aria-label",
+      m.settings_permission_scope_repos_and_plans_placeholder(),
+    );
+    expect(scopeTrigger).toHaveTextContent(
+      m.settings_permission_scope_all_repos_and_plans(),
+    );
+    expect(
+      screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+    ).not.toBeInTheDocument();
+  });
+
+  it("exposes repo:<id> and plan:<id> scopes and saves selected plan:<id> scopes", async () => {
+    primeDefaults();
+    const savedConfig = makeKnownHostConfig([
+      {
+        type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+        scopes: ["plan:plan-daily"],
+      },
+    ]);
+    vi.mocked(backrestService.setConfig).mockResolvedValue(savedConfig);
+
+    renderWithProviders(<SettingsModal />, {
+      config: makeKnownHostConfig([
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+          scopes: ["*"],
+        },
+      ]),
+    });
+    const user = newUser();
+
+    const scopeTrigger = await screen.findByRole("combobox", {
+      name: m.settings_peer_permission_scopes(),
+    });
+    await user.click(scopeTrigger);
+
+    // Wildcard, repo:<id>, and plan:<id> options are all available.
+    const allOption = await screen.findByRole("option", {
+      name: m.settings_permission_scope_all_repos_and_plans(),
+    });
+    expect(
+      screen.getByRole("option", { name: "repo:repo-alpha" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "repo:repo-beta" }),
+    ).toBeInTheDocument();
+    const planDailyOption = screen.getByRole("option", {
+      name: "plan:plan-daily",
+    });
+    expect(
+      screen.getByRole("option", { name: "plan:plan-weekly" }),
+    ).toBeInTheDocument();
+
+    // Deselect '*' and select 'plan:plan-daily'.
+    await user.click(allOption);
+    await user.click(planDailyOption);
+
+    await waitFor(() => expect(getSaveButton()).toBeEnabled());
+    await user.click(getSaveButton());
+
+    await waitFor(() => {
+      expect(backrestService.setConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          multihost: expect.objectContaining({
+            knownHosts: [
+              expect.objectContaining({
+                permissions: [
+                  expect.objectContaining({
+                    type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+                    scopes: ["plan:plan-daily"],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        }),
+      );
+    });
+  });
+
+  it("shows a repo-only plans hint when PERMISSION_READ_WRITE_CONFIG only selects repo:<id> scopes and hides it once a plan or * is added", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeKnownHostConfig([
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+          scopes: ["repo:repo-alpha"],
+        },
+      ]),
+    });
+    const user = newUser();
+
+    expect(
+      await screen.findByText(m.settings_permission_repo_only_plans_hint()),
+    ).toBeInTheDocument();
+
+    const scopeTrigger = screen.getByRole("combobox", {
+      name: m.settings_peer_permission_scopes(),
+    });
+    await user.click(scopeTrigger);
+
+    // Adding a specific plan scope includes that plan, so the warning clears.
+    const planOption = await screen.findByRole("option", {
+      name: "plan:plan-daily",
+    });
+    await user.click(planOption);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+      ).not.toBeInTheDocument();
+    });
+
+    // Removing the plan scope restores the repo-only hint.
+    await user.click(planOption);
+    expect(
+      await screen.findByText(m.settings_permission_repo_only_plans_hint()),
+    ).toBeInTheDocument();
+
+    // Selecting '*' also includes plans, so the warning clears.
+    const allOption = screen.getByRole("option", {
+      name: m.settings_permission_scope_all_repos_and_plans(),
+    });
+    await user.click(allOption);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("does not show the repo-only plans hint for PERMISSION_READ_OPERATIONS or plan-only scopes", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeKnownHostConfig([
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_OPERATIONS,
+          scopes: ["repo:repo-alpha"],
+        },
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_WRITE_CONFIG,
+          scopes: ["plan:plan-daily"],
+        },
+      ]),
+    });
+
+    await screen.findByText(m.app_menu_settings());
+    expect(
+      screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps repo-only scope labels for PERMISSION_RECEIVE_SHARED_REPOS on authorized clients", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        repos: [makeRepo({ id: "shared-repo", guid: "guid-shared" })],
+        plans: [makePlan({ id: "local-plan", repo: "shared-repo" })],
+        multihost: {
+          identity: { keyid: "ed25519.local" },
+          authorizedClients: [
+            {
+              instanceId: "client-peer",
+              keyid: "ed25519.client",
+              permissions: [
+                {
+                  type: Multihost_Permission_Type.PERMISSION_RECEIVE_SHARED_REPOS,
+                  scopes: ["*"],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    });
+
+    const scopeTrigger = await screen.findByRole("combobox", {
+      name: m.settings_peer_permission_scopes(),
+    });
+    expect(scopeTrigger).toHaveAttribute(
+      "aria-label",
+      m.settings_permission_scope_placeholder(),
+    );
+    expect(scopeTrigger).toHaveTextContent(m.settings_permission_scope_all());
+
+    const user = newUser();
+    await user.click(scopeTrigger);
+
+    expect(
+      await screen.findByRole("option", {
+        name: m.settings_permission_scope_all(),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "shared-repo" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "plan:local-plan" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the repo-only plans hint after switching a repo-scoped permission to Edit Repo & Plan Configuration", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeKnownHostConfig([
+        {
+          type: Multihost_Permission_Type.PERMISSION_READ_OPERATIONS,
+          scopes: ["repo:repo-alpha"],
+        },
+      ]),
+    });
+    const user = newUser();
+
+    expect(
+      screen.queryByText(m.settings_permission_repo_only_plans_hint()),
+    ).not.toBeInTheDocument();
+
+    const typeTrigger = await screen.findByRole("combobox", {
+      name: m.settings_peer_permission_type(),
+    });
+    await user.click(typeTrigger);
+
+    const editConfigOption = await screen.findByRole("option", {
+      name: m.settings_permission_edit_config(),
+    });
+    await user.click(editConfigOption);
+
+    expect(
+      await screen.findByText(m.settings_permission_repo_only_plans_hint()),
     ).toBeInTheDocument();
   });
 });
