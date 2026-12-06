@@ -165,7 +165,7 @@ $defbutton = [System.Windows.Forms.MessageBoxDefaultButton]::Button1
 $buttons = [System.Windows.Forms.MessageBoxButtons]::OK
 $icon = [System.Windows.Forms.MessageBoxIcon]::Error
 $title = "Backrest"
-$message = '{{ .Summary }}'
+$message = {{ .ShellEscape .Summary }}
 [System.Windows.Forms.MessageBox]::Show($message, $title, $buttons, $icon, $defbutton, $options)
 ```
 
@@ -179,7 +179,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $balloon = New-Object System.Windows.Forms.NotifyIcon
 $balloon.Icon = [System.Drawing.SystemIcons]::Warning
 $balloon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
-$balloon.BalloonTipText = '{{ .Summary }}'
+$balloon.BalloonTipText = {{ .ShellEscape .Summary }}
 $balloon.BalloonTipTitle = "Backrest"
 $balloon.Visible = $true
 $balloon.ShowBalloonTip(5000)
@@ -199,7 +199,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $balloon = New-Object System.Windows.Forms.NotifyIcon
 $balloon.Icon = [System.Drawing.SystemIcons]::Information
 $balloon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-$balloon.BalloonTipText = '{{ .Summary }}'
+$balloon.BalloonTipText = {{ .ShellEscape .Summary }}
 $balloon.BalloonTipTitle = "Backrest"
 $balloon.Visible = $true
 $balloon.ShowBalloonTip(5000)
