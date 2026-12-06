@@ -34,10 +34,9 @@ func resolveCommandPrefix(prefix *v1.CommandPrefix) ([]restic.GenericOption, err
 		}
 	}
 
-	if prefix.GetIoNice() != v1.CommandPrefix_IO_DEFAULT {
-		if !ioniceAvailable() {
-			return nil, errors.New("ionice not available, io_nice cannot be used")
-		}
+	// ionice is Linux-specific (macOS and Windows do not ship it), so the IO priority is
+	// skipped when the binary is absent rather than failing the operation.
+	if prefix.GetIoNice() != v1.CommandPrefix_IO_DEFAULT && ioniceAvailable() {
 		switch prefix.GetIoNice() {
 		case v1.CommandPrefix_IO_IDLE:
 			opts = append(opts, restic.WithPrefixCommand("ionice", "-c", "3")) // idle priority, only runs when other IO is not queued.
