@@ -23,7 +23,7 @@ export const SelectorView = ({
   return (
     <>
       {title ? (
-        <Flex gap="small" align="center" wrap="wrap" mb={4}>
+        <Flex gap={4} align="center" wrap="wrap" mb={4}>
           <Heading size="xl">{title}</Heading>
         </Flex>
       ) : null}
@@ -48,9 +48,6 @@ export const SelectorView = ({
         </TabsContent>
 
         <TabsContent value="list">
-          <Heading size="md" mb={4}>
-            {m.repo_history_title()}
-          </Heading>
           <OperationListView
             req={create(GetOperationsRequestSchema, {
               selector: sel,

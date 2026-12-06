@@ -1,8 +1,13 @@
 import React from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
-import { FiEdit2 } from "react-icons/fi";
-import { Plan } from "../../../gen/ts/v1/config_pb";
+import cronstrue from "cronstrue";
+import { FiDatabase, FiEdit2 } from "react-icons/fi";
+import {
+  Plan,
+  RetentionPolicy,
+  Schedule,
+} from "../../../gen/ts/v1/config_pb";
 import {
   BackupRequestSchema,
   ClearHistoryRequestSchema,
@@ -15,7 +20,9 @@ import { useConfig } from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { StatusPill } from "../../components/common/StatusPill";
 import { Button } from "../../components/ui/button";
+import { Link } from "../../components/ui/link";
 import { MenuItem } from "../../components/ui/menu";
 import {
   TabsContent,
@@ -27,6 +34,79 @@ import { MAX_OPERATION_HISTORY } from "../../constants";
 import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
+
+/** Formats a Schedule proto into a concise human-readable summary. */
+export const formatScheduleSummary = (schedule?: Schedule): string | null => {
+  if (!schedule) return null;
+  switch (schedule.schedule.case) {
+    case "disabled":
+      return m.add_plan_modal_schedule_disabled_label();
+    case "cron": {
+      const expr = schedule.schedule.value;
+      if (!expr) return null;
+      try {
+        return cronstrue.toString(expr);
+      } catch {
+        return expr;
+      }
+    }
+    case "maxFrequencyHours": {
+      const hours = schedule.schedule.value;
+      if (!hours) return null;
+      if (hours < 1) {
+        return m.dashboard_schedule_every_minutes({
+          count: Math.round(hours * 60),
+        });
+      }
+      if (hours === 1) return m.dashboard_schedule_hourly();
+      if (hours === 24) return m.dashboard_schedule_daily();
+      return m.dashboard_schedule_every_hours({ count: hours });
+    }
+    case "maxFrequencyDays": {
+      const days = schedule.schedule.value;
+      if (!days) return null;
+      if (days === 1) return m.dashboard_schedule_daily();
+      return m.dashboard_schedule_every_hours({ count: days * 24 });
+    }
+    default:
+      return null;
+  }
+};
+
+/** Formats a RetentionPolicy proto into a concise human-readable summary. */
+export const formatRetentionSummary = (
+  policy?: RetentionPolicy,
+): string | null => {
+  if (!policy) return null;
+  switch (policy.policy.case) {
+    case "policyTimeBucketed": {
+      const r = policy.policy.value;
+      const buckets: [number, (p: { count: number }) => string][] = [
+        [r.hourly, m.dashboard_retention_hourly],
+        [r.daily, m.dashboard_retention_daily],
+        [r.weekly, m.dashboard_retention_weekly],
+        [r.monthly, m.dashboard_retention_monthly],
+        [r.yearly, m.dashboard_retention_yearly],
+        [r.keepLastN, m.dashboard_retention_latest],
+      ];
+      const parts = buckets
+        .filter(([count]) => count > 0)
+        .map(([count, fmt]) => fmt({ count }));
+      return parts.length
+        ? m.dashboard_card_retention({ parts: parts.join(", ") })
+        : null;
+    }
+    case "policyKeepLastN":
+      if (policy.policy.value <= 0) return null;
+      return policy.policy.value === 1
+        ? m.dashboard_retention_keep_last_one()
+        : m.dashboard_retention_keep_last_n({ count: policy.policy.value });
+    case "policyKeepAll":
+      return policy.policy.value ? m.dashboard_retention_keep_all() : null;
+    default:
+      return null;
+  }
+};
 
 export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const [config] = useConfig();
@@ -112,6 +192,21 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     );
   }
 
+  const pathCount = plan.paths?.length ?? 0;
+  const hookCount = plan.hooks?.length ?? 0;
+  const scheduleSummary = formatScheduleSummary(plan.schedule);
+  const repoHasScheduledForget =
+    !!repo.forgetPolicy?.schedule &&
+    repo.forgetPolicy.schedule.schedule.case !== undefined &&
+    repo.forgetPolicy.schedule.schedule.case !== "disabled";
+  const rawRetention = formatRetentionSummary(
+    repoHasScheduledForget ? repo.forgetPolicy?.retention : plan.retention,
+  );
+  const retentionSummary =
+    rawRetention && repoHasScheduledForget
+      ? m.dashboard_card_retention_repo({ policy: rawRetention })
+      : rawRetention;
+
   return (
     <Box>
       <ResourceActionHeader
@@ -129,6 +224,45 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         primaryLabel={m.plan_button_backup()}
         onPrimaryClick={handleBackupNow}
         primaryTestId="plan-backup-now"
+        metadata={
+          <>
+            <Link
+              href={`#/repo/${repo.id}`}
+              display="inline-flex"
+              alignItems="center"
+              gap={1}
+              color="fg.muted"
+              _hover={{ color: "fg", textDecoration: "underline" }}
+            >
+              <FiDatabase />
+              {repo.id}
+            </Link>
+            {pathCount > 0 && (
+              <StatusPill size="xs" tone="neutral">
+                {pathCount === 1
+                  ? m.resource_metadata_path_one()
+                  : m.resource_metadata_paths({ count: pathCount })}
+              </StatusPill>
+            )}
+            {scheduleSummary && (
+              <StatusPill size="xs" tone="neutral">
+                {scheduleSummary}
+              </StatusPill>
+            )}
+            {retentionSummary && (
+              <StatusPill size="xs" tone="neutral">
+                {retentionSummary}
+              </StatusPill>
+            )}
+            {hookCount > 0 && (
+              <StatusPill size="xs" tone="neutral">
+                {hookCount === 1
+                  ? m.resource_metadata_hook_one()
+                  : m.resource_metadata_hooks({ count: hookCount })}
+              </StatusPill>
+            )}
+          </>
+        }
         menuItems={
           <>
             <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
@@ -154,7 +288,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         }
       />
 
-      <TabsRoot defaultValue="tree" lazyMount>
+      <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>
           <TabsTrigger value="tree" data-testid="view-tab-tree">
             {m.repo_tab_tree()}
@@ -179,9 +313,6 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         </TabsContent>
 
         <TabsContent value="list">
-          <Heading size="md" mb={4}>
-            {m.repo_history_title()}
-          </Heading>
           <OperationListView
             req={create(GetOperationsRequestSchema, {
               selector: {

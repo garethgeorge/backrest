@@ -29,6 +29,8 @@ export const OperationListView = ({
   displayHooksInline,
   filter,
   showDelete,
+  inFlowContext,
+  preserveOrder,
 }: React.PropsWithoutRef<{
   req?: GetOperationsRequest;
   useOperations?: Operation[]; // exact set of operations to display; no filtering will be applied.
@@ -36,6 +38,8 @@ export const OperationListView = ({
   displayHooksInline?: boolean;
   filter?: (op: Operation) => boolean;
   showDelete?: boolean; // allows deleting individual operation rows, useful for the list view in the plan / repo panels.
+  inFlowContext?: boolean;
+  preserveOrder?: boolean;
 }>) => {
   const [operations, setOperations] = useState<Operation[]>([]);
   const [loading, setLoading] = useState(!!req);
@@ -95,9 +99,11 @@ export const OperationListView = ({
     operationsForDisplay = sourceOperations;
   }
 
-  operationsForDisplay.sort((a, b) => {
-    return Number(b.unixTimeStartMs - a.unixTimeStartMs);
-  });
+  if (!preserveOrder) {
+    operationsForDisplay.sort((a, b) => {
+      return Number(b.unixTimeStartMs - a.unixTimeStartMs);
+    });
+  }
 
   const total = operationsForDisplay.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -130,7 +136,7 @@ export const OperationListView = ({
   const pagedOperations = operationsForDisplay.slice(start, start + pageSize);
 
   return (
-    <Stack gap={4}>
+    <Stack gap={3}>
       {pagedOperations.map((op) => (
         <OperationRow
           key={op.id}
@@ -138,6 +144,7 @@ export const OperationListView = ({
           showPlan={showPlan || false}
           hookOperations={hookExecutionsForOperation.get(op.id)}
           showDelete={showDelete}
+          inFlowContext={inFlowContext}
         />
       ))}
 

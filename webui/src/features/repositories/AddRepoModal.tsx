@@ -436,46 +436,6 @@ export const AddRepoModal = ({
     { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
 
-  const footer = (
-    <Flex gap={2} justify="flex-end" width="full">
-      <Button
-        variant="outline"
-        disabled={confirmLoading}
-        onClick={() => showModal(null)}
-      >
-        {m.button_cancel()}
-      </Button>
-      {template && (
-        <ConfirmButton
-          danger
-          onClickAsync={handleDestroy}
-          confirmTitle={m.add_plan_modal_button_confirm_delete()}
-        >
-          {m.add_plan_modal_button_delete()}
-        </ConfirmButton>
-      )}
-      {!isRemoteOrigin && (
-        <>
-          <Button
-            variant="subtle"
-            loading={confirmLoading}
-            onClick={handleTest}
-            data-testid="add-repo-test-config"
-          >
-            {m.add_repo_modal_test_config()}
-          </Button>
-          <Button
-            loading={confirmLoading}
-            onClick={handleOk}
-            data-testid="add-repo-submit"
-          >
-            {m.add_plan_modal_button_submit()}
-          </Button>
-        </>
-      )}
-    </Flex>
-  );
-
   return (
     <>
       <DialogRoot
@@ -488,7 +448,7 @@ export const AddRepoModal = ({
           </DialogHeader>
           <DialogBody>{renderHostKeyUntrustedContent()}</DialogBody>
           <DialogFooter>
-            <Button onClick={() => setHostKeyDialogOpen(false)}>
+            <Button size="sm" onClick={() => setHostKeyDialogOpen(false)}>
               {m.button_close()}
             </Button>
           </DialogFooter>
@@ -506,7 +466,38 @@ export const AddRepoModal = ({
         }
         headerIcon={<FiTag size={14} />}
         sections={sections}
-        footer={footer}
+        footerMode="submit"
+        leftActions={
+          template ? (
+            <ConfirmButton
+              danger
+              variant="outline"
+              size="sm"
+              onClickAsync={handleDestroy}
+              confirmTitle={m.add_plan_modal_button_confirm_delete()}
+            >
+              {m.add_plan_modal_button_delete()}
+            </ConfirmButton>
+          ) : undefined
+        }
+        extraActions={
+          !isRemoteOrigin ? (
+            <Button
+              variant="outline"
+              size="sm"
+              loading={confirmLoading}
+              onClick={handleTest}
+              data-testid="add-repo-test-config"
+            >
+              {m.add_repo_modal_test_config()}
+            </Button>
+          ) : undefined
+        }
+        onSubmit={handleOk}
+        submitLabel={m.add_plan_modal_button_submit()}
+        submitting={confirmLoading}
+        hideSubmit={isRemoteOrigin}
+        submitTestId="add-repo-submit"
       >
         {isRemoteOrigin && (
           <StatusBanner status="info" mb={4}>
@@ -558,6 +549,7 @@ export const AddRepoModal = ({
                   }
                 >
                   <Input
+                    size="sm"
                     data-testid="add-repo-name"
                     value={getField(["id"])}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
@@ -584,9 +576,9 @@ export const AddRepoModal = ({
                   disabled={isRemoteOrigin}
                 />
                 {getField(["shared"]) && (
-                  <CText fontSize="sm" color="fg.warning">
-                    {m.add_repo_modal_shared_forget_hint()}
-                  </CText>
+                  <StatusBanner status="warning">
+                    <CText>{m.add_repo_modal_shared_forget_hint()}</CText>
+                  </StatusBanner>
                 )}
               </Stack>
             </SectionCard>
@@ -631,6 +623,7 @@ export const AddRepoModal = ({
                   required
                 >
                   <URIAutocomplete
+                    size="sm"
                     disabled={isRemoteOrigin}
                     value={getField(["uri"])}
                     onChange={(val: string) => updateField(["uri"], val)}
@@ -686,6 +679,7 @@ export const AddRepoModal = ({
                   <Flex gap={2} width="full">
                     <Box flex={1}>
                       <PasswordInput
+                        size="sm"
                         data-testid="add-repo-password"
                         value={getField(["password"])}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
@@ -696,6 +690,7 @@ export const AddRepoModal = ({
                     </Box>
                     {!template && (
                       <Button
+                        size="sm"
                         variant="ghost"
                         onClick={() =>
                           updateField(["password"], cryptoRandomPassword())
@@ -832,6 +827,7 @@ export const AddRepoModal = ({
                       helperText={m.add_repo_modal_retention_policy_help()}
                     >
                       <RetentionPolicyView
+                        schedule={sched}
                         retention={getField(["forgetPolicy", "retention"])}
                         onChange={(v: any) =>
                           updateField(["forgetPolicy", "retention"], v)
@@ -851,15 +847,13 @@ export const AddRepoModal = ({
               title={m.add_repo_modal_hooks()}
               description={m.add_repo_modal_run_commands_or_send_notifications_on_operation_events()}
             >
-              <Field
-                label={m.add_repo_modal_hooks()}
-                helperText={hooksListTooltipText}
-              >
-                <HooksFormList
-                  value={getField(["hooks"])}
-                  onChange={(v: any) => updateField(["hooks"], v)}
-                />
-              </Field>
+              <CText fontSize="xs" color="fg.muted" mb={3}>
+                {hooksListTooltipText}
+              </CText>
+              <HooksFormList
+                value={getField(["hooks"])}
+                onChange={(v: any) => updateField(["hooks"], v)}
+              />
             </SectionCard>
           </TwoPaneSection>
 
@@ -872,44 +866,46 @@ export const AddRepoModal = ({
             >
               <Stack gap={4} width="full">
                 {!isWindows && (
-                  <Field label={m.add_repo_modal_field_command_modifiers()}>
-                    <Grid templateColumns="1fr 1fr" gap={4} width="full">
-                      <Field
-                        label={m.add_repo_modal_field_io_priority()}
-                        helperText={m.add_repo_modal_field_io_priority_tooltip_intro()}
-                      >
-                        <EnumSelector
-                          options={ioNiceOptions}
-                          size="sm"
-                          value={getField(["commandPrefix", "ioNice"])}
-                          onChange={(val) =>
-                            updateField(
-                              ["commandPrefix", "ioNice"],
-                              val as string,
-                            )
-                          }
-                          placeholder={m.add_repo_modal_field_io_priority_placeholder()}
-                        />
-                      </Field>
-                      <Field
-                        label={m.add_repo_modal_field_cpu_priority()}
-                        helperText={m.add_repo_modal_field_cpu_priority_tooltip_intro()}
-                      >
-                        <EnumSelector
-                          options={cpuNiceOptions}
-                          size="sm"
-                          value={getField(["commandPrefix", "cpuNice"])}
-                          onChange={(val) =>
-                            updateField(
-                              ["commandPrefix", "cpuNice"],
-                              val as string,
-                            )
-                          }
-                          placeholder={m.add_repo_modal_field_cpu_priority_placeholder()}
-                        />
-                      </Field>
-                    </Grid>
-                  </Field>
+                  <Grid
+                    templateColumns={{ base: "1fr", sm: "1fr 1fr" }}
+                    gap={4}
+                    width="full"
+                  >
+                    <Field
+                      label={m.add_repo_modal_field_io_priority().replace(/[:：]\s*$/, "")}
+                      helperText={m.add_repo_modal_field_io_priority_tooltip_intro()}
+                    >
+                      <EnumSelector
+                        options={ioNiceOptions}
+                        size="sm"
+                        value={getField(["commandPrefix", "ioNice"])}
+                        onChange={(val) =>
+                          updateField(
+                            ["commandPrefix", "ioNice"],
+                            val as string,
+                          )
+                        }
+                        placeholder={m.add_repo_modal_field_io_priority_placeholder()}
+                      />
+                    </Field>
+                    <Field
+                      label={m.add_repo_modal_field_cpu_priority().replace(/[:：]\s*$/, "")}
+                      helperText={m.add_repo_modal_field_cpu_priority_tooltip_intro()}
+                    >
+                      <EnumSelector
+                        options={cpuNiceOptions}
+                        size="sm"
+                        value={getField(["commandPrefix", "cpuNice"])}
+                        onChange={(val) =>
+                          updateField(
+                            ["commandPrefix", "cpuNice"],
+                            val as string,
+                          )
+                        }
+                        placeholder={m.add_repo_modal_field_cpu_priority_placeholder()}
+                      />
+                    </Field>
+                  </Grid>
                 )}
 
                 <DynamicList
@@ -922,6 +918,7 @@ export const AddRepoModal = ({
                     }
                   }}
                   placeholder="--flag"
+                  autocompleteType="flag"
                   testId="add-repo-flags"
                 />
               </Stack>

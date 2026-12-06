@@ -118,6 +118,7 @@ const FlagAutocomplete = ({
   return (
     <ComboboxRoot
       id={id}
+      size="sm"
       collection={collection}
       inputBehavior="autocomplete"
       inputValue={inputVal}
@@ -251,6 +252,7 @@ export const DynamicList = ({
                       {autocompleteType === "uri" ? (
                         <URIAutocomplete
                           id={`${label}-${index}`}
+                          size="sm"
                           value={item}
                           onChange={(val: string) => handleChange(index, val)}
                           placeholder={placeholder}
@@ -296,26 +298,39 @@ export const DynamicList = ({
               );
             })}
           </SortableContext>
-          <Flex align="center" gap={2} width="full">
-            {/* Placeholder for drag handle */}
-            <Box width="16px" display="flex" justifyContent="center">
-              <FiMenu style={{ opacity: 0 }} />
-            </Box>
-            <HStack gap={2} flex={1}>
-              <Button
-                size="sm"
-                variant="outline"
-                borderStyle="dashed"
-                onClick={handleAdd}
-                flex={1}
-                data-testid={testId ? `${testId}-add` : undefined}
-              >
-                <Plus size={16} /> {m.add_plan_modal_field_add()}
-              </Button>
-              {/* Placeholder for remove button */}
-              <Box width="32px" />
-            </HStack>
-          </Flex>
+          {items.length === 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              borderStyle="dashed"
+              onClick={handleAdd}
+              width="full"
+              data-testid={testId ? `${testId}-add` : undefined}
+            >
+              <Plus size={16} /> {m.add_plan_modal_field_add()}
+            </Button>
+          ) : (
+            <Flex align="center" gap={2} width="full">
+              {/* Placeholder for drag handle */}
+              <Box width="16px" display="flex" justifyContent="center" aria-hidden="true">
+                <FiMenu style={{ opacity: 0 }} />
+              </Box>
+              <HStack gap={2} flex={1}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  borderStyle="dashed"
+                  onClick={handleAdd}
+                  flex={1}
+                  data-testid={testId ? `${testId}-add` : undefined}
+                >
+                  <Plus size={16} /> {m.add_plan_modal_field_add()}
+                </Button>
+                {/* Placeholder for remove button */}
+                <Box width="36px" aria-hidden="true" />
+              </HStack>
+            </Flex>
+          )}
         </Stack>
       </DndContext>
       {tooltip && (

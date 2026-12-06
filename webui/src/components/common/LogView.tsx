@@ -75,14 +75,18 @@ export const LogView = ({ logref }: { logref: string }) => {
   return (
     <Box
       data-testid="log-view"
-      overflowX="scroll"
+      overflowX="auto"
+      overflowY="auto"
+      maxH="300px"
       width="100%"
       bg="bg.muted"
-      p={2}
+      borderWidth="1px"
+      borderColor="border.subtle"
+      p={3}
       borderRadius="md"
       fontFamily="mono"
       fontSize="xs"
-      minH="100px" // Ensure some height for spinner
+      lineHeight="1.5"
     >
       {error && (
         <Text color="fg.error" mb={2} fontWeight="bold">
@@ -100,7 +104,7 @@ export const LogView = ({ logref }: { logref: string }) => {
       ))}
 
       {loading && lines.length === 0 && (
-        <Center h="100%" minH="100px">
+        <Center h="100%" minH="64px">
           <Spinner color="fg.muted" />
         </Center>
       )}

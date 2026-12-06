@@ -45,6 +45,17 @@ interface TwoPaneModalProps {
   /** data-testid applied to the default save-bar's Save button (for e2e tests). */
   saveTestId?: string;
 
+  // Explicit-submit footer mode
+  footerMode?: "dirty" | "submit";
+  leftActions?: React.ReactNode;
+  extraActions?: React.ReactNode;
+  onSubmit?: () => void;
+  submitLabel?: string;
+  submitting?: boolean;
+  submitDisabled?: boolean;
+  submitTestId?: string;
+  hideSubmit?: boolean;
+
   // Footer override (if you don't want the default save bar)
   footer?: React.ReactNode;
 
@@ -68,6 +79,15 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   saving = false,
   saveDisabled = false,
   saveTestId,
+  footerMode = "dirty",
+  leftActions,
+  extraActions,
+  onSubmit,
+  submitLabel,
+  submitting = false,
+  submitDisabled = false,
+  submitTestId,
+  hideSubmit = false,
   footer,
   width = "900px",
 }) => {
@@ -85,7 +105,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
       for (const s of sections) {
         const el = sectionRefs.current[s.id];
         if (!el) continue;
-        if (el.offsetTop - 80 <= top) current = s.id;
+        if (el.offsetTop - 40 <= top) current = s.id;
       }
       setActiveSection(current);
     };
@@ -98,7 +118,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
     const el = sectionRefs.current[id];
     const root = scrollRef.current;
     if (!el || !root) return;
-    root.scrollTo({ top: el.offsetTop - 56, behavior: "smooth" });
+    root.scrollTo({ top: Math.max(0, el.offsetTop - 16), behavior: "smooth" });
     setActiveSection(id);
   }, []);
 
@@ -250,6 +270,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
               {/* Scrolling content */}
               <Box
                 ref={scrollRef}
+                position="relative"
                 flex={1}
                 overflowY="auto"
                 bg="bg.subtle"
@@ -273,6 +294,41 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
               >
                 {footer}
               </Box>
+            ) : footerMode === "submit" ? (
+              <Flex
+                align="center"
+                gap={2}
+                px={4}
+                py={2.5}
+                borderTopWidth="1px"
+                borderColor="border"
+                bg="bg.panel"
+                flexShrink={0}
+              >
+                <Box mr="auto">{leftActions}</Box>
+                <Flex gap={2} align="center">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onClose}
+                    disabled={submitting}
+                  >
+                    {m.button_cancel()}
+                  </Button>
+                  {extraActions}
+                  {!hideSubmit && (
+                    <Button
+                      size="sm"
+                      loading={submitting}
+                      disabled={submitDisabled}
+                      onClick={onSubmit}
+                      data-testid={submitTestId}
+                    >
+                      {submitLabel ?? m.add_plan_modal_button_submit()}
+                    </Button>
+                  )}
+                </Flex>
+              </Flex>
             ) : (
               <Flex
                 align="center"

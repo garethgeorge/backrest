@@ -8,11 +8,19 @@ import {
   Spinner,
   Stack,
   Text,
+  chakra,
 } from "@chakra-ui/react";
+import cronstrue from "cronstrue";
 import { motion } from "framer-motion";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { FiCheck, FiDatabase, FiRefreshCw, FiServer } from "react-icons/fi";
-import { LuTriangle, LuX } from "react-icons/lu";
+import {
+  FiAlertTriangle,
+  FiCheck,
+  FiDatabase,
+  FiRefreshCw,
+  FiServer,
+} from "react-icons/fi";
+import { LuX } from "react-icons/lu";
 import { useNavigate } from "react-router";
 import { toJsonString } from "@bufbuild/protobuf";
 import {
@@ -20,6 +28,7 @@ import {
   Multihost,
   Repo,
   RetentionPolicy,
+  Schedule,
 } from "../../../gen/ts/v1/config_pb";
 import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import {
@@ -34,6 +43,7 @@ import { backrestService } from "../../api/client";
 import { getOperations, operationsStream } from "../../api/oplog";
 import { matchSelector } from "../../api/logState";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { StatusPill } from "../../components/common/StatusPill";
 import { PeerStateConnectionStatusIcon } from "../../components/common/SyncStateIcon";
 import {
   AccordionItem,
@@ -88,15 +98,37 @@ function untilText(ms: number): string | null {
   return m.dashboard_time_in_days({ count: Math.round(s / 86400) });
 }
 
-function scheduleText(maxFrequencyHours?: number): string | null {
-  if (!maxFrequencyHours) return null;
-  if (maxFrequencyHours < 1)
+function formatHoursInterval(hours: number): string | null {
+  if (!hours) return null;
+  if (hours < 1)
     return m.dashboard_schedule_every_minutes({
-      count: Math.round(maxFrequencyHours * 60),
+      count: Math.round(hours * 60),
     });
-  if (maxFrequencyHours === 1) return m.dashboard_schedule_hourly();
-  if (maxFrequencyHours === 24) return m.dashboard_schedule_daily();
-  return m.dashboard_schedule_every_hours({ count: maxFrequencyHours });
+  if (hours === 1) return m.dashboard_schedule_hourly();
+  if (hours === 24) return m.dashboard_schedule_daily();
+  return m.dashboard_schedule_every_hours({ count: hours });
+}
+
+function scheduleText(schedule?: Schedule): string | null {
+  if (!schedule) return null;
+  switch (schedule.schedule.case) {
+    case "maxFrequencyHours":
+      return formatHoursInterval(schedule.schedule.value);
+    case "maxFrequencyDays":
+      return schedule.schedule.value
+        ? formatHoursInterval(schedule.schedule.value * 24)
+        : null;
+    case "cron": {
+      if (!schedule.schedule.value) return null;
+      try {
+        return cronstrue.toString(schedule.schedule.value, { verbose: false });
+      } catch {
+        return schedule.schedule.value;
+      }
+    }
+    default:
+      return null;
+  }
 }
 
 function hasScheduledForget(repoCfg?: Repo): boolean {
@@ -165,13 +197,26 @@ function planState(
 }
 
 const STATE_COLORS: Record<PlanState, string> = {
-  ok: "green.500",
-  warn: "orange.400",
-  err: "red.500",
-  run: "blue.500",
-  idle: "gray.400",
-  noSnapshots: "gray.400",
+  ok: "green.fg",
+  warn: "orange.fg",
+  err: "red.fg",
+  run: "blue.fg",
+  idle: "fg.muted",
+  noSnapshots: "fg.muted",
   external: "blue.fg",
+};
+
+const STATE_PILL_TONE: Record<
+  PlanState,
+  "neutral" | "ok" | "warn" | "error" | "info"
+> = {
+  ok: "ok",
+  warn: "warn",
+  err: "error",
+  run: "info",
+  idle: "neutral",
+  noSnapshots: "neutral",
+  external: "info",
 };
 
 const STATE_BG: Record<PlanState, string> = {
@@ -268,7 +313,7 @@ const ProgressBar = ({ pct }: { pct: number }) => (
 const HERO_ICON: Record<PlanState, React.ReactNode> = {
   ok: <FiCheck strokeWidth={2.4} />,
   run: <FiRefreshCw strokeWidth={2.4} />,
-  warn: <LuTriangle strokeWidth={2.4} />,
+  warn: <FiAlertTriangle strokeWidth={2.4} />,
   err: <LuX strokeWidth={2.4} />,
   idle: <FiDatabase strokeWidth={2.4} />,
   noSnapshots: <FiDatabase strokeWidth={2.4} />,
@@ -324,7 +369,7 @@ const HeroBanner = ({ state, newestMs, nextMs }: HeroStats) => {
   const nextIn = nextMs ? untilText(nextMs) : null;
 
   return (
-    <Card.Root borderRadius="2xl" shadow="sm" mb={6}>
+    <Card.Root borderRadius="2xl" shadow="sm">
       <Card.Body py={6} px={7}>
         <Flex align="center" gap={5}>
           <Flex
@@ -468,42 +513,15 @@ const StatusDot = ({ color, pulsing }: { color: string; pulsing?: boolean }) =>
       animate={{ opacity: [1, 0.4, 1], scale: [1, 0.82, 1] }}
       transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
       style={{
-        width: 9,
-        height: 9,
+        width: 8,
+        height: 8,
         borderRadius: "50%",
-        background: "var(--chakra-colors-blue-500)",
+        background: "currentColor",
       }}
     />
   ) : (
     <Box w="9px" h="9px" borderRadius="full" bg={color} />
   );
-
-// Large colored state label with a muted "X ago" beside it.
-const StatusLine = ({
-  status,
-  hasOlderBackups,
-}: {
-  status: SummaryStatus;
-  hasOlderBackups?: boolean;
-}) => (
-  <Flex align="baseline" gap={2} mt={4} mb={1}>
-    <Text
-      fontSize="20px"
-      fontWeight="660"
-      letterSpacing="-0.02em"
-      color={status.color}
-    >
-      {status.state === "idle" && hasOlderBackups
-        ? m.dashboard_history_no_backups_30d()
-        : STATE_LABEL[status.state]()}
-    </Text>
-    {status.latestTs > 0 && !status.running && status.state !== "idle" && (
-      <Text fontSize="13px" color="fg.muted">
-        {agoText(status.latestTs)}
-      </Text>
-    )}
-  </Flex>
-);
 
 // One "Label value" pair in a card's meta row.
 const MetaItem = ({
@@ -535,6 +553,106 @@ const RetentionFooter = ({ text }: { text: string | null }) =>
     </Box>
   ) : null;
 
+const SummaryCardShell = ({
+  to,
+  title,
+  subtitle,
+  status,
+  hasOlderBackups,
+  historyBuckets,
+  retentionTextLine,
+  children,
+}: {
+  to: string;
+  title: string;
+  subtitle?: string | null;
+  status: SummaryStatus;
+  hasOlderBackups: boolean;
+  historyBuckets: SummaryDashboardResponse_Summary["historyLast30days"];
+  retentionTextLine: string | null;
+  children: React.ReactNode;
+}) => {
+  const navigate = useNavigate();
+  const handleNavigate = () => navigate(to);
+  const pillLabel =
+    status.state === "idle" && hasOlderBackups
+      ? m.dashboard_history_no_backups_30d()
+      : STATE_LABEL[status.state]();
+
+  return (
+    <Card.Root
+      borderRadius="2xl"
+      shadow="sm"
+      overflow="hidden"
+      position="relative"
+      cursor="pointer"
+      transition="border-color 0.15s, box-shadow 0.15s"
+      _hover={{ borderColor: "border.emphasized", shadow: "md" }}
+      onClick={() => {
+        if (!window.getSelection()?.toString()) handleNavigate();
+      }}
+    >
+      <Card.Body px={5} py={5} display="flex" flexDirection="column" flex="1">
+        <Flex justify="space-between" align="flex-start" gap={3}>
+          <Box minW={0}>
+            <chakra.button
+              type="button"
+              bg="transparent"
+              border={0}
+              p={0}
+              textAlign="left"
+              cursor="pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNavigate();
+              }}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: "colorPalette.focusRing",
+                outlineOffset: "2px",
+                borderRadius: "sm",
+              }}
+            >
+              <CardTitle>{title}</CardTitle>
+            </chakra.button>
+            {subtitle && (
+              <Text fontSize="12.5px" color="fg.muted" mt="2px">
+                {subtitle}
+              </Text>
+            )}
+          </Box>
+          <Box flexShrink={0}>
+            <StatusPill
+              size="xs"
+              tone={STATE_PILL_TONE[status.state]}
+              icon={
+                status.running ? (
+                  <StatusDot color={status.color} pulsing />
+                ) : undefined
+              }
+            >
+              {pillLabel}
+            </StatusPill>
+          </Box>
+        </Flex>
+
+        {status.latestTs > 0 && !status.running && status.state !== "idle" && (
+          <Text fontSize="13px" color="fg.muted" mt={3}>
+            {agoText(status.latestTs)}
+          </Text>
+        )}
+
+        {children}
+
+        <Box mt="auto" pt={2}>
+          <HistoryStrip buckets={historyBuckets} />
+          <RetentionFooter text={retentionTextLine} />
+        </Box>
+      </Card.Body>
+    </Card.Root>
+  );
+};
+
 // ─── Plan card ────────────────────────────────────────────────────────────────
 
 const PlanCard = ({
@@ -559,11 +677,7 @@ const PlanCard = ({
     () => config?.repos.find((r) => r.id === planCfg?.repo),
     [config, planCfg?.repo],
   );
-  const schedLine = scheduleText(
-    planCfg?.schedule?.schedule.case === "maxFrequencyHours"
-      ? planCfg.schedule.schedule.value
-      : undefined,
-  );
+  const schedLine = scheduleText(planCfg?.schedule);
   const destLabel = planCfg?.repo ?? "";
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
   const protectedBytes = Number(summary.protectedBytes);
@@ -581,84 +695,59 @@ const PlanCard = ({
       : rawRetLine;
 
   return (
-    <Card.Root
-      borderRadius="2xl"
-      shadow="sm"
-      overflow="hidden"
-      position="relative"
+    <SummaryCardShell
+      to={`/plan/${summary.id}`}
+      title={prettyPlanId(summary.id)}
+      subtitle={schedLine}
+      status={status}
+      hasOlderBackups={summary.historyLast30days.length >= 30}
+      historyBuckets={summary.historyLast30days}
+      retentionTextLine={retLine}
     >
-      <Card.Body px={5} py={5}>
-        {/* Title row */}
-        <Flex justify="space-between" align="flex-start" gap={3}>
-          <Box>
-            <CardTitle>{prettyPlanId(summary.id)}</CardTitle>
-            {schedLine && (
-              <Text fontSize="12.5px" color="fg.muted" mt="2px">
-                {schedLine}
-              </Text>
-            )}
-          </Box>
-          <Box mt="6px" flexShrink={0}>
-            <StatusDot color={status.color} pulsing={running} />
-          </Box>
+      {/* Progress bar when running */}
+      {running && (
+        <>
+          <ProgressBar pct={progress?.pct ?? 0} />
+          <Text fontSize="12.5px" color="fg.muted">
+            {progress
+              ? progress.total > 0
+                ? m.dashboard_card_progress_detail({
+                    pct: progress.pct,
+                    done: formatBytes(progress.done),
+                    total: formatBytes(progress.total),
+                  })
+                : m.dashboard_card_progress_pct({ pct: progress.pct })
+              : m.dashboard_card_progress_scanning()}
+          </Text>
+        </>
+      )}
+
+      {/* Meta row (not shown while running) */}
+      {!running && (
+        <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
+          {nextMs > 0 && (
+            <MetaItem label={m.dashboard_card_next_run()}>
+              {untilText(nextMs) ?? m.dashboard_time_soon()}
+            </MetaItem>
+          )}
+          {destLabel && (
+            <MetaItem label={m.dashboard_card_destination()}>
+              {destLabel}
+            </MetaItem>
+          )}
+          {protectedBytes > 0 && (
+            <MetaItem label={m.dashboard_card_protected()}>
+              {formatBytes(protectedBytes)}
+            </MetaItem>
+          )}
+          {lastUploadBytes > 0 && (
+            <MetaItem label={m.dashboard_card_last_upload()}>
+              {formatBytes(lastUploadBytes)}
+            </MetaItem>
+          )}
         </Flex>
-
-        <StatusLine
-          status={status}
-          hasOlderBackups={summary.historyLast30days.length >= 30}
-        />
-
-        {/* Progress bar when running */}
-        {running && (
-          <>
-            <ProgressBar pct={progress?.pct ?? 0} />
-            <Text fontSize="12.5px" color="fg.muted">
-              {progress
-                ? progress.total > 0
-                  ? m.dashboard_card_progress_detail({
-                      pct: progress.pct,
-                      done: formatBytes(progress.done),
-                      total: formatBytes(progress.total),
-                    })
-                  : m.dashboard_card_progress_pct({ pct: progress.pct })
-                : m.dashboard_card_progress_scanning()}
-            </Text>
-          </>
-        )}
-
-        {/* Meta row (not shown while running) */}
-        {!running && (
-          <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
-            {nextMs > 0 && (
-              <MetaItem label={m.dashboard_card_next_run()}>
-                {untilText(nextMs) ?? m.dashboard_time_soon()}
-              </MetaItem>
-            )}
-            {destLabel && (
-              <MetaItem label={m.dashboard_card_destination()}>
-                {destLabel}
-              </MetaItem>
-            )}
-            {protectedBytes > 0 && (
-              <MetaItem label={m.dashboard_card_protected()}>
-                {formatBytes(protectedBytes)}
-              </MetaItem>
-            )}
-            {lastUploadBytes > 0 && (
-              <MetaItem label={m.dashboard_card_last_upload()}>
-                {formatBytes(lastUploadBytes)}
-              </MetaItem>
-            )}
-          </Flex>
-        )}
-
-        {/* 30-day history strip */}
-        <HistoryStrip buckets={summary.historyLast30days} />
-
-        {/* Retention footer */}
-        <RetentionFooter text={retLine} />
-      </Card.Body>
-    </Card.Root>
+      )}
+    </SummaryCardShell>
   );
 };
 
@@ -684,70 +773,57 @@ const RepoCard = ({
     : null;
 
   return (
-    <Card.Root borderRadius="2xl" shadow="sm">
-      <Card.Body px={5} py={5}>
-        <Flex justify="space-between" align="flex-start" gap={3}>
-          <CardTitle>{summary.id}</CardTitle>
-          <Box mt="6px" flexShrink={0}>
-            <StatusDot color={status.color} />
+    <SummaryCardShell
+      to={`/repo/${summary.id}`}
+      title={summary.id}
+      status={status}
+      hasOlderBackups={summary.historyLast30days.length >= 30}
+      historyBuckets={summary.historyLast30days}
+      retentionTextLine={retLine}
+    >
+      <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
+        {(summary.backupsSuccessLast30days > 0n ||
+          summary.backupsFailed30days > 0n) && (
+          <Box fontSize="12.5px" color="fg.muted">
+            {m.dashboard_repo_window_30d()}{" "}
+            {summary.backupsSuccessLast30days > 0n && (
+              <Text as="span" fontWeight="600" color="green.fg">
+                {m.dashboard_repo_ok({
+                  count: Number(summary.backupsSuccessLast30days),
+                })}
+              </Text>
+            )}
+            {summary.backupsFailed30days > 0n && (
+              <Text
+                as="span"
+                fontWeight="600"
+                color="red.fg"
+                ml={summary.backupsSuccessLast30days > 0n ? 2 : 0}
+              >
+                {m.dashboard_repo_failed({
+                  count: Number(summary.backupsFailed30days),
+                })}
+              </Text>
+            )}
           </Box>
-        </Flex>
-
-        <StatusLine
-          status={status}
-          hasOlderBackups={summary.historyLast30days.length >= 30}
-        />
-
-        <Flex flexWrap="wrap" gap="4px 18px" mt={3}>
-          {(summary.backupsSuccessLast30days > 0n ||
-            summary.backupsFailed30days > 0n) && (
-            <Box fontSize="12.5px" color="fg.muted">
-              {m.dashboard_repo_window_30d()}{" "}
-              {summary.backupsSuccessLast30days > 0n && (
-                <Text as="span" fontWeight="600" color="green.500">
-                  {m.dashboard_repo_ok({
-                    count: Number(summary.backupsSuccessLast30days),
-                  })}
-                </Text>
-              )}
-              {summary.backupsFailed30days > 0n && (
-                <Text
-                  as="span"
-                  fontWeight="600"
-                  color="red.500"
-                  ml={summary.backupsSuccessLast30days > 0n ? 2 : 0}
-                >
-                  {m.dashboard_repo_failed({
-                    count: Number(summary.backupsFailed30days),
-                  })}
-                </Text>
-              )}
-            </Box>
-          )}
-          {protectedBytes > 0 && (
-            <MetaItem label={m.dashboard_card_protected()}>
-              {formatBytes(protectedBytes)}
-            </MetaItem>
-          )}
-          {totalSnapshots > 0 && (
-            <MetaItem label={m.dashboard_card_snapshots()}>
-              {totalSnapshots}
-            </MetaItem>
-          )}
-          {bytesAdded30d > 0 && (
-            <MetaItem label={m.dashboard_repo_added()}>
-              {formatBytes(bytesAdded30d)}
-            </MetaItem>
-          )}
-        </Flex>
-
-        {/* 30-day history strip */}
-        <HistoryStrip buckets={summary.historyLast30days} />
-
-        {/* Repo-level retention footer */}
-        <RetentionFooter text={retLine} />
-      </Card.Body>
-    </Card.Root>
+        )}
+        {protectedBytes > 0 && (
+          <MetaItem label={m.dashboard_card_protected()}>
+            {formatBytes(protectedBytes)}
+          </MetaItem>
+        )}
+        {totalSnapshots > 0 && (
+          <MetaItem label={m.dashboard_card_snapshots()}>
+            {totalSnapshots}
+          </MetaItem>
+        )}
+        {bytesAdded30d > 0 && (
+          <MetaItem label={m.dashboard_repo_added()}>
+            {formatBytes(bytesAdded30d)}
+          </MetaItem>
+        )}
+      </Flex>
+    </SummaryCardShell>
   );
 };
 
@@ -778,6 +854,7 @@ const RecentActivity = ({
   summaries: SummaryDashboardResponse_Summary[];
 }) => {
   const [config] = useConfig();
+  const navigate = useNavigate();
 
   // planId -> destination repo ID, derived from config.
   const destByPlan = useMemo(() => {
@@ -845,12 +922,26 @@ const RecentActivity = ({
         if (dest) detailParts.push(dest);
 
         return (
-          <Box
+          <chakra.button
             key={`${row.planId}-${row.flowId}`}
+            type="button"
+            w="full"
+            textAlign="left"
+            display="block"
+            cursor="pointer"
+            bg="transparent"
+            border={0}
             px={5}
             py="13px"
             borderTop={i === 0 ? "none" : "1px solid"}
             borderColor="border.subtle"
+            _hover={{ bg: "bg.muted" }}
+            _focusVisible={{
+              outline: "2px solid",
+              outlineColor: "colorPalette.focusRing",
+              outlineOffset: "-2px",
+            }}
+            onClick={() => navigate(`/plan/${row.planId}`)}
           >
             <Flex align="center" gap="13px">
               <Box
@@ -889,7 +980,7 @@ const RecentActivity = ({
                 </Text>
               )}
             </Flex>
-          </Box>
+          </chakra.button>
         );
       })}
     </Card.Root>
@@ -964,7 +1055,7 @@ export const SummaryDashboard = () => {
       {plans.length > 0 && (
         <Stack gap={4}>
           <Heading size="md">{m.app_menu_plans()}</Heading>
-          <SimpleGrid columns={{ base: 1, md: 2 }} gap={4}>
+          <SimpleGrid columns={{ base: 1, xl: 2 }} gap={4}>
             {plans.map((s) => (
               <PlanCard
                 key={s.id}
@@ -995,7 +1086,7 @@ export const SummaryDashboard = () => {
       <Stack gap={4}>
         <Heading size="md">{m.dashboard_repos_title()}</Heading>
         {summaryData.repoSummaries.length > 0 ? (
-          <SimpleGrid columns={{ base: 1, md: 2 }} gap={4}>
+          <SimpleGrid columns={{ base: 1, xl: 2 }} gap={4}>
             {summaryData.repoSummaries.map((s) => (
               <RepoCard key={s.id} summary={s} />
             ))}
@@ -1008,38 +1099,53 @@ export const SummaryDashboard = () => {
       {/* System Info */}
       <Stack gap={4}>
         <Heading size="md">{m.dashboard_system_info_title()}</Heading>
-        <DataListRoot orientation="horizontal">
-          <DataListItem
-            label={m.dashboard_config_path()}
-            value={summaryData.configPath}
-          />
-          <DataListItem
-            label={m.dashboard_data_dir()}
-            value={summaryData.dataPath}
-          />
-        </DataListRoot>
+        <Card.Root borderRadius="2xl" shadow="sm" overflow="hidden">
+          <Card.Body px={5} py={5}>
+            <DataListRoot orientation="horizontal">
+              <DataListItem
+                label={m.dashboard_config_path()}
+                value={
+                  <Text fontFamily="mono" fontSize="sm" overflowWrap="anywhere">
+                    {summaryData.configPath}
+                  </Text>
+                }
+              />
+              <DataListItem
+                label={m.dashboard_data_dir()}
+                value={
+                  <Text fontFamily="mono" fontSize="sm" overflowWrap="anywhere">
+                    {summaryData.dataPath}
+                  </Text>
+                }
+              />
+            </DataListRoot>
 
-        <AccordionRoot collapsible variant="plain">
-          <AccordionItem value="config">
-            <AccordionItemTrigger>
-              {m.dashboard_config_json()}
-            </AccordionItemTrigger>
-            <AccordionItemContent>
-              <Box
-                as="pre"
-                p={2}
-                bg="gray.900"
-                color="white"
-                borderRadius="md"
-                fontSize="xs"
-                overflowX="auto"
-              >
-                {config &&
-                  toJsonString(ConfigSchema, config, { prettySpaces: 2 })}
-              </Box>
-            </AccordionItemContent>
-          </AccordionItem>
-        </AccordionRoot>
+            <AccordionRoot collapsible variant="plain" mt={3}>
+              <AccordionItem value="config">
+                <AccordionItemTrigger px={0}>
+                  {m.dashboard_config_json()}
+                </AccordionItemTrigger>
+                <AccordionItemContent px={0}>
+                  <Box
+                    as="pre"
+                    p={3}
+                    bg="bg.muted"
+                    color="fg.default"
+                    borderWidth="1px"
+                    borderColor="border.subtle"
+                    borderRadius="md"
+                    fontSize="xs"
+                    fontFamily="mono"
+                    overflowX="auto"
+                  >
+                    {config &&
+                      toJsonString(ConfigSchema, config, { prettySpaces: 2 })}
+                  </Box>
+                </AccordionItemContent>
+              </AccordionItem>
+            </AccordionRoot>
+          </Card.Body>
+        </Card.Root>
       </Stack>
     </Stack>
   );
@@ -1096,6 +1202,10 @@ const MultihostSummary = ({
     );
   }
 
+  if (knownHostTiles.length === 0 && authorizedClientTiles.length === 0) {
+    return null;
+  }
+
   return (
     <Stack gap={8}>
       {knownHostTiles.length > 0 && (
@@ -1130,7 +1240,12 @@ const PeerStateTile = ({
   }, [peerState.peerKeyid, peerState.lastHeartbeatMillis, tickState[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Card.Root key={peerState.peerKeyid} width="full">
+    <Card.Root
+      key={peerState.peerKeyid}
+      width="full"
+      borderRadius="2xl"
+      shadow="sm"
+    >
       <Card.Header>
         <Flex justify="space-between" align="center">
           <Card.Title>{peerState.peerInstanceId}</Card.Title>

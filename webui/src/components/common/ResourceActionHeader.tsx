@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Flex, Group, Heading, IconButton } from "@chakra-ui/react";
+import { Box, Flex, Heading, IconButton } from "@chakra-ui/react";
 import { FiChevronDown } from "react-icons/fi";
 import { SpinButton } from "./SpinButton";
 import { MenuContent, MenuRoot, MenuTrigger } from "../ui/menu";
@@ -13,9 +13,10 @@ export interface ResourceActionHeaderProps {
   primaryTestId?: string;
   menuItems: React.ReactNode;
   moreActionsLabel?: string;
+  metadata?: React.ReactNode;
 }
 
-/** Shared header with wrapping title, optional secondary action, primary SpinButton, and action menu. */
+/** Shared header with wrapping title, optional secondary action, primary SpinButton, action menu, and metadata row. */
 export const ResourceActionHeader: React.FC<ResourceActionHeaderProps> = ({
   title,
   secondaryAction,
@@ -24,38 +25,59 @@ export const ResourceActionHeader: React.FC<ResourceActionHeaderProps> = ({
   primaryTestId,
   menuItems,
   moreActionsLabel,
+  metadata,
 }) => {
   return (
-    <Flex gap={4} align="center" wrap="wrap" mb={4}>
-      <Heading size="xl" minW={0} overflowWrap="anywhere">
-        {title}
-      </Heading>
-      <Box flex="1" />
+    <Box mb={4}>
+      <Flex gap={4} align="center" wrap="wrap">
+        <Heading size="xl" minW={0} overflowWrap="anywhere">
+          {title}
+        </Heading>
+        <Box flex="1" />
 
-      <Flex gap={2} align="center" wrap="wrap">
-        {secondaryAction}
-        <Group attached>
-          <SpinButton
-            type="primary"
-            onClickAsync={onPrimaryClick}
-            data-testid={primaryTestId}
-          >
-            {primaryLabel}
-          </SpinButton>
-          <MenuRoot>
-            <MenuTrigger asChild>
-              <IconButton
-                variant="subtle"
-                colorPalette="blue"
-                aria-label={moreActionsLabel ?? m.plan_view_more_actions()}
-              >
-                <FiChevronDown />
-              </IconButton>
-            </MenuTrigger>
-            <MenuContent>{menuItems}</MenuContent>
-          </MenuRoot>
-        </Group>
+        <Flex gap={2} align="center" wrap="wrap">
+          {secondaryAction}
+          <Flex align="center">
+            <SpinButton
+              type="primary"
+              onClickAsync={onPrimaryClick}
+              data-testid={primaryTestId}
+              borderRightRadius={0}
+            >
+              {primaryLabel}
+            </SpinButton>
+            <MenuRoot>
+              <MenuTrigger asChild>
+                <IconButton
+                  variant="subtle"
+                  colorPalette="blue"
+                  borderLeftRadius={0}
+                  borderLeftWidth="1px"
+                  borderLeftColor="blue.300"
+                  _dark={{ borderLeftColor: "blue.700" }}
+                  ml="-1px"
+                  aria-label={moreActionsLabel ?? m.plan_view_more_actions()}
+                >
+                  <FiChevronDown />
+                </IconButton>
+              </MenuTrigger>
+              <MenuContent>{menuItems}</MenuContent>
+            </MenuRoot>
+          </Flex>
+        </Flex>
       </Flex>
-    </Flex>
+      {metadata && (
+        <Flex
+          wrap="wrap"
+          align="center"
+          gap={2}
+          mt={2}
+          fontSize="xs"
+          color="fg.muted"
+        >
+          {metadata}
+        </Flex>
+      )}
+    </Box>
   );
 };

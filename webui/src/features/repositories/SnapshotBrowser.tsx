@@ -7,6 +7,7 @@ import {
   RestoreSnapshotRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
 import {
+  FiChevronRight,
   FiFile,
   FiFolder,
   FiDownload,
@@ -253,6 +254,7 @@ export const SnapshotBrowser = ({
               render={({ node, nodeState }: any) => {
                 const isBranch = !!node.children;
                 if (isBranch) {
+                  const isExpanded = expandedKeys.has(node.key);
                   return (
                     <TreeViewBranch>
                       <TreeViewBranchControl
@@ -270,14 +272,33 @@ export const SnapshotBrowser = ({
                           setExpandedKeys(newExpanded);
                         }}
                       >
-                        <Box mr={2}>
+                        <Box
+                          mr={1}
+                          display="inline-flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          flexShrink={0}
+                          color="fg.muted"
+                          transform={isExpanded ? "rotate(90deg)" : undefined}
+                          transition="transform 0.15s"
+                        >
+                          <FiChevronRight size={13} />
+                        </Box>
+                        <Box
+                          mr={2}
+                          display="inline-flex"
+                          alignItems="center"
+                          flexShrink={0}
+                        >
                           {loadingKeys.has(node.key) ? (
                             <Spinner size="xs" />
                           ) : (
                             <FiFolder />
                           )}
                         </Box>
-                        <TreeViewBranchText>{node.title}</TreeViewBranchText>
+                        <TreeViewBranchText flex={1} minW={0}>
+                          {node.title}
+                        </TreeViewBranchText>
                       </TreeViewBranchControl>
                       <TreeViewBranchContent />
                     </TreeViewBranch>
@@ -286,10 +307,18 @@ export const SnapshotBrowser = ({
                 return (
                   // @ts-ignore
                   <TreeViewItem value={node.key}>
-                    <Box mr={2}>
+                    <Box w="13px" mr={1} flexShrink={0} aria-hidden="true" />
+                    <Box
+                      mr={2}
+                      display="inline-flex"
+                      alignItems="center"
+                      flexShrink={0}
+                    >
                       <FiFile />
                     </Box>
-                    <TreeViewItemText>{node.title}</TreeViewItemText>
+                    <TreeViewItemText flex={1} minW={0}>
+                      {node.title}
+                    </TreeViewItemText>
                   </TreeViewItem>
                 );
               }}
@@ -355,19 +384,30 @@ const FileNode = ({
     <Flex
       align="center"
       justify="space-between"
+      gap={2}
       width="full"
+      minW={0}
       data-testid="snapshot-browser-entry"
     >
-      <Text>
-        {entry.name}
+      <Flex align="center" gap={2} minW={0} flex={1}>
+        <Text minW={0} truncate>
+          {entry.name}
+        </Text>
         {entry.type === "file" && (
-          <Text as="span" color="fg.muted" ml={2} fontSize="sm">
+          <Text
+            as="span"
+            flexShrink={0}
+            whiteSpace="nowrap"
+            fontFamily="mono"
+            fontSize="xs"
+            color="fg.muted"
+          >
             ({formatBytes(Number(entry.size))})
           </Text>
         )}
-      </Text>
+      </Flex>
 
-      <Box onClick={(e: any) => e.stopPropagation()}>
+      <Box flexShrink={0} onClick={(e: any) => e.stopPropagation()}>
         <MenuRoot>
           {/* @ts-ignore */}
           <MenuTrigger asChild>

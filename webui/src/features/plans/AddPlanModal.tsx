@@ -1,5 +1,4 @@
 import {
-  Flex,
   Stack,
   Input,
   createListCollection,
@@ -40,7 +39,6 @@ import { useConfig } from "../../app/provider";
 import { backrestService } from "../../api/client";
 import { clone, create, equals, fromJson, toJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
-import { Button } from "../../components/ui/button";
 import { Field } from "../../components/ui/field";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
@@ -167,10 +165,16 @@ export const AddPlanModal = ({
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
 
-      const scheduleValue = formData.schedule?.schedule?.value;
-      const isCron = formData.schedule?.schedule?.case === "cron";
+      const cronExpr =
+        typeof formData.schedule?.cron === "string"
+          ? formData.schedule.cron
+          : formData.schedule?.schedule?.case === "cron"
+            ? formData.schedule.schedule.value
+            : undefined;
       const isSubHourly =
-        isCron && scheduleValue && !/^\d+ /.test(scheduleValue);
+        typeof cronExpr === "string" &&
+        cronExpr.length > 0 &&
+        !/^\d+ /.test(cronExpr);
 
       if (
         isSubHourly &&
@@ -245,34 +249,6 @@ export const AddPlanModal = ({
     { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
 
-  const footer = (
-    <Flex gap={2} justify="flex-end" width="full">
-      <Button
-        variant="outline"
-        disabled={confirmLoading}
-        onClick={() => showModal(null)}
-      >
-        {m.button_cancel()}
-      </Button>
-      {template && (
-        <ConfirmButton
-          danger
-          onClickAsync={handleDestroy}
-          confirmTitle={m.add_plan_modal_button_confirm_delete()}
-        >
-          {m.add_plan_modal_button_delete()}
-        </ConfirmButton>
-      )}
-      <Button
-        loading={confirmLoading}
-        onClick={handleOk}
-        data-testid="add-plan-submit"
-      >
-        {m.add_plan_modal_button_submit()}
-      </Button>
-    </Flex>
-  );
-
   return (
     <TwoPaneModal
       isOpen={true}
@@ -284,7 +260,24 @@ export const AddPlanModal = ({
       }
       headerIcon={<FiFileText size={14} />}
       sections={sections}
-      footer={footer}
+      footerMode="submit"
+      leftActions={
+        template ? (
+          <ConfirmButton
+            danger
+            variant="outline"
+            size="sm"
+            onClickAsync={handleDestroy}
+            confirmTitle={m.add_plan_modal_button_confirm_delete()}
+          >
+            {m.add_plan_modal_button_delete()}
+          </ConfirmButton>
+        ) : undefined
+      }
+      onSubmit={handleOk}
+      submitLabel={m.add_plan_modal_button_submit()}
+      submitting={confirmLoading}
+      submitTestId="add-plan-submit"
     >
       {/* Details Section */}
       <TwoPaneSection id="details">
@@ -311,6 +304,7 @@ export const AddPlanModal = ({
               }
             >
               <Input
+                size="sm"
                 data-testid="add-plan-name"
                 value={getField(["id"])}
                 onChange={(e) => updateField(["id"], e.target.value)}
@@ -507,15 +501,18 @@ export const AddPlanModal = ({
               autocompleteType="flag"
             />
 
-            <Field
-              label={m.add_repo_modal_hooks()}
-              helperText={hooksListTooltipText}
-            >
+            <Stack gap={1.5} width="full">
+              <CText fontSize="sm" fontWeight="medium">
+                {m.add_repo_modal_hooks()}
+              </CText>
+              <CText fontSize="xs" color="fg.muted">
+                {hooksListTooltipText}
+              </CText>
               <HooksFormList
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />
-            </Field>
+            </Stack>
           </Stack>
         </SectionCard>
       </TwoPaneSection>
@@ -525,7 +522,7 @@ export const AddPlanModal = ({
         <AccordionItem value="json-preview">
           <AccordionItemTrigger>
             <CText fontSize="sm" color="fg.muted">
-              {m.add_repo_modal_preview_json()}
+              {m.add_plan_modal_preview_json()}
             </CText>
           </AccordionItemTrigger>
           <AccordionItemContent>
