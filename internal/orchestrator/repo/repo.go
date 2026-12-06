@@ -1,12 +1,15 @@
 package repo
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"runtime"
 	"sort"
@@ -166,6 +169,132 @@ func (r *RepoOrchestrator) logger(ctx context.Context) *zap.Logger {
 
 func (r *RepoOrchestrator) Exists(ctx context.Context) error {
 	return r.repo.Exists(ctx)
+}
+
+// ProbeSFTPStderr invokes OpenSSH directly with stdin attached to /dev/null and
+// captures its stderr synchronously until ssh exits. This works around a race
+// in restic's sftp backend where restic can exit on stdout EOF before draining
+// ssh's stderr pipe. Returns ("", nil) if the repository is not a standard
+// ssh-backed sftp repository (e.g. non-sftp URI or custom sftp.command).
+func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) {
+	expandedURI := ExpandEnv(r.repoConfig.GetUri())
+	args, ok := sftpProbeArgs(expandedURI, r.repoConfig.GetId(), r.repoConfig.GetFlags())
+	if !ok {
+		return "", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, "ssh", args...)
+	platformutil.SetPlatformOptions(cmd)
+	cmd.Env = os.Environ()
+	for _, e := range r.repoConfig.GetEnv() {
+		cmd.Env = append(cmd.Env, ExpandEnv(e))
+	}
+	// cmd.Stdin left nil -> os.DevNull, so internal-sftp exits immediately on
+	// EOF if authentication succeeds rather than hanging.
+	cmd.Stdout = io.Discard
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	return stderr.String(), err
+}
+
+func sftpProbeArgs(uri, repoID string, rawFlags []string) ([]string, bool) {
+	if !strings.HasPrefix(uri, "sftp:") {
+		return nil, false
+	}
+
+	flags, err := prepareResticFlags(uri, repoID, rawFlags)
+	if err != nil {
+		return nil, false
+	}
+
+	hasSftpCommand := false
+	sftpArgs := ""
+	forEachResticOption(flags, func(opt string) string {
+		for _, seg := range splitResticCSVOptions(opt) {
+			trimmed := strings.TrimSpace(seg)
+			if strings.HasPrefix(trimmed, "sftp.command=") {
+				hasSftpCommand = true
+			}
+			if val, ok := strings.CutPrefix(trimmed, "sftp.args="); ok {
+				sftpArgs = val
+			}
+		}
+		return opt
+	})
+	if hasSftpCommand {
+		return nil, false
+	}
+
+	user, host, port, ok := parseSFTPUriTarget(uri)
+	if !ok || host == "" || strings.HasPrefix(host, "-") || strings.HasPrefix(user, "-") || strings.HasPrefix(port, "-") {
+		return nil, false
+	}
+
+	// Put -oBatchMode=yes first so OpenSSH first-match-wins keeps probing non-interactive.
+	args := []string{"-oBatchMode=yes"}
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	if user != "" {
+		args = append(args, "-l", user)
+	}
+	if sftpArgs != "" {
+		extra, err := shlex.Split(sftpArgs)
+		if err != nil {
+			return nil, false
+		}
+		if len(extra) > 0 && extra[0] == "-oBatchMode=yes" {
+			extra = extra[1:]
+		}
+		args = append(args, extra...)
+	}
+	args = append(args, "-s", "--", host, "sftp")
+	return args, true
+}
+
+func parseSFTPUriTarget(uri string) (user, host, port string, ok bool) {
+	switch {
+	case strings.HasPrefix(uri, "sftp://"):
+		u, err := url.Parse(uri)
+		if err != nil {
+			return "", "", "", false
+		}
+		if u.User != nil {
+			user = u.User.Username()
+		}
+		host = u.Hostname()
+		port = u.Port()
+		if host == "" {
+			return "", "", "", false
+		}
+		return user, host, port, true
+	case strings.HasPrefix(uri, "sftp:"):
+		rest := strings.TrimPrefix(uri, "sftp:")
+		hostPart, _, hasColon := strings.Cut(rest, ":")
+		if !hasColon || hostPart == "" {
+			return "", "", "", false
+		}
+		if at := strings.LastIndex(hostPart, "@"); at != -1 {
+			user = hostPart[:at]
+			host = hostPart[at+1:]
+		} else {
+			host = hostPart
+		}
+		if host == "" {
+			return "", "", "", false
+		}
+		return user, host, "", true
+	default:
+		return "", "", "", false
+	}
 }
 
 func (r *RepoOrchestrator) Init(ctx context.Context) error {
