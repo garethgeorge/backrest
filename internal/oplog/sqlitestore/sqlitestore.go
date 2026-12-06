@@ -30,6 +30,8 @@ import (
 var (
 	ErrLocked  = errors.New("sqlite db is locked")
 	ErrCorrupt = errors.New("sqlite db is corrupt")
+
+	backupSeq atomic.Uint64
 )
 
 const (
@@ -111,28 +113,11 @@ func (m *SqliteStore) init() error {
 	return nil
 }
 
-// backup creates a backup of the database using VACUUM INTO.
-// keepCount specifies how many old backups to keep (older ones are deleted).
-// force skips the time check and creates a backup even if the latest is recent.
+// backup creates a database backup using VACUUM INTO and prunes old backups past keepCount.
 func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
-	_, toDelete, err := m.prepareBackup(to, keepCount, force)
-	if err != nil {
-		return err
-	}
-	for _, f := range toDelete {
-		if err := os.Remove(f); err != nil {
-			return fmt.Errorf("delete old backup %q: %w", f, err)
-		}
-	}
-	return nil
-}
-
-// prepareBackup creates a backup if needed and returns the newly created backup path
-// along with any older backup paths eligible for pruning once validation succeeds.
-func (m *SqliteStore) prepareBackup(to string, keepCount int, force bool) (string, []string, error) {
 	matches, err := listBackupFiles(to, false)
 	if err != nil {
-		return "", nil, fmt.Errorf("glob for old backups: %w", err)
+		return fmt.Errorf("glob for old backups: %w", err)
 	}
 
 	backupSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, oplog.CurrentVersion)
@@ -140,34 +125,27 @@ func (m *SqliteStore) prepareBackup(to string, keepCount int, force bool) (strin
 		latestBackup := matches[len(matches)-1]
 		info, err := os.Stat(latestBackup)
 		if err != nil {
-			return "", nil, fmt.Errorf("stat latest backup %q: %w", latestBackup, err)
+			return fmt.Errorf("stat latest backup %q: %w", latestBackup, err)
 		}
 		if strings.HasSuffix(latestBackup, backupSuffix) && time.Since(info.ModTime()) < 7*24*time.Hour {
-			// Don't create a new backup more than once a week if the last one matches the schema.
-			return "", nil, nil
+			return nil
 		}
 	}
 
-	// Create the backup using VACUUM INTO, avoiding collisions within the same millisecond.
-	ts, err := allocateUniqueTimestamp(func(ts string) []string {
-		return []string{fmt.Sprintf("%s-%s-%s", to, ts, backupSuffix)}
-	})
-	if err != nil {
-		return "", nil, fmt.Errorf("could not allocate unique backup path for %q: %w", to, err)
-	}
-	backupPath := fmt.Sprintf("%s-%s-%s", to, ts, backupSuffix)
-
+	backupPath := fmt.Sprintf("%s-%s.%04d-%s", to, time.Now().Format("20060102.150405.000"), backupSeq.Add(1)%10000, backupSuffix)
 	if _, err = m.dbpool.ExecContext(context.Background(), "VACUUM INTO ?", backupPath); err != nil {
 		_ = os.Remove(backupPath)
-		return "", nil, fmt.Errorf("backup sqlite db: %w", err)
+		return fmt.Errorf("backup sqlite db: %w", err)
 	}
 
-	var toDelete []string
 	if keepCount > 0 && len(matches) > keepCount-1 {
-		toDelete = matches[:len(matches)-keepCount+1]
+		for _, oldBackup := range matches[:len(matches)-keepCount+1] {
+			if err := os.Remove(oldBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
+				zap.L().Warn("failed to delete old backup", zap.String("backup_file", oldBackup), zap.Error(err))
+			}
+		}
 	}
-
-	return backupPath, toDelete, nil
+	return nil
 }
 
 func (m *SqliteStore) GetHighestOpIDAndModno(q oplog.Query) (int64, int64, error) {

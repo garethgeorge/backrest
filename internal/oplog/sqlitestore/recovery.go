@@ -22,20 +22,16 @@ import (
 	"go.uber.org/zap"
 )
 
-var sqliteMagicHeader = []byte("SQLite format 3\x00")
-
 // IsCorruptionError reports whether err indicates SQLite database corruption
-// (SQLITE_CORRUPT, SQLITE_NOTADB, invalid SQLite file header, or failed PRAGMA
-// quick_check). Operational/I/O errors (including SQLITE_IOERR*), lock contention,
-// permission errors, and disk-full errors return false so transient mount or
-// storage issues fail fast without quarantining healthy databases.
+// (SQLITE_CORRUPT, SQLITE_NOTADB, ErrCorrupt, or failed PRAGMA quick_check).
+// Operational/I/O errors (including SQLITE_IOERR*), lock contention, permission
+// errors, and disk-full errors return false so transient mount or storage issues
+// fail fast without quarantining healthy databases.
 func IsCorruptionError(err error) bool {
 	if err == nil {
 		return false
 	}
 
-	// Never treat lock contention, permission denial, disk-full, or read-only
-	// filesystem errors as database corruption.
 	if errors.Is(err, ErrLocked) ||
 		errors.Is(err, os.ErrPermission) ||
 		errors.Is(err, syscall.ENOSPC) ||
@@ -147,7 +143,7 @@ func openSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error, 
 		return nil, fmt.Errorf("quarantine corrupt sqlite db (%v): %w", err, qErr)
 	}
 
-	restoredStore, restoredFrom, err := restoreFromBackups(db, dblock, postOpen, &quarantined, logger)
+	restoredStore, restoredFrom, err := restoreFromBackups(db, dblock, postOpen, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -190,10 +186,8 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 			if len(backups) > 0 {
 				return nil, fmt.Errorf("%w: database file %q is truncated (0 bytes)", ErrCorrupt, db)
 			}
-		} else if err := checkSqliteFileHeader(db); err != nil {
-			// Check the header before opening SQLite so an invalid file (e.g. -shm
-			// renamed to oplog.sqlite or random bytes) is detected before SQLite can
-			// unlink companion -wal/-shm sidecars.
+		} else if err := checkSqliteHeader(db, info.Size()); err != nil {
+			// Reject non-SQLite files before sql.Open so SQLite cannot unlink -wal/-shm sidecars.
 			return nil, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -243,17 +237,8 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 	}
 
 	if allowBackup {
-		_, toDelete, err := store.prepareBackup(db, 3, false)
-		if err != nil {
+		if err := store.backup(db, 3, false); err != nil {
 			return nil, fmt.Errorf("backup sqlite db: %w", err)
-		}
-		for _, oldBackup := range toDelete {
-			if err := os.Remove(oldBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
-				logger.Warn("failed to delete old backup",
-					zap.String("backup_file", oldBackup),
-					zap.Error(err),
-				)
-			}
 		}
 	}
 
@@ -261,23 +246,21 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 	return store, nil
 }
 
-func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteStore) error, quarantined *[]string, logger *zap.Logger) (*SqliteStore, string, error) {
+func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteStore) error, logger *zap.Logger) (*SqliteStore, string, error) {
 	backups, err := listBackupFiles(db, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("list backup files: %w", err)
 	}
 
 	for _, backupPath := range backups {
-		if err := checkSqliteFileHeader(backupPath); err != nil {
-			if !IsCorruptionError(err) {
-				return nil, "", err
-			}
-			if qPaths, qErr := quarantinePaths([]string{backupPath}); qErr == nil {
-				*quarantined = append(*quarantined, qPaths...)
-			}
-			logger.Warn("skipping invalid sqlite backup candidate",
+		info, err := os.Stat(backupPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("stat sqlite backup %q: %w", backupPath, err)
+		}
+		if info.Size() == 0 {
+			logger.Warn("skipping corrupt sqlite backup candidate",
 				zap.String("backup_file", backupPath),
-				zap.Error(err),
+				zap.Error(fmt.Errorf("%w: backup file is empty", ErrCorrupt)),
 			)
 			continue
 		}
@@ -285,7 +268,7 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 		if err := removeSqliteFiles(db); err != nil {
 			return nil, "", fmt.Errorf("clean sqlite files before restore: %w", err)
 		}
-		if err := copyFileAtomic(backupPath, db); err != nil {
+		if err := copyFile(backupPath, db); err != nil {
 			return nil, "", fmt.Errorf("restore backup %q to %q: %w", backupPath, db, err)
 		}
 
@@ -299,9 +282,6 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 			return nil, "", err
 		}
 
-		if qPaths, qErr := quarantinePaths([]string{backupPath}); qErr == nil {
-			*quarantined = append(*quarantined, qPaths...)
-		}
 		logger.Warn("skipping corrupt sqlite backup candidate",
 			zap.String("backup_file", backupPath),
 			zap.Error(err),
@@ -311,10 +291,27 @@ func restoreFromBackups(db string, dblock *flock.Flock, postOpen func(*SqliteSto
 	return nil, "", nil
 }
 
+func checkSqliteHeader(path string, size int64) error {
+	if size < 100 {
+		return fmt.Errorf("%w: file too small (%d bytes)", ErrCorrupt, size)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var hdr [16]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return fmt.Errorf("read sqlite header: %w", err)
+	}
+	if !bytes.Equal(hdr[:], []byte("SQLite format 3\x00")) {
+		return fmt.Errorf("%w: invalid sqlite header", ErrCorrupt)
+	}
+	return nil
+}
+
 func listBackupFiles(db string, descending bool) ([]string, error) {
-	dir := filepath.Dir(db)
-	base := filepath.Base(db)
-	matches, err := filepath.Glob(filepath.Join(dir, fmt.Sprintf("%s-*.backup", base)))
+	matches, err := filepath.Glob(filepath.Join(filepath.Dir(db), fmt.Sprintf("%s-*.backup", filepath.Base(db))))
 	if err != nil {
 		return nil, err
 	}
@@ -325,44 +322,12 @@ func listBackupFiles(db string, descending bool) ([]string, error) {
 	return matches, nil
 }
 
-func checkSqliteFileHeader(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if info.Size() < 100 {
-		return fmt.Errorf("%w: file too small (%d bytes)", ErrCorrupt, info.Size())
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	var header [16]byte
-	if _, err := io.ReadFull(f, header[:]); err != nil {
-		return fmt.Errorf("read sqlite header: %w", err)
-	}
-	if !bytes.Equal(header[:], sqliteMagicHeader) {
-		return fmt.Errorf("%w: invalid sqlite header", ErrCorrupt)
-	}
-	return nil
-}
-
 func sqliteCompanionPaths(db string) []string {
-	return []string{
-		db,
-		db + "-wal",
-		db + "-shm",
-		db + "-journal",
-	}
+	return []string{db, db + "-wal", db + "-shm", db + "-journal"}
 }
 
 func quarantinePaths(paths []string) ([]string, error) {
-	ts, err := uniqueCorruptTimestamp(paths)
-	if err != nil {
-		return nil, err
-	}
+	ts := fmt.Sprintf("%s.%04d", time.Now().Format("20060102.150405.000"), backupSeq.Add(1)%10000)
 	var quarantined []string
 	for _, src := range paths {
 		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
@@ -379,42 +344,6 @@ func quarantinePaths(paths []string) ([]string, error) {
 	return quarantined, nil
 }
 
-func uniqueCorruptTimestamp(paths []string) (string, error) {
-	return allocateUniqueTimestamp(func(ts string) []string {
-		candidates := make([]string, len(paths))
-		for i, p := range paths {
-			candidates[i] = fmt.Sprintf("%s.corrupt.%s", p, ts)
-		}
-		return candidates
-	})
-}
-
-// allocateUniqueTimestamp returns a timestamp string (with zero-padded .NNNN
-// disambiguator if needed) for which none of pathFn(ts) already exist.
-func allocateUniqueTimestamp(pathFn func(ts string) []string) (string, error) {
-	const maxUniqueAttempts = 10000
-	base := time.Now().Format("20060102.150405.000")
-	ts := base
-	for i := 1; i <= maxUniqueAttempts; i++ {
-		conflict := false
-		for _, candidate := range pathFn(ts) {
-			_, err := os.Stat(candidate)
-			if err == nil {
-				conflict = true
-				break
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("stat path %q: %w", candidate, err)
-			}
-		}
-		if !conflict {
-			return ts, nil
-		}
-		ts = fmt.Sprintf("%s.%04d", base, i)
-	}
-	return "", fmt.Errorf("could not allocate unique timestamp after %d attempts", maxUniqueAttempts)
-}
-
 func removeSqliteFiles(db string) error {
 	for _, p := range sqliteCompanionPaths(db) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -424,43 +353,20 @@ func removeSqliteFiles(db string) error {
 	return nil
 }
 
-func copyFileAtomic(src, dst string) error {
+func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	tmpFile, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".restore-*.tmp")
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0600); err != nil {
-		_ = tmpFile.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
-	if _, err := io.Copy(tmpFile, in); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
-	}
-	cleanupTmp = false
-	return nil
+	return out.Close()
 }
