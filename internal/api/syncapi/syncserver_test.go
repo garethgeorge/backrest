@@ -2,12 +2,20 @@ package syncapi
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/garethgeorge/backrest/gen/go/types"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
+	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
@@ -15,6 +23,8 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/testutil"
 	"go.uber.org/zap"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -563,5 +573,318 @@ func TestSyncManager_InvalidPrivateKeyClearsSnapshot(t *testing.T) {
 	}
 	if mgr.getSyncConfigSnapshot() != nil {
 		t.Fatal("expected snapshot to be cleared after NewPrivateKey failure")
+	}
+}
+
+func TestSyncServer_StaleSnapshotDoesNotBypassDeleteAndRepair(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairSecret, err := cryptoutil.GeneratePairingSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	initialHostCfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: hostKey,
+			AuthorizedClients: []*v1.Multihost_Peer{
+				{Keyid: clientKey.Keyid, InstanceId: defaultClientID},
+			},
+		},
+	}
+	peerHost := newPeerUnderTest(t, initialHostCfg)
+	// Populate a snapshot containing clientKey, and deliberately do NOT run
+	// peerHost.manager.RunSync so snapshot remains stale after configMgr updates.
+	if _, ok := peerHost.manager.setSyncConfigSnapshot(initialHostCfg); !ok {
+		t.Fatal("setSyncConfigSnapshot failed")
+	}
+	hostAddr := startH2CSyncServerOnly(t, peerHost)
+
+	// Remove the authorized client in configMgr while snapshot still holds it.
+	if err := peerHost.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		cfg.Multihost.AuthorizedClients = nil
+		cfg.Modno++
+		return cfg, nil
+	}); err != nil {
+		t.Fatalf("remove authorized client: %v", err)
+	}
+
+	// Client without pairing token must be rejected (must not authorize via stale snapshot).
+	unpairedClient := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultClientID,
+		Multihost: &v1.Multihost{
+			Identity: clientKey,
+			KnownHosts: []*v1.Multihost_Peer{
+				{
+					Keyid:       hostKey.Keyid,
+					InstanceId:  defaultHostID,
+					InstanceUrl: fmt.Sprintf("http://%s", hostAddr),
+				},
+			},
+		},
+	})
+	unpairedCtx, cancelUnpaired := context.WithCancel(ctx)
+	var unpairedWg sync.WaitGroup
+	unpairedWg.Add(1)
+	go func() {
+		defer unpairedWg.Done()
+		unpairedClient.manager.RunSync(unpairedCtx)
+	}()
+	waitForConnectionState(t, ctx, unpairedClient, &v1.Multihost_Peer{
+		Keyid:      hostKey.Keyid,
+		InstanceId: defaultHostID,
+	}, v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH)
+	cancelUnpaired()
+	unpairedWg.Wait()
+
+	// Add a pairing token and reconnect with it; server must run pairing against live configMgr.
+	if err := peerHost.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		cfg.Multihost.PairingTokens = []*v1.Multihost_PairingToken{
+			{
+				Secret:        repairSecret,
+				Label:         "repair-token",
+				CreatedAtUnix: time.Now().Unix(),
+				ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+				MaxUses:       1,
+			},
+		}
+		cfg.Modno++
+		return cfg, nil
+	}); err != nil {
+		t.Fatalf("add pairing token: %v", err)
+	}
+
+	repairedClient := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultClientID,
+		Multihost: &v1.Multihost{
+			Identity: clientKey,
+			KnownHosts: []*v1.Multihost_Peer{
+				{
+					Keyid:                hostKey.Keyid,
+					InstanceId:           defaultHostID,
+					InstanceUrl:          fmt.Sprintf("http://%s", hostAddr),
+					InitialPairingSecret: repairSecret,
+				},
+			},
+		},
+	})
+	repairedCtx, cancelRepaired := context.WithCancel(ctx)
+	var repairedWg sync.WaitGroup
+	repairedWg.Add(1)
+	go func() {
+		defer repairedWg.Done()
+		repairedClient.manager.RunSync(repairedCtx)
+	}()
+	defer func() {
+		cancelRepaired()
+		repairedWg.Wait()
+	}()
+
+	tryConnect(t, ctx, repairedClient, &v1.Multihost_Peer{
+		Keyid:      hostKey.Keyid,
+		InstanceId: defaultHostID,
+	})
+	testutil.Try(t, ctx, func() error {
+		cfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if len(cfg.GetMultihost().GetAuthorizedClients()) != 1 || len(cfg.GetMultihost().GetPairingTokens()) != 0 {
+			return fmt.Errorf("expected re-paired client in configMgr and token consumed, got clients=%d tokens=%d",
+				len(cfg.GetMultihost().GetAuthorizedClients()), len(cfg.GetMultihost().GetPairingTokens()))
+		}
+		return nil
+	})
+}
+
+func TestSyncManager_RapidDeleteAndReaddDoesNotDropConfigChange(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairSecret, err := cryptoutil.GeneratePairingSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerHost := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: hostKey,
+			AuthorizedClients: []*v1.Multihost_Peer{
+				{Keyid: clientKey.Keyid, InstanceId: defaultClientID},
+			},
+			PairingTokens: []*v1.Multihost_PairingToken{
+				{
+					Secret:        repairSecret,
+					Label:         "rapid-repair",
+					CreatedAtUnix: time.Now().Unix(),
+					ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+					MaxUses:       1,
+				},
+			},
+		},
+	})
+	hostAddr := startH2CSyncServerOnly(t, peerHost)
+
+	knownHost := &v1.Multihost_Peer{
+		Keyid:       hostKey.Keyid,
+		InstanceId:  defaultHostID,
+		InstanceUrl: fmt.Sprintf("http://%s", hostAddr),
+	}
+	peerClient := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultClientID,
+		Multihost: &v1.Multihost{
+			Identity:   clientKey,
+			KnownHosts: []*v1.Multihost_Peer{proto.Clone(knownHost).(*v1.Multihost_Peer)},
+		},
+	})
+
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); peerHost.manager.RunSync(syncCtx) }()
+	go func() { defer wg.Done(); peerClient.manager.RunSync(syncCtx) }()
+	defer func() {
+		cancelSync()
+		wg.Wait()
+	}()
+
+	tryConnect(t, ctx, peerClient, knownHost)
+
+	// Perform a rapid back-to-back delete + re-add while RunSync is busy in stopSync().
+	if err := peerClient.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		cfg.Multihost.KnownHosts = nil
+		cfg.Modno++
+		return cfg, nil
+	}); err != nil {
+		t.Fatalf("delete known host: %v", err)
+	}
+	if err := peerClient.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		kh := proto.Clone(knownHost).(*v1.Multihost_Peer)
+		kh.InitialPairingSecret = repairSecret
+		cfg.Multihost.KnownHosts = []*v1.Multihost_Peer{kh}
+		cfg.Modno++
+		return cfg, nil
+	}); err != nil {
+		t.Fatalf("re-add known host: %v", err)
+	}
+
+	testutil.Try(t, ctx, func() error {
+		clients := peerClient.manager.GetSyncClients()
+		if len(clients) != 1 || clients[hostKey.Keyid] == nil {
+			return fmt.Errorf("expected SyncClient to be running after rapid delete+readd, got %d clients", len(clients))
+		}
+		st := peerClient.manager.peerStateManager.GetPeerState(hostKey.Keyid)
+		if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
+			return fmt.Errorf("waiting for CONNECTED state after rapid delete+readd, got %+v", st)
+		}
+		return nil
+	})
+}
+
+func TestSyncStateHandler_SnapshotStreamCompletesCleanly(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey1, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey2, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerHost := newPeerUnderTest(t, &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: defaultHostID,
+		Multihost: &v1.Multihost{
+			Identity: hostKey,
+			AuthorizedClients: []*v1.Multihost_Peer{
+				{Keyid: clientKey1.Keyid, InstanceId: "client-1"},
+				{Keyid: clientKey2.Keyid, InstanceId: "client-2"},
+			},
+		},
+	})
+	st1 := newPeerState("client-1", clientKey1.Keyid)
+	st1.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
+	st1.ConnectionStateMessage = "connected"
+	peerHost.manager.peerStateManager.SetPeerState(clientKey1.Keyid, st1)
+
+	st2 := newPeerState("client-2", clientKey2.Keyid)
+	st2.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
+	st2.ConnectionStateMessage = "disconnected"
+	peerHost.manager.peerStateManager.SetPeerState(clientKey2.Keyid, st2)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(v1syncconnect.NewBackrestSyncStateServiceHandler(NewBackrestSyncStateHandler(peerHost.manager)))
+	srv := &http.Server{Handler: h2c.NewHandler(mux, &http2.Server{})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Shutdown(context.Background())
+
+	httpClient := &http.Client{
+		Transport: &http2.Transport{
+			AllowHTTP: true,
+			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
+			},
+		},
+	}
+	client := v1syncconnect.NewBackrestSyncStateServiceClient(httpClient, "http://"+ln.Addr().String())
+	stream, err := client.GetPeerSyncStatesStream(ctx, connect.NewRequest(&v1sync.SyncStateStreamRequest{
+		Subscribe: false,
+	}))
+	if err != nil {
+		t.Fatalf("GetPeerSyncStatesStream: %v", err)
+	}
+	var got []string
+	for stream.Receive() {
+		got = append(got, stream.Msg().GetPeerKeyid())
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("expected nil stream error for Subscribe=false, got: %v", err)
+	}
+	_ = stream.Close()
+
+	slices.Sort(got)
+	want := []string{clientKey1.Keyid, clientKey2.Keyid}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("got peer key IDs %v, want %v", got, want)
 	}
 }

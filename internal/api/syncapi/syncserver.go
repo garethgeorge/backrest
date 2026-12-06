@@ -13,6 +13,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"go.uber.org/zap"
@@ -45,14 +46,42 @@ func NewBackrestSyncHandler(mgr *SyncManager) *BackrestSyncHandler {
 }
 
 func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStream[v1sync.SyncStreamItem, v1sync.SyncStreamItem]) error {
-	// TODO: this request can be very long lived, we must periodically refresh the config
-	// e.g. to disconnect a client if its access is revoked.
+	// Read the authoritative config from configMgr (falling back to the cached
+	// snapshot only when configMgr is nil, e.g. unit tests) so a recently
+	// deleted or re-added peer is never checked against a stale snapshot.
 	snapshot := h.mgr.getSyncConfigSnapshot()
-	if snapshot == nil {
+	var cfg *v1.Config
+	var identityKey *cryptoutil.PrivateKey
+	if h.mgr.configMgr != nil {
+		var err error
+		cfg, err = h.mgr.configMgr.Get()
+		if err != nil {
+			return connect.NewError(connect.CodeInternal, fmt.Errorf("getting sync config: %w", err))
+		}
+		if cfg.GetMultihost().GetIdentity() == nil {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("sync server is not configured"))
+		}
+		if snapshot != nil && snapshot.identityKey != nil && snapshot.identityKey.KeyID() == cfg.GetMultihost().GetIdentity().GetKeyid() {
+			identityKey = snapshot.identityKey
+		} else {
+			identityKey, err = cryptoutil.NewPrivateKey(cfg.GetMultihost().GetIdentity())
+			if err != nil {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("sync server is not configured"))
+			}
+		}
+	} else if snapshot != nil {
+		cfg = snapshot.config
+		identityKey = snapshot.identityKey
+	}
+	if cfg == nil || identityKey == nil {
 		return connect.NewError(connect.CodePermissionDenied, errors.New("sync server is not configured"))
 	}
 
-	sessionHandler := newSyncHandlerServer(h.mgr, snapshot, h.mapper)
+	liveSnapshot := &syncConfigSnapshot{
+		config:      cfg,
+		identityKey: identityKey,
+	}
+	sessionHandler := newSyncHandlerServer(h.mgr, liveSnapshot, h.mapper)
 	cmdStream := newBidiSyncCommandStream()
 
 	var wg sync.WaitGroup
@@ -61,11 +90,11 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 		defer wg.Done()
 		err := runSync(
 			ctx,
-			snapshot.config.Instance,
-			snapshot.identityKey,
+			cfg.Instance,
+			identityKey,
 			cmdStream,
 			sessionHandler,
-			snapshot.config.GetMultihost().GetAuthorizedClients(),
+			cfg.GetMultihost().GetAuthorizedClients(),
 			"", // server never sends a pairing secret
 			h.handleUnknownPeerPairing(),
 		)
@@ -150,21 +179,31 @@ func newSyncHandlerServer(mgr *SyncManager, snapshot *syncConfigSnapshot, mapper
 var _ syncSessionHandler = (*syncSessionHandlerServer)(nil)
 
 func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, stream *bidiSyncCommandStream, peer *v1.Multihost_Peer) error {
-	// Verify that the peer is in our authorized clients list. If the peer was just
-	// paired during handshake authorization, refresh configMgr because the stream's
-	// initial snapshot predates pairing.
+	// Subscribe with capacity 1 BEFORE reading config so no concurrent removal,
+	// permission change, or config update can slip between authorization and
+	// starting the watch goroutine (or get dropped while sending updates).
+	var configWatchCh chan struct{}
+	cleanupWatch := true
+	defer func() {
+		if cleanupWatch && configWatchCh != nil && h.mgr.configMgr != nil {
+			h.mgr.configMgr.OnChange.Unsubscribe(configWatchCh)
+		}
+	}()
+
 	cfg := h.snapshot.config
+	if h.mgr.configMgr != nil {
+		configWatchCh = h.mgr.configMgr.OnChange.SubscribeWithCapacity(1)
+		latestCfg, err := h.mgr.configMgr.Get()
+		if err != nil {
+			return NewSyncErrorInternal(fmt.Errorf("loading config on connection: %w", err))
+		}
+		if latestCfg != nil {
+			cfg = latestCfg
+		}
+	}
 	authorizedClientPeerIdx := slices.IndexFunc(cfg.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
 		return p.InstanceId == peer.InstanceId && p.Keyid == peer.Keyid
 	})
-	if authorizedClientPeerIdx == -1 {
-		if latestCfg, err := h.mgr.configMgr.Get(); err == nil && latestCfg != nil {
-			cfg = latestCfg
-			authorizedClientPeerIdx = slices.IndexFunc(cfg.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
-				return p.InstanceId == peer.InstanceId && p.Keyid == peer.Keyid
-			})
-		}
-	}
 	if authorizedClientPeerIdx == -1 {
 		h.l.Sugar().Warnf("rejected a connection from client instance ID %q because it is not authorized", peer.InstanceId)
 		return NewSyncErrorAuth(errors.New("client is not an authorized peer"))
@@ -199,66 +238,69 @@ func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, 
 		prev.stream.SendErrorAndTerminate(NewSyncErrorDisconnected(errors.New("displaced by newer connection from the same peer")))
 	}
 
-	// start a heartbeat thread
-	go sendHeartbeats(ctx, stream, env.MultihostHeartbeatInterval())
-
-	// subscribe to our own configuration for changes
-	go func() {
-		configWatchCh := h.mgr.configMgr.OnChange.Subscribe()
-		defer h.mgr.configMgr.OnChange.Unsubscribe(configWatchCh)
-		for {
-			select {
-			case <-configWatchCh:
-				newConfig, err := h.mgr.configMgr.Get()
-				if err != nil {
-					h.l.Sugar().Warnf("failed to get config on change: %v, disconnecting client", err)
-					stream.SendErrorAndTerminate(nil)
-					return
-				}
-
-				// Check if this peer is still authorized
-				peerIdx := slices.IndexFunc(newConfig.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
-					return p.InstanceId == h.peer.InstanceId && p.Keyid == h.peer.Keyid
-				})
-				if peerIdx == -1 {
-					h.l.Sugar().Infof("disconnecting client %q: no longer authorized", h.peer.InstanceId)
-					stream.SendErrorAndTerminate(nil)
-					return
-				}
-
-				// Check if permissions changed by comparing the proto peer definition
-				updatedPeer := newConfig.Multihost.AuthorizedClients[peerIdx]
-				if !proto.Equal(h.peer, updatedPeer) {
-					h.l.Sugar().Infof("disconnecting client %q: peer configuration changed", h.peer.InstanceId)
-					stream.SendErrorAndTerminate(nil)
-					return
-				}
-
-				// Permissions unchanged — send updated config and shared repos to client
-				configRepos, configPlans, err := h.sendConfigToClient(stream, newConfig)
-				if err != nil {
-					h.l.Sugar().Warnf("failed to send updated config to client %q: %v", h.peer.InstanceId, err)
-				} else {
-					sharedRepos := h.sendSharedReposToClient(stream, newConfig)
-					h.l.Sugar().Debugf("config changed, sent update to client %q: %d repos, %d plans (config); %d shared repos pushed",
-						h.peer.InstanceId, configRepos, configPlans, sharedRepos)
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
+	// Send initial config and shared repos before starting the config-watch
+	// goroutine so initial state cannot race out-of-order with subsequent updates.
 	configRepos, configPlans, err := h.sendConfigToClient(stream, cfg)
 	if err != nil {
 		return NewSyncErrorInternal(fmt.Errorf("sending initial config to client: %w", err))
 	}
 
-	// Push shared repos to the client
 	sharedRepoCount := h.sendSharedReposToClient(stream, cfg)
 
 	h.l.Sugar().Infof("sent initial state to client %q: %d repos, %d plans (config); %d shared repos pushed",
 		h.peer.InstanceId, configRepos, configPlans, sharedRepoCount)
+
+	// start a heartbeat thread
+	go sendHeartbeats(ctx, stream, env.MultihostHeartbeatInterval())
+
+	// watch our own configuration for changes
+	if configWatchCh != nil {
+		cleanupWatch = false
+		go func() {
+			defer h.mgr.configMgr.OnChange.Unsubscribe(configWatchCh)
+			for {
+				select {
+				case <-configWatchCh:
+					newConfig, err := h.mgr.configMgr.Get()
+					if err != nil {
+						h.l.Sugar().Warnf("failed to get config on change: %v, disconnecting client", err)
+						stream.SendErrorAndTerminate(nil)
+						return
+					}
+
+					// Check if this peer is still authorized
+					peerIdx := slices.IndexFunc(newConfig.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
+						return p.InstanceId == h.peer.InstanceId && p.Keyid == h.peer.Keyid
+					})
+					if peerIdx == -1 {
+						h.l.Sugar().Infof("disconnecting client %q: no longer authorized", h.peer.InstanceId)
+						stream.SendErrorAndTerminate(nil)
+						return
+					}
+
+					// Check if permissions changed by comparing the proto peer definition
+					updatedPeer := newConfig.Multihost.AuthorizedClients[peerIdx]
+					if !proto.Equal(h.peer, updatedPeer) {
+						h.l.Sugar().Infof("disconnecting client %q: peer configuration changed", h.peer.InstanceId)
+						stream.SendErrorAndTerminate(nil)
+						return
+					}
+
+					// Permissions unchanged — send updated config and shared repos to client
+					configRepos, configPlans, err := h.sendConfigToClient(stream, newConfig)
+					if err != nil {
+						h.l.Sugar().Warnf("failed to send updated config to client %q: %v", h.peer.InstanceId, err)
+					} else {
+						sharedRepos := h.sendSharedReposToClient(stream, newConfig)
+						h.l.Sugar().Debugf("config changed, sent update to client %q: %d repos, %d plans (config); %d shared repos pushed",
+							h.peer.InstanceId, configRepos, configPlans, sharedRepos)
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 
 	return nil
 }
@@ -526,6 +568,13 @@ func (h *BackrestSyncHandler) handleUnknownPeerPairing() onUnknownPeerFunc {
 		// Atomically validate the pairing secret and add the client.
 		var newPeer *v1.Multihost_Peer
 		if err := h.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+			if idx := slices.IndexFunc(cfg.GetMultihost().GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
+				return p.GetKeyid() == peerKeyID && p.GetInstanceId() == peerInstanceID
+			}); idx >= 0 {
+				newPeer = cfg.Multihost.AuthorizedClients[idx]
+				return nil, nil
+			}
+
 			token, err := ValidatePairingSecret(pairingSecret, cfg.GetMultihost().GetPairingTokens(), time.Now())
 			if err != nil {
 				zap.S().Warnf("rejected pairing attempt from %q (%s): %v", peerInstanceID, peerKeyID, err)

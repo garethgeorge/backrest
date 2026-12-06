@@ -898,6 +898,8 @@ func runSyncAPIWithCtx(ctx context.Context, peer *peerUnderTest, bindAddr string
 	mux := http.NewServeMux()
 	syncHandler := NewBackrestSyncHandler(peer.manager)
 	mux.Handle(v1syncconnect.NewBackrestSyncServiceHandler(syncHandler))
+	syncStateHandler := NewBackrestSyncStateHandler(peer.manager)
+	mux.Handle(v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler))
 
 	server := &http.Server{
 		Addr:    bindAddr,
@@ -936,10 +938,11 @@ func startRunningSyncAPI(t *testing.T, peer *peerUnderTest, bindAddr string) {
 }
 
 type peerUnderTest struct {
-	manager   *SyncManager
-	oplog     *oplog.OpLog
-	opstore   oplog.OpStore
-	configMgr *config.ConfigManager
+	manager      *SyncManager
+	oplog        *oplog.OpLog
+	opstore      oplog.OpStore
+	configMgr    *config.ConfigManager
+	orchestrator *orchestrator.Orchestrator
 }
 
 func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
@@ -1005,9 +1008,10 @@ func newPeerUnderTest(t *testing.T, initialConfig *v1.Config) *peerUnderTest {
 	manager.syncClientRetryDelay = 250 * time.Millisecond
 
 	return &peerUnderTest{
-		manager:   manager,
-		oplog:     oplog,
-		opstore:   opstore,
-		configMgr: configMgr,
+		manager:      manager,
+		oplog:        oplog,
+		opstore:      opstore,
+		configMgr:    configMgr,
+		orchestrator: orchestrator,
 	}
 }
