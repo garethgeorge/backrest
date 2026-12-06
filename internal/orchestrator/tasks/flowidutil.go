@@ -5,6 +5,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
+	"go.uber.org/zap"
 )
 
 // FlowIDForSnapshotID returns the flow ID associated with the backup task that created snapshot ID or 0 if not found.
@@ -17,11 +18,18 @@ func FlowIDForSnapshotID(runner TaskRunner, repoGUID string, snapshotID string) 
 			// more selective than RepoGUID.
 			return nil
 		}
-		if _, ok := op.Op.(*v1.Operation_OperationBackup); !ok {
+		backup, ok := op.Op.(*v1.Operation_OperationBackup)
+		if !ok || backup.OperationBackup.GetDryRun() {
 			return nil
 		}
 		if flowID != 0 {
-			return fmt.Errorf("multiple flow IDs found for snapshot %q", snapshotID)
+			if op.FlowId != flowID {
+				zap.L().Warn("multiple backup flow IDs found for snapshot; keeping first",
+					zap.String("snapshot_id", snapshotID),
+					zap.Int64("kept_flow_id", flowID),
+					zap.Int64("extra_flow_id", op.FlowId))
+			}
+			return nil
 		}
 		flowID = op.FlowId
 		return nil

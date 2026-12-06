@@ -94,9 +94,6 @@ func (t *testTaskRunner) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 	if t.queryOpsErr != nil {
 		return t.queryOpsErr
 	}
-	if q.InstanceID == nil {
-		q.SetInstanceID(t.InstanceID())
-	}
 	return t.oplog.Query(q, fn)
 }
 

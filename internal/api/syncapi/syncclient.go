@@ -488,8 +488,8 @@ func (c *syncSessionHandlerClient) canForwardOperation(op *v1.Operation) bool {
 }
 
 func (c *syncSessionHandlerClient) canForwardMeta(meta oplog.OpMetadata) bool {
-	if meta.OriginalID != 0 {
-		return false // don't forward ops received from other peers
+	if meta.OriginalID != 0 || meta.InstanceID != c.localInstanceID {
+		return false // don't forward ops received from other peers or owned by other instances
 	}
 	if _, ok := c.canForwardReposSet[meta.RepoGUID]; ok {
 		return true
@@ -718,6 +718,9 @@ func (c *syncSessionHandlerClient) HandleRequestOperationData(ctx context.Contex
 			op, err := c.oplog.Get(id)
 			if err != nil {
 				continue // may have been deleted between manifest and request
+			}
+			if !c.canForwardOperation(op) {
+				continue
 			}
 			ops = append(ops, op)
 		}

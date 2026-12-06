@@ -25,6 +25,7 @@ export interface FlowDisplayInfo {
   flowID: bigint;
   planID: string;
   repoID: string;
+  repoGUID: string;
   instanceID: string;
   snapshotID: string;
   status: OperationStatus;
@@ -34,22 +35,115 @@ export interface FlowDisplayInfo {
   operations: Operation[];
 }
 
+export const getSnapshotIDForOp = (op: Operation): string => {
+  if (op.snapshotId) return op.snapshotId;
+  if (op.op.case === "operationIndexSnapshot") {
+    return op.op.value.snapshot?.id ?? "";
+  }
+  return "";
+};
+
+const isIndexSnapshotForgot = (op: Operation): boolean =>
+  op.op.case === "operationIndexSnapshot" && !!op.op.value.forgot;
+
+export const shouldPreferIndexSnapshotOp = (
+  candidate: Operation,
+  current: Operation,
+): boolean => {
+  const candForgot = isIndexSnapshotForgot(candidate);
+  const curForgot = isIndexSnapshotForgot(current);
+  if (candForgot !== curForgot) {
+    return candForgot;
+  }
+
+  const candAssoc =
+    candidate.instanceId !== "" && candidate.instanceId !== "_unassociated_";
+  const curAssoc =
+    current.instanceId !== "" && current.instanceId !== "_unassociated_";
+  if (candAssoc !== curAssoc) {
+    return candAssoc;
+  }
+
+  const candRemote = candidate.originalInstanceKeyid !== "";
+  const curRemote = current.originalInstanceKeyid !== "";
+  if (candRemote !== curRemote) {
+    return candRemote;
+  }
+
+  if (candidate.originalInstanceKeyid !== current.originalInstanceKeyid) {
+    return candidate.originalInstanceKeyid < current.originalInstanceKeyid;
+  }
+
+  if (candidate.modno !== current.modno) {
+    return candidate.modno > current.modno;
+  }
+
+  return candidate.id < current.id;
+};
+
+/**
+ * Collapses duplicate operationIndexSnapshot entries sharing the same (repoGuid, snapshotId)
+ * to a single canonical entry while leaving all other operation types untouched.
+ */
+export const deduplicateSnapshotOperations = (ops: Operation[]): Operation[] => {
+  const bestByKey = new Map<string, Operation>();
+  for (const op of ops) {
+    if (op.op.case !== "operationIndexSnapshot") continue;
+    const snapId = getSnapshotIDForOp(op);
+    if (!snapId) continue;
+    const key = `${op.repoGuid}\0${snapId}`;
+    const existing = bestByKey.get(key);
+    if (!existing || shouldPreferIndexSnapshotOp(op, existing)) {
+      bestByKey.set(key, op);
+    }
+  }
+
+  const emitted = new Set<string>();
+  const result: Operation[] = [];
+  for (const op of ops) {
+    if (op.op.case !== "operationIndexSnapshot") {
+      result.push(op);
+      continue;
+    }
+    const snapId = getSnapshotIDForOp(op);
+    if (!snapId) {
+      result.push(op);
+      continue;
+    }
+    const key = `${op.repoGuid}\0${snapId}`;
+    if (emitted.has(key)) continue;
+    const canonical = bestByKey.get(key);
+    if (canonical && canonical.id === op.id) {
+      emitted.add(key);
+      result.push(op);
+    }
+  }
+  return result;
+};
+
 export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
-  ops.sort((a, b) => Number(a.id - b.id));
-  const firstOp = ops[0];
+  const sortedOps = [...ops].sort((a, b) => Number(a.id - b.id));
+  const dedupedOps = deduplicateSnapshotOperations(sortedOps);
+  const firstOp = dedupedOps[0];
+
+  const snapshotID =
+    getSnapshotIDForOp(firstOp) ||
+    dedupedOps.map(getSnapshotIDForOp).find((id) => id !== "") ||
+    "";
 
   const info: FlowDisplayInfo = {
     flowID: firstOp.flowId,
     planID: firstOp.planId,
     repoID: firstOp.repoId,
-    snapshotID: firstOp.snapshotId,
+    repoGUID: firstOp.repoGuid,
+    snapshotID,
     instanceID: firstOp.instanceId,
     type: getTypeForDisplay(firstOp),
     status: firstOp.status,
     displayTime: Number(firstOp.unixTimeStartMs),
     subtitleComponents: [],
     hidden: false,
-    operations: [...ops], // defensive copy
+    operations: [...dedupedOps], // defensive copy
   };
 
   const duration = Number(firstOp.unixTimeEndMs - firstOp.unixTimeStartMs);
@@ -172,7 +266,7 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       }
   }
 
-  for (let op of ops) {
+  for (let op of dedupedOps) {
     if (op.op.case === "operationIndexSnapshot") {
       if (op.op.value.forgot) {
         info.hidden = true;
@@ -199,6 +293,107 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
   }
 
   return info;
+};
+
+/**
+ * Deduplicates flows that represent the same snapshot (repoGUID + snapshotID)
+ * across different flow IDs (e.g. hub vs peer index ops, or an unlinked backup
+ * flow and standalone snapshot index flow).
+ *
+ * Distinct failed/dry-run/skipped backup attempts (empty snapshotID) and other
+ * operation types referencing a snapshot (e.g. RESTORE) are never merged or hidden.
+ */
+export const deduplicateFlowsForDisplay = (
+  flows: FlowDisplayInfo[],
+): FlowDisplayInfo[] => {
+  const result: FlowDisplayInfo[] = [];
+  const snapshotGroups = new Map<string, FlowDisplayInfo[]>();
+
+  for (const flow of flows) {
+    const isSnapshotFlow =
+      flow.type === DisplayType.BACKUP || flow.type === DisplayType.SNAPSHOT;
+    if (!isSnapshotFlow || !flow.snapshotID) {
+      if (!flow.hidden) {
+        result.push(flow);
+      }
+      continue;
+    }
+
+    const key = `${flow.repoGUID}\0${flow.snapshotID}`;
+    let group = snapshotGroups.get(key);
+    if (!group) {
+      group = [];
+      snapshotGroups.set(key, group);
+    }
+    group.push(flow);
+  }
+
+  for (const group of snapshotGroups.values()) {
+    let canonicalSnapOp: Operation | undefined;
+    for (const flow of group) {
+      for (const op of flow.operations) {
+        if (op.op.case !== "operationIndexSnapshot") continue;
+        if (
+          !canonicalSnapOp ||
+          shouldPreferIndexSnapshotOp(op, canonicalSnapOp)
+        ) {
+          canonicalSnapOp = op;
+        }
+      }
+    }
+
+    if (canonicalSnapOp && isIndexSnapshotForgot(canonicalSnapOp)) {
+      continue;
+    }
+
+    let primary = group[0];
+    for (let i = 1; i < group.length; i++) {
+      const cand = group[i];
+      const candIsBackup = cand.type === DisplayType.BACKUP;
+      const primIsBackup = primary.type === DisplayType.BACKUP;
+      if (candIsBackup !== primIsBackup) {
+        if (candIsBackup) primary = cand;
+        continue;
+      }
+      if (canonicalSnapOp) {
+        const candHasCanon = cand.operations.some(
+          (op) => op.id === canonicalSnapOp!.id,
+        );
+        const primHasCanon = primary.operations.some(
+          (op) => op.id === canonicalSnapOp!.id,
+        );
+        if (candHasCanon !== primHasCanon) {
+          if (candHasCanon) primary = cand;
+          continue;
+        }
+      }
+      if (cand.flowID < primary.flowID) {
+        primary = cand;
+      }
+    }
+
+    if (primary.hidden) {
+      continue;
+    }
+
+    if (
+      canonicalSnapOp &&
+      !primary.operations.some((op) => op.id === canonicalSnapOp!.id)
+    ) {
+      const mergedOps = primary.operations.filter(
+        (op) => op.op.case !== "operationIndexSnapshot",
+      );
+      mergedOps.push(canonicalSnapOp);
+      result.push({
+        ...primary,
+        operations: mergedOps,
+      });
+    } else {
+      result.push(primary);
+    }
+  }
+
+  return result;
 };
 
 export const shouldHideOperation = (operation: Operation) => {

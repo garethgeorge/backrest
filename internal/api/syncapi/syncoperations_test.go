@@ -499,6 +499,128 @@ func TestOperationDeleteWhenMissingOnHost(t *testing.T) {
 	stopWatch()
 }
 
+// TestSyncClient_DoesNotForwardForeignInstanceSnapshots verifies that when a
+// client indexes snapshots in a shared repo (e.g. Backblaze B2) whose tags belong
+// to another instance or are unassociated, the client does NOT forward those
+// OperationIndexSnapshot ops to the hub — neither live nor via manifest sync
+// on reconnect.
+func TestSyncClient_DoesNotForwardForeignInstanceSnapshots(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	peerHost, peerClient, peerHostAddr, peerClientAddr, knownHost := newClientHostPairForOpSync(t, repoGUID)
+
+	const (
+		ownSnapID     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		foreignSnapID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		unassocSnapID = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	now := time.Now().UnixMilli()
+	makeIndexSnapOp := func(instID, snapID, msg string) *v1.Operation {
+		return &v1.Operation{
+			InstanceId:      instID,
+			RepoId:          defaultRepoID,
+			RepoGuid:        repoGUID,
+			PlanId:          defaultPlanID,
+			UnixTimeStartMs: now,
+			UnixTimeEndMs:   now + 100,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			SnapshotId:      snapID,
+			DisplayMessage:  msg,
+			Op: &v1.Operation_OperationIndexSnapshot{
+				OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+					Snapshot: &v1.ResticSnapshot{
+						Id:         snapID,
+						UnixTimeMs: now,
+					},
+				},
+			},
+		}
+	}
+
+	// Pre-populate client oplog before initial manifest sync:
+	// one owned by defaultClientID, one owned by another instance, one unassociated.
+	ownOffline := makeIndexSnapOp(defaultClientID, ownSnapID, "own-offline")
+	foreignOffline := makeIndexSnapOp("other-peer", foreignSnapID, "foreign-offline")
+	unassocOffline := makeIndexSnapOp("_unassociated_", unassocSnapID, "unassoc-offline")
+	if err := peerClient.oplog.Add(ownOffline, foreignOffline, unassocOffline); err != nil {
+		t.Fatalf("client oplog.Add offline: %v", err)
+	}
+
+	// Start sync (manifest catch-up path).
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	startSync := func() {
+		syncCtx, cancelSync = context.WithCancel(ctx)
+		syncWg.Add(2)
+		go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+		go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+		tryConnect(t, ctx, peerClient, knownHost)
+	}
+	stopSync := func() {
+		cancelSync()
+		syncWg.Wait()
+	}
+
+	startSync()
+	defer stopSync()
+
+	// Add live operations as well: foreign instance must not be forwarded live,
+	// while own-instance op must converge.
+	foreignLive := makeIndexSnapOp("other-peer", foreignSnapID, "foreign-live")
+	ownLive := makeIndexSnapOp(defaultClientID, ownSnapID, "own-live")
+	if err := peerClient.oplog.Add(foreignLive, ownLive); err != nil {
+		t.Fatalf("client oplog.Add live: %v", err)
+	}
+
+	err := testutil.Retry(t, ctx, func() error {
+		hostOps := getOperations(t, peerHost.oplog, oplog.Query{}.SetRepoGUID(repoGUID))
+		var gotMsgs []string
+		for _, op := range hostOps {
+			if op.InstanceId != defaultClientID {
+				return fmt.Errorf("unexpected foreign instance op on host: %+v", op)
+			}
+			gotMsgs = append(gotMsgs, op.DisplayMessage)
+		}
+		if len(gotMsgs) != 2 {
+			return fmt.Errorf("waiting for 2 own ops on host, got %v", gotMsgs)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("initial/live sync check failed: %v", err)
+	}
+
+	// Reconnect to force a full manifest exchange again and confirm foreign ops still do not sync.
+	stopSync()
+	startSync()
+
+	// Add one more own-instance op after reconnect as a synchronization barrier.
+	ownAfterReconnect := makeIndexSnapOp(defaultClientID, ownSnapID, "own-after-reconnect")
+	if err := peerClient.oplog.Add(ownAfterReconnect); err != nil {
+		t.Fatalf("client oplog.Add after reconnect: %v", err)
+	}
+
+	err = testutil.Retry(t, ctx, func() error {
+		hostOps := getOperations(t, peerHost.oplog, oplog.Query{}.SetRepoGUID(repoGUID))
+		for _, op := range hostOps {
+			if op.InstanceId != defaultClientID {
+				return fmt.Errorf("unexpected foreign instance op on host after reconnect: %+v", op)
+			}
+		}
+		if len(hostOps) != 3 {
+			return fmt.Errorf("waiting for 3 own ops on host after reconnect, got %d", len(hostOps))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("post-reconnect sync check failed: %v", err)
+	}
+}
+
 // --- helpers ---
 
 func newClientHostPairForOpSync(t *testing.T, repoGUID string) (*peerUnderTest, *peerUnderTest, string, string, *v1.Multihost_Peer) {

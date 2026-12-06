@@ -237,7 +237,10 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	l.Sugar().Debugf("found %v snapshots were forgotten, marking this in oplog", len(ops))
 
 	for _, op := range ops {
-		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok {
+		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok && !indexOp.OperationIndexSnapshot.GetForgot() {
+			if indexOp.OperationIndexSnapshot == nil {
+				indexOp.OperationIndexSnapshot = &v1.OperationIndexSnapshot{}
+			}
 			indexOp.OperationIndexSnapshot.Forgot = true
 			if e := runner.UpdateOperation(op); e != nil {
 				err = multierror.Append(err, fmt.Errorf("mark index snapshot %v as forgotten: %w", op.Id, e))

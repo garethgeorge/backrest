@@ -67,6 +67,7 @@ import { OplogState, syncStateFromRequest } from "../../api/logState";
 import {
   FlowDisplayInfo,
   colorForStatus,
+  deduplicateFlowsForDisplay,
   displayInfoForFlow,
   displayTypeToString,
 } from "../../api/flowDisplayAggregator";
@@ -116,32 +117,23 @@ export const OperationTreeView = ({
     const logState = new OplogState((op) => !shouldHideOperation(op));
 
     const backupInfoByFlowID = new Map<bigint, FlowDisplayInfo>();
-    logState.subscribe((ids, flowIDs, event) => {
-      if (
-        event === OperationEventType.EVENT_CREATED ||
-        event === OperationEventType.EVENT_UPDATED
-      ) {
-        for (const flowID of flowIDs) {
-          const ops = logState.getByFlowID(flowID);
-          if (!ops || ops[0].op.case === "operationRunHook") {
-            // sometimes hook operations become awkwardly orphaned. These are ignored.
-            continue;
-          }
-
-          const displayInfo = displayInfoForFlow(ops);
-          if (!displayInfo.hidden) {
-            backupInfoByFlowID.set(flowID, displayInfo);
-          } else {
-            backupInfoByFlowID.delete(flowID);
-          }
-        }
-      } else if (event === OperationEventType.EVENT_DELETED) {
-        for (const flowID of flowIDs) {
+    logState.subscribe((ids, flowIDs) => {
+      for (const flowID of flowIDs) {
+        const ops = logState.getByFlowID(flowID);
+        if (
+          !ops ||
+          ops.length === 0 ||
+          ops[0].op.case === "operationRunHook"
+        ) {
+          // sometimes hook operations become awkwardly orphaned. These are ignored.
           backupInfoByFlowID.delete(flowID);
+          continue;
         }
+
+        backupInfoByFlowID.set(flowID, displayInfoForFlow(ops));
       }
 
-      setBackups([...backupInfoByFlowID.values()]);
+      setBackups(deduplicateFlowsForDisplay([...backupInfoByFlowID.values()]));
       setLoading(false);
     });
 
