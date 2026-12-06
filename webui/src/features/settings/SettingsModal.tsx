@@ -1398,7 +1398,9 @@ const PeerPermissionsTile = ({
 const languageNames: Record<string, string> = {
   en: "English",
   de: "Deutsch",
-  zh: "中文",
+  zh: "简体中文",
+  "zh-TW": "繁體中文 (台灣)",
+  "zh-HK": "繁體中文 (香港)",
   hi: "हिन्दी",
   es: "Español",
   ar: "العربية",
