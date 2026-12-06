@@ -182,7 +182,7 @@ describe("AddRepoModal", () => {
     );
   });
 
-  it("edit mode prefills and disables identity fields and deletes via confirm", async () => {
+  it("edit mode prefills fields, keeps name and password disabled while URI is editable, and deletes via confirm", async () => {
     const template = makeRepo({
       id: "existing-repo",
       uri: "/tmp/existing",
@@ -196,14 +196,20 @@ describe("AddRepoModal", () => {
       { config: makeConfig({ repos: [template] }) },
     );
 
-    // Prefilled + disabled identity/connection fields.
+    // Prefilled fields: name and password stay disabled, while URI is editable.
     const nameInput = (await screen.findByDisplayValue(
       "existing-repo",
     )) as HTMLInputElement;
     expect(nameInput).toBeDisabled();
     expect(getUriInput()).toHaveValue("/tmp/existing");
-    expect(getUriInput()).toBeDisabled();
+    expect(getUriInput()).not.toBeDisabled();
     expect(getPasswordInput()).toBeDisabled();
+    expect(
+      screen.getByText(m.add_repo_modal_field_uri_edit_hint()),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("add-repo-uri-change-warning"),
+    ).not.toBeInTheDocument();
 
     // Delete requires a confirm click (ConfirmButton second press).
     await user.click(
@@ -417,6 +423,129 @@ describe("AddRepoModal", () => {
     );
     await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
     expect(setConfig).toHaveBeenCalledWith(updatedConfig);
+  });
+
+  it("shows warning banner when URI changes in edit mode and submits updated URI", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    const template = makeRepo({
+      id: "moved-repo",
+      guid: "a".repeat(64),
+      uri: "/mnt/old/repo",
+      password: "existing-pw",
+    });
+    const updatedRepo = makeRepo({
+      id: "moved-repo",
+      guid: "a".repeat(64),
+      uri: "/mnt/new/repo",
+      password: "existing-pw",
+    });
+    const resolvedConfig = makeConfig({ repos: [updatedRepo] });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    const uriInput = getUriInput();
+    expect(uriInput).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("add-repo-uri-change-warning"),
+    ).not.toBeInTheDocument();
+
+    // Change URI to a new location -> warning banner appears.
+    await user.clear(uriInput);
+    await user.paste("/mnt/new/repo");
+
+    const warning = await screen.findByTestId("add-repo-uri-change-warning");
+    expect(warning).toBeInTheDocument();
+    expect(warning).toHaveTextContent(m.add_repo_modal_warning_uri_change());
+
+    // Reverting back to the initial URI hides the change warning.
+    await user.clear(uriInput);
+    await user.paste("/mnt/old/repo");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-uri-change-warning"),
+      ).not.toBeInTheDocument(),
+    );
+
+    // Update to the new URI and submit.
+    await user.clear(uriInput);
+    await user.paste("/mnt/new/repo");
+    await screen.findByTestId("add-repo-uri-change-warning");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          id: "moved-repo",
+          guid: "a".repeat(64),
+          uri: "/mnt/new/repo",
+          password: "existing-pw",
+        }),
+      }),
+    );
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_success_updated({ uri: "/mnt/new/repo" }),
+    );
+  });
+
+  it("keeps URI disabled for remote-origin read-only repositories", async () => {
+    const template = makeRepo({
+      id: "remote-repo",
+      uri: "/tmp/remote",
+      password: "pw",
+      originInstanceId: "peer-1",
+    });
+
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+    });
+
+    const nameInput = (await screen.findByDisplayValue(
+      "remote-repo",
+    )) as HTMLInputElement;
+    expect(nameInput).toBeDisabled();
+    expect(getUriInput()).toBeDisabled();
+    expect(
+      screen.queryByText(m.add_repo_modal_field_uri_edit_hint()),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows error when Test Configuration finds no repo at a changed URI in edit mode", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const template = makeRepo({
+      id: "existing-repo",
+      uri: "/tmp/old-path",
+      password: "pw",
+    });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: false }),
+    );
+
+    const { user } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    const uriInput = getUriInput();
+    await user.clear(uriInput);
+    await user.paste("/tmp/wrong-path");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(errorSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_test_error_not_found_on_edit({ uri: "/tmp/wrong-path" }),
+    );
   });
 });
 

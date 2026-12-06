@@ -101,9 +101,10 @@ func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *out
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		logger := LoggerFromContext(ctx)
 		if logger != nil {
-			fmt.Fprintf(logger, "command: %q\n", cmd)
-			opts.stdErrWriters = append(opts.stdErrWriters, logger)
-			opts.stdOutWriters = append(opts.stdOutWriters, logger)
+			sw := &ioutil.SynchronizedWriter{W: logger}
+			fmt.Fprintf(sw, "command: %q\n", cmd)
+			opts.stdErrWriters = append(opts.stdErrWriters, sw)
+			opts.stdOutWriters = append(opts.stdOutWriters, sw)
 		}
 	}
 }
