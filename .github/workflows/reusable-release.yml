@@ -22,6 +22,14 @@ jobs:
       packages: write
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag format
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' must match vX.Y.Z or vX.Y.Z-beta.N (e.g. v1.15.0 or v1.15.0-beta.1)."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
