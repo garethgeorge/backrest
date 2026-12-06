@@ -17,7 +17,10 @@ func (e TaskCancelledError) Error() string {
 }
 
 func (e TaskCancelledError) Is(err error) bool {
-	_, ok := err.(TaskCancelledError)
+	if _, ok := err.(TaskCancelledError); ok {
+		return true
+	}
+	_, ok := err.(*TaskCancelledError)
 	return ok
 }
 

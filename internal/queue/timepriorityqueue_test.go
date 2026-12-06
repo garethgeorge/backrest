@@ -200,3 +200,90 @@ func TestTPQGetAll(t *testing.T) {
 		}
 	}
 }
+
+type taggedVal struct {
+	id  int
+	tag string
+}
+
+func (v taggedVal) Eq(other taggedVal) bool {
+	return v.id == other.id
+}
+
+func TestTPQFilter(t *testing.T) {
+	t.Parallel()
+	tpq := NewTimePriorityQueue[taggedVal]()
+	now := time.Now()
+
+	// Past items (will move into `ready` on first Dequeue) and future items (stay in `tqueue.heap`).
+	tpq.Enqueue(now.Add(-time.Second), 100, taggedVal{id: 1, tag: "drop"})
+	tpq.Enqueue(now.Add(-time.Second), 50, taggedVal{id: 2, tag: "keep"})
+	tpq.Enqueue(now.Add(-time.Second), 40, taggedVal{id: 3, tag: "drop"})
+	tpq.Enqueue(now.Add(-time.Second), 30, taggedVal{id: 4, tag: "keep"})
+	tpq.Enqueue(now.Add(50*time.Millisecond), 20, taggedVal{id: 5, tag: "drop"})
+	tpq.Enqueue(now.Add(50*time.Millisecond), 10, taggedVal{id: 6, tag: "keep"})
+
+	// Dequeue the highest-priority past item so ids 2, 3, 4 move into `ready`.
+	first := tpq.Dequeue(context.Background())
+	if first.id != 1 {
+		t.Fatalf("expected id 1 first, got %d", first.id)
+	}
+
+	removed := tpq.Filter(func(v *taggedVal) bool {
+		if v.tag == "keep" {
+			v.tag = "updated"
+			return true
+		}
+		return false
+	})
+
+	if len(removed) != 2 {
+		t.Fatalf("expected 2 removed items (ids 3 and 5), got %d: %+v", len(removed), removed)
+	}
+	slices.SortFunc(removed, func(a, b taggedVal) int { return a.id - b.id })
+	if removed[0].id != 3 || removed[1].id != 5 {
+		t.Fatalf("unexpected removed items: %+v", removed)
+	}
+
+	if tpq.Len() != 3 {
+		t.Fatalf("expected 3 remaining items, got %d", tpq.Len())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	for _, wantID := range []int{2, 4, 6} {
+		got := tpq.Dequeue(ctx)
+		if got.id != wantID || got.tag != "updated" {
+			t.Fatalf("expected {id:%d tag:updated}, got %+v", wantID, got)
+		}
+	}
+}
+
+func TestTPQRemoveFunc(t *testing.T) {
+	t.Parallel()
+	tpq := NewTimePriorityQueue[taggedVal]()
+	now := time.Now()
+
+	tpq.Enqueue(now.Add(-time.Second), 30, taggedVal{id: 1, tag: "first"})
+	tpq.Enqueue(now.Add(-time.Second), 20, taggedVal{id: 2, tag: "in-ready"})
+	tpq.Enqueue(now.Add(50*time.Millisecond), 10, taggedVal{id: 3, tag: "in-heap"})
+
+	// Trigger Dequeue of id 1 so id 2 sits in `ready`.
+	if got := tpq.Dequeue(context.Background()); got.id != 1 {
+		t.Fatalf("expected id 1, got %d", got.id)
+	}
+
+	if got, ok := tpq.RemoveFunc(func(v taggedVal) bool { return v.id == 2 }); !ok || got.tag != "in-ready" {
+		t.Fatalf("expected to remove id 2 from ready, got (%+v, %v)", got, ok)
+	}
+	if got, ok := tpq.RemoveFunc(func(v taggedVal) bool { return v.id == 3 }); !ok || got.tag != "in-heap" {
+		t.Fatalf("expected to remove id 3 from heap, got (%+v, %v)", got, ok)
+	}
+	if _, ok := tpq.RemoveFunc(func(v taggedVal) bool { return v.id == 999 }); ok {
+		t.Fatalf("expected missing item removal to return false")
+	}
+	if tpq.Len() != 0 {
+		t.Fatalf("expected empty queue, got len=%d", tpq.Len())
+	}
+}

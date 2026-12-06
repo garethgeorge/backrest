@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/testutil"
 	"github.com/hashicorp/go-multierror"
@@ -1910,5 +1912,511 @@ func TestForgetPolicyKeepAllEndToEnd(t *testing.T) {
 	}
 	if len(snaps) != 2 {
 		t.Fatalf("expected 2 snapshots preserved, got %d", len(snaps))
+	}
+}
+
+func scheduleBlockingOrchestratorTask(t *testing.T, orch *orchestrator.Orchestrator, repo *v1.Repo) (started <-chan struct{}, release func()) {
+	t.Helper()
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var closeOnce sync.Once
+	releaseFn := func() {
+		closeOnce.Do(func() { close(releaseCh) })
+	}
+
+	blocker := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   "blocker",
+			TaskName:   "test blocker task",
+			TaskRepo:   repo,
+			TaskPlanID: tasks.PlanForSystemTasks,
+		},
+		RunAt: time.Now().Add(-time.Second),
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			close(startedCh)
+			select {
+			case <-releaseCh:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	if _, err := orch.ScheduleTask(blocker, tasks.TaskPriorityInteractive+100); err != nil {
+		t.Fatalf("ScheduleTask(blocker): %v", err)
+	}
+	return startedCh, releaseFn
+}
+
+func waitForPendingBackupOpID(t *testing.T, ctx context.Context, log *oplog.OpLog, planID string) int64 {
+	t.Helper()
+	var opID int64
+	if err := testutil.Retry(t, ctx, func() error {
+		for _, op := range getOperations(t, log) {
+			if op.GetOperationBackup() != nil && op.PlanId == planID && op.Status == v1.OperationStatus_STATUS_PENDING {
+				opID = op.Id
+				return nil
+			}
+		}
+		return errors.New("pending backup operation not found")
+	}); err != nil {
+		t.Fatalf("timed out waiting for pending backup operation for plan %q: %v", planID, err)
+	}
+	return opID
+}
+
+func TestBackupSurvivesConfigChangeAndClockJump(t *testing.T) {
+	t.Parallel()
+
+	backupDataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(backupDataDir, "file.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{backupDataDir},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+		Retention: &v1.RetentionPolicy{
+			Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 10},
+		},
+	}
+	planOther := &v1.Plan{
+		Id:       "other",
+		Repo:     "local",
+		Paths:    []string{backupDataDir},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest, planOther},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Update config removing the unrelated "other" plan, then also trigger a queue reset
+	// simulating a clock jump.
+	cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	updatedCfg := proto.Clone(cfgResp.Msg).(*v1.Config)
+	updatedCfg.Plans = []*v1.Plan{planTest}
+	if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(updatedCfg)); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	if err := testutil.Retry(t, ctx, func() error {
+		if got := len(sut.orch.Config().GetPlans()); got != 1 {
+			return fmt.Errorf("expected orchestrator config to have 1 plan, got %d", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for orchestrator to apply SetConfig: %v", err)
+	}
+	if err := sut.orch.ScheduleDefaultTasks(sut.orch.Config()); err != nil {
+		t.Fatalf("ScheduleDefaultTasks: %v", err)
+	}
+
+	// Ensure the queued one-off backup op was not deleted.
+	if op, err := sut.oplog.Get(backupOpID); err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	} else if op.Status != v1.OperationStatus_STATUS_PENDING {
+		t.Fatalf("expected pending backup op to remain STATUS_PENDING, got %v", op.Status)
+	}
+
+	// Unblock orchestrator and verify Backup RPC returns nil.
+	release()
+	select {
+	case err := <-backupErrCh:
+		if err != nil {
+			t.Fatalf("Backup() error = %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for Backup() to return")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+		t.Fatalf("expected backup op %d to succeed, got %v", backupOpID, op.Status)
+	}
+}
+
+func TestBackupReturnsErrorWhenPlanDeletedWhileQueued(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Delete plan "test" while the backup is still queued behind the blocker.
+	cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	updatedCfg := proto.Clone(cfgResp.Msg).(*v1.Config)
+	updatedCfg.Plans = nil
+	if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(updatedCfg)); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+
+	// Backup RPC must return promptly without waiting for the blocker to finish.
+	select {
+	case err := <-backupErrCh:
+		if err == nil {
+			t.Fatalf("expected Backup() error when plan deleted, got nil")
+		}
+		if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, orchestrator.ErrPlanNotFound) {
+			t.Fatalf("expected TaskCancelledError wrapping ErrPlanNotFound, got %v", err)
+		}
+		if code := connect.CodeOf(err); code != connect.CodeNotFound {
+			t.Fatalf("expected connect.CodeNotFound, got %v", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung instead of returning when queued plan was deleted")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected STATUS_SYSTEM_CANCELLED, got %v", op.Status)
+	}
+}
+
+func TestBackupReturnsPromptlyOnContextCancel(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(reqCtx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	reqCancel()
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after request context cancellation")
+	}
+
+	// Release blocker and ensure the late completion of the backup runs cleanly without blocking.
+	release()
+	if err := testutil.Retry(t, ctx, func() error {
+		op, err := sut.oplog.Get(backupOpID)
+		if err != nil {
+			return err
+		}
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			return fmt.Errorf("expected STATUS_SUCCESS, got %v", op.Status)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("expected background backup to complete cleanly: %v", err)
+	}
+}
+
+func TestBackupReturnsPromptlyWhenQueuedTaskCancelled(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	if _, err := sut.handler.Cancel(ctx, connect.NewRequest(&v1.CancelOperationRequest{OperationId: backupOpID})); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, tasks.TaskCancelledError{}) {
+			t.Fatalf("expected TaskCancelledError, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after Cancel of queued task")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+		t.Fatalf("expected STATUS_USER_CANCELLED, got %v", op.Status)
+	}
+}
+
+func TestBackupReturnsPromptlyOnOrchestratorShutdown(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchCtx, orchCancel := context.WithCancel(ctx)
+	defer orchCancel()
+
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(orchCtx)
+	}()
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		// Use context.Background() so Backup only unblocks via orchestrator shutdown callback.
+		_, err := sut.handler.Backup(context.Background(), connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Shut down orchestrator while backupOpID is still queued behind the blocker.
+	orchCancel()
+	select {
+	case <-orchDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("orchestrator Run did not exit on shutdown")
+	}
+
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, orchestrator.ErrOrchestratorStopped) {
+			t.Fatalf("expected TaskCancelledError wrapping ErrOrchestratorStopped, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after orchestrator shutdown")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected STATUS_SYSTEM_CANCELLED, got %v", op.Status)
+	}
+
+	// Scheduling new Backup / Forget / DoRepoTask / Restore with a cancelled context fails promptly.
+	cancelledCtx, cancelReq := context.WithCancel(context.Background())
+	cancelReq()
+	if _, err := sut.handler.Backup(cancelledCtx, connect.NewRequest(&v1.BackupRequest{Value: "test"})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Backup(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.Forget(cancelledCtx, connect.NewRequest(&v1.ForgetRequest{RepoId: "local", PlanId: "test"})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Forget(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.DoRepoTask(cancelledCtx, connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "local", Task: v1.DoRepoTaskRequest_TASK_CHECK})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DoRepoTask(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.Restore(cancelledCtx, connect.NewRequest(&v1.RestoreSnapshotRequest{RepoId: "local", PlanId: "test", SnapshotId: "abc", Target: filepath.Join(t.TempDir(), "out")})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Restore(cancelledCtx): expected context.Canceled, got %v", err)
 	}
 }

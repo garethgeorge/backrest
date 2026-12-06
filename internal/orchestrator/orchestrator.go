@@ -27,6 +27,7 @@ import (
 var ErrRepoNotFound = errors.New("repo not found")
 var ErrRepoInitializationFailed = errors.New("repo initialization failed")
 var ErrPlanNotFound = errors.New("plan not found")
+var ErrOrchestratorStopped = errors.New("orchestrator stopped")
 
 const (
 	defaultTaskLogDuration = 14 * 24 * time.Hour
@@ -37,12 +38,14 @@ const (
 // Orchestrator is responsible for managing repos and backups.
 type Orchestrator struct {
 	mu                 sync.Mutex
+	scheduleMu         sync.Mutex
 	configMgr          *config.ConfigManager
 	config             *v1.Config
 	OpLog              *oplog.OpLog
 	repoOrchestrators  map[string]*repo.RepoOrchestrator
 	taskQueue          *queue.TimePriorityQueue[stContainer]
 	lastQueueResetTime time.Time
+	stopped            bool
 	logStore           *logstore.LogStore
 	resticBin          string
 
@@ -62,9 +65,16 @@ var _ tasks.TaskExecutor = &Orchestrator{}
 
 type stContainer struct {
 	tasks.ScheduledTask
+	priority    int
+	isDefault   bool
 	retryCount  int // number of times this task has been retried.
 	createdTime time.Time
 	callbacks   []func(error)
+}
+
+type discardedTask struct {
+	container stContainer
+	err       error
 }
 
 func (st stContainer) Eq(other stContainer) bool {
@@ -239,61 +249,118 @@ func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
 			return errors.New("guid is required for all repos")
 		}
 	}
+
+	o.scheduleMu.Lock()
 	o.mu.Lock()
 	o.config = proto.Clone(cfg).(*v1.Config)
 	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
 	o.mu.Unlock()
-	return o.ScheduleDefaultTasks(cfg)
+
+	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks(discarded)
+	return err
 }
 
-// ScheduleDefaultTasks resets the task queue and schedules the standard task set (collect garbage, per-plan backups, and per-repo prune/check/forget) from the given config.
+// ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
+// per-plan backups, and per-repo prune/check/forget) from the given config.
+// Queued one-off/non-default tasks are preserved when their target repo/plan
+// remains valid in the config; discarded tasks have their operations cleaned up
+// and any callbacks invoked with a cancellation error.
 func (o *Orchestrator) ScheduleDefaultTasks(config *v1.Config) error {
+	o.scheduleMu.Lock()
+	discarded, err := o.scheduleDefaultTasksLocked(config)
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks(discarded)
+	return err
+}
+
+func (o *Orchestrator) rescheduleOnClockJump() error {
+	o.scheduleMu.Lock()
+	o.mu.Lock()
+	var cfg *v1.Config
+	if o.config != nil {
+		cfg = proto.Clone(o.config).(*v1.Config)
+	}
+	o.mu.Unlock()
+
+	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks(discarded)
+	return err
+}
+
+func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discardedTask, error) {
 	if o.OpLog == nil {
-		return nil
+		return nil, nil
+	}
+
+	o.mu.Lock()
+	stopped := o.stopped
+	o.mu.Unlock()
+	if stopped {
+		return nil, nil
 	}
 
 	zap.L().Info("scheduling default tasks, waiting for task queue reset.")
+	resetTime := o.curTime()
 	o.mu.Lock()
-	removedTasks := o.taskQueue.Reset()
-	o.lastQueueResetTime = o.curTime()
+	o.lastQueueResetTime = resetTime
 	o.mu.Unlock()
 
-	ids := []int64{}
-	for _, t := range removedTasks {
-		if t.Op.GetId() != 0 {
-			ids = append(ids, t.Op.GetId())
+	var discarded []discardedTask
+	o.taskQueue.Filter(func(c *stContainer) bool {
+		if c.isDefault {
+			discarded = append(discarded, discardedTask{
+				container: *c,
+				err:       fmt.Errorf("%w: task queue reset", &tasks.TaskCancelledError{}),
+			})
+			return false
 		}
-	}
-	if err := o.OpLog.Delete(ids...); err != nil {
-		zap.S().Warnf("failed to delete cancelled tasks from oplog: %v", err)
-	}
+		if err := validateTaskForConfig(c.Task, config); err != nil {
+			discarded = append(discarded, discardedTask{
+				container: *c,
+				err:       fmt.Errorf("%w: %w", &tasks.TaskCancelledError{}, err),
+			})
+			return false
+		}
+		// Refresh createdTime so a preserved one-off task (e.g. if retried later)
+		// is not treated as predating this reset by handleTaskCompletion.
+		c.createdTime = resetTime
+		return true
+	})
+
+	o.cleanupDiscardedOps(discarded)
 
 	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", time.Now().Location().String()))
 
 	// Requeue tasks that are affected by the config change.
-	if _, err := o.ScheduleTask(tasks.NewCollectGarbageTask(o.logStore), tasks.TaskPriorityDefault); err != nil {
-		return fmt.Errorf("schedule collect garbage task: %w", err)
+	if _, err := o.scheduleTaskLocked(tasks.NewCollectGarbageTask(o.logStore), tasks.TaskPriorityDefault, true); err != nil {
+		return discarded, fmt.Errorf("schedule collect garbage task: %w", err)
 	}
 
 	var repoByID = map[string]*v1.Repo{}
-	for _, repo := range config.Repos {
+	for _, repo := range config.GetRepos() {
 		repoByID[repo.GetId()] = repo
 	}
 
-	for _, plan := range config.Plans {
+	for _, plan := range config.GetPlans() {
 		// Schedule a backup task for the plan
 		repo := repoByID[plan.Repo]
 		if repo == nil {
-			return fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
+			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
 		}
 
 		t := tasks.NewScheduledBackupTask(repo, plan)
-		if _, err := o.ScheduleTask(t, tasks.TaskPriorityDefault); err != nil {
-			return fmt.Errorf("schedule backup task for plan %q: %w", plan.Id, err)
+		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, true); err != nil {
+			return discarded, fmt.Errorf("schedule backup task for plan %q: %w", plan.Id, err)
 		}
 	}
 
-	for _, repo := range config.Repos {
+	for _, repo := range config.GetRepos() {
 		// Skip repos managed by a remote instance; the remote instance's
 		// orchestrator owns prune/check scheduling for those.
 		if repo.GetOriginInstanceId() != "" {
@@ -302,20 +369,100 @@ func (o *Orchestrator) ScheduleDefaultTasks(config *v1.Config) error {
 
 		// Schedule a prune task for the repo
 		t := tasks.NewPruneTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.ScheduleTask(t, tasks.TaskPriorityPrune); err != nil {
-			return fmt.Errorf("schedule prune task for repo %q: %w", repo.GetId(), err)
+		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityPrune, true); err != nil {
+			return discarded, fmt.Errorf("schedule prune task for repo %q: %w", repo.GetId(), err)
 		}
 
 		// Schedule a check task for the repo
 		t = tasks.NewCheckTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.ScheduleTask(t, tasks.TaskPriorityCheck); err != nil {
-			return fmt.Errorf("schedule check task for repo %q: %w", repo.GetId(), err)
+		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityCheck, true); err != nil {
+			return discarded, fmt.Errorf("schedule check task for repo %q: %w", repo.GetId(), err)
 		}
 
 		// Schedule a scheduled forget task for the repo
 		t = tasks.NewScheduledForgetTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.ScheduleTask(t, tasks.TaskPriorityForget); err != nil {
-			return fmt.Errorf("schedule scheduled forget task for repo %q: %w", repo.GetId(), err)
+		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityForget, true); err != nil {
+			return discarded, fmt.Errorf("schedule scheduled forget task for repo %q: %w", repo.GetId(), err)
+		}
+	}
+
+	return discarded, nil
+}
+
+func (o *Orchestrator) notifyDiscardedTasks(discarded []discardedTask) {
+	for _, d := range discarded {
+		for _, cb := range d.container.callbacks {
+			go cb(d.err)
+		}
+	}
+}
+
+func (o *Orchestrator) cleanupDiscardedOps(discarded []discardedTask) {
+	if o.OpLog == nil || len(discarded) == 0 {
+		return
+	}
+	var defaultOpIDs []int64
+	nowMs := time.Now().UnixMilli()
+	for _, d := range discarded {
+		op := d.container.Op
+		if op == nil || op.GetId() == 0 {
+			continue
+		}
+		if d.container.isDefault {
+			defaultOpIDs = append(defaultOpIDs, op.GetId())
+			continue
+		}
+		op.Status = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+		op.UnixTimeEndMs = nowMs
+		if op.DisplayMessage != "" {
+			op.DisplayMessage = d.err.Error() + "\n\n" + op.DisplayMessage
+		} else {
+			op.DisplayMessage = d.err.Error()
+		}
+		if err := o.OpLog.Update(op); err != nil && !errors.Is(err, oplog.ErrNotExist) {
+			zap.S().Warnf("failed to mark cancelled task %d in oplog: %v", op.GetId(), err)
+		}
+	}
+	if len(defaultOpIDs) > 0 {
+		if err := o.OpLog.Delete(defaultOpIDs...); err != nil {
+			zap.S().Warnf("failed to delete cancelled tasks from oplog: %v", err)
+		}
+	}
+}
+
+func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
+	if t == nil {
+		return errors.New("nil task")
+	}
+	if cfg == nil {
+		return errors.New("nil config")
+	}
+
+	repoID := t.RepoID()
+	if repoID != "" {
+		targetRepo := config.FindRepo(cfg, repoID)
+		if targetRepo == nil {
+			return fmt.Errorf("%w: %q", ErrRepoNotFound, repoID)
+		}
+		if taskRepo := t.Repo(); taskRepo != nil && taskRepo.GetGuid() != "" && targetRepo.GetGuid() != "" && taskRepo.GetGuid() != targetRepo.GetGuid() {
+			return fmt.Errorf("%w: repo %q guid changed", ErrRepoNotFound, repoID)
+		}
+	}
+
+	planID := t.PlanID()
+	if planID != "" && planID != tasks.PlanForSystemTasks && planID != tasks.PlanForUnassociatedOperations {
+		// restore and forget_snapshot only operate on an existing snapshot in the repo;
+		// they do not require the snapshot's historical plan to remain in config.
+		switch t.Type() {
+		case "restore", "forget_snapshot":
+		default:
+			plan := config.FindPlan(cfg, planID)
+			if plan == nil {
+				return fmt.Errorf("%w: %q", ErrPlanNotFound, planID)
+			}
+			if repoID != "" && plan.Repo != repoID {
+				return fmt.Errorf("%w: plan %q repo changed from %q to %q", ErrPlanNotFound, planID, repoID, plan.Repo)
+			}
 		}
 	}
 
@@ -378,11 +525,12 @@ func (o *Orchestrator) GetPlan(planID string) (*v1.Plan, error) {
 }
 
 func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationStatus) error {
-	allTasks := o.taskQueue.GetAll()
-	idx := slices.IndexFunc(allTasks, func(t stContainer) bool {
-		return t.Op != nil && t.Op.GetId() == operationId
+	o.scheduleMu.Lock()
+	t, removed := o.taskQueue.RemoveFunc(func(c stContainer) bool {
+		return c.Op != nil && c.Op.GetId() == operationId
 	})
-	if idx == -1 {
+	if !removed {
+		o.scheduleMu.Unlock()
 		// The operation is not queued; if it is currently running, cancel its
 		// context. Record the requested terminal status before cancelling so that
 		// the completion path (updateOperationStatus) can distinguish this
@@ -395,30 +543,51 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 		o.taskCancelMu.Unlock()
 		return nil
 	}
-	t := allTasks[idx]
 
-	t.Op.Status = status
-	t.Op.UnixTimeEndMs = time.Now().UnixMilli()
-	if err := o.OpLog.Update(t.Op); err != nil {
-		return fmt.Errorf("cancel operation: update cancelled operation: %w", err)
-	}
-	o.taskQueue.Remove(t)
-
-	if st, err := o.CreateUnscheduledTask(t.Task, tasks.TaskPriorityDefault, t.RunAt); err != nil {
-		return fmt.Errorf("reschedule cancelled task: %w", err)
-	} else if !st.Eq(tasks.NeverScheduledTask) {
-		o.taskQueue.Enqueue(st.RunAt, tasks.TaskPriorityDefault, stContainer{
-			ScheduledTask: st,
-			createdTime:   o.curTime(),
-		})
+	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", &tasks.TaskCancelledError{}, status)
+	if t.Op != nil && o.OpLog != nil {
+		t.Op.Status = status
+		t.Op.UnixTimeEndMs = time.Now().UnixMilli()
+		if err := o.OpLog.Update(t.Op); err != nil {
+			o.scheduleMu.Unlock()
+			o.notifyDiscardedTasks([]discardedTask{{container: t, err: cancelErr}})
+			return fmt.Errorf("cancel operation: update cancelled operation: %w", err)
+		}
 	}
 
-	return nil
+	var rescheduleErr error
+	o.mu.Lock()
+	stopped := o.stopped
+	o.mu.Unlock()
+	if !stopped {
+		if st, err := o.CreateUnscheduledTask(t.Task, t.priority, t.RunAt); err != nil {
+			rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
+		} else if !st.Eq(tasks.NeverScheduledTask) {
+			o.taskQueue.Enqueue(st.RunAt, t.priority, stContainer{
+				ScheduledTask: st,
+				priority:      t.priority,
+				isDefault:     t.isDefault,
+				createdTime:   o.curTime(),
+			})
+		}
+	}
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks([]discardedTask{{container: t, err: cancelErr}})
+	return rescheduleErr
 }
 
 // Run is the main orchestration loop. Cancel the context to stop the loop.
 func (o *Orchestrator) Run(ctx context.Context) {
 	zap.L().Info("starting orchestrator loop")
+
+	o.scheduleMu.Lock()
+	o.mu.Lock()
+	o.stopped = false
+	o.mu.Unlock()
+	o.scheduleMu.Unlock()
+
+	defer o.shutdownQueue(ctx)
 
 	// Setup config watching
 	configCh := o.configMgr.OnChange.Subscribe()
@@ -443,7 +612,10 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		}
 
 		// Clone the operation in case we need to reset changes and reschedule the task for a retry
-		originalOp := proto.Clone(t.Op).(*v1.Operation)
+		var originalOp *v1.Operation
+		if t.Op != nil {
+			originalOp = proto.Clone(t.Op).(*v1.Operation)
+		}
 		o.prepareOperationForRetry(&t)
 
 		// Execute the task
@@ -459,6 +631,37 @@ func (o *Orchestrator) Run(ctx context.Context) {
 			go cb(err)
 		}
 	}
+}
+
+func (o *Orchestrator) shutdownQueue(ctx context.Context) {
+	o.scheduleMu.Lock()
+	o.mu.Lock()
+	o.stopped = true
+	o.mu.Unlock()
+	removedTasks := o.taskQueue.Reset()
+	o.scheduleMu.Unlock()
+
+	if len(removedTasks) == 0 {
+		return
+	}
+
+	cause := ctx.Err()
+	if cause == nil {
+		cause = context.Canceled
+	}
+	cancelErr := fmt.Errorf("%w: %w: %w", &tasks.TaskCancelledError{}, ErrOrchestratorStopped, cause)
+	discarded := make([]discardedTask, 0, len(removedTasks))
+	for _, t := range removedTasks {
+		if t.Task == nil {
+			continue
+		}
+		discarded = append(discarded, discardedTask{
+			container: t,
+			err:       cancelErr,
+		})
+	}
+	o.cleanupDiscardedOps(discarded)
+	o.notifyDiscardedTasks(discarded)
 }
 
 // watchConfigChanges handles configuration updates from the config manager
@@ -505,7 +708,7 @@ func (o *Orchestrator) watchForClockJumps(ctx context.Context) {
 			}
 			zap.S().Warnf("detected a clock jump, watchdog timer is off from realtime by %dms, rescheduling all tasks", deltaMs)
 
-			if err := o.ScheduleDefaultTasks(o.config); err != nil {
+			if err := o.rescheduleOnClockJump(); err != nil {
 				zap.S().Errorf("failed to schedule default tasks: %v", err)
 			}
 		}
@@ -543,33 +746,51 @@ func (o *Orchestrator) prepareOperationForRetry(t *stContainer) {
 // handleTaskCompletion processes task completion, handling retry logic or rescheduling as needed.
 // Returns true if the task was requeued for retry.
 func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalOp *v1.Operation) bool {
-	// Check if config has changed since the task was scheduled
-	o.mu.Lock()
-	lastQueueResetTime := o.lastQueueResetTime
-	if t.createdTime.Before(lastQueueResetTime) {
-		o.mu.Unlock()
-		zap.L().Debug("task was created before last queue reset, skipping reschedule", zap.String("task", t.Task.Name()))
-		return false
-	}
-	o.mu.Unlock()
-
 	// Handle task retry logic if needed
 	var retryErr *tasks.TaskRetryError
 	if errors.As(err, &retryErr) {
-		o.retryTask(t, retryErr, originalOp)
-		return true // Skip callbacks for retried tasks
+		o.scheduleMu.Lock()
+		o.mu.Lock()
+		lastQueueResetTime := o.lastQueueResetTime
+		cfg := o.config
+		stopped := o.stopped
+		o.mu.Unlock()
+
+		canRetry := !stopped && !t.createdTime.Before(lastQueueResetTime)
+		if !canRetry && !stopped && !t.isDefault && o.OpLog != nil {
+			canRetry = validateTaskForConfig(t.Task, cfg) == nil
+		}
+		if canRetry {
+			o.retryTaskLocked(t, retryErr, originalOp)
+			o.scheduleMu.Unlock()
+			return true // Skip callbacks for retried tasks
+		}
+		o.scheduleMu.Unlock()
+		return false
+	}
+
+	// Check if config has changed since the task was scheduled
+	o.mu.Lock()
+	lastQueueResetTime := o.lastQueueResetTime
+	o.mu.Unlock()
+	if t.createdTime.Before(lastQueueResetTime) {
+		zap.L().Debug("task was created before last queue reset, skipping reschedule", zap.String("task", t.Task.Name()))
+		return false
 	}
 
 	// Regular rescheduling
-	if _, e := o.ScheduleTask(t.Task, tasks.TaskPriorityDefault); e != nil {
+	o.scheduleMu.Lock()
+	_, e := o.scheduleTaskLocked(t.Task, t.priority, t.isDefault)
+	o.scheduleMu.Unlock()
+	if e != nil && !errors.Is(e, ErrOrchestratorStopped) {
 		zap.L().Error("reschedule task", zap.String("task", t.Task.Name()), zap.Error(e))
 	}
 
 	return false
 }
 
-// retryTask sets up a task for retry with backoff
-func (o *Orchestrator) retryTask(t *stContainer, retryErr *tasks.TaskRetryError, originalOp *v1.Operation) {
+// retryTaskLocked sets up a task for retry with backoff. Must be called with o.scheduleMu held.
+func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetryError, originalOp *v1.Operation) {
 	t.retryCount++
 	delay := retryErr.Backoff(t.retryCount)
 
@@ -578,14 +799,16 @@ func (o *Orchestrator) retryTask(t *stContainer, retryErr *tasks.TaskRetryError,
 		t.Op = originalOp
 		t.Op.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
 		t.Op.UnixTimeStartMs = t.RunAt.UnixMilli()
-		if err := o.OpLog.Update(t.Op); err != nil {
-			zap.S().Errorf("failed to update operation in oplog: %v", err)
+		if o.OpLog != nil {
+			if err := o.OpLog.Update(t.Op); err != nil {
+				zap.S().Errorf("failed to update operation in oplog: %v", err)
+			}
 		}
 	}
 
 	// Enqueue the task for retry
 	t.RunAt = time.Now().Add(delay)
-	o.taskQueue.Enqueue(t.RunAt, tasks.TaskPriorityDefault, *t)
+	o.taskQueue.Enqueue(t.RunAt, t.priority, *t)
 
 	zap.L().Info("retrying task",
 		zap.String("task", t.Task.Name()),
@@ -742,16 +965,34 @@ func (o *Orchestrator) updateOperationStatus(ctx context.Context, op *v1.Operati
 // (assigned by OpLog.Add inside CreateUnscheduledTask), or 0 when the task produced no
 // operation or was never scheduled.
 func (o *Orchestrator) ScheduleTask(t tasks.Task, priority int, callbacks ...func(error)) (int64, error) {
+	o.scheduleMu.Lock()
+	defer o.scheduleMu.Unlock()
+	return o.scheduleTaskLocked(t, priority, false, callbacks...)
+}
+
+func (o *Orchestrator) scheduleTaskLocked(t tasks.Task, priority int, isDefault bool, callbacks ...func(error)) (int64, error) {
+	o.mu.Lock()
+	stopped := o.stopped
+	o.mu.Unlock()
+	if stopped {
+		return 0, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
+	}
+
 	nextRun, err := o.CreateUnscheduledTask(t, priority, o.curTime())
 	if err != nil {
 		return 0, err
 	}
 	if nextRun.Eq(tasks.NeverScheduledTask) {
+		for _, cb := range callbacks {
+			go cb(nil)
+		}
 		return 0, nil
 	}
 
 	stc := stContainer{
 		ScheduledTask: nextRun,
+		priority:      priority,
+		isDefault:     isDefault,
 		callbacks:     callbacks,
 		createdTime:   o.curTime(),
 	}
@@ -772,7 +1013,11 @@ func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, priority int, curTime
 	nextRun.Task = t
 
 	if nextRun.Op != nil {
-		nextRun.Op.InstanceId = o.config.Instance
+		o.mu.Lock()
+		instanceID := o.config.GetInstance()
+		o.mu.Unlock()
+
+		nextRun.Op.InstanceId = instanceID
 		nextRun.Op.PlanId = t.PlanID()
 		nextRun.Op.RepoId = t.Repo().GetId()
 		nextRun.Op.RepoGuid = t.Repo().GetGuid()
@@ -789,5 +1034,8 @@ func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, priority int, curTime
 func (o *Orchestrator) Config() *v1.Config {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.config == nil {
+		return nil
+	}
 	return proto.Clone(o.config).(*v1.Config)
 }
