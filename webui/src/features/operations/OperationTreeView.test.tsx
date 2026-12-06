@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   OperationListSchema,
   OperationSchema,
@@ -26,10 +26,6 @@ const req = create(GetOperationsRequestSchema, {
 });
 
 describe("OperationTreeView", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("renders empty state cleanly without crashing when no operations exist", async () => {
     vi.mocked(backrestService.getOperations).mockResolvedValue(
       create(OperationListSchema, { operations: [] }),

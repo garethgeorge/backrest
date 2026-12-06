@@ -27,7 +27,11 @@ export default defineConfig({
     {
       name: 'webkit',
       use: { ...devices['Desktop Safari'] },
-      testMatch: ['**/auth-login.spec.ts', '**/page-reload.spec.ts'],
+      testMatch: [
+        '**/auth-login.spec.ts',
+        '**/page-reload.spec.ts',
+        '**/seeded-ui-navigation.spec.ts',
+      ],
     },
   ],
 });

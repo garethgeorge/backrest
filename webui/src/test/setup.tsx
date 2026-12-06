@@ -96,6 +96,7 @@ afterEach(async () => {
   }
   toasterCleanup?.();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   const { resetClientMocks } = await import("./mocks/client");
   resetClientMocks();
 });

@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { useLocation } from "react-router";
 import * as m from "../paraglide/messages";
@@ -70,10 +70,6 @@ const LocationProbe = () => {
 };
 
 describe("Sidebar navigation items", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("truncates long plan IDs while keeping edit button non-shrinking and opening AddPlanModal", async () => {
     const config = makeLongConfig();
     const { user } = renderWithProviders(
