@@ -72,17 +72,13 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 			Error:      rawErr,
 		}
 
-		escapedVars, ok := escapeHookVarsForStyle(vars, shellStylePowerShell).(powershellHookVars)
-		if !ok {
-			t.Fatalf("expected powershellHookVars from escapeHookVarsForStyle")
-		}
-		wantSummary, err := escapedVars.Summary()
+		wantSummary, err := vars.Summary()
 		if err != nil {
-			t.Fatalf("escapedVars.Summary() error = %v", err)
+			t.Fatalf("vars.Summary() error = %v", err)
 		}
 
 		script := fmt.Sprintf(
-			"$summary = {{ .ShellEscape .Summary }}\n$errVal = {{ .Error }}\n[System.IO.File]::WriteAllText(%s, $summary, (New-Object System.Text.UTF8Encoding($false)))\n[System.IO.File]::WriteAllText(%s, $errVal, (New-Object System.Text.UTF8Encoding($false)))\nWrite-Output \"summary-ok\"",
+			"$summary = {{ .ShellEscape .Summary }}\n$errVal = {{ .ShellEscape .Error }}\n[System.IO.File]::WriteAllText(%s, $summary, (New-Object System.Text.UTF8Encoding($false)))\n[System.IO.File]::WriteAllText(%s, $errVal, (New-Object System.Text.UTF8Encoding($false)))\nWrite-Output \"summary-ok\"",
 			quotePowerShell(summaryOut),
 			quotePowerShell(errOut),
 		)
