@@ -250,7 +250,7 @@ export const AddRepoModal = ({
     );
   };
 
-  const validateLocal = async () => {
+  const validateLocal = () => {
     const id = getField(["id"]);
     if (!id?.trim()) {
       throw new Error(m.add_repo_modal_error_repo_name_required());
@@ -267,7 +267,10 @@ export const AddRepoModal = ({
       throw new Error(m.add_repo_modal_error_uri_required());
     }
 
-    await envVarSetValidator(formData);
+    const env = getField(["env"]);
+    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e.trim()))) {
+      throw new Error(m.add_repo_modal_error_env_format());
+    }
 
     const flags = getField(["flags"]);
     if (flags && flags.some((f: string) => !/^\-\-?.*$/.test(f.trim()))) {
@@ -302,7 +305,7 @@ export const AddRepoModal = ({
   const handleOk = async () => {
     setConfirmLoading(true);
     try {
-      await validateLocal();
+      validateLocal();
 
       const repo = fromJson(RepoSchema, formData, {
         ignoreUnknownFields: true,
@@ -345,7 +348,7 @@ export const AddRepoModal = ({
   const handleTest = async () => {
     setConfirmLoading(true);
     try {
-      await validateLocal();
+      validateLocal();
       const repo = fromJson(RepoSchema, formData, {
         ignoreUnknownFields: true,
       });
@@ -726,6 +729,22 @@ export const AddRepoModal = ({
                   placeholder={"KEY=VALUE"}
                   testId="add-repo-env"
                 />
+
+                {(() => {
+                  const missingSchemeEnvHint =
+                    getMissingSchemeEnvVarsHint(formData);
+                  return missingSchemeEnvHint ? (
+                    <StatusBanner
+                      status="info"
+                      data-testid="add-repo-scheme-env-hint"
+                    >
+                      <CText>
+                        {missingSchemeEnvHint}.{" "}
+                        {m.add_repo_modal_hint_external_env_vars()}
+                      </CText>
+                    </StatusBanner>
+                  ) : null;
+                })()}
               </Stack>
             </SectionCard>
           </TwoPaneSection>
@@ -938,9 +957,25 @@ export const AddRepoModal = ({
 };
 
 // Utils
-const cryptoRandomPassword = (): string => {
-  const vals = crypto.getRandomValues(new Uint8Array(64));
-  return btoa(String.fromCharCode(...vals)).slice(0, 48);
+const PASSWORD_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const PASSWORD_LENGTH = 48;
+// Largest multiple of alphabet length (62) fitting in a byte (256): 62 * 4 = 248.
+const UNBIASED_BYTE_LIMIT =
+  Math.floor(256 / PASSWORD_ALPHABET.length) * PASSWORD_ALPHABET.length;
+
+export const cryptoRandomPassword = (length = PASSWORD_LENGTH): string => {
+  const chars: string[] = [];
+  const buf = new Uint8Array(Math.max(length * 2, 16));
+  while (chars.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < length; i++) {
+      if (buf[i] < UNBIASED_BYTE_LIMIT) {
+        chars.push(PASSWORD_ALPHABET[buf[i] % PASSWORD_ALPHABET.length]);
+      }
+    }
+  }
+  return chars.join("");
 };
 
 // Validation Logic
@@ -1021,48 +1056,44 @@ export const hasLocalPasswordConfig = (formData: any): boolean => {
   return false;
 };
 
-const envVarSetValidator = async (formData: any) => {
-  const envVars = formData.env || [];
-  const uri = formData.uri;
-
-  if (!uri) {
-    return;
+export const getMissingSchemeEnvVarsHint = (formData: any): string | null => {
+  const uri = formData?.uri;
+  if (typeof uri !== "string" || !uri) {
+    return null;
   }
-
-  const envVarNames = envVars.map((e: string) => {
-    if (!e) return "";
-    const idx = e.indexOf("=");
-    if (idx === -1) return "";
-    return e.substring(0, idx);
-  });
 
   const schemeIdx = uri.indexOf(":");
   if (schemeIdx === -1) {
-    return;
+    return null;
   }
 
   const scheme = uri.substring(0, schemeIdx);
-  await checkSchemeEnvVars(scheme, envVarNames);
-};
-
-const checkSchemeEnvVars = async (
-  scheme: string,
-  envVarNames: string[],
-): Promise<void> => {
   const expected = expectedEnvVars[scheme];
   if (!expected) {
-    return;
+    return null;
+  }
+
+  const envVars: string[] = Array.isArray(formData?.env) ? formData.env : [];
+  const envVarNames = new Set<string>();
+  for (const entry of envVars) {
+    if (!entry) continue;
+    const idx = entry.indexOf("=");
+    if (idx <= 0) continue;
+    const name = entry.substring(0, idx).trim();
+    const val = entry.substring(idx + 1);
+    if (name.length > 0 && val.length > 0) {
+      envVarNames.add(name);
+    }
   }
 
   const missingVarsCollection: string[][] = [];
-
   for (const possibility of expected) {
     const missingVars = possibility.filter(
-      (envVar) => !envVarNames.includes(envVar),
+      (envVar) => !envVarNames.has(envVar),
     );
 
     if (missingVars.length === 0) {
-      return;
+      return null;
     }
 
     if (missingVars.length < possibility.length) {
@@ -1074,12 +1105,10 @@ const checkSchemeEnvVars = async (
     missingVarsCollection.push(...expected);
   }
 
-  throw new Error(
-    m.add_repo_modal_missing_env_vars_for_scheme({
-      missing: formatMissingEnvVars(missingVarsCollection),
-      scheme,
-    }),
-  );
+  return m.add_repo_modal_missing_env_vars_for_scheme({
+    missing: formatMissingEnvVars(missingVarsCollection),
+    scheme,
+  });
 };
 
 const formatMissingEnvVars = (partialMatches: string[][]): string => {

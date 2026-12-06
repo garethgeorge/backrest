@@ -16,6 +16,8 @@ vi.mock("../../state/buildcfg", async (importOriginal) => {
 
 import {
   AddRepoModal,
+  cryptoRandomPassword,
+  getMissingSchemeEnvVarsHint,
   hasLocalPasswordConfig,
 } from "./AddRepoModal";
 import {
@@ -593,6 +595,246 @@ describe("AddRepoModal", () => {
     expect(errorSpy).toHaveBeenCalledWith(
       m.add_repo_modal_test_error_not_found_on_edit({ uri: "/tmp/wrong-path" }),
     );
+  });
+
+  it("allows submitting an s3: repo without inline AWS env vars while showing a non-blocking scheme env hint that hides once credentials are provided", async () => {
+    const resolvedConfig = makeConfig({
+      repos: [
+        makeRepo({
+          id: "s3-repo",
+          uri: "s3:https://s3.amazonaws.com/my-bucket",
+          password: "secret",
+        }),
+      ],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={null} />,
+      { config: makeConfig() },
+    );
+
+    await fillCreateForm(user, {
+      id: "s3-repo",
+      uri: "s3:https://s3.amazonaws.com/my-bucket",
+      password: "secret",
+    });
+
+    const hint = await screen.findByTestId("add-repo-scheme-env-hint");
+    expect(hint).toBeInTheDocument();
+    expect(hint).toHaveTextContent(/AWS_ACCESS_KEY_ID/);
+    expect(hint).toHaveTextContent(/AWS_SHARED_CREDENTIALS_FILE/);
+
+    // Submit works even with no inline AWS env vars configured.
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+
+    // Supplying AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY hides the scheme hint.
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const firstEnvInput = within(envGroup).getAllByTestId(
+      "add-repo-env-input",
+    )[0];
+    await user.click(firstEnvInput);
+    await user.paste("AWS_ACCESS_KEY_ID=AKIAEXAMPLE");
+
+    // Partial match remains visible asking for AWS_SECRET_ACCESS_KEY.
+    expect(screen.getByTestId("add-repo-scheme-env-hint")).toHaveTextContent(
+      /AWS_SECRET_ACCESS_KEY/,
+    );
+
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInputs = within(envGroup).getAllByTestId("add-repo-env-input");
+    await user.click(envInputs[1]);
+    await user.paste("AWS_SECRET_ACCESS_KEY=supersecret");
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-scheme-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("hides the s3 scheme env hint when AWS_SHARED_CREDENTIALS_FILE is provided", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    await user.click(getUriInput());
+    await user.paste("s3:https://s3.amazonaws.com/my-bucket");
+
+    expect(
+      await screen.findByTestId("add-repo-scheme-env-hint"),
+    ).toBeInTheDocument();
+
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInput = within(envGroup).getByTestId("add-repo-env-input");
+    await user.click(envInput);
+    await user.paste("AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials");
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-scheme-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("blocks submission when an env var entry does not match KEY=VALUE format", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "bad-env-repo",
+      uri: "/tmp/repo",
+      password: "secret",
+    });
+
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInput = within(envGroup).getByTestId("add-repo-env-input");
+    await user.click(envInput);
+    await user.paste("MISSING_EQUALS");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
+    expect(String(content)).toContain(m.add_repo_modal_error_env_format());
+    expect(backrestService.addRepo).not.toHaveBeenCalled();
+  });
+
+  it("Generate button populates a 48-char alphanumeric password and clears the missing-password hint", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_button_generate() }),
+    );
+
+    const pwInput = getPasswordInput();
+    expect(pwInput.value).toMatch(/^[A-Za-z0-9]{48}$/);
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-password-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+});
+
+describe("getMissingSchemeEnvVarsHint", () => {
+  it("returns null for non-cloud schemes or satisfied cloud schemes and returns hint otherwise", () => {
+    expect(getMissingSchemeEnvVarsHint({ uri: "/tmp/local", env: [] })).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({ uri: "sftp:user@host:/repo", env: [] }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({ uri: "s3:https://example/bucket", env: [] }),
+    ).toContain("s3");
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "s3:https://example/bucket",
+        env: ["AWS_SHARED_CREDENTIALS_FILE=/etc/aws/creds"],
+      }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "s3:https://example/bucket",
+        env: ["AWS_SHARED_CREDENTIALS_FILE="],
+      }),
+    ).not.toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "b2:my-bucket",
+        env: ["B2_ACCOUNT_ID=id", "B2_ACCOUNT_KEY=key"],
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("cryptoRandomPassword", () => {
+  it("generates 48-character passwords strictly from [A-Za-z0-9]", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 100; i++) {
+      const pw = cryptoRandomPassword();
+      expect(pw).toHaveLength(48);
+      expect(pw).toMatch(/^[A-Za-z0-9]{48}$/);
+      seen.add(pw);
+    }
+    expect(seen.size).toBe(100);
+  });
+
+  it("uses rejection sampling to avoid modulo bias for bytes >= 248", () => {
+    const spy = vi.spyOn(crypto, "getRandomValues").mockImplementation((arr) => {
+      const bytes = arr as Uint8Array;
+      const sample = [248, 249, 254, 255, 0, 62, 124, 186, 61, 247];
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = sample[i % sample.length];
+      }
+      return arr;
+    });
+
+    try {
+      const pw = cryptoRandomPassword(6);
+      // 248, 249, 254, 255 must be skipped; 0/62/124/186 -> 'A', 61/247 -> '9'.
+      expect(pw).toBe("AAAA99");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("produces an unbiased uniform distribution across all 62 alphabet characters", () => {
+    const alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const counts = new Map<string, number>();
+    for (const ch of alphabet) counts.set(ch, 0);
+
+    const calls = 1292; // 1292 * 48 = 62,016 chars (~1000.26 expected per char)
+    for (let i = 0; i < calls; i++) {
+      const pw = cryptoRandomPassword();
+      for (const ch of pw) {
+        counts.set(ch, (counts.get(ch) ?? 0) + 1);
+      }
+    }
+
+    const total = calls * 48;
+    const expected = total / alphabet.length;
+    let chiSquared = 0;
+    for (const count of counts.values()) {
+      expect(count).toBeGreaterThan(0);
+      chiSquared += (count - expected) ** 2 / expected;
+    }
+    // df = 61: uniform mean = 61, std = ~11; biased modulo has chi2 ~ 470.
+    expect(chiSquared).toBeLessThan(140);
   });
 });
 

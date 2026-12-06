@@ -701,6 +701,7 @@
   "settings_modal_instance_url_is_required": "Instance URL is required",
   "settings_modal_failed_to_add_known_host": "Failed to add known host",
   "add_repo_modal_missing_env_vars_for_scheme": "Missing env vars {missing} for scheme {scheme}",
+  "add_repo_modal_hint_external_env_vars": "If credentials are provided externally (e.g. IAM role, ~/.aws, Docker secrets, or the Backrest process environment), you can ignore this.",
   "hooks_form_list_no_notification": "No notification",
   "hooks_form_list_icon_in_notification_bar": "Icon in notification bar",
   "hooks_form_list_icon_in_notification_bar_sound": "Icon in notification bar + Sound",
