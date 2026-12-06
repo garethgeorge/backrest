@@ -42,7 +42,7 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 	if err != nil {
 		return fmt.Errorf("sending discord message to %q: %w", h.GetActionDiscord().GetWebhookUrl(), err)
 	}
-	zap.S().Debug("Discord response", zap.String("body", body))
+	l.Debug("Discord response", zap.String("body", body))
 	return nil
 }
 

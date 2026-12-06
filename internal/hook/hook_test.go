@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -212,5 +213,111 @@ func TestTasksTriggeredByEvent_DefaultsEmptyPlanIDAndAvoidsDuplicates(t *testing
 	}
 	if got := st1.Op.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_ANY_ERROR {
 		t.Errorf("plan hook condition = %v, want CONDITION_ANY_ERROR", got)
+	}
+}
+
+func TestCloneVarsWithEvent(t *testing.T) {
+	if got := cloneVarsWithEvent(nil, v1.Hook_CONDITION_SNAPSHOT_END); got != nil {
+		t.Fatalf("cloneVarsWithEvent(nil) = %v, want nil", got)
+	}
+
+	var nilPtr *tasks.HookVars
+	if got := cloneVarsWithEvent(nilPtr, v1.Hook_CONDITION_SNAPSHOT_END); got != nilPtr {
+		t.Fatalf("cloneVarsWithEvent((*HookVars)(nil)) = %v, want nil pointer", got)
+	}
+
+	orig := tasks.HookVars{
+		Task:  "backup",
+		Event: v1.Hook_CONDITION_UNKNOWN,
+	}
+	clonedPtr := cloneVarsWithEvent(&orig, v1.Hook_CONDITION_SNAPSHOT_ERROR).(*tasks.HookVars)
+	if clonedPtr == &orig {
+		t.Fatal("expected pointer clone to allocate a new HookVars")
+	}
+	if clonedPtr.Event != v1.Hook_CONDITION_SNAPSHOT_ERROR {
+		t.Fatalf("clonedPtr.Event = %v, want CONDITION_SNAPSHOT_ERROR", clonedPtr.Event)
+	}
+	if orig.Event != v1.Hook_CONDITION_UNKNOWN {
+		t.Fatalf("caller HookVars.Event mutated to %v", orig.Event)
+	}
+
+	type customStruct struct {
+		Event v1.Hook_Condition
+		Msg   string
+	}
+	custom := customStruct{Msg: "hi"}
+	clonedCustom := cloneVarsWithEvent(&custom, v1.Hook_CONDITION_CHECK_ERROR).(*customStruct)
+	if clonedCustom.Event != v1.Hook_CONDITION_CHECK_ERROR || clonedCustom.Msg != "hi" {
+		t.Fatalf("unexpected custom struct clone: %+v", clonedCustom)
+	}
+	if custom.Event != v1.Hook_CONDITION_UNKNOWN {
+		t.Fatalf("caller custom struct Event mutated to %v", custom.Event)
+	}
+
+	if got := cloneVarsWithEvent("raw-string", v1.Hook_CONDITION_ANY_ERROR); got != "raw-string" {
+		t.Fatalf("cloneVarsWithEvent(string) = %v, want raw-string", got)
+	}
+	if rv, ok := cloneVarsWithEvent(orig, v1.Hook_CONDITION_SNAPSHOT_END).(reflect.Value); ok {
+		t.Fatalf("cloneVarsWithEvent leaked reflect.Value: %v", rv)
+	}
+}
+
+func TestTasksTriggeredByEvent_NilAndPointerVarsDoNotPanic(t *testing.T) {
+	var seenBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seenBody = string(b)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := &v1.Config{
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{
+				Id: "repo1",
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: srv.URL,
+								Template:   "event={{ .Event }}",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	vars := tasks.HookVars{Task: "backup", Event: v1.Hook_CONDITION_UNKNOWN}
+	hookTasks, err := TasksTriggeredByEvent(cfg, "repo1", "", nil, []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END}, &vars)
+	if err != nil {
+		t.Fatalf("TasksTriggeredByEvent(&vars) error: %v", err)
+	}
+	runner := hookTestRunner{}
+	ctx := logging.ContextWithWriter(context.Background(), io.Discard)
+	if err := hookTasks[0].Run(ctx, tasks.ScheduledTask{Task: hookTasks[0], Op: &v1.Operation{}}, runner); err != nil {
+		t.Fatalf("Run(&vars) error: %v", err)
+	}
+	if vars.Event != v1.Hook_CONDITION_UNKNOWN {
+		t.Fatalf("caller vars.Event mutated: got %v", vars.Event)
+	}
+	if want := "event=" + v1.Hook_CONDITION_SNAPSHOT_END.String(); seenBody != want {
+		t.Fatalf("rendered body = %q, want %q", seenBody, want)
+	}
+
+	// Nil vars should not panic when running a static template.
+	cfg.Repos[0].Hooks[0].Action.(*v1.Hook_ActionHealthchecks).ActionHealthchecks.Template = "static"
+	hookTasks, err = TasksTriggeredByEvent(cfg, "repo1", "", nil, []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END}, nil)
+	if err != nil {
+		t.Fatalf("TasksTriggeredByEvent(nil) error: %v", err)
+	}
+	if err := hookTasks[0].Run(ctx, tasks.ScheduledTask{Task: hookTasks[0], Op: &v1.Operation{}}, runner); err != nil {
+		t.Fatalf("Run(nil) error: %v", err)
+	}
+	if seenBody != "static" {
+		t.Fatalf("seenBody = %q, want static", seenBody)
 	}
 }
