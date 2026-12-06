@@ -1,7 +1,10 @@
 FROM alpine:latest
 LABEL org.opencontainers.image.source="https://github.com/garethgeorge/backrest"
+ARG TARGETVARIANT
+# Skip rclone selfupdate on arm/v6: rclone selfupdate under QEMU detects ARMv7
+# and installs an ARMv7 binary that SIGILLs on real ARMv6 hardware.
 RUN apk --no-cache add tini ca-certificates curl bash rclone openssh tzdata docker-cli && \
-    rclone selfupdate --stable
+    if [ "$TARGETVARIANT" != "v6" ]; then rclone selfupdate --stable; fi
 RUN mkdir -p /tmp
 
 ARG TARGETPLATFORM
