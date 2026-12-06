@@ -10,7 +10,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/ncruces/go-sqlite3"
@@ -62,7 +61,7 @@ func TestOpenOpLog_MigrationFailureRecovery_RestoresValidBackup(t *testing.T) {
 
 	// Copy the healthy DB to a timestamped backup file containing op1.
 	b1Path := fmt.Sprintf("%s-%s-s%02dm%02d.backup",
-		oplogFile, time.Now().Add(time.Second).Format("20060102.150405.000"), 6, migrations.CurrentVersion)
+		oplogFile, time.Now().Add(time.Second).Format("20060102.150405.000"), 6, oplog.CurrentVersion)
 	rawClean, err := os.ReadFile(oplogFile)
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +230,7 @@ func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 		_ = os.Remove(b)
 	}
 	bPath := fmt.Sprintf("%s-%s-s%02dm%02d.backup",
-		oplogFile, time.Now().Format("20060102.150405.000"), 6, migrations.CurrentVersion)
+		oplogFile, time.Now().Format("20060102.150405.000"), 6, oplog.CurrentVersion)
 	rawClean, err := os.ReadFile(oplogFile)
 	if err != nil {
 		t.Fatal(err)
