@@ -151,6 +151,9 @@ func (s *bidiSyncCommandStream) ConnectStream(ctx context.Context, stream syncCo
 		// (e.g. runSync waiting for the handshake reply) wakes up immediately
 		// instead of waiting out its full timeout.
 		s.SendErrorAndTerminate(err)
+		if termErr := s.Err(); termErr != nil {
+			return termErr
+		}
 		return err
 	}
 	// Publish the transcript so runSync can sign / verify the handshake packet.
@@ -183,7 +186,14 @@ func (s *bidiSyncCommandStream) ConnectStream(ctx context.Context, stream syncCo
 				if errors.Is(err, io.EOF) {
 					err = fmt.Errorf("connection failed or dropped: %w", err)
 				}
+				var syncErr *SyncError
+				if !errors.As(err, &syncErr) {
+					err = NewSyncErrorDisconnected(err)
+				}
 				s.SendErrorAndTerminate(err)
+				if termErr := s.Err(); termErr != nil {
+					return termErr
+				}
 				return err
 			}
 		case <-s.done:
@@ -224,6 +234,14 @@ func establishEncryption(stream syncCommandStreamTrait, isInitiator bool) (syncC
 				},
 			},
 		}); err != nil {
+			// On a Connect bidi stream, Send returns an error wrapping io.EOF when
+			// the underlying HTTP/2 call failed (e.g. dial timeout, TLS error, or
+			// HTTP error status). Call Receive to retrieve the real error cause.
+			if _, ok := stream.(*connect.BidiStreamForClient[v1sync.SyncStreamItem, v1sync.SyncStreamItem]); ok && errors.Is(err, io.EOF) {
+				if _, recvErr := stream.Receive(); recvErr != nil {
+					err = recvErr
+				}
+			}
 			return nil, nil, NewSyncErrorDisconnected(fmt.Errorf("sending KEM public key: %w", err))
 		}
 

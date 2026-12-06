@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/garethgeorge/backrest/gen/go/types"
@@ -26,28 +27,90 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const (
+	defaultSyncDialTimeout         = 15 * time.Second
+	defaultSyncTLSHandshakeTimeout = 15 * time.Second
+	defaultSyncHandshakeTimeout    = 30 * time.Second
+	defaultSyncWriteByteTimeout    = 30 * time.Second
+)
+
 type SyncClient struct {
 	mgr *SyncManager
 
-	syncConfigSnapshot syncConfigSnapshot
-	localInstanceID    string
-	peer               *v1.Multihost_Peer
-	oplog              *oplog.OpLog
-	client             v1syncconnect.BackrestSyncServiceClient
-	reconnectDelay     time.Duration
-	l                  *zap.Logger
+	syncConfigSnapshot  syncConfigSnapshot
+	localInstanceID     string
+	instanceURL         string
+	peer                *v1.Multihost_Peer
+	oplog               *oplog.OpLog
+	reconnectDelay      time.Duration
+	dialTimeout         time.Duration
+	tlsHandshakeTimeout time.Duration
+	handshakeTimeout    time.Duration
+	writeByteTimeout    time.Duration
+	tlsConfig           *tls.Config
+	l                   *zap.Logger
 
 	reconnectAttempts int
+
+	pairingSecretMu sync.Mutex
+	pairingSecret   string
+}
+
+type syncTransportOptions struct {
+	dialTimeout         time.Duration
+	tlsHandshakeTimeout time.Duration
+	writeByteTimeout    time.Duration
+	tlsConfig           *tls.Config
+	onDial              func(net.Conn)
+}
+
+func (o syncTransportOptions) withDefaults() syncTransportOptions {
+	if o.dialTimeout <= 0 {
+		o.dialTimeout = defaultSyncDialTimeout
+	}
+	if o.tlsHandshakeTimeout <= 0 {
+		o.tlsHandshakeTimeout = defaultSyncTLSHandshakeTimeout
+	}
+	if o.writeByteTimeout <= 0 {
+		o.writeByteTimeout = defaultSyncWriteByteTimeout
+	}
+	return o
+}
+
+type syncConnTracker struct {
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (t *syncConnTracker) add(c net.Conn) {
+	t.mu.Lock()
+	t.conns = append(t.conns, c)
+	t.mu.Unlock()
+}
+
+func (t *syncConnTracker) closeAll() {
+	t.mu.Lock()
+	conns := t.conns
+	t.conns = nil
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // newSyncHTTPClient builds the HTTP/2 client used to dial a peer's instance URL.
 // http:// URLs use h2c prior knowledge (plaintext HTTP/2). https:// URLs do a
 // real TLS handshake and require the peer to negotiate "h2" via ALPN, which
-// matches what reverse proxies like Caddy serve on their TLS listeners.
-func newSyncHTTPClient(instanceURL string) (*http.Client, error) {
+// matches what reverse proxies like Caddy and Traefik serve on their TLS listeners.
+func newSyncHTTPClient(instanceURL string, opts syncTransportOptions) (*http.Client, error) {
+	opts = opts.withDefaults()
+	instanceURL = strings.TrimSpace(instanceURL)
 	u, err := url.Parse(instanceURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse instance URL %q: %w", instanceURL, err)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("instance URL %q is missing a host", instanceURL)
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http":
@@ -55,18 +118,61 @@ func newSyncHTTPClient(instanceURL string) (*http.Client, error) {
 			Transport: &http2.Transport{
 				AllowHTTP: true,
 				DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-					var d net.Dialer
-					return d.DialContext(ctx, network, addr)
+					d := net.Dialer{
+						Timeout:   opts.dialTimeout,
+						KeepAlive: 30 * time.Second,
+					}
+					conn, err := d.DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					if opts.onDial != nil {
+						opts.onDial(conn)
+					}
+					return conn, nil
 				},
-				IdleConnTimeout: 300 * time.Second,
-				ReadIdleTimeout: 60 * time.Second,
+				IdleConnTimeout:  300 * time.Second,
+				ReadIdleTimeout:  60 * time.Second,
+				WriteByteTimeout: opts.writeByteTimeout,
 			},
 		}, nil
 	case "https":
 		return &http.Client{
 			Transport: &http2.Transport{
-				IdleConnTimeout: 300 * time.Second,
-				ReadIdleTimeout: 60 * time.Second,
+				TLSClientConfig: opts.tlsConfig,
+				DialTLSContext: func(ctx context.Context, network, addr string, tlsCfg *tls.Config) (net.Conn, error) {
+					d := net.Dialer{
+						Timeout:   opts.dialTimeout,
+						KeepAlive: 30 * time.Second,
+					}
+					rawConn, err := d.DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					tlsConn := tls.Client(rawConn, tlsCfg)
+					tlsCtx, cancel := context.WithTimeout(ctx, opts.tlsHandshakeTimeout)
+					defer cancel()
+					if err := tlsConn.HandshakeContext(tlsCtx); err != nil {
+						_ = rawConn.Close()
+						return nil, fmt.Errorf("TLS handshake with %s: %w", addr, err)
+					}
+					state := tlsConn.ConnectionState()
+					if p := state.NegotiatedProtocol; p != http2.NextProtoTLS {
+						_ = tlsConn.Close()
+						return nil, fmt.Errorf("http2: unexpected ALPN protocol %q; want %q", p, http2.NextProtoTLS)
+					}
+					if !state.NegotiatedProtocolIsMutual {
+						_ = tlsConn.Close()
+						return nil, errors.New("http2: could not negotiate HTTP/2 protocol mutually")
+					}
+					if opts.onDial != nil {
+						opts.onDial(tlsConn)
+					}
+					return tlsConn, nil
+				},
+				IdleConnTimeout:  300 * time.Second,
+				ReadIdleTimeout:  60 * time.Second,
+				WriteByteTimeout: opts.writeByteTimeout,
 			},
 		}, nil
 	default:
@@ -80,27 +186,43 @@ func NewSyncClient(
 	peer *v1.Multihost_Peer,
 	oplog *oplog.OpLog,
 ) (*SyncClient, error) {
-	if peer.GetInstanceUrl() == "" {
+	instanceURL := strings.TrimSpace(peer.GetInstanceUrl())
+	if instanceURL == "" {
 		return nil, errors.New("peer instance URL is required")
 	}
 
-	httpClient, err := newSyncHTTPClient(peer.GetInstanceUrl())
-	if err != nil {
+	opts := syncTransportOptions{
+		dialTimeout:         mgr.syncDialTimeout,
+		tlsHandshakeTimeout: mgr.syncTLSHandshakeTimeout,
+		writeByteTimeout:    mgr.syncWriteByteTimeout,
+		tlsConfig:           mgr.syncTLSConfig,
+	}.withDefaults()
+
+	handshakeTimeout := mgr.syncHandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultSyncHandshakeTimeout
+	}
+
+	// Validate the URL and transport configuration upfront.
+	if _, err := newSyncHTTPClient(instanceURL, opts); err != nil {
 		return nil, err
 	}
-	client := v1syncconnect.NewBackrestSyncServiceClient(
-		httpClient,
-		peer.GetInstanceUrl(),
-	)
+
 	c := &SyncClient{
-		mgr:                mgr,
-		syncConfigSnapshot: snapshot,
-		localInstanceID:    snapshot.config.Instance,
-		peer:               peer,
-		reconnectDelay:     mgr.syncClientRetryDelay,
-		client:             client,
-		oplog:              oplog,
-		l:                  zap.L().Named(fmt.Sprintf("syncclient for %q", peer.GetInstanceId())),
+		mgr:                 mgr,
+		syncConfigSnapshot:  snapshot,
+		localInstanceID:     snapshot.config.Instance,
+		instanceURL:         instanceURL,
+		peer:                peer,
+		reconnectDelay:      mgr.syncClientRetryDelay,
+		dialTimeout:         opts.dialTimeout,
+		tlsHandshakeTimeout: opts.tlsHandshakeTimeout,
+		handshakeTimeout:    handshakeTimeout,
+		writeByteTimeout:    opts.writeByteTimeout,
+		tlsConfig:           opts.tlsConfig,
+		oplog:               oplog,
+		l:                   zap.L().Named(fmt.Sprintf("syncclient for %q", peer.GetInstanceId())),
+		pairingSecret:       peer.GetInitialPairingSecret(),
 	}
 	c.mgr.peerStateManager.SetPeerState(peer.Keyid, newPeerState(peer.InstanceId, peer.Keyid))
 	return c, nil
@@ -114,40 +236,112 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 
 		lastConnect := time.Now()
 
+		sessionCtx, cancelSession := context.WithCancel(ctx)
+		connTracker := &syncConnTracker{}
+		httpClient, err := newSyncHTTPClient(c.instanceURL, syncTransportOptions{
+			dialTimeout:         c.dialTimeout,
+			tlsHandshakeTimeout: c.tlsHandshakeTimeout,
+			writeByteTimeout:    c.writeByteTimeout,
+			tlsConfig:           c.tlsConfig,
+			onDial:              connTracker.add,
+		})
+		if err != nil {
+			cancelSession()
+			c.l.Sugar().Errorf("failed to construct sync HTTP client for peer %q (%s): %v", c.peer.InstanceId, c.peer.Keyid, err)
+			return
+		}
+		rpcClient := v1syncconnect.NewBackrestSyncServiceClient(httpClient, c.instanceURL)
+
+		cmdStream := newBidiSyncCommandStream()
+
+		var handshakeTimedOut atomic.Bool
+		var handshakeTimer *time.Timer
+		if c.handshakeTimeout > 0 {
+			handshakeTimer = time.AfterFunc(c.handshakeTimeout, func() {
+				handshakeTimedOut.Store(true)
+				cmdStream.SendErrorAndTerminate(NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout)))
+				cancelSession()
+			})
+		}
+
+		c.pairingSecretMu.Lock()
+		pairingSecret := c.pairingSecret
+		c.pairingSecretMu.Unlock()
+
 		syncSessionHandler := newSyncHandlerClient(
 			c.l,
 			c.mgr,
 			c.syncConfigSnapshot,
 			c.oplog,
 			c.peer,
+			func() error {
+				if handshakeTimer != nil && !handshakeTimer.Stop() {
+					return NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout))
+				}
+				if handshakeTimedOut.Load() {
+					return NewSyncErrorDisconnected(fmt.Errorf("sync handshake timed out after %v", c.handshakeTimeout))
+				}
+				return nil
+			},
+			func() {
+				c.pairingSecretMu.Lock()
+				c.pairingSecret = ""
+				c.pairingSecretMu.Unlock()
+			},
 		)
 
-		cmdStream := newBidiSyncCommandStream()
-
-		c.l.Sugar().Infof("connecting to peer %q (%s) at %s", c.peer.InstanceId, c.peer.Keyid, c.peer.GetInstanceUrl())
+		c.l.Sugar().Infof("connecting to peer %q (%s) at %s", c.peer.InstanceId, c.peer.Keyid, c.instanceURL)
 
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			err := runSync(
-				ctx,
+				sessionCtx,
 				c.localInstanceID,
 				c.syncConfigSnapshot.identityKey,
 				cmdStream,
 				syncSessionHandler,
 				c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts(),
-				c.peer.GetInitialPairingSecret(),
+				pairingSecret,
 				nil, // client never handles unknown peers
 			)
 			cmdStream.SendErrorAndTerminate(err)
 		}()
 
-		connectErr := cmdStream.ConnectStream(ctx, c.client.Sync(ctx), true /* isInitiator: client side */)
+		rpcStream := rpcClient.Sync(sessionCtx)
+		var closeRespOnce sync.Once
+		closeResp := func() {
+			closeRespOnce.Do(func() {
+				_ = rpcStream.CloseResponse()
+			})
+		}
+		streamWatchDone := make(chan struct{})
+		var streamWatchWg sync.WaitGroup
+		streamWatchWg.Add(1)
+		go func() {
+			defer streamWatchWg.Done()
+			select {
+			case <-sessionCtx.Done():
+				closeResp()
+			case <-streamWatchDone:
+			}
+		}()
 
+		connectErr := cmdStream.ConnectStream(sessionCtx, rpcStream, true /* isInitiator: client side */)
+
+		if handshakeTimer != nil {
+			handshakeTimer.Stop()
+		}
+		cancelSession()
+		close(streamWatchDone)
+		streamWatchWg.Wait()
+		closeResp()
 		// Wait for the runSync goroutine (and its deferred OnConnectionDisconnected)
-		// to fully exit before publishing peer state, so we don't race with it.
+		// to fully exit before closing connections and publishing peer state.
 		wg.Wait()
+		httpClient.CloseIdleConnections()
+		connTracker.closeAll()
 
 		// Always publish a non-CONNECTED peer state on session exit, even when
 		// ConnectStream returns nil. ConnectStream can legitimately return nil if
@@ -161,18 +355,19 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 		state.LastHeartbeat = time.Now()
 		var syncErr *SyncError
 		switch {
+		case ctx.Err() != nil && (connectErr == nil || errors.Is(connectErr, context.Canceled)):
+			// Parent context cancelled — sync is shutting down or restarting due to
+			// a config change. Surface as a clean disconnect rather than an error.
+			state.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
+			state.ConnectionStateMessage = "disconnected"
 		case connectErr == nil:
+			c.l.Sugar().Infof("lost stream connection to peer %q (%s): stream ended unexpectedly", c.peer.InstanceId, c.peer.Keyid)
 			state.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
 			state.ConnectionStateMessage = "disconnected"
 		case errors.As(connectErr, &syncErr):
 			c.l.Sugar().Infof("lost stream connection to peer %q (%s): %v", c.peer.InstanceId, c.peer.Keyid, connectErr)
 			state.ConnectionState = syncErr.State
 			state.ConnectionStateMessage = syncErr.Message.Error()
-		case errors.Is(connectErr, context.Canceled):
-			// Parent context cancelled — sync is shutting down or restarting due to
-			// a config change. Surface as a clean disconnect rather than an error.
-			state.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
-			state.ConnectionStateMessage = "disconnected"
 		default:
 			c.l.Sugar().Infof("lost stream connection to peer %q (%s): %v", c.peer.InstanceId, c.peer.Keyid, connectErr)
 			state.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_ERROR_INTERNAL
@@ -202,9 +397,11 @@ func (c *SyncClient) RunSync(ctx context.Context) {
 		}
 		c.l.Sugar().Infof("disconnected, will retry after %v (attempt %d)", delay, c.reconnectAttempts)
 		c.reconnectAttempts++
+		retryTimer := time.NewTimer(delay)
 		select {
-		case <-time.After(delay):
+		case <-retryTimer.C:
 		case <-ctx.Done():
+			retryTimer.Stop()
 			return
 		}
 	}
@@ -230,6 +427,10 @@ type syncSessionHandlerClient struct {
 
 	// manifestMu prevents sendManifest flow from racing with operations forwarded from the server, sendManifest deletes missing operations so we'd miss any operations created while a flow is in progress.
 	manifestMu sync.Mutex
+
+	onHandshakeComplete    func() error
+	onPairingSecretCleared func()
+	clearPairingSecretOnce sync.Once
 }
 
 func newSyncHandlerClient(
@@ -238,14 +439,18 @@ func newSyncHandlerClient(
 	snapshot syncConfigSnapshot,
 	oplog *oplog.OpLog,
 	peer *v1.Multihost_Peer, // The peer this handler is associated with, must be set before calling OnConnectionEstablished.
+	onHandshakeComplete func() error,
+	onPairingSecretCleared func(),
 ) *syncSessionHandlerClient {
 	return &syncSessionHandlerClient{
-		l:                  l,
-		mgr:                mgr,
-		syncConfigSnapshot: snapshot,
-		localInstanceID:    snapshot.config.Instance,
-		oplog:              oplog,
-		peer:               peer,
+		l:                      l,
+		mgr:                    mgr,
+		syncConfigSnapshot:     snapshot,
+		localInstanceID:        snapshot.config.Instance,
+		oplog:                  oplog,
+		peer:                   peer,
+		onHandshakeComplete:    onHandshakeComplete,
+		onPairingSecretCleared: onPairingSecretCleared,
 
 		canForwardReposSet: make(map[string]struct{}),
 		canForwardPlansSet: make(map[string]struct{}),
@@ -337,6 +542,12 @@ func (c *syncSessionHandlerClient) OnConnectionEstablished(ctx context.Context, 
 	}
 	c.applyPermissions()
 
+	if c.onHandshakeComplete != nil {
+		if err := c.onHandshakeComplete(); err != nil {
+			return err
+		}
+	}
+
 	c.l.Sugar().Infof("sync connection established with peer %q (%s)", peer.InstanceId, peer.Keyid)
 	peerState := c.mgr.peerStateManager.GetPeerState(peer.Keyid).Clone()
 	if peerState == nil {
@@ -346,28 +557,6 @@ func (c *syncSessionHandlerClient) OnConnectionEstablished(ctx context.Context, 
 	peerState.ConnectionStateMessage = "connected"
 	peerState.LastHeartbeat = time.Now()
 	c.mgr.peerStateManager.SetPeerState(peer.Keyid, peerState)
-
-	// Clear the pairing secret from the known host entry now that pairing has succeeded.
-	snapshotHosts := c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts()
-	khIdx := slices.IndexFunc(snapshotHosts, func(kh *v1.Multihost_Peer) bool {
-		return kh.GetKeyid() == peer.GetKeyid()
-	})
-	if khIdx >= 0 && snapshotHosts[khIdx].GetInitialPairingSecret() != "" {
-		if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
-			idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
-				return kh.GetKeyid() == peer.GetKeyid()
-			})
-			if idx >= 0 {
-				cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
-			}
-			cfg.Modno++
-			return cfg, nil
-		}); err != nil {
-			c.l.Sugar().Warnf("failed to clear pairing secret after successful pairing: %v", err)
-		} else {
-			c.l.Sugar().Infof("cleared pairing secret for peer %q after successful connection", peer.InstanceId)
-		}
-	}
 
 	// Send a heartbeat every interval to keep the connection alive.
 	go sendHeartbeats(ctx, stream, env.MultihostHeartbeatInterval())
@@ -460,12 +649,47 @@ func (c *syncSessionHandlerClient) OnConnectionDisconnected() {
 	}
 }
 
+// clearPairingSecretIfNeeded clears the one-time initial pairing secret from
+// the client's known host entry once the server has confirmed authorization by
+// delivering post-handshake stream items (which only happens after
+// handleUnknownPeerPairing commits).
+func (c *syncSessionHandlerClient) clearPairingSecretIfNeeded() {
+	c.clearPairingSecretOnce.Do(func() {
+		if c.onPairingSecretCleared != nil {
+			c.onPairingSecretCleared()
+		}
+		snapshotHosts := c.syncConfigSnapshot.config.GetMultihost().GetKnownHosts()
+		khIdx := slices.IndexFunc(snapshotHosts, func(kh *v1.Multihost_Peer) bool {
+			return kh.GetKeyid() == c.peer.GetKeyid()
+		})
+		if khIdx < 0 || snapshotHosts[khIdx].GetInitialPairingSecret() == "" {
+			return
+		}
+		if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+			idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
+				return kh.GetKeyid() == c.peer.GetKeyid()
+			})
+			if idx >= 0 {
+				cfg.GetMultihost().GetKnownHosts()[idx].InitialPairingSecret = ""
+			}
+			cfg.Modno++
+			return cfg, nil
+		}); err != nil {
+			c.l.Sugar().Warnf("failed to clear pairing secret after successful pairing: %v", err)
+		} else {
+			c.l.Sugar().Infof("cleared pairing secret for peer %q after successful connection", c.peer.InstanceId)
+		}
+	})
+}
+
 func (c *syncSessionHandlerClient) HandleRequestResources(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionRequestResources) error {
+	c.clearPairingSecretIfNeeded()
 	_, _, err := c.sendResourceList(ctx, stream)
 	return err
 }
 
 func (c *syncSessionHandlerClient) HandleHeartbeat(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionHeartbeat) error {
+	c.clearPairingSecretIfNeeded()
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
 	if peerState == nil {
 		return NewSyncErrorInternal(fmt.Errorf("peer state not found for peer %q", c.peer.InstanceId))
@@ -476,6 +700,7 @@ func (c *syncSessionHandlerClient) HandleHeartbeat(ctx context.Context, stream *
 }
 
 func (c *syncSessionHandlerClient) HandleOperationManifest(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionOperationManifest) error {
+	c.clearPairingSecretIfNeeded()
 	// Server re-requested a manifest (e.g. after reconnect). Respond with a fresh one.
 	opCount, err := c.sendManifest(stream)
 	if err != nil {
@@ -486,6 +711,7 @@ func (c *syncSessionHandlerClient) HandleOperationManifest(ctx context.Context, 
 }
 
 func (c *syncSessionHandlerClient) HandleRequestOperationData(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionRequestOperationData) error {
+	c.clearPairingSecretIfNeeded()
 	for idBatch := range ioutil.Batchify(item.GetOpIds(), ioutil.DefaultBatchSize) {
 		ops := make([]*v1.Operation, 0, len(idBatch))
 		for _, id := range idBatch {
@@ -518,6 +744,7 @@ func (c *syncSessionHandlerClient) HandleReceiveOperations(ctx context.Context, 
 }
 
 func (c *syncSessionHandlerClient) HandleReceiveResources(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveResources) error {
+	c.clearPairingSecretIfNeeded()
 	c.l.Sugar().Debugf("received resource list from server: %d repos, %d plans", len(item.GetRepos()), len(item.GetPlans()))
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
 	if peerState == nil {
@@ -537,6 +764,7 @@ func (c *syncSessionHandlerClient) HandleReceiveResources(ctx context.Context, s
 
 // Note unused: there isn't a situation where the host would send its config for information, the host will only call 'SetConfig' to update the config.
 func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveConfig) error {
+	c.clearPairingSecretIfNeeded()
 	c.l.Sugar().Debugf("received remote config: %d repos, %d plans, modno=%d",
 		len(item.GetConfig().GetRepos()), len(item.GetConfig().GetPlans()), item.GetConfig().GetModno())
 	peerState := c.mgr.peerStateManager.GetPeerState(c.peer.Keyid).Clone()
@@ -553,6 +781,7 @@ func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stre
 }
 
 func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionSetConfig) error {
+	c.clearPairingSecretIfNeeded()
 	return c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		snapshot := proto.Clone(cfg).(*v1.Config) // snapshot for change detection
 

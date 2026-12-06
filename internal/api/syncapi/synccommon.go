@@ -94,7 +94,27 @@ func runSync(
 		return err
 	}
 
-	for item := range commandStream.ReadChannel() {
+	readCh := commandStream.ReadChannel()
+	for {
+		var item *v1sync.SyncStreamItem
+		var ok bool
+		// Drain buffered items before checking termination so messages received
+		// immediately prior to stream close are never dropped.
+		select {
+		case item, ok = <-readCh:
+		default:
+			select {
+			case item, ok = <-readCh:
+			case <-commandStream.Done():
+				return commandStream.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if !ok {
+			return commandStream.Err()
+		}
+
 		switch item.GetAction().(type) {
 		case *v1sync.SyncStreamItem_Heartbeat:
 			if err := handler.HandleHeartbeat(ctx, commandStream, item.GetHeartbeat()); err != nil {
@@ -144,7 +164,6 @@ func runSync(
 			return NewSyncErrorProtocol(fmt.Errorf("unknown action type %T in sync stream item", item.GetAction()))
 		}
 	}
-	return nil
 }
 
 // createHandshakePacket builds the post-encryption identity handshake. The

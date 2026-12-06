@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -54,7 +55,10 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 	sessionHandler := newSyncHandlerServer(h.mgr, snapshot, h.mapper)
 	cmdStream := newBidiSyncCommandStream()
 
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		err := runSync(
 			ctx,
 			snapshot.config.Instance,
@@ -68,37 +72,50 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 		cmdStream.SendErrorAndTerminate(err)
 	}()
 
-	if err := cmdStream.ConnectStream(ctx, stream, false /* isInitiator: server side */); err != nil {
-		zap.S().Errorf("sync handler stream error: %v", err)
-		var syncErr *SyncError
-		if errors.As(err, &syncErr) {
-			switch syncErr.State {
-			case v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH:
-				return connect.NewError(connect.CodePermissionDenied, syncErr.Message)
-			case v1sync.ConnectionState_CONNECTION_STATE_ERROR_PROTOCOL:
-				return connect.NewError(connect.CodeInvalidArgument, syncErr.Message)
-			default:
-				return connect.NewError(connect.CodeInternal, syncErr.Message)
-			}
-		}
+	err := cmdStream.ConnectStream(ctx, stream, false /* isInitiator: server side */)
+	wg.Wait()
 
-		if sessionHandler.peer != nil {
+	if err != nil {
+		zap.S().Errorf("sync handler stream error: %v", err)
+	}
+
+	var syncErr *SyncError
+	isSyncErr := errors.As(err, &syncErr)
+
+	// Only mark the peer disconnected if no newer session has already displaced it.
+	if sessionHandler.peer != nil {
+		h.mgr.disconnectServerPeer(sessionHandler.peer.Keyid, sessionHandler.handle, func() *PeerState {
 			peerState := h.mgr.peerStateManager.GetPeerState(sessionHandler.peer.Keyid).Clone()
 			if peerState == nil {
 				peerState = newPeerState(sessionHandler.peer.InstanceId, sessionHandler.peer.Keyid)
 			}
-			if syncErr != nil {
+			switch {
+			case err == nil:
+				peerState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
+				peerState.ConnectionStateMessage = "disconnected"
+			case isSyncErr:
 				peerState.ConnectionState = syncErr.State
 				peerState.ConnectionStateMessage = syncErr.Message.Error()
-			} else if errors.Is(err, context.Canceled) {
+			case errors.Is(err, context.Canceled):
 				peerState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
 				peerState.ConnectionStateMessage = "lost connection"
-			} else {
+			default:
 				peerState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_DISCONNECTED
 				peerState.ConnectionStateMessage = fmt.Sprintf("disconnected: %v", err)
 			}
 			peerState.LastHeartbeat = time.Now()
-			h.mgr.peerStateManager.SetPeerState(sessionHandler.peer.Keyid, peerState)
+			return peerState
+		})
+	}
+
+	if isSyncErr {
+		switch syncErr.State {
+		case v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH:
+			return connect.NewError(connect.CodePermissionDenied, syncErr.Message)
+		case v1sync.ConnectionState_CONNECTION_STATE_ERROR_PROTOCOL:
+			return connect.NewError(connect.CodeInvalidArgument, syncErr.Message)
+		default:
+			return connect.NewError(connect.CodeInternal, syncErr.Message)
 		}
 	}
 
@@ -133,16 +150,27 @@ func newSyncHandlerServer(mgr *SyncManager, snapshot *syncConfigSnapshot, mapper
 var _ syncSessionHandler = (*syncSessionHandlerServer)(nil)
 
 func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, stream *bidiSyncCommandStream, peer *v1.Multihost_Peer) error {
-	// Verify that the peer is in our authorized clients list
-	authorizedClientPeerIdx := slices.IndexFunc(h.snapshot.config.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
+	// Verify that the peer is in our authorized clients list. If the peer was just
+	// paired during handshake authorization, refresh configMgr because the stream's
+	// initial snapshot predates pairing.
+	cfg := h.snapshot.config
+	authorizedClientPeerIdx := slices.IndexFunc(cfg.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
 		return p.InstanceId == peer.InstanceId && p.Keyid == peer.Keyid
 	})
+	if authorizedClientPeerIdx == -1 {
+		if latestCfg, err := h.mgr.configMgr.Get(); err == nil && latestCfg != nil {
+			cfg = latestCfg
+			authorizedClientPeerIdx = slices.IndexFunc(cfg.Multihost.GetAuthorizedClients(), func(p *v1.Multihost_Peer) bool {
+				return p.InstanceId == peer.InstanceId && p.Keyid == peer.Keyid
+			})
+		}
+	}
 	if authorizedClientPeerIdx == -1 {
 		h.l.Sugar().Warnf("rejected a connection from client instance ID %q because it is not authorized", peer.InstanceId)
 		return NewSyncErrorAuth(errors.New("client is not an authorized peer"))
 	}
 
-	h.peer = h.snapshot.config.Multihost.AuthorizedClients[authorizedClientPeerIdx]
+	h.peer = cfg.Multihost.AuthorizedClients[authorizedClientPeerIdx]
 	h.l = zap.L().Named(fmt.Sprintf("syncserver handler for peer %q", h.peer.InstanceId))
 
 	var err error
@@ -152,24 +180,21 @@ func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, 
 		return NewSyncErrorInternal(fmt.Errorf("failed to create permission set for client %q: %w", peer.InstanceId, err))
 	}
 
-	// Configure the state for the connected peer.
-	peerState := newPeerState(peer.InstanceId, h.peer.Keyid)
-	peerState.ConnectionStateMessage = "connected"
-	peerState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
-	peerState.LastHeartbeat = time.Now()
-	h.mgr.peerStateManager.SetPeerState(h.peer.Keyid, peerState)
-
 	h.l.Sugar().Infof("accepted a connection from client instance ID %q", h.peer.InstanceId)
 
-	// Register this peer's stream handle so the API layer can send messages to it.
-	// If a stream is already registered for this key ID (e.g. the previous session
-	// hasn't noticed it's dead yet), kick it so the newest connection wins.
+	// Register this peer's stream handle and publish CONNECTED atomically before
+	// kicking any displaced session so an exiting displaced session cannot
+	// overwrite our CONNECTED PeerState.
 	h.handle = &connectedPeerHandle{
 		stream:      stream,
 		peer:        h.peer,
 		permissions: h.permissions,
 	}
-	if prev := h.mgr.registerConnectedPeer(h.peer.Keyid, h.handle); prev != nil {
+	peerState := newPeerState(peer.InstanceId, h.peer.Keyid)
+	peerState.ConnectionStateMessage = "connected"
+	peerState.ConnectionState = v1sync.ConnectionState_CONNECTION_STATE_CONNECTED
+	peerState.LastHeartbeat = time.Now()
+	if prev := h.mgr.connectServerPeer(h.peer.Keyid, h.handle, peerState); prev != nil {
 		h.l.Sugar().Infof("displacing existing connection for client %q (%s) with newer session", h.peer.InstanceId, h.peer.Keyid)
 		prev.stream.SendErrorAndTerminate(NewSyncErrorDisconnected(errors.New("displaced by newer connection from the same peer")))
 	}
@@ -224,13 +249,13 @@ func (h *syncSessionHandlerServer) OnConnectionEstablished(ctx context.Context, 
 		}
 	}()
 
-	configRepos, configPlans, err := h.sendConfigToClient(stream, h.snapshot.config)
+	configRepos, configPlans, err := h.sendConfigToClient(stream, cfg)
 	if err != nil {
 		return NewSyncErrorInternal(fmt.Errorf("sending initial config to client: %w", err))
 	}
 
 	// Push shared repos to the client
-	sharedRepoCount := h.sendSharedReposToClient(stream, h.snapshot.config)
+	sharedRepoCount := h.sendSharedReposToClient(stream, cfg)
 
 	h.l.Sugar().Infof("sent initial state to client %q: %d repos, %d plans (config); %d shared repos pushed",
 		h.peer.InstanceId, configRepos, configPlans, sharedRepoCount)
@@ -245,13 +270,9 @@ func (h *syncSessionHandlerServer) OnConnectionDisconnected() {
 }
 
 func (h *syncSessionHandlerServer) HandleHeartbeat(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionHeartbeat) error {
-	peerState := h.mgr.peerStateManager.GetPeerState(h.peer.Keyid).Clone()
-	if peerState == nil {
-		return NewSyncErrorInternal(fmt.Errorf("peer state for %q not found", h.peer.Keyid))
-	}
-	peerState.LastHeartbeat = time.Now()
-	h.mgr.peerStateManager.SetPeerState(h.peer.Keyid, peerState)
-	return nil
+	return h.mgr.updateServerPeerState(h.peer.Keyid, h.handle, func(peerState *PeerState) {
+		peerState.LastHeartbeat = time.Now()
+	})
 }
 
 func (h *syncSessionHandlerServer) HandleReceiveOperations(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveOperations) error {
@@ -285,33 +306,23 @@ func (h *syncSessionHandlerServer) HandleReceiveOperations(ctx context.Context, 
 }
 
 func (h *syncSessionHandlerServer) HandleReceiveConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveConfig) error {
-	peerState := h.mgr.peerStateManager.GetPeerState(h.peer.Keyid).Clone()
-	if peerState == nil {
-		return NewSyncErrorInternal(fmt.Errorf("peer state for %q not found", h.peer.Keyid))
-	}
-	peerState.Config = item.GetConfig()
-	h.mgr.peerStateManager.SetPeerState(h.peer.Keyid, peerState)
-	return nil
+	return h.mgr.updateServerPeerState(h.peer.Keyid, h.handle, func(peerState *PeerState) {
+		peerState.Config = item.GetConfig()
+	})
 }
 
 func (h *syncSessionHandlerServer) HandleReceiveResources(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionReceiveResources) error {
 	h.l.Debug("received resource list from client",
 		zap.Any("repos", item.GetRepos()),
 		zap.Any("plans", item.GetPlans()))
-	peerState := h.mgr.peerStateManager.GetPeerState(h.peer.Keyid).Clone()
-	if peerState == nil {
-		return NewSyncErrorInternal(fmt.Errorf("peer state for %q not found", h.peer.Keyid))
-	}
-	repos := item.GetRepos()
-	plans := item.GetPlans()
-	for _, repo := range repos {
-		peerState.KnownRepos[repo.Id] = repo
-	}
-	for _, plan := range plans {
-		peerState.KnownPlans[plan.Id] = plan
-	}
-	h.mgr.peerStateManager.SetPeerState(h.peer.Keyid, peerState)
-	return nil
+	return h.mgr.updateServerPeerState(h.peer.Keyid, h.handle, func(peerState *PeerState) {
+		for _, repo := range item.GetRepos() {
+			peerState.KnownRepos[repo.Id] = repo
+		}
+		for _, plan := range item.GetPlans() {
+			peerState.KnownPlans[plan.Id] = plan
+		}
+	})
 }
 
 func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation, isUpdate bool) error {
