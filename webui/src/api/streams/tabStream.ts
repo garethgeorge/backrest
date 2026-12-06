@@ -7,10 +7,12 @@
 // Rules:
 //   1. A tab may stream while it is visible (brief hides are forgiven for
 //      hiddenGraceMs) and holds the newest claim among Backrest tabs.
-//   2. A tab claims by broadcasting {ts, id} when it gains focus or becomes
-//      visible. The newest claim wins, ties broken by id, so all tabs agree
-//      on the winner. A closing tab broadcasts a release so a visible
-//      survivor can reclaim without waiting for a click.
+//   2. A tab claims by broadcasting {ts, id} when it gains focus, becomes
+//      visible, or returns on pageshow. The newest claim wins, ties broken by
+//      id, so all tabs agree on the winner. A closing/navigating/bfcached tab
+//      stands down immediately on pagehide (aborting any open stream) and
+//      broadcasts a release so a visible survivor can reclaim without waiting
+//      for a click.
 //   3. Every connect attempt starts by telling subscribers to reload from the
 //      API, covering any deltas missed since the previous connection. Reloads
 //      are idempotent and the reconnect backoff bounds their rate.
@@ -65,12 +67,13 @@ type ClaimMsg =
 const newerClaim = (a: Claim, b: Claim) =>
   a.ts !== b.ts ? a.ts > b.ts : a.id > b.id;
 
-/** Tracks rule 1: is this tab visible and holding the newest claim? */
+/** Tracks rule 1: is this tab active, visible, and holding the newest claim? */
 class Eligibility {
   private readonly id = Math.random().toString(36).slice(2);
   /** Newest claim seen from any tab, ours included. */
   private latest: Claim = { ts: 0, id: this.id };
   private visible = true;
+  private pageActive = true;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private channel: BroadcastChannel | null = null;
 
@@ -84,9 +87,9 @@ class Eligibility {
     if (typeof document === "undefined") return; // non-browser: always eligible
     this.visible = !document.hidden;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    window.addEventListener("focus", this.claim);
-    window.addEventListener("pageshow", this.claimIfVisible);
-    window.addEventListener("pagehide", this.release);
+    window.addEventListener("focus", this.onFocus);
+    window.addEventListener("pageshow", this.onPageShow);
+    window.addEventListener("pagehide", this.onPageHide);
     if (typeof BroadcastChannel !== "undefined") {
       try {
         this.channel = new BroadcastChannel(name);
@@ -95,22 +98,24 @@ class Eligibility {
         console.warn(`[tabStream:${name}] BroadcastChannel unusable`, err);
       }
     }
-    this.claimIfVisible();
+    this.claimIfEligible();
   }
 
   get eligible(): boolean {
-    return this.visible && this.latest.id === this.id;
+    return this.pageActive && this.visible && this.latest.id === this.id;
   }
 
   stop() {
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.onVisibilityChange);
-      window.removeEventListener("focus", this.claim);
-      window.removeEventListener("pageshow", this.claimIfVisible);
-      window.removeEventListener("pagehide", this.release);
+      window.removeEventListener("focus", this.onFocus);
+      window.removeEventListener("pageshow", this.onPageShow);
+      window.removeEventListener("pagehide", this.onPageHide);
     }
-    if (this.hiddenTimer !== null) clearTimeout(this.hiddenTimer);
-    this.release();
+    this.clearHiddenTimer();
+    if (this.pageActive) {
+      this.release();
+    }
     if (this.channel) {
       this.channel.onmessage = null;
       this.channel.close();
@@ -133,15 +138,23 @@ class Eligibility {
     });
   }
 
+  private clearHiddenTimer() {
+    if (this.hiddenTimer !== null) {
+      clearTimeout(this.hiddenTimer);
+      this.hiddenTimer = null;
+    }
+  }
+
   private readonly claim = () => {
+    if (!this.pageActive || !this.visible) return;
     const mine: Claim = { ts: Date.now(), id: this.id };
     if (newerClaim(mine, this.latest)) this.latest = mine;
     this.channel?.postMessage({ t: "claim", ...mine } satisfies ClaimMsg);
     this.onChange?.();
   };
 
-  private readonly claimIfVisible = () => {
-    if (this.visible) this.claim();
+  private readonly claimIfEligible = () => {
+    if (this.pageActive && this.visible) this.claim();
   };
 
   private readonly release = () => {
@@ -152,29 +165,73 @@ class Eligibility {
     if (msg.t === "claim") {
       const theirs: Claim = { ts: msg.ts, id: msg.id };
       if (newerClaim(theirs, this.latest)) {
+        const wasEligible = this.eligible;
         this.latest = theirs;
-        this.onChange?.();
+        if (wasEligible) this.onChange?.();
       }
     } else if (msg.id === this.latest.id) {
-      // The streaming tab went away: void its claim, then reclaim if visible.
+      // The streaming tab went away: void its claim, then reclaim if eligible.
       // Concurrent reclaims all broadcast and newest-claim-wins settles on one.
       this.latest = { ts: 0, id: this.id };
-      this.claimIfVisible();
+      this.claimIfEligible();
     }
   }
 
+  private readonly onFocus = () => {
+    if (!this.pageActive || document.hidden) return;
+    this.clearHiddenTimer();
+    const wasVisible = this.visible;
+    this.visible = true;
+    if (!wasVisible || this.latest.id !== this.id) {
+      this.claim();
+    }
+  };
+
+  private readonly onPageShow = () => {
+    const wasEligible = this.eligible;
+    this.pageActive = true;
+    this.clearHiddenTimer();
+    this.visible = !document.hidden;
+    if (!this.visible) {
+      if (wasEligible) this.onChange?.();
+      return;
+    }
+    if (!wasEligible) {
+      this.claim();
+    }
+  };
+
+  private readonly onPageHide = () => {
+    if (!this.pageActive) return;
+    const wasEligible = this.eligible;
+    this.pageActive = false;
+    this.clearHiddenTimer();
+    if (this.latest.id === this.id) {
+      this.latest = { ts: 0, id: this.id };
+    }
+    this.release();
+    if (wasEligible) {
+      this.onChange?.();
+    }
+  };
+
   private readonly onVisibilityChange = () => {
     if (document.hidden) {
+      if (!this.pageActive || !this.visible) return;
       this.hiddenTimer ??= setTimeout(() => {
         this.hiddenTimer = null;
+        const wasEligible = this.eligible;
         this.visible = false;
-        this.onChange?.();
+        if (wasEligible) this.onChange?.();
       }, this.hiddenGraceMs);
     } else {
-      if (this.hiddenTimer !== null) clearTimeout(this.hiddenTimer);
-      this.hiddenTimer = null;
+      this.clearHiddenTimer();
+      const wasVisible = this.visible;
       this.visible = true;
-      this.claim();
+      if (!this.pageActive) return;
+      if (!wasVisible || this.latest.id !== this.id) {
+        this.claim();
+      }
     }
   };
 }
@@ -214,13 +271,38 @@ class TabStreamImpl<T> implements TabStream<T> {
   }
 
   // The whole algorithm: while eligible, hold the stream; park when another
-  // tab claims it or this one is hidden too long; reload around every gap.
+  // tab claims it, the page hides/unloads, or this tab is hidden too long;
+  // reload around every gap.
   private async main(signal: AbortSignal, eligibility: Eligibility) {
+    // Pace consecutive rapid reconnects (e.g. rapid pagehide/pageshow or
+    // visibilitychange flaps) while keeping the first reconnect immediate.
+    let lastConnectAt = 0;
+    let rapidReconnects = 0;
+    const rapidWindowMs = Math.min(this.backoffMs, 1_000);
+    const baseCooldownMs = Math.min(this.backoffMs, 100);
+
     while (!signal.aborted) {
       if (!eligibility.eligible) {
         await eligibility.changed(signal);
         continue;
       }
+
+      const now = Date.now();
+      if (lastConnectAt > 0 && now - lastConnectAt < rapidWindowMs) {
+        rapidReconnects++;
+        if (rapidReconnects > 1) {
+          const delayMs = Math.min(
+            this.backoffMs,
+            baseCooldownMs * 2 ** Math.min(rapidReconnects - 2, 10),
+          );
+          await abortableDelay(delayMs, signal);
+          if (signal.aborted || !eligibility.eligible) continue;
+        }
+      } else {
+        rapidReconnects = 0;
+      }
+
+      lastConnectAt = Date.now();
 
       // Aborts the connection when eligibility may have been lost or on
       // teardown; the loop re-checks the real state either way.
@@ -232,8 +314,10 @@ class TabStreamImpl<T> implements TabStream<T> {
       };
       try {
         this.deliverConnectOrResync(); // rule 3: reload around every gap
+        if (conn.signal.aborted) continue;
         for await (const msg of this.opts.connect(conn.signal)) {
           this.deliverMessage(msg);
+          if (conn.signal.aborted) break;
         }
       } catch (err) {
         if (!conn.signal.aborted) {
@@ -244,10 +328,15 @@ class TabStreamImpl<T> implements TabStream<T> {
         signal.removeEventListener("abort", abortConn);
       }
 
-      // Parked or torn down: the top of the loop handles both. Otherwise the
-      // stream itself ended or errored, so back off before reconnecting.
-      if (signal.aborted || !eligibility.eligible) continue;
+      // Parked, torn down, or aborted by an eligibility change: the top of the
+      // loop parks or paces the next attempt. Otherwise the stream itself
+      // ended or errored, so back off before reconnecting.
+      if (signal.aborted || !eligibility.eligible || conn.signal.aborted) {
+        continue;
+      }
       await abortableDelay(this.backoffMs, signal);
+      lastConnectAt = 0;
+      rapidReconnects = 0;
     }
   }
 
