@@ -796,7 +796,7 @@ esac
 	stc := stContainer{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		createdTime:   time.Now(),
+		resetGen:      orch.queueResetGen,
 	}
 	retried := orch.handleTaskCompletion(&stc, err, originalOp)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")

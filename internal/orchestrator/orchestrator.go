@@ -51,7 +51,7 @@ type Orchestrator struct {
 	OpLog                   *oplog.OpLog
 	repoOrchestrators       map[string]*repo.RepoOrchestrator
 	taskQueue               *queue.TimePriorityQueue[stContainer]
-	lastQueueResetTime      time.Time
+	queueResetGen           uint64 // incremented on each scheduleDefaultTasksLocked; protected by scheduleMu.
 	stopped                 bool
 	logStore                *logstore.LogStore
 	resticBin               string
@@ -115,11 +115,11 @@ func (o *Orchestrator) clearPendingBackupAfterResetLocked(op *v1.Operation) bool
 
 type stContainer struct {
 	tasks.ScheduledTask
-	priority    int
-	isDefault   bool
-	retryCount  int // number of times this task has been retried.
-	createdTime time.Time
-	callbacks   []func(error)
+	priority   int
+	isDefault  bool
+	retryCount int    // number of times this task has been retried.
+	resetGen   uint64 // queueResetGen when scheduled or last preserved across a reset.
+	callbacks  []func(error)
 }
 
 type discardedTask struct {
@@ -427,10 +427,7 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 	}
 
 	zap.L().Info("scheduling default tasks, waiting for task queue reset.")
-	resetTime := o.curTime()
-	o.mu.Lock()
-	o.lastQueueResetTime = resetTime
-	o.mu.Unlock()
+	o.queueResetGen++
 
 	o.pendingBackupAfterReset = make(map[backupKey]int64)
 
@@ -450,9 +447,9 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			})
 			return false
 		}
-		// Refresh createdTime so a preserved one-off task (e.g. if retried later)
+		// Refresh resetGen so a preserved one-off task (e.g. if retried later)
 		// is not treated as predating this reset by handleTaskCompletion.
-		c.createdTime = resetTime
+		c.resetGen = o.queueResetGen
 		return true
 	})
 
@@ -690,6 +687,7 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 	}
 
 	o.untrackScheduledBackupLocked(t.Op)
+	o.clearPendingBackupAfterResetLocked(t.Op)
 
 	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", &tasks.TaskCancelledError{}, status)
 	if t.Op != nil && o.OpLog != nil {
@@ -714,7 +712,7 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 				ScheduledTask: st,
 				priority:      t.priority,
 				isDefault:     t.isDefault,
-				createdTime:   o.curTime(),
+				resetGen:      o.queueResetGen,
 			})
 			if t.isDefault && t.Task != nil && t.Task.Type() == "backup" {
 				o.trackScheduledBackupLocked(st.Op)
@@ -903,12 +901,11 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 	defer o.scheduleMu.Unlock()
 
 	o.mu.Lock()
-	lastQueueResetTime := o.lastQueueResetTime
 	cfg := o.config
 	stopped := o.stopped
 	o.mu.Unlock()
 
-	wasReset := t.createdTime.Before(lastQueueResetTime)
+	wasReset := t.resetGen != o.queueResetGen
 
 	// Handle task retry logic if needed
 	var retryErr *tasks.TaskRetryError
@@ -927,26 +924,31 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 			o.retryTaskLocked(t, retryErr, originalOp)
 			return true // Skip callbacks for retried tasks
 		}
-		o.untrackScheduledBackupLocked(t.Op)
-		o.clearPendingBackupAfterResetLocked(t.Op)
-		return false
+		// Do not clear pendingBackupAfterReset or return early here: if a
+		// deferred active backup cannot retry under its stale task (e.g., repo
+		// renamed while keeping the same GUID), fall through so the deferred
+		// reschedule below schedules the plan from the current config.
 	}
 
 	o.untrackScheduledBackupLocked(t.Op)
 
 	// If a queue reset deferred rescheduling this active scheduled backup,
-	// reschedule from the current config regardless of wall-clock direction.
+	// reschedule from the current config (unless stopped or plan/repo removed).
 	if t.isDefault && t.Task != nil && t.Task.Type() == "backup" && o.clearPendingBackupAfterResetLocked(t.Op) {
 		if !stopped && cfg != nil {
 			key := backupKeyForOp(t.Op)
-			plan := config.FindPlan(cfg, key.planID)
-			repo := config.FindRepoByGUID(cfg, key.repoGUID)
-			if plan != nil && repo != nil && plan.Repo == repo.Id {
-				if _, scheduleErr := o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repo, plan), tasks.TaskPriorityDefault, true); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
-					zap.L().Error("reschedule backup after queue reset", zap.String("plan", key.planID), zap.Error(scheduleErr))
+			if plan := config.FindPlan(cfg, key.planID); plan != nil {
+				if repo := config.FindRepo(cfg, plan.Repo); repo != nil && repo.GetGuid() == key.repoGUID {
+					if _, scheduleErr := o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repo, plan), tasks.TaskPriorityDefault, true); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
+						zap.L().Error("reschedule backup after queue reset", zap.String("plan", key.planID), zap.Error(scheduleErr))
+					}
 				}
 			}
 		}
+		return false
+	}
+
+	if stopped {
 		return false
 	}
 
@@ -1170,7 +1172,7 @@ func (o *Orchestrator) scheduleTaskLocked(t tasks.Task, priority int, isDefault 
 		priority:      priority,
 		isDefault:     isDefault,
 		callbacks:     callbacks,
-		createdTime:   o.curTime(),
+		resetGen:      o.queueResetGen,
 	}
 
 	o.taskQueue.Enqueue(nextRun.RunAt, priority, stc)
