@@ -2,7 +2,6 @@ package syncapi
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -775,6 +774,10 @@ func TestSyncManager_RapidDeleteAndReaddDoesNotDropConfigChange(t *testing.T) {
 	}()
 
 	tryConnect(t, ctx, peerClient, knownHost)
+	oldClient := peerClient.manager.GetSyncClients()[hostKey.Keyid]
+	if oldClient == nil {
+		t.Fatal("expected initial SyncClient to be registered after tryConnect")
+	}
 
 	// Perform a rapid back-to-back delete + re-add while RunSync is busy in stopSync().
 	if err := peerClient.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
@@ -796,14 +799,199 @@ func TestSyncManager_RapidDeleteAndReaddDoesNotDropConfigChange(t *testing.T) {
 
 	testutil.Try(t, ctx, func() error {
 		clients := peerClient.manager.GetSyncClients()
-		if len(clients) != 1 || clients[hostKey.Keyid] == nil {
+		newClient := clients[hostKey.Keyid]
+		if len(clients) != 1 || newClient == nil {
 			return fmt.Errorf("expected SyncClient to be running after rapid delete+readd, got %d clients", len(clients))
+		}
+		if newClient == oldClient {
+			return fmt.Errorf("expected SyncClient to be recreated after delete+readd, got same instance")
 		}
 		st := peerClient.manager.peerStateManager.GetPeerState(hostKey.Keyid)
 		if st == nil || st.ConnectionState != v1sync.ConnectionState_CONNECTION_STATE_CONNECTED {
 			return fmt.Errorf("waiting for CONNECTED state after rapid delete+readd, got %+v", st)
 		}
+		clientCfg, err := peerClient.configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if len(clientCfg.GetMultihost().GetKnownHosts()) != 1 || clientCfg.GetMultihost().GetKnownHosts()[0].GetInitialPairingSecret() != "" {
+			return fmt.Errorf("waiting for InitialPairingSecret to clear on client after rapid delete+readd")
+		}
 		return nil
+	})
+}
+
+func TestSyncServer_HandleUnknownPeerPairing_Idempotent(t *testing.T) {
+	testutil.InstallZapLogger(t)
+
+	newHandshake := func(clientKey *v1.PrivateKey, instanceID, secret string) *v1sync.SyncStreamItem {
+		return &v1sync.SyncStreamItem{
+			Action: &v1sync.SyncStreamItem_Handshake{
+				Handshake: &v1sync.SyncStreamItem_SyncActionHandshake{
+					PublicKey: &v1.PublicKey{
+						Keyid:      clientKey.Keyid,
+						Ed25519Pub: clientKey.Ed25519Pub,
+					},
+					InstanceId:    instanceID,
+					PairingSecret: secret,
+				},
+			},
+		}
+	}
+
+	t.Run("concurrent calls with MaxUses 1 both succeed and increment Modno once", func(t *testing.T) {
+		hostKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := cryptoutil.GeneratePairingSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		peerHost := newPeerUnderTest(t, &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Modno:    5,
+			Instance: defaultHostID,
+			Multihost: &v1.Multihost{
+				Identity: hostKey,
+				PairingTokens: []*v1.Multihost_PairingToken{
+					{
+						Secret:        secret,
+						Label:         "max-uses-1",
+						CreatedAtUnix: time.Now().Unix(),
+						ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+						MaxUses:       1,
+						Permissions: []*v1.Multihost_Permission{
+							{Type: v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS},
+						},
+					},
+				},
+			},
+		})
+		initialCfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialModno := initialCfg.GetModno()
+
+		pairingFn := NewBackrestSyncHandler(peerHost.manager).handleUnknownPeerPairing()
+		handshake := newHandshake(clientKey, defaultClientID, secret)
+
+		start := make(chan struct{})
+		results := make([]*v1.Multihost_Peer, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		for i := range 2 {
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx], errs[idx] = pairingFn(handshake)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("call %d failed unexpectedly: %v", i, err)
+			}
+			if results[i] == nil || results[i].GetKeyid() != clientKey.Keyid || results[i].GetInstanceId() != defaultClientID {
+				t.Fatalf("call %d returned unexpected peer: %+v", i, results[i])
+			}
+		}
+		if !proto.Equal(results[0], results[1]) {
+			t.Fatalf("concurrent calls returned different peers: %+v vs %+v", results[0], results[1])
+		}
+
+		cfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(cfg.GetMultihost().GetAuthorizedClients()); got != 1 {
+			t.Fatalf("expected 1 authorized client, got %d", got)
+		}
+		if got := len(cfg.GetMultihost().GetPairingTokens()); got != 0 {
+			t.Fatalf("expected pairing token to be exhausted and removed once, got %d tokens", got)
+		}
+		if cfg.GetModno() != initialModno+1 {
+			t.Fatalf("expected Modno=%d (single increment), got %d", initialModno+1, cfg.GetModno())
+		}
+	})
+
+	t.Run("repeated call with MaxUses 2 consumes token once and avoids duplicate peer", func(t *testing.T) {
+		hostKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := cryptoutil.GeneratePairingSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		peerHost := newPeerUnderTest(t, &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Modno:    10,
+			Instance: defaultHostID,
+			Multihost: &v1.Multihost{
+				Identity: hostKey,
+				PairingTokens: []*v1.Multihost_PairingToken{
+					{
+						Secret:        secret,
+						Label:         "max-uses-2",
+						CreatedAtUnix: time.Now().Unix(),
+						ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+						MaxUses:       2,
+					},
+				},
+			},
+		})
+		initialCfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialModno := initialCfg.GetModno()
+
+		pairingFn := NewBackrestSyncHandler(peerHost.manager).handleUnknownPeerPairing()
+		handshake := newHandshake(clientKey, defaultClientID, secret)
+
+		p1, err := pairingFn(handshake)
+		if err != nil {
+			t.Fatalf("first pairing call failed: %v", err)
+		}
+		p2, err := pairingFn(handshake)
+		if err != nil {
+			t.Fatalf("second pairing call failed: %v", err)
+		}
+		if !proto.Equal(p1, p2) {
+			t.Fatalf("repeated pairing call returned mismatched peer: %+v vs %+v", p1, p2)
+		}
+
+		cfg, err := peerHost.configMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(cfg.GetMultihost().GetAuthorizedClients()); got != 1 {
+			t.Fatalf("expected 1 authorized client, got %d", got)
+		}
+		if got := len(cfg.GetMultihost().GetPairingTokens()); got != 1 {
+			t.Fatalf("expected 1 remaining pairing token, got %d", got)
+		}
+		if got := cfg.GetMultihost().GetPairingTokens()[0].GetUses(); got != 1 {
+			t.Fatalf("expected token Uses=1 (consumed once), got %d", got)
+		}
+		if cfg.GetModno() != initialModno+1 {
+			t.Fatalf("expected Modno=%d (single increment), got %d", initialModno+1, cfg.GetModno())
+		}
 	})
 }
 
@@ -856,15 +1044,8 @@ func TestSyncStateHandler_SnapshotStreamCompletesCleanly(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Shutdown(context.Background())
 
-	httpClient := &http.Client{
-		Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
-			},
-		},
-	}
+	httpClient := newH2CClient()
+	defer httpClient.CloseIdleConnections()
 	client := v1syncconnect.NewBackrestSyncStateServiceClient(httpClient, "http://"+ln.Addr().String())
 	stream, err := client.GetPeerSyncStatesStream(ctx, connect.NewRequest(&v1sync.SyncStateStreamRequest{
 		Subscribe: false,

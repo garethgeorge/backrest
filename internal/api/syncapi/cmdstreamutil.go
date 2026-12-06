@@ -160,12 +160,14 @@ func (s *bidiSyncCommandStream) ConnectStream(ctx context.Context, stream syncCo
 	s.transcript = transcript
 	close(s.transcriptReady)
 
+	recvDone := make(chan struct{})
 	go func() {
+		defer close(recvDone)
 		defer close(s.recvChan)
 		for {
 			val, err := transport.Receive()
 			if err != nil {
-				s.SendErrorAndTerminate(NewSyncErrorDisconnected(fmt.Errorf("receiving item: %w", err)))
+				s.SendErrorAndTerminate(streamErrorToSyncError("receiving item", err))
 				return
 			}
 			select {
@@ -183,13 +185,25 @@ func (s *bidiSyncCommandStream) ConnectStream(ctx context.Context, stream syncCo
 				continue
 			}
 			if err := transport.Send(item); err != nil {
+				if isInitiator && errors.Is(err, io.EOF) {
+					// On a Connect bidi stream, Send returns an error wrapping io.EOF
+					// when the server ended the stream with an RPC status (such as
+					// CodePermissionDenied). Give the receive goroutine a brief moment
+					// to read that trailing status before falling back to EOF.
+					select {
+					case <-recvDone:
+					case <-s.done:
+					case <-ctx.Done():
+					case <-time.After(250 * time.Millisecond):
+					}
+					if termErr := s.Err(); termErr != nil {
+						return termErr
+					}
+				}
 				if errors.Is(err, io.EOF) {
 					err = fmt.Errorf("connection failed or dropped: %w", err)
 				}
-				var syncErr *SyncError
-				if !errors.As(err, &syncErr) {
-					err = NewSyncErrorDisconnected(err)
-				}
+				err = streamErrorToSyncError("", err)
 				s.SendErrorAndTerminate(err)
 				if termErr := s.Err(); termErr != nil {
 					return termErr
@@ -201,6 +215,27 @@ func (s *bidiSyncCommandStream) ConnectStream(ctx context.Context, stream syncCo
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// streamErrorToSyncError maps Connect RPC error codes from a stream transport
+// back to SyncError states while preserving any existing SyncError wrapper.
+func streamErrorToSyncError(prefix string, err error) error {
+	var syncErr *SyncError
+	if errors.As(err, &syncErr) {
+		return err
+	}
+	wrapped := err
+	if prefix != "" {
+		wrapped = fmt.Errorf("%s: %w", prefix, err)
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodePermissionDenied, connect.CodeUnauthenticated:
+		return NewSyncErrorAuth(wrapped)
+	case connect.CodeInvalidArgument:
+		return NewSyncErrorProtocol(wrapped)
+	default:
+		return NewSyncErrorDisconnected(wrapped)
 	}
 }
 
@@ -242,12 +277,12 @@ func establishEncryption(stream syncCommandStreamTrait, isInitiator bool) (syncC
 					err = recvErr
 				}
 			}
-			return nil, nil, NewSyncErrorDisconnected(fmt.Errorf("sending KEM public key: %w", err))
+			return nil, nil, streamErrorToSyncError("sending KEM public key", err)
 		}
 
 		peerMsg, err := stream.Receive()
 		if err != nil {
-			return nil, nil, NewSyncErrorDisconnected(fmt.Errorf("receiving KEM encapsulation: %w", err))
+			return nil, nil, streamErrorToSyncError("receiving KEM encapsulation", err)
 		}
 		peerSecret := peerMsg.GetEstablishSharedSecret()
 		if peerSecret == nil {
@@ -271,7 +306,7 @@ func establishEncryption(stream syncCommandStreamTrait, isInitiator bool) (syncC
 
 	peerMsg, err := stream.Receive()
 	if err != nil {
-		return nil, nil, NewSyncErrorDisconnected(fmt.Errorf("receiving KEM public key: %w", err))
+		return nil, nil, streamErrorToSyncError("receiving KEM public key", err)
 	}
 	peerSecret := peerMsg.GetEstablishSharedSecret()
 	if peerSecret == nil {
@@ -297,7 +332,7 @@ func establishEncryption(stream syncCommandStreamTrait, isInitiator bool) (syncC
 			},
 		},
 	}); err != nil {
-		return nil, nil, NewSyncErrorDisconnected(fmt.Errorf("sending KEM encapsulation: %w", err))
+		return nil, nil, streamErrorToSyncError("sending KEM encapsulation", err)
 	}
 
 	zap.L().Info("encrypted sync session established (responder)")

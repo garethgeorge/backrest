@@ -2,11 +2,8 @@ package syncapi
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -20,7 +17,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/testutil"
-	"golang.org/x/net/http2"
 )
 
 func TestValidatePairingSecret(t *testing.T) {
@@ -192,8 +188,15 @@ func TestPairingTokenFlow(t *testing.T) {
 	peerHost := newPeerUnderTest(t, peerHostConfig)
 	peerClient := newPeerUnderTest(t, peerClientConfig)
 
-	startRunningSyncAPI(t, peerHost, peerHostAddr)
-	startRunningSyncAPI(t, peerClient, peerClientAddr)
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
 
 	// The client should successfully connect via the pairing token.
 	tryConnect(t, ctx, peerClient, peerClientConfig.Multihost.KnownHosts[0])
@@ -384,8 +387,15 @@ func TestPairingTokenExpiredRejected(t *testing.T) {
 	peerHost := newPeerUnderTest(t, peerHostConfig)
 	peerClient := newPeerUnderTest(t, peerClientConfig)
 
-	startRunningSyncAPI(t, peerHost, peerHostAddr)
-	startRunningSyncAPI(t, peerClient, peerClientAddr)
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
 
 	// Connection should fail with auth error.
 	waitForConnectionState(t, ctx, peerClient, peerClientConfig.Multihost.KnownHosts[0], v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH)
@@ -597,8 +607,15 @@ func TestRepairPeerPreservesLiveBackupProgress(t *testing.T) {
 		_ = peerHost.oplog.Unsubscribe(&hostOplogSub)
 	})
 
-	startRunningSyncAPI(t, peerHost, peerHostAddr)
-	startRunningSyncAPI(t, peerClient, peerClientAddr)
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
 
 	// Phase 1: initial pairing & live OperationBackup progress updates.
 	tryConnect(t, ctx, peerClient, knownHostWithToken(token1, nil))
@@ -799,15 +816,8 @@ func TestRepairPeerPreservesLiveBackupProgress(t *testing.T) {
 
 	// Verify GetPeerSyncStatesStream(subscribe=false) returns the re-paired peer cleanly
 	// without context cancellation errors (used by WebUI reloadPeerStates on reconnect).
-	h2cClient := &http.Client{
-		Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
-			},
-		},
-	}
+	h2cClient := newH2CClient()
+	defer h2cClient.CloseIdleConnections()
 	syncStateClient := v1syncconnect.NewBackrestSyncStateServiceClient(h2cClient, "http://"+peerHostAddr)
 	stream, err := syncStateClient.GetPeerSyncStatesStream(ctx, connect.NewRequest(&v1sync.SyncStateStreamRequest{
 		Subscribe: false,
@@ -894,8 +904,15 @@ func TestNoPairingSecretRejected(t *testing.T) {
 	peerHost := newPeerUnderTest(t, peerHostConfig)
 	peerClient := newPeerUnderTest(t, peerClientConfig)
 
-	startRunningSyncAPI(t, peerHost, peerHostAddr)
-	startRunningSyncAPI(t, peerClient, peerClientAddr)
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWg sync.WaitGroup
+	syncWg.Add(2)
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerHost, peerHostAddr) }()
+	go func() { defer syncWg.Done(); runSyncAPIWithCtx(syncCtx, peerClient, peerClientAddr) }()
+	defer func() {
+		cancelSync()
+		syncWg.Wait()
+	}()
 
 	waitForConnectionState(t, ctx, peerClient, peerClientConfig.Multihost.KnownHosts[0], v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH)
 }
