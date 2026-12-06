@@ -1157,4 +1157,53 @@ func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
 		events := runCase(t, fmt.Errorf("restic failed"))
 		assert.Equal(t, []string{"hook_start", "prepare", "backup", "cleanup", "hook_end"}, events)
 	})
+
+	t.Run("preparation warnings mark operation WARNING and fire warning hook", func(t *testing.T) {
+		var seenConditions []v1.Hook_Condition
+		var seenVarsError string
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{
+			Id:   "docker-plan",
+			Repo: "repo1",
+			Docker: &v1.DockerPlanConfig{
+				Containers: []*v1.DockerContainerTarget{
+					{ContainerName: "pg", AutoSyncMounts: true},
+				},
+			},
+		}
+		cfg := newTestConfig(repo, plan)
+		fake := &fakeRepoOrchestrator{
+			backupResult: &restic.BackupProgressEntry{
+				MessageType: "summary",
+				SnapshotId:  testSnapshotID,
+			},
+		}
+		runner := setupTestRunner(t, cfg, fake)
+		runner.onExecuteHooks = func(ctx context.Context, conds []v1.Hook_Condition, vars HookVars) error {
+			seenConditions = append(seenConditions, conds...)
+			if vars.Error != "" {
+				seenVarsError = vars.Error
+			}
+			return nil
+		}
+		runner.backupPreparer = &fakeBackupPreparer{
+			prepareFn: func(ctx context.Context, p *v1.Plan, dryRun bool) (*BackupPreparation, error) {
+				return &BackupPreparation{
+					Paths:    []string{"/srv/pg/data"},
+					Warnings: []string{"Skipped vol-only:/data — Path /var/lib/docker/volumes/vol/_data is not readable"},
+				}, nil
+			},
+		}
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), st, runner))
+
+		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, st.Op.Status)
+		assert.Contains(t, st.Op.DisplayMessage, "Skipped vol-only:/data")
+		assert.Contains(t, seenVarsError, "Skipped vol-only:/data")
+		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)
+		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_END)
+		assert.NotContains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+	})
 }

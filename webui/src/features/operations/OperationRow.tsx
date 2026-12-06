@@ -243,6 +243,7 @@ export const OperationRow = ({
           snapshotOpId={operation.id}
           repoId={currentRepoId}
           planId={operation.planId}
+          snapshotPaths={snapshotOp.snapshot!.paths}
         />
       ),
     });
@@ -507,6 +508,21 @@ const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
           )}
         </GridItem>
       </SimpleGrid>
+
+      {snapshot.paths.length > 0 && (
+        <Box mt={3} minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted" mb={1}>
+            {m.op_row_paths()}
+          </Text>
+          <Flex gap={1.5} wrap="wrap">
+            {snapshot.paths.map((p, idx) => (
+              <StatusPill key={`${p}-${idx}`} size="xs" tone="mono">
+                {p}
+              </StatusPill>
+            ))}
+          </Flex>
+        </Box>
+      )}
 
       {summary && (
         <>

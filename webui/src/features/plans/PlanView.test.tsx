@@ -262,4 +262,110 @@ describe("PlanView", () => {
       await within(banner).findByText("/var/lib/postgresql/data"),
     ).toBeInTheDocument();
   });
+
+  it("renders skipped ACCESS_NEEDS_MOUNT mounts in DockerContainerBanner while omitting read-only system paths", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-web",
+            name: "demo-web",
+            image: "nginx:alpine",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/tmp/backrest-demo/web-data",
+                destination: "/var/www/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/tmp/backrest-demo/web-data",
+                recommended: true,
+              },
+              {
+                type: "volume",
+                name: "backrest-demo-vol",
+                source: "/var/lib/docker/volumes/backrest-demo-vol/_data",
+                destination: "/var/lib/demo",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+              },
+              {
+                type: "bind",
+                source: "/etc/localtime",
+                destination: "/etc/localtime",
+                rw: false,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                skipReason: "system path",
+                mountHint: "Path /etc/localtime is not readable",
+              },
+            ],
+          }),
+          create(DockerContainerSchema, {
+            id: "cid-vol",
+            name: "demo-vol-only",
+            image: "alpine:latest",
+            state: "running",
+            mounts: [
+              {
+                type: "volume",
+                name: "backrest-demo-vol-only",
+                source:
+                  "/var/lib/docker/volumes/backrest-demo-vol-only/_data",
+                destination: "/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol-only/_data is not readable",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-demo-stack",
+      repo: "test-repo",
+      paths: ["/tmp/backrest-demo/web-data"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          { containerName: "demo-web", autoSyncMounts: true },
+          { containerName: "demo-vol-only", autoSyncMounts: true },
+        ],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const skippedWebVol = await screen.findByTestId(
+      "docker-banner-skipped-mount-demo-web-/var/lib/demo",
+    );
+    expect(skippedWebVol).toHaveTextContent("backrest-demo-vol");
+    expect(skippedWebVol).toHaveTextContent(m.containers_banner_mount_skipped());
+    expect(skippedWebVol).toHaveTextContent(
+      "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+    );
+
+    const skippedVolOnly = screen.getByTestId(
+      "docker-banner-skipped-mount-demo-vol-only-/data",
+    );
+    expect(skippedVolOnly).toHaveTextContent("backrest-demo-vol-only");
+    expect(skippedVolOnly).toHaveTextContent(m.containers_banner_mount_skipped());
+
+    expect(
+      screen.queryByTestId(
+        "docker-banner-skipped-mount-demo-web-/etc/localtime",
+      ),
+    ).not.toBeInTheDocument();
+  });
 });

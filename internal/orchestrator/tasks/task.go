@@ -28,10 +28,12 @@ type RepoOrchestrator interface {
 	RunCommand(ctx context.Context, command string, writer io.Writer) error
 }
 
-// BackupPreparation holds resolved paths and an optional cleanup hook produced before backup runs.
+// BackupPreparation holds resolved paths, non-fatal warnings (which mark the backup
+// operation STATUS_WARNING), and an optional cleanup hook produced before backup runs.
 type BackupPreparation struct {
-	Paths   []string
-	Cleanup func() error
+	Paths    []string
+	Warnings []string
+	Cleanup  func() error
 }
 
 // BackupPreparer prepares backup sources (such as Docker containers and mounts) before restic runs.

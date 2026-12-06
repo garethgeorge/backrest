@@ -271,6 +271,10 @@ func isSystemMountPath(dest, src string) bool {
 	return false
 }
 
+func isAutoSyncEligibleNeedsMount(mp MountPoint) bool {
+	return !isSystemMountPath(mp.Destination, mp.Source) && !(mp.Type == "bind" && !mp.RW)
+}
+
 func formatMountHint(m MountPoint, inContainer bool) string {
 	cleanSrc := cleanDockerPath(m.Source)
 	hasSrc := strings.TrimSpace(m.Source) != "" && cleanSrc != "."

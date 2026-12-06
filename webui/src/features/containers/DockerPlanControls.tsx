@@ -27,6 +27,7 @@ import {
   buildDockerLifecycleHookPair,
   hasDockerHookAction,
   isMountSelected,
+  isSkippedNeedsMount,
   normalizeContainerName,
   setAutoSyncInTarget,
   targetFromContainer,
@@ -138,6 +139,11 @@ export const DockerContainerBanner: React.FC<{
               const effectiveMounts = container
                 ? container.mounts.filter((mt) => isMountSelected(target, mt))
                 : [];
+              const skippedMounts = container
+                ? container.mounts.filter((mt) =>
+                    isSkippedNeedsMount(target, mt),
+                  )
+                : [];
               const offlineEntries =
                 target.cachedDirectPaths?.length
                   ? target.cachedDirectPaths
@@ -193,42 +199,76 @@ export const DockerContainerBanner: React.FC<{
                     )}
                   </Flex>
 
-                  {showMounts && (
-                    <Box
-                      mt={2}
-                      pt={2}
-                      borderTopWidth="1px"
-                      borderColor="border.subtle"
-                    >
-                      {effectiveMounts.length > 0 ? (
-                        <Stack gap={1}>
-                          {effectiveMounts.map((mt) => (
-                            <Flex
-                              key={mt.destination}
-                              align="center"
-                              gap={2}
-                              fontSize="xs"
-                              wrap="wrap"
-                            >
-                              <Code fontSize="xs">{mt.destination}</Code>
-                              {accessModePill(mt.accessMode)}
-                              <Text color="fg.muted" truncate>
-                                {mt.resolvedPath || mt.name || mt.source}
-                              </Text>
-                            </Flex>
-                          ))}
-                        </Stack>
-                      ) : (
-                        <Flex gap={1.5} wrap="wrap">
-                          {offlineEntries.map((entry) => (
-                            <Code key={entry} fontSize="xs">
-                              {entry}
-                            </Code>
-                          ))}
-                        </Flex>
-                      )}
-                    </Box>
-                  )}
+                  {showMounts &&
+                    (effectiveMounts.length > 0 ||
+                      skippedMounts.length > 0 ||
+                      offlineEntries.length > 0) && (
+                      <Box
+                        mt={2}
+                        pt={2}
+                        borderTopWidth="1px"
+                        borderColor="border.subtle"
+                      >
+                        {effectiveMounts.length > 0 ||
+                        skippedMounts.length > 0 ? (
+                          <Stack gap={1}>
+                            {effectiveMounts.map((mt) => (
+                              <Flex
+                                key={mt.destination}
+                                align="center"
+                                gap={2}
+                                fontSize="xs"
+                                wrap="wrap"
+                              >
+                                <Code fontSize="xs">{mt.destination}</Code>
+                                {accessModePill(mt.accessMode)}
+                                <Text color="fg.muted" truncate>
+                                  {mt.resolvedPath || mt.name || mt.source}
+                                </Text>
+                              </Flex>
+                            ))}
+                            {skippedMounts.map((mt) => (
+                              <Flex
+                                key={`skipped-${mt.destination}`}
+                                align="center"
+                                gap={2}
+                                fontSize="xs"
+                                wrap="wrap"
+                                data-testid={`docker-banner-skipped-mount-${targetName}-${mt.destination}`}
+                              >
+                                <Code fontSize="xs">{mt.destination}</Code>
+                                {mt.type === "volume" && mt.name && (
+                                  <StatusPill tone="mono">{mt.name}</StatusPill>
+                                )}
+                                <Tooltip
+                                  content={
+                                    mt.mountHint ||
+                                    m.containers_access_needs_mount_tooltip()
+                                  }
+                                >
+                                  <span>
+                                    <StatusPill tone="warn">
+                                      {m.containers_banner_mount_skipped()}
+                                    </StatusPill>
+                                  </span>
+                                </Tooltip>
+                                <Text color="fg.muted" fontSize="xs" truncate>
+                                  {mt.mountHint || mt.source}
+                                </Text>
+                              </Flex>
+                            ))}
+                          </Stack>
+                        ) : (
+                          <Flex gap={1.5} wrap="wrap">
+                            {offlineEntries.map((entry) => (
+                              <Code key={entry} fontSize="xs">
+                                {entry}
+                              </Code>
+                            ))}
+                          </Flex>
+                        )}
+                      </Box>
+                    )}
                 </Box>
               );
             })}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -332,6 +333,8 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 				Mounts: []MountPoint{
 					{Type: "bind", Source: directDir, Destination: "/config", RW: true},
 					{Type: "volume", Name: "vol-data", Source: "/unreadable/root/vol/_data", Destination: "/var/lib/app", RW: true},
+					{Type: "bind", Source: "/etc/localtime", Destination: "/etc/localtime", RW: false},
+					{Type: "bind", Source: "/unreadable/ro-cfg", Destination: "/etc/app.conf", RW: false},
 				},
 			},
 			"unreadable-only": {
@@ -378,6 +381,31 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 	}
 	if prep.Cleanup != nil {
 		t.Fatalf("expected nil Cleanup for direct-only backup preparation")
+	}
+	if len(prep.Warnings) != 1 || !strings.Contains(prep.Warnings[0], "svc:/var/lib/app") {
+		t.Fatalf("expected 1 auto-sync warning for svc:/var/lib/app (and none for ro bind or system path), got %v", prep.Warnings)
+	}
+
+	// Explicit selection of a read-only unreadable mount does warn when AutoSyncMounts is false.
+	explicitPlan := &v1.Plan{
+		Id:   "docker-svc-explicit",
+		Repo: "r1",
+		Docker: &v1.DockerPlanConfig{
+			Containers: []*v1.DockerContainerTarget{
+				{
+					ContainerName:     "svc",
+					AutoSyncMounts:    false,
+					MountDestinations: []string{"/config", "/etc/app.conf"},
+				},
+			},
+		},
+	}
+	prepExplicit, err := mgr.PrepareBackup(ctx, explicitPlan, false)
+	if err != nil {
+		t.Fatalf("PrepareBackup() explicit error = %v", err)
+	}
+	if len(prepExplicit.Warnings) != 1 || !strings.Contains(prepExplicit.Warnings[0], "svc:/etc/app.conf") {
+		t.Fatalf("expected 1 explicit warning for svc:/etc/app.conf, got %v", prepExplicit.Warnings)
 	}
 
 	// Unreadable-only container fails with clear error rather than copying volumes to staging.

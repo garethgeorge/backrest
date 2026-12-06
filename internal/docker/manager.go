@@ -649,17 +649,24 @@ func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*ta
 	}
 
 	sawNeedsMount := false
+	var warnings []string
 	for _, item := range resolved {
 		classified := make([]*v1.DockerMount, 0, len(item.inspect.Mounts))
 		for _, mp := range item.inspect.Mounts {
 			mt := ClassifyMount(mp, inContainer, mappings, m.probeReadable)
 			classified = append(classified, mt)
 			if mt.AccessMode == v1.DockerMount_ACCESS_NEEDS_MOUNT {
-				wantDest := item.target.AutoSyncMounts || slices.Contains(item.target.MountDestinations, mt.Destination)
+				explicit := slices.Contains(item.target.MountDestinations, mt.Destination)
+				wantDest := explicit || (item.target.AutoSyncMounts && isAutoSyncEligibleNeedsMount(mp))
 				excluded := slices.Contains(item.target.ExcludedMountDestinations, mt.Destination)
 				if wantDest && !excluded {
 					sawNeedsMount = true
 					logf("warning: mount %s on %q requires direct read access: %s", mt.Destination, item.name, mt.MountHint)
+					if mt.MountHint != "" {
+						warnings = append(warnings, fmt.Sprintf("Skipped %s:%s — %s", item.name, mt.Destination, mt.MountHint))
+					} else {
+						warnings = append(warnings, fmt.Sprintf("Skipped %s:%s (not readable)", item.name, mt.Destination))
+					}
 				}
 			}
 		}
@@ -689,7 +696,8 @@ func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*ta
 	}
 
 	return &tasks.BackupPreparation{
-		Paths: paths,
+		Paths:    paths,
+		Warnings: warnings,
 	}, nil
 }
 

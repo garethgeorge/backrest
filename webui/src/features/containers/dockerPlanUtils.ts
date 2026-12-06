@@ -77,6 +77,56 @@ export const isMountSelected = (
   return included.has(mount.destination);
 };
 
+const EXACT_SYSTEM_MOUNT_PATHS = new Set([
+  "/etc/localtime",
+  "/etc/timezone",
+  "/etc/hosts",
+  "/etc/resolv.conf",
+]);
+
+const normalizeMountPath = (raw: string | undefined): string => {
+  if (!raw) return "";
+  const cleaned = "/" + raw.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  return cleaned;
+};
+
+export const isSystemMountPath = (
+  dest: string | undefined,
+  src: string | undefined,
+): boolean => {
+  return (
+    EXACT_SYSTEM_MOUNT_PATHS.has(normalizeMountPath(dest)) ||
+    EXACT_SYSTEM_MOUNT_PATHS.has(normalizeMountPath(src))
+  );
+};
+
+export const isSkippedNeedsMount = (
+  target: DockerContainerTargetJson | undefined,
+  mount: DockerMount,
+): boolean => {
+  if (mount.accessMode !== DockerMount_AccessMode.ACCESS_NEEDS_MOUNT) {
+    return false;
+  }
+  const excluded = new Set(target?.excludedMountDestinations ?? []);
+  if (excluded.has(mount.destination)) {
+    return false;
+  }
+  const included = new Set(target?.mountDestinations ?? []);
+  if (included.has(mount.destination)) {
+    return true;
+  }
+  if (!target?.autoSyncMounts) {
+    return false;
+  }
+  if (isSystemMountPath(mount.destination, mount.source)) {
+    return false;
+  }
+  if (mount.type === "bind" && !mount.rw) {
+    return false;
+  }
+  return true;
+};
+
 export const recomputeTargetDirectPaths = (
   target: DockerContainerTargetJson,
   container: DockerContainer | null | undefined,

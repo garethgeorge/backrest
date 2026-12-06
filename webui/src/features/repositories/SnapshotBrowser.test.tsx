@@ -1,15 +1,21 @@
 import { create } from "@bufbuild/protobuf";
 import { screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
 import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  ListDockerContainersResponseSchema,
   ListSnapshotFilesResponseSchema,
   LsEntrySchema,
   ScheduleTaskResponseSchema,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import * as m from "../../paraglide/messages";
+import { makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
+import { resetDockerContainersStore } from "../containers/useDockerContainers";
 import { RestoreModal, SnapshotBrowser } from "./SnapshotBrowser";
 
 const mockBuildCfg = vi.hoisted(() => ({ isWindows: false }));
@@ -34,6 +40,7 @@ const getTargetInput = (dialog: HTMLElement): HTMLInputElement =>
 
 describe("RestoreModal & SnapshotBrowser", () => {
   beforeEach(() => {
+    resetDockerContainersStore();
     mockBuildCfg.isWindows = false;
     vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
@@ -41,6 +48,10 @@ describe("RestoreModal & SnapshotBrowser", () => {
     vi.mocked(backrestService.restore).mockResolvedValue(
       create(ScheduleTaskResponseSchema, { operationId: 42n }),
     );
+  });
+
+  afterEach(() => {
+    resetDockerContainersStore();
   });
 
   it("denormalizes Windows drive paths in RestoreModal when UI_OS is windows", async () => {
@@ -234,5 +245,424 @@ describe("RestoreModal & SnapshotBrowser", () => {
         target: "A:\\[portable]-backrest-restore-abcdef12",
       }),
     );
+  });
+
+  it("does not show view toggle or fetch Docker containers for non-Docker plans", async () => {
+    vi.mocked(backrestService.listSnapshotFiles).mockResolvedValue(
+      create(ListSnapshotFilesResponseSchema, {
+        path: "/",
+        entries: [
+          create(LsEntrySchema, {
+            name: "data",
+            type: "dir",
+            path: "/data",
+          }),
+        ],
+      }),
+    );
+
+    const cfg = makeConfig({
+      repos: [makeRepo({ id: "repo1", guid: "g1" })],
+      plans: [
+        makePlan({
+          id: "regular-plan",
+          repo: "repo1",
+          paths: ["/data"],
+        }),
+      ],
+    });
+
+    renderWithProviders(
+      <SnapshotBrowser
+        repoId="repo1"
+        planId="regular-plan"
+        snapshotId="snap123"
+        snapshotPaths={["/data"]}
+      />,
+      { config: cfg },
+    );
+
+    expect(await screen.findByText("data")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("snapshot-browser-view-mode"),
+    ).not.toBeInTheDocument();
+    expect(backrestService.listDockerContainers).not.toHaveBeenCalled();
+  });
+
+  it("groups Docker snapshots by container, shows skipped unreadable mounts and Other paths, expands mounts directly, and toggles to Filesystem", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-web",
+            name: "demo-web",
+            image: "nginx:alpine",
+            state: "running",
+            composeProject: "demo-stack",
+            composeService: "web",
+            mounts: [
+              {
+                type: "bind",
+                source: "/tmp/backrest-demo/web-data",
+                destination: "/var/www/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/tmp/backrest-demo/web-data",
+                recommended: true,
+              },
+              {
+                type: "volume",
+                name: "backrest-demo-vol",
+                source: "/var/lib/docker/volumes/backrest-demo-vol/_data",
+                destination: "/var/lib/demo",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/volumes/backrest-demo-vol/_data",
+                recommended: true,
+              },
+            ],
+          }),
+          create(DockerContainerSchema, {
+            id: "cid-vol-only",
+            name: "demo-vol-only",
+            image: "alpine:latest",
+            state: "running",
+            mounts: [
+              {
+                type: "volume",
+                name: "backrest-demo-vol-only",
+                source:
+                  "/var/lib/docker/volumes/backrest-demo-vol-only/_data",
+                destination: "/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol-only/_data is not readable",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    vi.mocked(backrestService.listSnapshotFiles).mockImplementation(
+      async (req: any) => {
+        if (req.path === "/tmp/backrest-demo/web-data/") {
+          return create(ListSnapshotFilesResponseSchema, {
+            path: "/tmp/backrest-demo/web-data/",
+            entries: [
+              create(LsEntrySchema, {
+                name: "web-data",
+                type: "dir",
+                path: "/tmp/backrest-demo/web-data",
+              }),
+              create(LsEntrySchema, {
+                name: "index.html",
+                type: "file",
+                path: "/tmp/backrest-demo/web-data/index.html",
+                size: 128n,
+              }),
+            ],
+          });
+        }
+        if (req.path === "/") {
+          return create(ListSnapshotFilesResponseSchema, {
+            path: "/",
+            entries: [
+              create(LsEntrySchema, {
+                name: "tmp",
+                type: "dir",
+                path: "/tmp",
+              }),
+            ],
+          });
+        }
+        return create(ListSnapshotFilesResponseSchema, {
+          path: req.path,
+          entries: [],
+        });
+      },
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-demo-stack",
+      repo: "repo1",
+      paths: [
+        "/tmp/backrest-demo/web-data",
+        "/volumes/backrest-demo-vol/_data",
+      ],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          { containerName: "demo-web", autoSyncMounts: true },
+          { containerName: "demo-vol-only", autoSyncMounts: true },
+        ],
+      }),
+    });
+
+    const cfg = makeConfig({
+      repos: [makeRepo({ id: "repo1", guid: "g1" })],
+      plans: [dockerPlan],
+    });
+
+    const { user } = renderWithProviders(
+      <SnapshotBrowser
+        repoId="repo1"
+        planId="docker-demo-stack"
+        snapshotId="snap-docker-1"
+        snapshotPaths={[
+          "/tmp/backrest-demo/web-data",
+          "/volumes/backrest-demo-vol/_data",
+          "/extra/legacy-dir",
+        ]}
+      />,
+      { config: cfg },
+    );
+
+    const viewToggle = await screen.findByTestId("snapshot-browser-view-mode");
+    expect(
+      within(viewToggle).getByRole("button", {
+        name: m.snapshot_browser_view_by_container(),
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Mounts from live Docker discovery, skipped volume notice, and unmatched legacy path appear.
+    expect(await screen.findByText("/var/www/data")).toBeInTheDocument();
+    expect(
+      screen.getByText("/tmp/backrest-demo/web-data"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("/var/lib/demo")).toBeInTheDocument();
+    expect(screen.getByText("backrest-demo-vol")).toBeInTheDocument();
+    expect(screen.getByText("demo-vol-only")).toBeInTheDocument();
+    const skippedRow = screen.getByTestId(
+      "snapshot-skipped-mount-demo-vol-only-/data",
+    );
+    expect(skippedRow).toHaveTextContent("backrest-demo-vol-only");
+    expect(skippedRow).toHaveTextContent(
+      m.snapshot_browser_mount_not_backed_up(),
+    );
+    expect(screen.getByText(m.snapshot_browser_other_paths())).toBeInTheDocument();
+    expect(screen.getByText("/extra/legacy-dir")).toBeInTheDocument();
+
+    // Does not query "/" while in By Container mode.
+    expect(backrestService.listSnapshotFiles).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/" }),
+    );
+
+    // Expanding a mount queries its real snapshot path and displays nested files.
+    await user.click(screen.getByText("/var/www/data"));
+    await waitFor(() =>
+      expect(backrestService.listSnapshotFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/tmp/backrest-demo/web-data/" }),
+      ),
+    );
+    const indexLabel = await screen.findByText("index.html");
+
+    // Trigger Restore on nested file -> RestoreModal targets real snapshot path.
+    const indexRow = indexLabel.closest(
+      '[data-testid="snapshot-browser-entry"]',
+    ) as HTMLElement;
+    await user.click(within(indexRow).getByRole("button"));
+    await user.click(await screen.findByTestId("snapshot-restore"));
+    let dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("/tmp/backrest-demo/web-data/index.html");
+    await user.click(
+      within(dialog).getByRole("button", { name: m.button_cancel() }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    // Trigger Restore directly on mount root -> RestoreModal targets real mount snapshot path.
+    const mountRow = screen
+      .getByText("/var/www/data")
+      .closest('[data-testid="snapshot-browser-entry"]') as HTMLElement;
+    await user.click(within(mountRow).getByRole("button"));
+    await user.click(await screen.findByTestId("snapshot-restore"));
+    dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("/tmp/backrest-demo/web-data");
+    await user.click(
+      within(dialog).getByRole("button", { name: m.button_cancel() }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    // Switching to Filesystem mode loads "/" and displays the filesystem root.
+    await user.click(
+      within(viewToggle).getByRole("button", {
+        name: m.snapshot_browser_view_filesystem(),
+      }),
+    );
+    await waitFor(() =>
+      expect(backrestService.listSnapshotFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/" }),
+      ),
+    );
+    expect(await screen.findByText("tmp")).toBeInTheDocument();
+
+    // Switching back to By Container restores container groups cleanly.
+    await user.click(
+      within(viewToggle).getByRole("button", {
+        name: m.snapshot_browser_view_by_container(),
+      }),
+    );
+    expect(await screen.findByText("demo-web")).toBeInTheDocument();
+    expect(screen.getByText("index.html")).toBeInTheDocument();
+  });
+
+  it("handles shared host bind mounts across two containers without TreeView key collisions", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-web",
+            name: "web",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/srv/shared",
+                destination: "/app/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/srv/shared",
+                recommended: true,
+              },
+            ],
+          }),
+          create(DockerContainerSchema, {
+            id: "cid-worker",
+            name: "worker",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/srv/shared",
+                destination: "/worker/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/srv/shared",
+                recommended: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    vi.mocked(backrestService.listSnapshotFiles).mockResolvedValue(
+      create(ListSnapshotFilesResponseSchema, {
+        path: "/srv/shared/",
+        entries: [
+          create(LsEntrySchema, {
+            name: "shared.txt",
+            type: "file",
+            path: "/srv/shared/shared.txt",
+            size: 64n,
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-shared",
+      repo: "repo1",
+      paths: ["/srv/shared"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          { containerName: "web", autoSyncMounts: true },
+          { containerName: "worker", autoSyncMounts: true },
+        ],
+      }),
+    });
+
+    const { user } = renderWithProviders(
+      <SnapshotBrowser
+        repoId="repo1"
+        planId="docker-shared"
+        snapshotId="snap-shared"
+        snapshotPaths={["/srv/shared"]}
+      />,
+      {
+        config: makeConfig({
+          repos: [makeRepo({ id: "repo1", guid: "g1" })],
+          plans: [dockerPlan],
+        }),
+      },
+    );
+
+    const appMountLabel = await screen.findByText("/app/data");
+    const workerMountLabel = screen.getByText("/worker/data");
+
+    const appBranch = document.querySelector(
+      '[data-part="branch"][data-value="container:web::mount:/app/data::/srv/shared"]',
+    ) as HTMLElement;
+    const workerBranch = document.querySelector(
+      '[data-part="branch"][data-value="container:worker::mount:/worker/data::/srv/shared"]',
+    ) as HTMLElement;
+    expect(appBranch).toBeTruthy();
+    expect(workerBranch).toBeTruthy();
+
+    await user.click(appMountLabel);
+    await waitFor(() =>
+      expect(appBranch).toHaveAttribute("data-state", "open"),
+    );
+    expect(workerBranch).toHaveAttribute("data-state", "closed");
+    expect(await within(appBranch).findByText("shared.txt")).toBeVisible();
+
+    await user.click(workerMountLabel);
+    await waitFor(() =>
+      expect(workerBranch).toHaveAttribute("data-state", "open"),
+    );
+    expect(await within(workerBranch).findByText("shared.txt")).toBeVisible();
+    expect(screen.getAllByText("shared.txt")).toHaveLength(2);
+  });
+
+  it("falls back to target.cachedDirectPaths when Docker daemon is unavailable", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: false,
+        containers: [],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-offline",
+      repo: "repo1",
+      paths: ["/srv/pg/data", "/srv/unmapped"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          {
+            containerName: "pg-offline",
+            autoSyncMounts: true,
+            cachedDirectPaths: ["/srv/pg/data"],
+          },
+        ],
+      }),
+    });
+
+    renderWithProviders(
+      <SnapshotBrowser
+        repoId="repo1"
+        planId="docker-offline"
+        snapshotId="snap-offline"
+        snapshotPaths={["/srv/pg/data", "/srv/unmapped"]}
+      />,
+      {
+        config: makeConfig({
+          repos: [makeRepo({ id: "repo1", guid: "g1" })],
+          plans: [dockerPlan],
+        }),
+      },
+    );
+
+    expect(await screen.findByText("pg-offline")).toBeInTheDocument();
+    expect(screen.getByText("/srv/pg/data")).toBeInTheDocument();
+    expect(screen.getByText(m.snapshot_browser_other_paths())).toBeInTheDocument();
+    expect(screen.getByText("/srv/unmapped")).toBeInTheDocument();
   });
 });

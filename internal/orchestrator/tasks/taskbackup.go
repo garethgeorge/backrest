@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -167,6 +168,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	}
 
 	effectivePlan := plan
+	var prepWarnings []string
 	var prepCleanup func() error
 	var cleanupOnce sync.Once
 	var cleanupErr error
@@ -186,6 +188,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 				return notifyError(fmt.Errorf("prepare backup: %w", prepErr), HookVars{})
 			}
 			if prep != nil {
+				prepWarnings = prep.Warnings
 				prepCleanup = prep.Cleanup
 				effectivePlan = proto.Clone(plan).(*v1.Plan)
 				effectivePlan.Paths = prep.Paths
@@ -316,7 +319,27 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		}
 	}
 
-	if err == nil {
+	if len(prepWarnings) > 0 {
+		var warnMsg string
+		if len(prepWarnings) == 1 {
+			warnMsg = prepWarnings[0]
+		} else {
+			warnMsg = fmt.Sprintf("Skipped %d unreadable mount(s):\n%s", len(prepWarnings), strings.Join(prepWarnings, "\n"))
+		}
+		op.Status = v1.OperationStatus_STATUS_WARNING
+		if op.DisplayMessage != "" {
+			op.DisplayMessage += "\n" + warnMsg
+		} else {
+			op.DisplayMessage = warnMsg
+		}
+		if vars.Error != "" {
+			vars.Error += "; " + warnMsg
+		} else {
+			vars.Error = warnMsg
+		}
+	}
+
+	if err == nil && len(prepWarnings) == 0 {
 		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 	} else {
 		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)
