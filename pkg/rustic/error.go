@@ -64,20 +64,21 @@ type errorMessageCollector struct {
 }
 
 func (e *errorMessageCollector) Write(p []byte) (int, error) {
+	origLen := len(p)
 	if e.Output == nil {
 		e.Output = &bytes.Buffer{}
 	}
 	if e.Output.Len() >= outputBufferLimit {
-		e.DroppedBytes += len(p)
-		return len(p), nil
+		e.DroppedBytes += origLen
+		return origLen, nil
 	}
 	remaining := outputBufferLimit - e.Output.Len()
-	if len(p) > remaining {
-		e.DroppedBytes += len(p) - remaining
+	if origLen > remaining {
+		e.DroppedBytes += origLen - remaining
 		p = p[:remaining]
 	}
 	_, _ = e.Output.Write(p)
-	return len(p), nil
+	return origLen, nil
 }
 
 func (e *errorMessageCollector) AddOutputToError(err error) error {

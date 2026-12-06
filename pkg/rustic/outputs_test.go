@@ -2,6 +2,7 @@ package rustic
 
 import (
 	"bytes"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -194,5 +195,43 @@ func TestParseRepoInfoOutput(t *testing.T) {
 	}
 	if math.Abs(stats.CompressionRatio-2.0) > 1e-6 || math.Abs(stats.CompressionSpaceSaving-50.0) > 1e-6 {
 		t.Fatalf("unexpected compression stats: %+v", stats)
+	}
+}
+
+func TestErrorMessageCollector_TruncatesWithoutShortWrite(t *testing.T) {
+	var c errorMessageCollector
+
+	first := bytes.Repeat([]byte("a"), outputBufferLimit-10)
+	n, err := c.Write(first)
+	if err != nil || n != len(first) {
+		t.Fatalf("first Write() = (%d, %v), want (%d, nil)", n, err, len(first))
+	}
+
+	// Straddle outputBufferLimit: must capture remaining 10 bytes and report full len written.
+	second := bytes.Repeat([]byte("b"), 25)
+	n, err = c.Write(second)
+	if err != nil || n != len(second) {
+		t.Fatalf("second Write() = (%d, %v), want (%d, nil)", n, err, len(second))
+	}
+	if c.Output.Len() != outputBufferLimit {
+		t.Fatalf("Output.Len() = %d, want %d", c.Output.Len(), outputBufferLimit)
+	}
+	if c.DroppedBytes != 15 {
+		t.Fatalf("DroppedBytes = %d, want 15", c.DroppedBytes)
+	}
+
+	// Simulate MultiWriter + io.Copy piping >3x outputBufferLimit (as exec.Cmd stderr does).
+	var c2 errorMessageCollector
+	var sink bytes.Buffer
+	payload := bytes.Repeat([]byte("x"), outputBufferLimit*3+123)
+	written, err := io.Copy(io.MultiWriter(&c2, &sink), bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("io.Copy(MultiWriter) failed (short write regression?): %v", err)
+	}
+	if written != int64(len(payload)) || sink.Len() != len(payload) {
+		t.Fatalf("io.Copy copied %d (sink=%d), want %d", written, sink.Len(), len(payload))
+	}
+	if c2.Output.Len() != outputBufferLimit || c2.DroppedBytes != len(payload)-outputBufferLimit {
+		t.Fatalf("unexpected truncated stats: len=%d dropped=%d", c2.Output.Len(), c2.DroppedBytes)
 	}
 }
