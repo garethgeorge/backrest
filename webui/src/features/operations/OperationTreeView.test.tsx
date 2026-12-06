@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationListSchema,
@@ -214,5 +215,65 @@ describe("OperationTreeView", () => {
     await waitFor(() => expect(errorSpy).toHaveBeenCalled());
     const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
     expect(String(content)).toContain("clear history boom");
+  });
+
+  it("does not remount tree leaves when an unrelated parent re-renders", async () => {
+    const ops = [0, 5, 60].map((dayOffset, idx) => {
+      const id = idx + 1;
+      return create(OperationSchema, {
+        id: BigInt(id),
+        flowId: BigInt(id),
+        repoId: "repo1",
+        repoGuid: "guid1",
+        planId: "plan1",
+        instanceId: "test-instance",
+        snapshotId: `snap-${id}`,
+        status: OperationStatus.STATUS_SUCCESS,
+        // Spread the ops across days/months so they sit under separate tree
+        // branches, like a real history.
+        unixTimeStartMs: BigInt(1_700_000_000_000 + dayOffset * 86_400_000 + id),
+        unixTimeEndMs: BigInt(1_700_000_500_000 + dayOffset * 86_400_000 + id),
+        op: { case: "operationBackup", value: { dryRun: false } },
+      });
+    });
+
+    vi.mocked(backrestService.getOperations).mockResolvedValue(
+      create(OperationListSchema, { operations: ops }),
+    );
+
+    // Recreates the operations request on every render (the pattern RepoView
+    // used before the fix): req identity churn must not remount the tree.
+    const Harness = () => {
+      const [tick, setTick] = useState(0);
+      const harnessReq = create(GetOperationsRequestSchema, {
+        selector: { repoGuid: "guid1" },
+        lastN: 500n,
+      });
+      return (
+        <>
+          <button data-testid="tick" onClick={() => setTick(tick + 1)}>
+            tick
+          </button>
+          <OperationTreeView req={harnessReq} />
+        </>
+      );
+    };
+
+    const { user } = renderWithProviders(<Harness />, { config });
+
+    const leaves = () => screen.getAllByTestId("tree-node");
+    await waitFor(() => expect(leaves()).toHaveLength(3));
+    const before = leaves();
+
+    // Two unrelated parent re-renders, each with a fresh req object.
+    await user.click(screen.getByTestId("tick"));
+    await user.click(screen.getByTestId("tick"));
+
+    const after = leaves();
+    expect(after).toHaveLength(3);
+    // Same DOM nodes, i.e. the leaves were not remounted.
+    for (let i = 0; i < before.length; i++) {
+      expect(after[i]).toBe(before[i]);
+    }
   });
 });
