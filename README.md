@@ -85,6 +85,9 @@ curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.
 # Install the binary into a custom directory (or set BACKREST_BIN_DIR)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --bin-dir "$HOME/.local/bin"
 
+# Install a specific release or beta prerelease tag (or set BACKREST_VERSION)
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --version v1.15.0-beta.1
+
 # Uninstall (removes service, autostart entry, and installed binary)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
@@ -136,6 +139,7 @@ sudo systemctl enable --now backrest@$USER.service
 Image: `ghcr.io/garethgeorge/backrest` (also on [Docker Hub](https://hub.docker.com/r/garethgeorge/backrest)).
 - Includes rclone and common Unix utilities
 - For a minimal image, use `ghcr.io/garethgeorge/backrest:scratch`
+- For prerelease/beta testing, use `:beta`, `:beta-scratch`, `:beta-flock`, or a pinned prerelease tag (e.g. `:v1.15.0-beta.1`)
 
 ### Docker Compose
 

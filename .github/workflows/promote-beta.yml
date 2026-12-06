@@ -1,0 +1,228 @@
+name: Promote Beta to Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      beta_tag:
+        description: "Existing prerelease tag to promote (e.g. v1.15.0-beta.2)"
+        required: true
+        type: string
+      allow_tag_behind_main:
+        description: "Tag the beta commit directly if main has newer commits (or no matching release PR exists)"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Preview promotion plan without merging or tagging"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  promote-beta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify release token
+        if: ${{ !inputs.dry_run }}
+        env:
+          RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -z "${RELEASE_PLEASE_TOKEN:-}" ]; then
+            echo "::error::secrets.RELEASE_PLEASE_TOKEN must be configured so merging/tagging triggers release-please and release workflows."
+            exit 1
+          fi
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ inputs.dry_run && github.token || secrets.RELEASE_PLEASE_TOKEN }}
+
+      - name: Validate and resolve promotion plan
+        id: plan
+        env:
+          BETA_TAG_INPUT: ${{ inputs.beta_tag }}
+          ALLOW_TAG_BEHIND_MAIN: ${{ inputs.allow_tag_behind_main }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          git fetch origin main --tags --force
+
+          raw_tag="$(printf '%s' "$BETA_TAG_INPUT" | tr -d '[:space:]')"
+          beta_tag="v${raw_tag#v}"
+          if [[ ! "$beta_tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid prerelease tag '$BETA_TAG_INPUT'. Expected format like v1.15.0-beta.1."
+            exit 1
+          fi
+
+          stable_version="${BASH_REMATCH[1]}"
+          stable_tag="v${stable_version}"
+
+          if ! git rev-parse -q --verify "refs/tags/${beta_tag}" >/dev/null; then
+            echo "::error::Beta tag '${beta_tag}' does not exist."
+            exit 1
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${stable_tag}" >/dev/null; then
+            echo "::error::Stable tag '${stable_tag}' already exists."
+            exit 1
+          fi
+
+          beta_sha="$(git rev-list -n 1 "refs/tags/${beta_tag}")"
+          main_sha="$(git rev-parse origin/main)"
+
+          if ! git merge-base --is-ancestor "$beta_sha" "$main_sha"; then
+            echo "::error::Commit ${beta_sha} (${beta_tag}) is not an ancestor of origin/main (${main_sha}). Merge the beta changes into main before promoting."
+            exit 1
+          fi
+
+          mode=""
+          pr_number=""
+          pr_title=""
+          commits_ahead=""
+
+          if [ "$beta_sha" = "$main_sha" ]; then
+            pr_json="$(gh pr list \
+              --repo "$GITHUB_REPOSITORY" \
+              --state open \
+              --label "autorelease: pending" \
+              --base main \
+              --limit 1 \
+              --json number,title,headRefName)"
+            pr_number="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["number"] if d else "")')"
+            pr_title="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["title"] if d else "")')"
+            pr_pattern="release[[:space:]]+v?${stable_version//./\\.}([^0-9.]|\$)"
+
+            if [ -n "$pr_number" ] && [[ "$pr_title" =~ $pr_pattern ]]; then
+              mode="merge_pr"
+            elif [ "$ALLOW_TAG_BEHIND_MAIN" = "true" ]; then
+              mode="direct_tag"
+            else
+              echo "::error::No open 'autorelease: pending' PR on main matches version '${stable_version}' (found PR #${pr_number:-none}: '${pr_title:-none}'). Wait for release-please to update the PR, add a 'Release-As: ${stable_version}' commit, or re-run with allow_tag_behind_main=true to tag '${beta_sha}' directly."
+              exit 1
+            fi
+          else
+            commits_ahead="$(git log --oneline "${beta_sha}..${main_sha}")"
+            echo "Commits on origin/main after ${beta_tag} (${beta_sha}):"
+            printf '%s\n' "$commits_ahead"
+            if [ "$ALLOW_TAG_BEHIND_MAIN" != "true" ]; then
+              echo "::error::origin/main (${main_sha}) has commits after ${beta_tag} (${beta_sha}). Cut a new beta from main to test them first, or re-run with allow_tag_behind_main=true to tag ${beta_sha} directly."
+              exit 1
+            fi
+            mode="direct_tag"
+          fi
+
+          {
+            echo "mode=${mode}"
+            echo "beta_tag=${beta_tag}"
+            echo "stable_tag=${stable_tag}"
+            echo "stable_version=${stable_version}"
+            echo "beta_sha=${beta_sha}"
+            echo "main_sha=${main_sha}"
+            echo "pr_number=${pr_number}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Beta Promotion Plan"
+            echo ""
+            echo "- **Dry run:** \`${DRY_RUN}\`"
+            echo "- **Beta tag:** \`${beta_tag}\` (\`${beta_sha}\`)"
+            echo "- **Target stable tag:** \`${stable_tag}\`"
+            echo "- **origin/main HEAD:** \`${main_sha}\`"
+            echo "- **Promotion mode:** \`${mode}\`"
+            if [ -n "$pr_number" ] && [ "$mode" = "merge_pr" ]; then
+              echo "- **Release PR:** #${pr_number} (${pr_title})"
+            fi
+            if [ -n "$commits_ahead" ]; then
+              echo "- **Commits on main after ${beta_tag}:**"
+              echo '```text'
+              printf '%s\n' "$commits_ahead"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge release-please PR to promote stable release
+        if: ${{ !inputs.dry_run && steps.plan.outputs.mode == 'merge_pr' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PR_NUMBER: ${{ steps.plan.outputs.pr_number }}
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash
+          echo "Merged release-please PR #${PR_NUMBER}; release-please will tag ${STABLE_TAG} and trigger release.yml."
+
+      - name: Tag tested beta commit directly as stable release
+        if: ${{ !inputs.dry_run && steps.plan.outputs.mode == 'direct_tag' }}
+        env:
+          BETA_TAG: ${{ steps.plan.outputs.beta_tag }}
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+          BETA_SHA: ${{ steps.plan.outputs.beta_sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$STABLE_TAG" "$BETA_SHA" -m "Promote ${BETA_TAG} to ${STABLE_TAG}"
+          git push origin "refs/tags/${STABLE_TAG}"
+          echo "Pushed stable tag ${STABLE_TAG} -> ${BETA_SHA}"
+
+      - name: Sync release-please manifest after direct tag
+        if: ${{ !inputs.dry_run && steps.plan.outputs.mode == 'direct_tag' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          BETA_TAG: ${{ steps.plan.outputs.beta_tag }}
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+          STABLE_VERSION: ${{ steps.plan.outputs.stable_version }}
+          BETA_SHA: ${{ steps.plan.outputs.beta_sha }}
+        run: |
+          set -euo pipefail
+          current_version="$(python3 -c '
+          import json
+          with open(".release-please-manifest.json", "r", encoding="utf-8") as f:
+              print(json.load(f).get(".", ""))
+          ')"
+          if [ "$current_version" = "$STABLE_VERSION" ]; then
+            echo ".release-please-manifest.json already records ${STABLE_VERSION}."
+            exit 0
+          fi
+
+          branch="chore/sync-manifest-${STABLE_VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch" origin/main
+
+          python3 -c '
+          import json, os
+          v = os.environ["STABLE_VERSION"]
+          with open(".release-please-manifest.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data["."] = v
+          with open(".release-please-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          '
+
+          git add .release-please-manifest.json
+          git commit -m "chore(main): sync release-please manifest for ${STABLE_VERSION}"
+          git push origin "$branch" --force
+
+          existing_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$branch" --base main --limit 1 --json number --jq '.[0].number // ""')"
+          if [ -n "$existing_pr" ]; then
+            echo "Updated existing manifest sync PR #${existing_pr}."
+          else
+            pr_body="$(printf "Promoted \`%s\` directly to \`%s\` at \`%s\`.\n\nUpdates \`.release-please-manifest.json\` on \`main\` to \`%s\` so the next release-please cycle starts from \`%s\`.\n" \
+              "$BETA_TAG" "$STABLE_TAG" "$BETA_SHA" "$STABLE_VERSION" "$STABLE_TAG")"
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$branch" \
+              --title "chore(main): sync release-please manifest for ${STABLE_VERSION}" \
+              --body "$pr_body"
+          fi
