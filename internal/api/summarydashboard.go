@@ -160,63 +160,67 @@ func newSummaryAcc(cutoffMidnight time.Time) *summaryAcc {
 func (a *summaryAcc) observe(op *v1.Operation, backupOp *v1.OperationBackup) {
 	startTime := time.UnixMilli(op.UnixTimeStartMs)
 	opMidnight := localMidnight(startTime)
+	if op.GetStatus() == v1.OperationStatus_STATUS_PENDING {
+		if !opMidnight.Before(a.cutoffMidnight) {
+			a.nextBackupTime = op.UnixTimeStartMs
+		}
+		return
+	}
+
 	// Dry runs don't reset the staleness clock, matching the scheduler's view.
 	isOkBackup := (op.Status == v1.OperationStatus_STATUS_SUCCESS ||
 		op.Status == v1.OperationStatus_STATUS_WARNING) && !backupOp.DryRun
+	summary := backupOp.GetLastStatus().GetSummary()
 
-	// Backups older than the window only contribute the staleness anchor; walking
-	// newest-first, the first OK backup seen here is the most recent.
+	// Backups older than the 30-day window don't affect 30-day totals or day buckets,
+	// but still supply the staleness anchor, protected_bytes, and recent_backups so
+	// plans whose backups all predate the window don't appear as having no backups yet.
 	if opMidnight.Before(a.cutoffMidnight) {
 		a.reachedCutoff = true
 		if isOkBackup && a.lastOkBackupBeforeWindow.IsZero() {
 			a.lastOkBackupBeforeWindow = startTime
 		}
-		return
-	}
-	if op.GetStatus() == v1.OperationStatus_STATUS_PENDING {
-		a.nextBackupTime = op.UnixTimeStartMs
-		return
-	}
-	a.backupsExamined++
+	} else {
+		a.backupsExamined++
 
-	switch op.Status {
-	case v1.OperationStatus_STATUS_SUCCESS:
-		a.backupsSuccess30++
-	case v1.OperationStatus_STATUS_ERROR:
-		a.backupsFailed30++
-	case v1.OperationStatus_STATUS_WARNING:
-		a.backupsWarning30++
-	}
+		switch op.Status {
+		case v1.OperationStatus_STATUS_SUCCESS:
+			a.backupsSuccess30++
+		case v1.OperationStatus_STATUS_ERROR:
+			a.backupsFailed30++
+		case v1.OperationStatus_STATUS_WARNING:
+			a.backupsWarning30++
+		}
 
-	if isOkBackup {
-		a.okBackupDates = append(a.okBackupDates, startTime)
-	}
+		if isOkBackup {
+			a.okBackupDates = append(a.okBackupDates, startTime)
+		}
 
-	summary := backupOp.GetLastStatus().GetSummary()
-	if summary != nil {
-		a.bytesScanned30 += summary.TotalBytesProcessed
-		a.bytesAdded30 += summary.DataAdded
+		if summary != nil {
+			a.bytesScanned30 += summary.TotalBytesProcessed
+			a.bytesAdded30 += summary.DataAdded
+		}
+
+		// Update the per-day aggregate for this backup's day.
+		dayMs := opMidnight.UnixMilli()
+		acc := a.perDay[dayMs]
+		if acc == nil {
+			acc = &summaryDayAcc{statusCounts: make(map[v1.OperationStatus]int64)}
+			a.perDay[dayMs] = acc
+		}
+		acc.statusCounts[op.Status]++
+		if summary != nil {
+			acc.bytesAdded += summary.DataAdded
+			acc.bytesScanned += summary.TotalBytesProcessed
+		}
+		if a.oldestDay.IsZero() || opMidnight.Before(a.oldestDay) {
+			a.oldestDay = opMidnight
+		}
 	}
 
 	// protected_bytes: the most recent (first seen) good backup's total size.
 	if a.protectedBytes == 0 && summary != nil && isOkBackup {
 		a.protectedBytes = summary.TotalBytesProcessed
-	}
-
-	// Update the per-day aggregate for this backup's day.
-	dayMs := opMidnight.UnixMilli()
-	acc := a.perDay[dayMs]
-	if acc == nil {
-		acc = &summaryDayAcc{statusCounts: make(map[v1.OperationStatus]int64)}
-		a.perDay[dayMs] = acc
-	}
-	acc.statusCounts[op.Status]++
-	if summary != nil {
-		acc.bytesAdded += summary.DataAdded
-		acc.bytesScanned += summary.TotalBytesProcessed
-	}
-	if a.oldestDay.IsZero() || opMidnight.Before(a.oldestDay) {
-		a.oldestDay = opMidnight
 	}
 
 	if len(a.backupChart.TimestampMs) < summaryChartBackups {

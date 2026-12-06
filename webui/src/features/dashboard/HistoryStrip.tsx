@@ -132,7 +132,17 @@ function summaryText(cells: DayCell[]): string {
   const issues = active.filter(
     (c) => c.kind === "warn" || c.kind === "err",
   ).length;
-  if (missed === 0 && issues === 0) return m.dashboard_history_all_backed_up();
+  const hasBackups = active.some(
+    (c) => (c.bucket?.statusCounts?.length ?? 0) > 0,
+  );
+  if (missed === 0 && issues === 0) {
+    if (!hasBackups) {
+      return active.length >= HISTORY_DAYS
+        ? m.dashboard_history_no_backups_30d()
+        : m.dashboard_history_no_data();
+    }
+    return m.dashboard_history_all_backed_up();
+  }
   const parts: string[] = [];
   if (missed) parts.push(m.dashboard_history_missed({ count: missed }));
   if (issues) parts.push(m.dashboard_history_issues({ count: issues }));
