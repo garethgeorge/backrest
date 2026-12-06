@@ -24,9 +24,11 @@ import (
 
 var sqliteMagicHeader = []byte("SQLite format 3\x00")
 
-// IsCorruptionError reports whether err represents SQLite database or operation
-// data corruption (rather than lock contention, permission errors, disk full, or
-// schema downgrade errors).
+// IsCorruptionError reports whether err indicates SQLite database corruption
+// (SQLITE_CORRUPT, SQLITE_NOTADB, invalid SQLite file header, or failed PRAGMA
+// quick_check). Operational/I/O errors (including SQLITE_IOERR*), lock contention,
+// permission errors, and disk-full errors return false so transient mount or
+// storage issues fail fast without quarantining healthy databases.
 func IsCorruptionError(err error) bool {
 	if err == nil {
 		return false
@@ -48,33 +50,17 @@ func IsCorruptionError(err error) bool {
 
 	var extCode sqlite3.ExtendedErrorCode
 	if errors.As(err, &extCode) {
-		switch extCode {
-		case sqlite3.IOERR_READ,
-			sqlite3.IOERR_SHORT_READ,
-			sqlite3.IOERR_DATA,
-			sqlite3.IOERR_CORRUPTFS,
-			sqlite3.IOERR_IN_PAGE,
-			sqlite3.ExtendedErrorCode(sqlite3.IOERR):
-			return true
-		}
 		switch extCode.Code() {
 		case sqlite3.CORRUPT, sqlite3.NOTADB:
 			return true
 		default:
-			// All other SQLite codes (e.g. IOERR_WRITE, IOERR_FSYNC, IOERR_DELETE,
-			// IOERR_LOCK, BUSY, PERM, FULL, READONLY) are operational/filesystem
-			// errors rather than database corruption.
 			return false
 		}
 	}
 
 	msg := err.Error()
 	return strings.Contains(msg, "database disk image is malformed") ||
-		strings.Contains(msg, "file is not a database") ||
-		strings.Contains(msg, "disk I/O error") ||
-		strings.Contains(msg, "unmarshal operation bytes") ||
-		strings.Contains(msg, "deserializing operation") ||
-		strings.Contains(msg, "version bytes length is not 8")
+		strings.Contains(msg, "file is not a database")
 }
 
 // CheckIntegrity executes PRAGMA quick_check on dbpool and returns an error
@@ -145,7 +131,10 @@ func openSqliteStoreWithMigration(db string, postOpen func(*SqliteStore) error, 
 		return store, nil
 	}
 	if !IsCorruptionError(err) {
-		return nil, err
+		if errors.Is(err, ErrLocked) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("open sqlite operation log %q (database left untouched; check filesystem/mount health, permissions, disk space, and backrest version): %w", db, err)
 	}
 
 	logger.Error("detected sqlite operation log corruption, attempting automatic recovery",
