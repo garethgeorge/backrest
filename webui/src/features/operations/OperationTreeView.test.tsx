@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -275,5 +275,163 @@ describe("OperationTreeView", () => {
     for (let i = 0; i < before.length; i++) {
       expect(after[i]).toBe(before[i]);
     }
+  });
+
+  it("isolates Forget loading and confirmation state per snapshot", async () => {
+    const pendingForgets = new Map<string, () => void>();
+    vi.mocked(backrestService.forget).mockImplementation(
+      (forgetReq) =>
+        new Promise<any>((resolve) => {
+          pendingForgets.set(forgetReq.snapshotId ?? "", () => resolve({}));
+        }),
+    );
+
+    const makeSnapshotFlow = (
+      baseId: number,
+      flowId: bigint,
+      snapshotId: string,
+      startMs: bigint,
+    ) => [
+      create(OperationSchema, {
+        id: BigInt(baseId),
+        flowId,
+        repoId: "repo1",
+        repoGuid: "guid1",
+        planId: "plan1",
+        instanceId: "test-instance",
+        unixTimeStartMs: startMs,
+        unixTimeEndMs: startMs + 2000n,
+        status: OperationStatus.STATUS_SUCCESS,
+        snapshotId,
+        op: {
+          case: "operationBackup",
+          value: {
+            dryRun: false,
+            lastStatus: {
+              entry: {
+                case: "summary",
+                value: {
+                  snapshotId,
+                  totalBytesProcessed: 1024n,
+                },
+              },
+            },
+          },
+        },
+      }),
+      create(OperationSchema, {
+        id: BigInt(baseId + 1),
+        flowId,
+        repoId: "repo1",
+        repoGuid: "guid1",
+        planId: "plan1",
+        instanceId: "test-instance",
+        unixTimeStartMs: startMs + 3000n,
+        unixTimeEndMs: startMs + 4000n,
+        status: OperationStatus.STATUS_SUCCESS,
+        snapshotId: "",
+        op: {
+          case: "operationIndexSnapshot",
+          value: {
+            forgot: false,
+            snapshot: { id: snapshotId, unixTimeMs: startMs },
+          },
+        },
+      }),
+    ];
+
+    const ops = [
+      ...makeSnapshotFlow(1, 10n, "snap-aaa", 1_700_000_000_000n),
+      ...makeSnapshotFlow(3, 20n, "snap-bbb", 1_700_000_120_000n),
+    ];
+
+    vi.mocked(backrestService.getOperations).mockResolvedValue(
+      create(OperationListSchema, { operations: ops }),
+    );
+
+    const { user } = renderWithProviders(
+      <OperationTreeView req={req} isPlanView />,
+      { config },
+    );
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("tree-node")).toHaveLength(2),
+    );
+    const snapANode = screen.getByText(/snap-aaa/).closest("[data-testid='tree-node']")!;
+    const snapBNode = screen.getByText(/snap-bbb/).closest("[data-testid='tree-node']")!;
+
+    // Start forgetting Snapshot A, leaving the RPC unresolved.
+    await user.click(snapANode);
+    await user.click(await screen.findByTestId("forget-snapshot"));
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.operation_tree_view_confirm_forget(),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.forget).toHaveBeenCalledTimes(1),
+    );
+    expect(backrestService.forget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ snapshotId: "snap-aaa" }),
+    );
+    expect(screen.getByTestId("forget-snapshot")).toBeDisabled();
+
+    // Switching to Snapshot B keeps B's Forget button enabled and resets confirmation state.
+    await user.click(snapBNode);
+    const forgetBtnB = await screen.findByTestId("forget-snapshot");
+    expect(forgetBtnB).toBeEnabled();
+    expect(forgetBtnB).toHaveTextContent(
+      m.operation_tree_view_forget_destructive(),
+    );
+    expect(forgetBtnB).not.toHaveAttribute("aria-busy");
+
+    // Snapshot B can queue a concurrent forget RPC while A is still pending.
+    await user.click(forgetBtnB);
+    await user.click(
+      await screen.findByRole("button", {
+        name: m.operation_tree_view_confirm_forget(),
+      }),
+    );
+    await waitFor(() =>
+      expect(backrestService.forget).toHaveBeenCalledTimes(2),
+    );
+    expect(backrestService.forget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ snapshotId: "snap-bbb" }),
+    );
+    expect(pendingForgets.has("snap-aaa")).toBe(true);
+    expect(pendingForgets.has("snap-bbb")).toBe(true);
+
+    // Returning to Snapshot A still shows it busy and disabled while A's RPC is pending.
+    await user.click(snapANode);
+    const forgetBtnA = await screen.findByTestId("forget-snapshot");
+    expect(forgetBtnA).toBeDisabled();
+    expect(forgetBtnA).toHaveAttribute("aria-busy", "true");
+
+    // Resolving Snapshot A re-enables A while B remains in flight.
+    await act(async () => {
+      pendingForgets.get("snap-aaa")!();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("forget-snapshot")).toBeEnabled(),
+    );
+    expect(screen.getByTestId("forget-snapshot")).not.toHaveAttribute(
+      "aria-busy",
+    );
+
+    // Switching back to B shows B is still in progress until B resolves.
+    await user.click(snapBNode);
+    expect(await screen.findByTestId("forget-snapshot")).toBeDisabled();
+    expect(screen.getByTestId("forget-snapshot")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+
+    await act(async () => {
+      pendingForgets.get("snap-bbb")!();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("forget-snapshot")).toBeEnabled(),
+    );
   });
 });
