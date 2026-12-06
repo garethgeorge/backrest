@@ -13,14 +13,8 @@ fi
 
 # --- Defaults ---
 DEFAULT_BIN_DIR="/usr/local/bin"
-BIN_DIR="$DEFAULT_BIN_DIR"
-BIN_DIR_EXPLICIT=false
-if [ -n "${BACKREST_BIN_DIR:-}" ]; then
-  BIN_DIR="$BACKREST_BIN_DIR"
-  BIN_DIR_EXPLICIT=true
-fi
-BIN_PATH=""           # resolved after BIN_DIR validation / fallback
-BIN_DIR_USE_SUDO=false
+BIN_DIR="${BACKREST_BIN_DIR:-$DEFAULT_BIN_DIR}"
+BIN_PATH=""
 ALLOW_REMOTE_ACCESS=false
 INSTALL_MODE=""       # "tray", "service", or "" (auto-detect)
 UNINSTALL_ONLY=false
@@ -63,12 +57,10 @@ while [ $# -gt 0 ]; do
         exit 1
       fi
       BIN_DIR="$2"
-      BIN_DIR_EXPLICIT=true
       shift 2
       ;;
     --bin-dir=*)
       BIN_DIR="${1#--bin-dir=}"
-      BIN_DIR_EXPLICIT=true
       shift
       ;;
     --allow-remote-access)
@@ -144,7 +136,6 @@ if [ "$PIPED_INVOCATION" = true ]; then
       exit 1
       ;;
   esac
-  # Force release acquisition; SCRIPT_DIR is empty so local detection wouldn't work anyway.
   if [ -z "$ACQUISITION_MODE" ]; then
     ACQUISITION_MODE="release"
   fi
@@ -201,8 +192,7 @@ fi
 INSTALL_HOME="$(normalize_dir_path "$INSTALL_HOME")"
 
 # Service units need the primary group name, which is not always the user name
-# (e.g. openSUSE puts users in "users"; directory-service users may have no
-# same-named group at all).
+# (e.g. openSUSE puts users in "users").
 INSTALL_GROUP="$(id -gn "$INSTALL_USER" 2>/dev/null || true)"
 : "${INSTALL_GROUP:=$INSTALL_USER}"
 
@@ -386,9 +376,6 @@ else
 fi
 
 # --- Sudo authentication helper (called only when planned steps need root) ---
-# When piped from curl, stdin is occupied by the script body, so sudo can't read
-# a password from it. We force a TTY prompt up front; if no TTY is available
-# (e.g. fully non-interactive shell), fail clearly with the canonical fix.
 SUDO_READY=false
 
 ensure_sudo() {
@@ -422,316 +409,17 @@ ensure_sudo() {
 }
 
 # =============================================================================
-# Binary directory writability / read-only filesystem handling
-# =============================================================================
-
-PROBE_ERR=""
-PROBE_USED_SUDO=false
-
-is_mount_readonly() {
-  local path="$1"
-  if command -v findmnt &>/dev/null; then
-    local opts
-    opts="$(findmnt -no OPTIONS -T "$path" 2>/dev/null || true)"
-    opts="${opts%%$'\n'*}"
-    case ",$opts," in
-      *,ro,*)
-        return 0
-        ;;
-    esac
-  fi
-  return 1
-}
-
-probe_with() {
-  local runner="$1"
-  local probe_dir="$2"
-  local tmpfile
-  if tmpfile="$(${runner:+"$runner"} env LC_ALL=C mktemp "$probe_dir/.backrest-write-test.XXXXXX" 2>&1)"; then
-    ${runner:+"$runner"} rm -f "$tmpfile" 2>/dev/null || true
-    return 0
-  fi
-  PROBE_ERR="$tmpfile"
-  return 1
-}
-
-probe_bin_dir_writable() {
-  local dir="$1"
-  local probe_dir="$dir"
-
-  PROBE_ERR=""
-  PROBE_USED_SUDO=false
-
-  while [ ! -e "$probe_dir" ] && [ ! -L "$probe_dir" ] && [ "$probe_dir" != "/" ]; do
-    probe_dir="$(dirname "$probe_dir")"
-  done
-
-  if [ -L "$probe_dir" ] && [ ! -e "$probe_dir" ]; then
-    PROBE_ERR="broken symlink at '$probe_dir'"
-    return 1
-  fi
-
-  if [ ! -d "$probe_dir" ]; then
-    PROBE_ERR="'$probe_dir' exists and is not a directory"
-    return 1
-  fi
-
-  if is_in_install_home "$dir"; then
-    if probe_with run_as_install_user "$probe_dir"; then
-      return 0
-    fi
-    return 1
-  fi
-
-  if [ "$(id -u)" -eq 0 ]; then
-    if probe_with "" "$probe_dir"; then
-      return 0
-    fi
-    return 1
-  fi
-
-  if probe_with "" "$probe_dir"; then
-    PROBE_USED_SUDO=false
-    return 0
-  fi
-
-  if is_mount_readonly "$probe_dir"; then
-    PROBE_ERR="Read-only file system"
-    return 1
-  fi
-
-  ensure_sudo
-  if probe_with sudo "$probe_dir"; then
-    PROBE_USED_SUDO=true
-    return 0
-  fi
-  return 1
-}
-
-is_readonly_err() {
-  case "$1" in
-    *[Rr]ead-only*|*EROFS*)
-      return 0
-      ;;
-  esac
-  return 1
-}
-
-resolve_bin_dir() {
-  if probe_bin_dir_writable "$BIN_DIR"; then
-    BIN_DIR_USE_SUDO="$PROBE_USED_SUDO"
-    return 0
-  fi
-
-  local orig_err="$PROBE_ERR"
-
-  if [ "$BIN_DIR_EXPLICIT" = true ]; then
-    echo "Error: cannot install binary to '$BIN_DIR': $orig_err" >&2
-    if is_readonly_err "$orig_err"; then
-      echo "The target filesystem appears to be read-only." >&2
-    fi
-    echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
-    exit 1
-  fi
-
-  if is_readonly_err "$orig_err"; then
-    echo "Notice: default binary directory '$BIN_DIR' is on a read-only filesystem."
-  else
-    echo "Error: cannot install binary to default directory '$BIN_DIR': $orig_err" >&2
-    echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
-    exit 1
-  fi
-
-  local candidates
-  if [ "$INSTALL_USER" != "root" ]; then
-    candidates="$INSTALL_HOME/.local/bin"$'\n'"/var/local/bin"$'\n'"/opt/backrest/bin"
-  else
-    candidates="/var/local/bin"$'\n'"/opt/backrest/bin"$'\n'"$INSTALL_HOME/.local/bin"
-  fi
-
-  local candidate
-  while IFS= read -r candidate; do
-    [ -z "$candidate" ] && continue
-    if probe_bin_dir_writable "$candidate"; then
-      echo "Falling back to '$candidate'."
-      set_bin_dir "$candidate"
-      BIN_DIR_USE_SUDO="$PROBE_USED_SUDO"
-      return 0
-    fi
-  done <<< "$candidates"
-
-  echo "Error: default binary directory '$BIN_DIR' is read-only and no writable fallback directory was found." >&2
-  echo "Specify a writable directory with --bin-dir <dir> or BACKREST_BIN_DIR=<dir>." >&2
-  exit 1
-}
-
-# =============================================================================
 # Detection helpers
 # =============================================================================
 
-extract_kv_bin() {
-  local file="$1"
-  local key="$2"
-  [ -r "$file" ] || return 0
-  awk -v key="$key" -v sq="'" '
-    $0 ~ "^[[:space:]]*" key "=" {
-      val = $0
-      sub("^[[:space:]]*" key "=[[:space:]]*", "", val)
-      if (key == "ExecStart") {
-        sub(/^[-@:+!]+/, "", val)
-      } else if (key == "Exec" && val ~ /^env[[:space:]]+/) {
-        sub(/^env[[:space:]]+/, "", val)
-        while (val ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
-          if (val ~ /^[A-Za-z_][A-Za-z0-9_]*="[^"]*"[[:space:]]*/) {
-            sub(/^[A-Za-z_][A-Za-z0-9_]*="[^"]*"[[:space:]]*/, "", val)
-          } else {
-            sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*/, "", val)
-          }
-        }
-      }
-      if (substr(val, 1, 1) == "\"") {
-        sub(/^"/, "", val)
-        sub(/".*/, "", val)
-      } else if (substr(val, 1, 1) == sq) {
-        val = substr(val, 2)
-        idx = index(val, sq)
-        if (idx > 0) val = substr(val, 1, idx - 1)
-      } else {
-        sub(/[[:space:]].*/, "", val)
-      }
-      if (val ~ /^\//) print val
-      exit
-    }
-  ' "$file"
-}
-
-extract_launchd_bin() {
-  local file="$1"
-  [ -r "$file" ] || return 0
-  awk '
-    /<key>ProgramArguments<\/key>/ { in_prog=1; next }
-    in_prog && /<\/array>/ { in_prog=0 }
-    in_prog && /<string>.*<\/string>/ {
-      val = $0
-      sub(/.*<string>/, "", val)
-      sub(/<\/string>.*/, "", val)
-      gsub(/&lt;/, "<", val)
-      gsub(/&gt;/, ">", val)
-      gsub(/&amp;/, "\\&", val)
-      if (val ~ /^\//) print val
-      exit
-    }
-  ' "$file"
-}
-
-PREV_BINARIES=""
-
-add_prev_binary_if_exists() {
-  local candidate="$1"
-  [ -n "$candidate" ] || return 0
-  if [ ! -f "$candidate" ] && [ ! -L "$candidate" ]; then
-    return 0
-  fi
-  local existing
-  while IFS= read -r existing; do
-    [ -z "$existing" ] && continue
-    [ "$existing" = "$candidate" ] && return 0
-  done <<< "$PREV_BINARIES"
-  if [ -n "$PREV_BINARIES" ]; then
-    PREV_BINARIES="${PREV_BINARIES}"$'\n'"${candidate}"
-  else
-    PREV_BINARIES="$candidate"
-  fi
-}
-
-detect_previous_binaries() {
-  PREV_BINARIES=""
-  local p=""
-
-  if [ -f /etc/systemd/system/backrest.service ]; then
-    p="$(extract_kv_bin /etc/systemd/system/backrest.service ExecStart)"
-    add_prev_binary_if_exists "$p"
-  fi
-  if [ -f /etc/init.d/backrest ]; then
-    p="$(extract_kv_bin /etc/init.d/backrest command)"
-    add_prev_binary_if_exists "$p"
-  fi
-  if [ -f /Library/LaunchAgents/com.backrest.plist ]; then
-    p="$(extract_launchd_bin /Library/LaunchAgents/com.backrest.plist)"
-    add_prev_binary_if_exists "$p"
-  fi
-  local desktop_file="$INSTALL_XDG_CONFIG_HOME/autostart/backrest.desktop"
-  if [ -f "$desktop_file" ]; then
-    p="$(extract_kv_bin "$desktop_file" Exec)"
-    add_prev_binary_if_exists "$p"
-  fi
-
-  add_prev_binary_if_exists "$BIN_PATH"
-
-  if [ "$BIN_DIR_EXPLICIT" = false ]; then
-    add_prev_binary_if_exists "/usr/local/bin/backrest"
-    add_prev_binary_if_exists "$INSTALL_HOME/.local/bin/backrest"
-    add_prev_binary_if_exists "/var/local/bin/backrest"
-    add_prev_binary_if_exists "/opt/backrest/bin/backrest"
-  fi
-}
-
-has_system_artifacts() {
-  if [ -f /etc/systemd/system/backrest.service ] || \
-     [ -f /etc/init.d/backrest ] || \
-     [ -f /Library/LaunchAgents/com.backrest.plist ]; then
-    return 0
-  fi
-
-  local bin dir
-  while IFS= read -r bin; do
-    [ -z "$bin" ] && continue
-    if [ -f "$bin" ] || [ -L "$bin" ]; then
-      dir="$(dirname "$bin")"
-      if [ ! -w "$dir" ] || { [ -k "$dir" ] && [ ! -O "$bin" ]; }; then
-        return 0
-      fi
-    fi
-  done <<< "$PREV_BINARIES"
-
-  return 1
-}
-
-needs_sudo() {
-  if [ "$(id -u)" -eq 0 ]; then
-    return 1
-  fi
-  if has_system_artifacts; then
-    return 0
-  fi
-  if [ "$UNINSTALL_ONLY" = true ]; then
-    return 1
-  fi
-  if [ "$EFFECTIVE_MODE" != "tray" ] || [ "$BIN_DIR_USE_SUDO" = true ]; then
-    return 0
-  fi
-  return 1
-}
-
 detect_previous_version() {
-  local bin
-  while IFS= read -r bin; do
-    [ -z "$bin" ] && continue
-    if [ -x "$bin" ]; then
-      "$bin" --version 2>/dev/null || echo "unknown"
-      return 0
-    fi
-  done <<< "$PREV_BINARIES"
-
-  while IFS= read -r bin; do
-    [ -z "$bin" ] && continue
-    if [ -f "$bin" ] || [ -L "$bin" ]; then
-      echo "unknown"
-      return 0
-    fi
-  done <<< "$PREV_BINARIES"
-
-  echo ""
+  if [ -x "$BIN_PATH" ]; then
+    "$BIN_PATH" --version 2>/dev/null || echo "unknown"
+  elif [ -f "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
+    echo "unknown"
+  else
+    echo ""
+  fi
 }
 
 detect_previous_mode() {
@@ -747,21 +435,6 @@ detect_previous_mode() {
     echo ""
   fi
 }
-
-# Returns 0 if a D-Bus session and graphical display are available (tray mode viable)
-# Currently unused: tray install is opt-in via --experimental-linux-tray.
-# detect_dbus_desktop() {
-#   if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-#     return 1
-#   fi
-#   if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-#     return 0
-#   fi
-#   if command -v dbus-launch &>/dev/null || command -v dbus-daemon &>/dev/null; then
-#     return 0
-#   fi
-#   return 1
-# }
 
 # =============================================================================
 # Removal functions (idempotent, shared by uninstall and pre-install cleanup)
@@ -801,8 +474,6 @@ run_launchctl_gui() {
 remove_launchd_plist() {
   if [ -f /Library/LaunchAgents/com.backrest.plist ]; then
     local uid prefix=""
-    # $SUDO_UID is the invoking user when running under sudo. logname/$USER are
-    # unreliable without a controlling terminal and used to resolve to root.
     uid="$(target_uid)"
     if [ "$(id -u)" -eq 0 ]; then
       prefix="sudo -u #$uid "
@@ -828,24 +499,14 @@ remove_autostart_desktop() {
 }
 
 remove_binary() {
-  local bin
-  while IFS= read -r bin; do
-    [ -z "$bin" ] && continue
-    if [ -f "$bin" ] || [ -L "$bin" ]; then
-      if is_in_install_home "$bin"; then
-        if ! run_as_install_user rm -f "$bin" 2>/dev/null; then
-          sudo rm -f "$bin"
-        fi
-      elif [ "$(id -u)" -eq 0 ]; then
-        rm -f "$bin"
-      elif [ -w "$(dirname "$bin")" ] && rm -f "$bin" 2>/dev/null; then
-        :
-      else
-        sudo rm -f "$bin"
-      fi
-      echo "Removed $bin"
+  if [ -f "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
+    if is_in_install_home "$BIN_PATH"; then
+      run_as_install_user rm -f "$BIN_PATH"
+    else
+      sudo rm -f "$BIN_PATH"
     fi
-  done <<< "$PREV_BINARIES"
+    echo "Removed $BIN_PATH"
+  fi
 }
 
 # Remove all known install artifacts
@@ -912,7 +573,6 @@ acquire_binary() {
       os="$(uname -s)"
       arch="$(uname -m)"
 
-      # Map architecture to goreleaser artifact naming
       case "$arch" in
         x86_64)        arch="x86_64" ;;
         aarch64|arm64) arch="arm64" ;;
@@ -962,8 +622,6 @@ acquire_binary() {
 run_for_bin_dir() {
   if is_in_install_home "$BIN_DIR"; then
     run_as_install_user "$@"
-  elif [ "$(id -u)" -eq 0 ] || [ "$BIN_DIR_USE_SUDO" = false ]; then
-    "$@"
   else
     sudo "$@"
   fi
@@ -977,11 +635,17 @@ install_binary() {
     src="$SCRIPT_DIR/backrest"
   fi
   echo "Installing backrest to $BIN_DIR"
-  run_for_bin_dir mkdir -p "$BIN_DIR"
-  if is_in_install_home "$BIN_DIR" && [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
-    install -m 755 -o "$INSTALL_USER" -g "$INSTALL_GROUP" "$src" "$BIN_PATH"
-  else
-    run_for_bin_dir install -m 755 "$src" "$BIN_PATH"
+  if ! run_for_bin_dir mkdir -p "$BIN_DIR" || ! (
+    if is_in_install_home "$BIN_DIR" && [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
+      install -m 755 -o "$INSTALL_USER" -g "$INSTALL_GROUP" "$src" "$BIN_PATH"
+    else
+      run_for_bin_dir install -m 755 "$src" "$BIN_PATH"
+    fi
+  ); then
+    echo "Error: failed to install backrest into '$BIN_DIR'." >&2
+    echo "If '$BIN_DIR' is on a read-only filesystem (e.g. SteamOS), re-run with:" >&2
+    echo "  --bin-dir \"\$HOME/.local/bin\" (or BACKREST_BIN_DIR=\"\$HOME/.local/bin\")" >&2
+    return 1
   fi
 }
 
@@ -1086,10 +750,6 @@ EOM
 
 enable_launchd_plist() {
   local uid target prefix=""
-  # $SUDO_UID is the invoking user when running under sudo. logname/$USER are
-  # unreliable without a controlling terminal and used to resolve to root, which
-  # produced "gui/0" and made launchctl fail with
-  # "Bootstrap failed: 125: Domain does not support specified action".
   uid="$(target_uid)"
   target="gui/$uid"
 
@@ -1137,9 +797,6 @@ install_linux() {
       echo ""
       echo "Backrest installed in tray mode."
       echo "It will start automatically when you next log in to your desktop session."
-      # Try to start it now in the background so the user doesn't have to log out/in.
-      # This only works if we have access to the user's graphical session; if not,
-      # the autostart entry will still pick it up on next login.
       if [ "$(id -u)" -eq 0 ] && [ "$INSTALL_USER" != "root" ]; then
         echo "Starting backrest tray as $INSTALL_USER..."
         run_as_install_user \
@@ -1205,17 +862,11 @@ if [ "$OS" != "Darwin" ] && [ "$OS" != "Linux" ]; then
   exit 1
 fi
 
-# Verify target binary directory is writable (and fall back if default is read-only)
-# before touching any existing installation or downloading artifacts.
-if [ "$UNINSTALL_ONLY" = false ]; then
-  if [ "$OS" = "Darwin" ]; then
-    require_darwin_user_uid
-  fi
-  resolve_bin_dir
+if [ "$UNINSTALL_ONLY" = false ] && [ "$OS" = "Darwin" ]; then
+  require_darwin_user_uid
 fi
 
 # Step 1: Detect previous installation
-detect_previous_binaries
 PREV_VERSION="$(detect_previous_version)"
 PREV_MODE="$(detect_previous_mode)"
 
@@ -1240,8 +891,17 @@ if [ "$UNINSTALL_ONLY" = false ]; then
 fi
 
 # Pre-authenticate sudo only when planned steps actually require root privileges.
-if needs_sudo; then
-  ensure_sudo
+if [ "$(id -u)" -ne 0 ]; then
+  if [ "$UNINSTALL_ONLY" = true ] || [ "$EFFECTIVE_MODE" = "tray" ]; then
+    if ! is_in_install_home "$BIN_DIR" || \
+       [ -f /etc/systemd/system/backrest.service ] || \
+       [ -f /etc/init.d/backrest ] || \
+       [ -f /Library/LaunchAgents/com.backrest.plist ]; then
+      ensure_sudo
+    fi
+  else
+    ensure_sudo
+  fi
 fi
 
 # Step 2: Uninstall-only runs never need the network
@@ -1258,8 +918,6 @@ if [ "$UNINSTALL_ONLY" = true ]; then
 fi
 
 # Step 3: Determine acquisition mode
-# (Already forced to "release" earlier under PIPED_INVOCATION, so SCRIPT_DIR is
-# guaranteed non-empty when we hit the local-detect branch below.)
 if [ -z "$ACQUISITION_MODE" ]; then
   if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/backrest" ]; then
     ACQUISITION_MODE="local"
@@ -1283,14 +941,10 @@ fi
 
 # Announce auto-detected / defaulted Linux install mode
 if [ "$OS" = "Linux" ] && [ -z "$INSTALL_MODE" ]; then
-  # Auto-detect from previous install; default to service otherwise.
   if [ "$PREV_MODE" = "tray" ]; then
     echo "Re-using previous install mode: tray"
   elif [ "$PREV_MODE" = "systemd" ] || [ "$PREV_MODE" = "openrc" ]; then
     echo "Re-using previous install mode: service"
-  # elif detect_dbus_desktop; then
-  #   echo "Desktop session with D-Bus detected -- installing as tray app."
-  #   echo "Use --no-tray to install as a system service instead."
   else
     echo "Defaulting to system service install."
   fi

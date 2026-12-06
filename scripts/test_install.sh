@@ -748,224 +748,6 @@ test_syntax_check() {
   bash -n "$INSTALL_SH" "$UNINSTALL_SH"
 }
 
-test_extract_kv_bin() {
-  setup_case "unit_extract_kv_bin"
-  source_lib_install
-
-  local systemd_unit="$CASE_DIR/backrest.service"
-  cat > "$systemd_unit" <<'EOF'
-[Service]
-ExecStart=/usr/local/bin/backrest
-EOF
-  assert_eq "/usr/local/bin/backrest" "$(extract_kv_bin "$systemd_unit" ExecStart)" "systemd unquoted"
-
-  cat > "$systemd_unit" <<'EOF'
-[Service]
-ExecStart=-@"/opt/my backrest/bin/backrest" --flag
-EOF
-  assert_eq "/opt/my backrest/bin/backrest" "$(extract_kv_bin "$systemd_unit" ExecStart)" "systemd prefixed double-quoted spaces"
-
-  cat > "$systemd_unit" <<'EOF'
-[Service]
-ExecStart='/opt/my backrest/bin/backrest' --flag
-EOF
-  assert_eq "/opt/my backrest/bin/backrest" "$(extract_kv_bin "$systemd_unit" ExecStart)" "systemd single-quoted spaces"
-
-  local openrc_init="$CASE_DIR/backrest.initd"
-  cat > "$openrc_init" <<'EOF'
-command=/usr/local/bin/backrest
-EOF
-  assert_eq "/usr/local/bin/backrest" "$(extract_kv_bin "$openrc_init" command)" "openrc unquoted"
-
-  cat > "$openrc_init" <<'EOF'
-command="/var/my apps/backrest"
-EOF
-  assert_eq "/var/my apps/backrest" "$(extract_kv_bin "$openrc_init" command)" "openrc double-quoted spaces"
-
-  cat > "$openrc_init" <<'EOF'
-command='/var/my apps/backrest'
-EOF
-  assert_eq "/var/my apps/backrest" "$(extract_kv_bin "$openrc_init" command)" "openrc single-quoted spaces"
-
-  local desktop_file="$CASE_DIR/backrest.desktop"
-  cat > "$desktop_file" <<'EOF'
-[Desktop Entry]
-Exec=/home/user/.local/bin/backrest --tray
-EOF
-  assert_eq "/home/user/.local/bin/backrest" "$(extract_kv_bin "$desktop_file" Exec)" "desktop plain unquoted"
-
-  cat > "$desktop_file" <<'EOF'
-[Desktop Entry]
-Exec=env BACKREST_PORT=127.0.0.1:9898 /home/user/.local/bin/backrest --tray
-EOF
-  assert_eq "/home/user/.local/bin/backrest" "$(extract_kv_bin "$desktop_file" Exec)" "desktop env unquoted"
-
-  cat > "$desktop_file" <<'EOF'
-[Desktop Entry]
-Exec=env FOO="bar baz" BACKREST_PORT=0.0.0.0:9898 "/home/user/my apps/backrest" --tray
-EOF
-  assert_eq "/home/user/my apps/backrest" "$(extract_kv_bin "$desktop_file" Exec)" "desktop env quoted spaces"
-
-  cat > "$desktop_file" <<'EOF'
-[Desktop Entry]
-Exec=env BACKREST_PORT=127.0.0.1:9898 '/home/user/my apps/backrest' --tray
-EOF
-  assert_eq "/home/user/my apps/backrest" "$(extract_kv_bin "$desktop_file" Exec)" "desktop env single-quoted spaces"
-
-  cat > "$desktop_file" <<'EOF'
-[Desktop Entry]
-Exec=backrest --tray
-EOF
-  assert_eq "" "$(extract_kv_bin "$desktop_file" Exec)" "non-absolute path ignored"
-  assert_eq "" "$(extract_kv_bin "$CASE_DIR/missing.desktop" Exec)" "missing file returns empty"
-}
-
-test_probe_bin_dir_writable() {
-  setup_case "unit_probe_bin_dir"
-  source_lib_install
-
-  local rc
-
-  # 1. User $HOME writable dir (including non-existent nested dir under $HOME)
-  rc=0
-  probe_bin_dir_writable "$INSTALL_HOME/.local/bin" || rc=$?
-  assert_eq "0" "$rc" "home dir should be writable"
-  assert_eq "false" "$PROBE_USED_SUDO" "home dir should not use sudo"
-  assert_eq "" "$PROBE_ERR" "home dir should have empty PROBE_ERR"
-  assert_no_sudo_called "$MOCK_LOG" "home probe should not invoke sudo"
-
-  # 2. Simulated read-only mount via mock findmnt (,ro,)
-  local ro_dir="$CASE_DIR/ro_mount/bin"
-  mkdir -p "$CASE_DIR/ro_mount"
-  chmod 555 "$CASE_DIR/ro_mount"
-  MOCK_FINDMNT_RO_PATHS="$CASE_DIR/ro_mount"
-  rc=0
-  probe_bin_dir_writable "$ro_dir" || rc=$?
-  assert_eq "1" "$rc" "read-only mount should fail probe"
-  assert_eq "Read-only file system" "$PROBE_ERR" "read-only mount error message"
-  assert_no_sudo_called "$MOCK_LOG" "read-only mount should not invoke sudo"
-  MOCK_FINDMNT_RO_PATHS=""
-  chmod 755 "$CASE_DIR/ro_mount"
-
-  # 3. Uncreatable /dev/null/sub
-  rc=0
-  probe_bin_dir_writable "/dev/null/sub" || rc=$?
-  assert_eq "1" "$rc" "/dev/null/sub should fail probe"
-  assert_contains "$PROBE_ERR" "is not a directory" "/dev/null/sub error message"
-  assert_no_sudo_called "$MOCK_LOG" "/dev/null/sub should not invoke sudo"
-
-  # 4. Writable non-home dir
-  local nonhome_dir="$CASE_DIR/nonhome_writable"
-  mkdir -p "$nonhome_dir"
-  rc=0
-  probe_bin_dir_writable "$nonhome_dir" || rc=$?
-  assert_eq "0" "$rc" "writable non-home dir should succeed"
-  assert_eq "false" "$PROBE_USED_SUDO" "writable non-home dir should not need sudo"
-  assert_eq "" "$PROBE_ERR" "writable non-home dir PROBE_ERR empty"
-  assert_no_sudo_called "$MOCK_LOG" "writable non-home dir should not invoke sudo"
-
-  # 5. Non-writable non-home dir on rw mount -> falls back to sudo probe
-  local locked_nonhome="$CASE_DIR/locked_nonhome"
-  mkdir -p "$locked_nonhome"
-  chmod 555 "$locked_nonhome"
-  local probe_res
-  probe_res="$(
-    run_with_tty_fallback bash -c '
-      set -euo pipefail
-      lib="$1"
-      target="$2"
-      set --
-      source "$lib"
-      rc=0
-      probe_bin_dir_writable "$target" >/dev/null 2>&1 || rc=$?
-      printf "%s:%s\n" "$rc" "$PROBE_USED_SUDO"
-    ' _ "$LIB_INSTALL" "$locked_nonhome"
-  )"
-  assert_eq "0:true" "$probe_res" "locked non-home rw dir should succeed via sudo"
-  assert_mock_logged "$MOCK_LOG" "sudo -v" "locked non-home probe should call sudo -v"
-  chmod 755 "$locked_nonhome"
-}
-
-test_needs_sudo() {
-  setup_case "unit_needs_sudo"
-  source_lib_install
-
-  local rc
-
-  # Isolate unit assertions from any host system files for cases A-D;
-  # also verify real has_system_artifacts() with locked-dir fixture below.
-  has_system_artifacts() { return 1; }
-
-  # Case A: Rootless tray
-  UNINSTALL_ONLY=false
-  EFFECTIVE_MODE="tray"
-  BIN_DIR_USE_SUDO=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "1" "$rc" "rootless tray should not need sudo"
-
-  # Case B: SteamOS RO fallback (resolve_bin_dir falls back to $HOME/.local/bin)
-  BIN_DIR="/usr/local/bin"
-  BIN_DIR_EXPLICIT=false
-  MOCK_FINDMNT_RO_PATHS="/usr:/usr/local:/usr/local/bin"
-  resolve_bin_dir >/dev/null
-  assert_eq "$INSTALL_HOME/.local/bin" "$BIN_DIR" "SteamOS fallback dir"
-  assert_eq "false" "$BIN_DIR_USE_SUDO" "SteamOS fallback should not use sudo"
-  EFFECTIVE_MODE="tray"
-  UNINSTALL_ONLY=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "1" "$rc" "SteamOS RO tray fallback should not need sudo"
-  MOCK_FINDMNT_RO_PATHS=""
-
-  # Case C: Headless --no-tray service mode (even with home BIN_DIR)
-  UNINSTALL_ONLY=false
-  EFFECTIVE_MODE="service"
-  BIN_DIR_USE_SUDO=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "0" "$rc" "service mode should need sudo"
-
-  # Case D: Rootless --uninstall (no system artifacts)
-  UNINSTALL_ONLY=true
-  EFFECTIVE_MODE=""
-  BIN_DIR_USE_SUDO=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "1" "$rc" "rootless uninstall should not need sudo"
-
-  # Case E: Existing system unit files (has_system_artifacts returns 0)
-  has_system_artifacts() { return 0; }
-  UNINSTALL_ONLY=false
-  EFFECTIVE_MODE="tray"
-  BIN_DIR_USE_SUDO=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "0" "$rc" "tray upgrade with existing system units needs sudo"
-
-  UNINSTALL_ONLY=true
-  EFFECTIVE_MODE=""
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "0" "$rc" "system-artifact uninstall needs sudo"
-
-  # Case F: Real has_system_artifacts detects locked binary dir
-  unset -f has_system_artifacts
-  source_lib_install
-  local locked_dir="$CASE_DIR/locked_bin"
-  mkdir -p "$locked_dir"
-  make_mock_backrest "$locked_dir/backrest" "v1.0.0"
-  chmod 555 "$locked_dir"
-  PREV_BINARIES="$locked_dir/backrest"
-  UNINSTALL_ONLY=true
-  EFFECTIVE_MODE=""
-  BIN_DIR_USE_SUDO=false
-  rc=0
-  needs_sudo || rc=$?
-  assert_eq "0" "$rc" "locked bin dir triggers has_system_artifacts -> needs_sudo"
-  chmod 755 "$locked_dir"
-}
-
 # =============================================================================
 # End-to-end sandbox scenarios
 # =============================================================================
@@ -1034,25 +816,6 @@ test_e2e_rootless_tray_lifecycle() {
   assert_no_sudo_called "$MOCK_LOG" "idempotent uninstall must not call sudo"
 }
 
-test_e2e_steamos_ro_fallback() {
-  setup_case "e2e_steamos_ro"
-  local bin_dir="$CASE_HOME/.local/bin"
-  local desktop_file="$XDG_CONFIG_HOME/autostart/backrest.desktop"
-  local out
-
-  export MOCK_FINDMNT_RO_PATHS="/usr:/usr/local:/usr/local/bin"
-  make_mock_backrest "$CASE_STAGE/backrest" "v1.5.0"
-
-  out="$("$CASE_STAGE/install.sh" --experimental-linux-tray)"
-
-  assert_contains "$out" "Notice: default binary directory '/usr/local/bin' is on a read-only filesystem." "RO notice"
-  assert_contains "$out" "Falling back to '$bin_dir'." "fallback notice"
-  assert_executable "$bin_dir/backrest" "fallback binary installed"
-  assert_eq "v1.5.0" "$("$bin_dir/backrest" --version)" "fallback binary version"
-  assert_file_exists "$desktop_file" "fallback desktop entry created"
-  assert_no_sudo_called "$MOCK_LOG" "SteamOS RO tray fallback must not call sudo"
-}
-
 test_e2e_no_tray_service_mode() {
   setup_case "e2e_service_mode"
   local bin_dir="$CASE_HOME/.local/bin"
@@ -1092,9 +855,6 @@ test_e2e_explicit_bin_dir_and_spaces() {
   assert_file_exists "$desktop_file" "desktop entry created for BACKREST_BIN_DIR"
   assert_contains "$(cat "$desktop_file")" "Exec=env BACKREST_PORT=127.0.0.1:9898 \"$env_dir/backrest\" --tray" "quoted Exec path with spaces"
   assert_no_sudo_called "$MOCK_LOG" "BACKREST_BIN_DIR tray install must not call sudo"
-
-  source_lib_install
-  assert_eq "$env_dir/backrest" "$(extract_kv_bin "$desktop_file" Exec)" "extract_kv_bin round-trips spaces"
 
   "$CASE_STAGE/install.sh" --uninstall --bin-dir="$env_dir" >/dev/null
   assert_not_exists "$env_dir/backrest" "BACKREST_BIN_DIR binary uninstalled"
@@ -1142,42 +902,13 @@ test_e2e_help_and_invalid_bin_dir() {
   assert_eq "1" "$rc" "missing --bin-dir arg exit code"
   assert_contains "$out" "requires a directory argument" "missing --bin-dir arg error"
 
-  # Explicit read-only --bin-dir does NOT fall back and fails
-  export MOCK_FINDMNT_RO_PATHS="/usr:/usr/local:/usr/local/bin"
+  # Unwritable --bin-dir fails cleanly with the --bin-dir hint
+  make_mock_backrest "$CASE_STAGE/backrest" "v1.5.0"
   rc=0
-  out="$("$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir /usr/local/bin 2>&1)" || rc=$?
-  assert_eq "1" "$rc" "explicit RO --bin-dir fails"
-  assert_contains "$out" "read-only" "explicit RO --bin-dir error"
-  assert_not_contains "$out" "Falling back" "explicit RO --bin-dir must not fall back"
-}
-
-test_e2e_locked_dir_uninstall_invokes_sudo() {
-  setup_case "e2e_locked_uninstall"
-  local locked_dir="$CASE_DIR/locked_system_bin"
-  local out
-
-  mkdir -p "$locked_dir"
-  make_mock_backrest "$locked_dir/backrest" "v1.2.3"
-  chmod 555 "$locked_dir"
-
-  out="$(run_with_tty_fallback "$CASE_STAGE/install.sh" --uninstall --bin-dir "$locked_dir")"
-
-  assert_contains "$out" "Uninstall complete." "locked dir uninstall complete"
-  assert_mock_logged "$MOCK_LOG" "sudo -v" "locked dir uninstall invokes sudo -v"
-  assert_mock_logged "$MOCK_LOG" "sudo rm -f $locked_dir/backrest" "locked dir uninstall invokes sudo rm -f"
-  assert_not_exists "$locked_dir/backrest" "locked dir binary removed"
-
-  chmod 755 "$locked_dir"
-  make_mock_backrest "$locked_dir/backrest" "v1.2.3"
-  chmod 555 "$locked_dir"
-  : > "$MOCK_LOG"
-
-  out="$(run_with_tty_fallback "$CASE_STAGE/uninstall.sh" --bin-dir "$locked_dir")"
-  assert_contains "$out" "Uninstall complete." "locked dir uninstall.sh complete"
-  assert_mock_logged "$MOCK_LOG" "sudo -v" "locked dir uninstall.sh invokes sudo -v"
-  assert_not_exists "$locked_dir/backrest" "locked dir binary removed by uninstall.sh"
-
-  chmod 755 "$locked_dir"
+  out="$("$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir /dev/null/sub 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "unwritable --bin-dir fails"
+  assert_contains "$out" "failed to install backrest into '/dev/null/sub'" "unwritable --bin-dir error"
+  assert_contains "$out" '--bin-dir "$HOME/.local/bin"' "unwritable --bin-dir includes SteamOS/--bin-dir hint"
 }
 
 test_root_without_sudo_unit() {
@@ -1201,26 +932,21 @@ test_root_without_sudo_unit() {
   assert_contains "$out" "'sudo' was not found" "ensure_sudo missing sudo error"
 
   # 2. Mocked root (id -u = 0) without sudo binary in PATH:
-  #    ensure_sudo, sudo -v, sudo -n true, direct sudo commands, and probe_with sudo
+  #    ensure_sudo, sudo -v, sudo -n true, and direct sudo commands
   make_mock_id "$no_sudo_bin" "0" "root"
-  mkdir -p "$CASE_DIR/probe_target"
   out="$(
     PATH="$no_sudo_bin" SUDO_USER="" bash -c '
       set -euo pipefail
       lib="$1"
-      probe_dir="$2"
       set -- --root
       source "$lib"
       ensure_sudo
       sudo -v
       sudo -n true
       sudo printf "direct:%s\n" "space arg"
-      probe_with sudo "$probe_dir"
-      echo "probe=ok"
-    ' _ "$LIB_INSTALL" "$CASE_DIR/probe_target" 2>&1
+    ' _ "$LIB_INSTALL" 2>&1
   )"
   assert_contains "$out" "direct:space arg" "root sudo runs command directly"
-  assert_contains "$out" "probe=ok" "probe_with sudo succeeds as root without sudo binary"
   assert_no_sudo_called "$MOCK_LOG" "root sudo wrapper must not invoke external sudo"
 
   # 3. Privilege drop chain: runuser -> su -> command sudo -u -> clear failure
@@ -1636,19 +1362,14 @@ echo "Running installer sandbox test suite (sandbox: $SANDBOX_ROOT)..."
 echo ""
 
 run_test "syntax check (bash -n install.sh uninstall.sh)" test_syntax_check
-run_test "unit: extract_kv_bin (systemd/openrc/desktop, env, spaces)" test_extract_kv_bin
-run_test "unit: probe_bin_dir_writable (home, RO findmnt, /dev/null/sub, non-home)" test_probe_bin_dir_writable
-run_test "unit: needs_sudo (tray, SteamOS RO, --no-tray, system units, uninstall)" test_needs_sudo
 run_test "unit: root without sudo (ensure_sudo, sudo wrapper, runuser/su/sudo drop)" test_root_without_sudo_unit
 run_test "unit: macOS launchd helpers (target_uid, root check, gui session guard)" test_macos_launchd_uid_and_session_guard
 run_test "unit & e2e: INSTALL_GROUP primary group in systemd/openrc (openSUSE users)" test_install_group_primary_group
 run_test "e2e: rootless tray install -> upgrade -> --uninstall & uninstall.sh" test_e2e_rootless_tray_lifecycle
-run_test "e2e: simulated SteamOS RO /usr fallback to ~/.local/bin without sudo" test_e2e_steamos_ro_fallback
 run_test "e2e: --no-tray --bin-dir ~/.local/bin service mode runs sudo -v and systemctl" test_e2e_no_tray_service_mode
 run_test "e2e: rootless & root (--root / SUDO_USER) install/uninstall without sudo binary" test_e2e_root_without_sudo
 run_test "e2e: explicit BACKREST_BIN_DIR and --bin-dir=<dir> with spaces" test_e2e_explicit_bin_dir_and_spaces
 run_test "e2e: --help usage output and invalid --bin-dir failures" test_e2e_help_and_invalid_bin_dir
-run_test "e2e: locked-dir system-artifact --uninstall invokes sudo -v" test_e2e_locked_dir_uninstall_invokes_sudo
 run_test "e2e: staged upgrade preserves existing binary/service on download or validation failure" test_e2e_staged_upgrade_preserves_existing_on_failure
 
 echo ""
