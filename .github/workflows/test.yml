@@ -71,7 +71,7 @@ jobs:
         run: cd webui && pnpm run check
 
   test-e2e-web:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # Not RCLONE_*: rclone reads RCLONE_VERSION as its --version flag.
       E2E_RCLONE_VERSION: v1.69.1
@@ -119,7 +119,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-browsers-${{ hashFiles('webui/pnpm-lock.yaml') }}
+          key: playwright-browsers-ubuntu-24.04-${{ hashFiles('webui/pnpm-lock.yaml') }}
 
       - name: Install playwright browsers
         run: cd webui && pnpm exec playwright install --with-deps chromium webkit

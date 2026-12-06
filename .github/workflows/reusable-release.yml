@@ -49,7 +49,7 @@ jobs:
           version: 9
 
       - name: Login to Docker Hub
-        if: ${{ !inputs.snapshot && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: ${{ !inputs.snapshot }}
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
