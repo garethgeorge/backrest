@@ -180,8 +180,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $files = Get-ChildItem -Path windows_installers\* -File | ForEach-Object { $_.FullName }
-          gh release upload "${{ github.ref_name }}" @files --clobber
+          $files = @(Get-ChildItem -Path windows_installers\* -File)
+          if ($files.Count -eq 0) {
+            Write-Error "No Windows installer files found in windows_installers"
+            exit 1
+          }
+          foreach ($file in $files) {
+            gh release upload "${{ github.ref_name }}" $file.FullName --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   macos-bundle:
     name: macOS app bundle (${{ matrix.goarch }})
