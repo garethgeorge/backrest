@@ -36,7 +36,13 @@ cp "$BINARY" "$APP_DIR/Contents/MacOS/backrest"
 chmod +x "$APP_DIR/Contents/MacOS/backrest"
 
 # Generate Info.plist with version
-sed "s|__VERSION__|$VERSION|g" "$SCRIPT_DIR/Info.plist" > "$APP_DIR/Contents/Info.plist"
+# CFBundleVersion must be strictly numeric (X.Y.Z), while CFBundleShortVersionString can carry -beta.N.
+BUNDLE_VERSION="${VERSION%%[-+]*}"
+if [[ ! "$BUNDLE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    BUNDLE_VERSION="0.0.0"
+fi
+sed -e "s|__VERSION__|$VERSION|g" -e "s|__BUNDLE_VERSION__|$BUNDLE_VERSION|g" \
+    "$SCRIPT_DIR/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
 # Generate .icns from the PNG icon
 ICON_PNG="$SCRIPT_DIR/icon.png"

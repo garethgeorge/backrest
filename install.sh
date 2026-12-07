@@ -19,6 +19,7 @@ ALLOW_REMOTE_ACCESS=false
 INSTALL_MODE=""       # "tray", "service", or "" (auto-detect)
 UNINSTALL_ONLY=false
 ACQUISITION_MODE=""   # "local", "source", "release", or "" (auto-detect)
+RELEASE_VERSION="${BACKREST_VERSION:-}"
 RELEASE_BINARY=""     # set by acquire_binary in release mode
 ROOT_INSTALL=false    # acknowledged install as root (services run as root)
 
@@ -36,12 +37,14 @@ print_usage() {
   echo "  --from-local                Use ./backrest binary in script directory (default if present)"
   echo "  --from-source               Build from source"
   echo "  --from-release              Download latest release from GitHub"
+  echo "  --version <tag>             Download a specific release tag (e.g. v1.15.0-beta.1 or latest; env: BACKREST_VERSION)"
   echo "  --root                      Acknowledge install as root (services run as root)"
   echo "  -h, --help                  Show this help message and exit"
   echo ""
   echo "Curl-piped invocation:"
   echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash"
   echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | sudo bash -s -- --no-tray"
+  echo "  curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --version v1.15.0-beta.1"
 }
 
 # --- Parse arguments ---
@@ -87,6 +90,22 @@ while [ $# -gt 0 ]; do
       ACQUISITION_MODE="release"
       shift
       ;;
+    --version)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "Error: --version requires a non-empty release tag argument." >&2
+        exit 1
+      fi
+      RELEASE_VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      RELEASE_VERSION="${1#--version=}"
+      if [ -z "$RELEASE_VERSION" ]; then
+        echo "Error: --version requires a non-empty release tag argument." >&2
+        exit 1
+      fi
+      shift
+      ;;
     --root)
       ROOT_INSTALL=true
       shift
@@ -125,6 +144,29 @@ if [ -z "$BIN_DIR" ] || [[ "$BIN_DIR" != /* ]] || [[ "$BIN_DIR" == *$'\n'* ]]; t
   exit 1
 fi
 set_bin_dir "$BIN_DIR"
+
+if [ -n "$RELEASE_VERSION" ]; then
+  case "$ACQUISITION_MODE" in
+    local|source)
+      echo "Error: --version cannot be combined with --from-$ACQUISITION_MODE." >&2
+      exit 1
+      ;;
+  esac
+  if [ "$RELEASE_VERSION" = "latest" ]; then
+    RELEASE_VERSION=""
+  else
+    if [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+      RELEASE_VERSION="v${RELEASE_VERSION}"
+    fi
+    if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+      echo "Error: invalid --version tag '${RELEASE_VERSION}' (expected e.g. v1.15.0, v1.15.0-beta.1, or latest)." >&2
+      exit 1
+    fi
+  fi
+  if [ -z "$ACQUISITION_MODE" ]; then
+    ACQUISITION_MODE="release"
+  fi
+fi
 
 # --- Curl-piped invocation guards ---
 if [ "$PIPED_INVOCATION" = true ]; then
@@ -568,8 +610,12 @@ acquire_binary() {
       echo "Build complete"
       ;;
     release)
-      echo "Downloading latest release from GitHub..."
       local os arch artifact url tmpdir
+      if [ -n "$RELEASE_VERSION" ]; then
+        echo "Downloading release ${RELEASE_VERSION} from GitHub..."
+      else
+        echo "Downloading latest release from GitHub..."
+      fi
       os="$(uname -s)"
       arch="$(uname -m)"
 
@@ -585,7 +631,11 @@ acquire_binary() {
       esac
 
       artifact="backrest_${os}_${arch}.tar.gz"
-      url="https://github.com/garethgeorge/backrest/releases/latest/download/${artifact}"
+      if [ -n "$RELEASE_VERSION" ]; then
+        url="https://github.com/garethgeorge/backrest/releases/download/${RELEASE_VERSION}/${artifact}"
+      else
+        url="https://github.com/garethgeorge/backrest/releases/latest/download/${artifact}"
+      fi
 
       cleanup_stage_tmpdir
       STAGE_TMPDIR="$(mktemp -d)"

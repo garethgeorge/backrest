@@ -2,15 +2,25 @@
 #define Website "https://github.com/garethgeorge/backrest/"
 ; The following is needed to extract the version from the change log.
 ; If the application executable had the version info, then could use built-in GetVersion* functions.
-#define fHandle FileOpen("CHANGELOG.md")
-#expr FileRead(fHandle)
-#expr FileRead(fHandle)
-#define Line FileRead(fHandle)
-#expr FileClose(fHandle)
-#define VStart Pos("[", Line) + 1
-#define VEnd Pos("]", Line)
-#define VLen (VEnd - VStart)
-#define BackrestVersion Copy(Line, VStart, VLen)
+#ifndef BackrestVersion
+  #define fHandle FileOpen("CHANGELOG.md")
+  #expr FileRead(fHandle)
+  #expr FileRead(fHandle)
+  #define Line FileRead(fHandle)
+  #expr FileClose(fHandle)
+  #define VStart Pos("[", Line) + 1
+  #define VEnd Pos("]", Line)
+  #define VLen (VEnd - VStart)
+  #define BackrestVersion Copy(Line, VStart, VLen)
+#endif
+#ifndef NumericVersion
+  #define DashPos Pos("-", BackrestVersion)
+  #if DashPos > 0
+    #define NumericVersion Copy(BackrestVersion, 1, DashPos - 1)
+  #else
+    #define NumericVersion BackrestVersion
+  #endif
+#endif
 
 [Setup]
 AppName={#B}
@@ -18,7 +28,7 @@ AppVersion={#BackrestVersion}
 AppVerName={#B} {#BackrestVersion}
 AppPublisher=garethgeorge
 AppPublisherURL={#Website}
-VersionInfoVersion={#BackrestVersion}
+VersionInfoVersion={#NumericVersion}
 DefaultDirName={autopf}\{#B}
 DefaultGroupName={#B}
 DisableProgramGroupPage=yes
@@ -197,21 +207,47 @@ begin
   end;
 end;
 
+procedure SplitVersion(V: String; var Base, Pre: String);
+var
+  DashPos: Integer;
+begin
+  DashPos := Pos('-', V);
+  if DashPos > 0 then
+  begin
+    Base := Copy(V, 1, DashPos - 1);
+    Pre := Copy(V, DashPos + 1, Length(V) - DashPos);
+  end
+  else
+  begin
+    Base := V;
+    Pre := '';
+  end;
+end;
+
 procedure ShowUpgradeMsg(AppDir: String; InstalledVersion: String);
 var
   AppVersion, Msg: String;
+  InstalledBase, InstalledPre, NewBase, NewPre: String;
   InstalledVersionFull, NewVersionFull: Int64;
   CompResult: Integer;
 begin
   AppVersion := ExpandConstant('{#SetupSetting("AppVersion")}');
+  Msg := 'update to';
+  SplitVersion(InstalledVersion, InstalledBase, InstalledPre);
+  SplitVersion(AppVersion, NewBase, NewPre);
   // Convert both old and new versions to the correct type. It also automatically adds '.0' if '0.0.0' format is used.
-  if StrToVersion(InstalledVersion, InstalledVersionFull) and StrToVersion(AppVersion, NewVersionFull) then
+  if StrToVersion(InstalledBase, InstalledVersionFull) and StrToVersion(NewBase, NewVersionFull) then
   begin
     CompResult := ComparePackedVersion(InstalledVersionFull, NewVersionFull);
     if CompResult < 0 then Msg := 'upgrade to'
-    else if CompResult = 0 then Msg := 'reinstall'
     else if CompResult > 0 then Msg := 'downgrade to'
-    else Msg := 'upgrade/reinstall/downgrade';
+    else
+    begin
+      if InstalledPre = NewPre then Msg := 'reinstall'
+      else if (InstalledPre <> '') and (NewPre = '') then Msg := 'upgrade to'
+      else if (InstalledPre = '') and (NewPre <> '') then Msg := 'downgrade to'
+      else Msg := 'update to';
+    end;
   end;
   MsgBox('Detected existing installation of Backrest ' + InstalledVersion + 
     ' in ' + Chr(13) + Chr(10) + AppDir + Chr(13) + Chr(10) + Chr(13) + Chr(10) +

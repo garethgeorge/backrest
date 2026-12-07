@@ -127,10 +127,12 @@ dockers_v2:
       - "garethgeorge/backrest"
       - "ghcr.io/garethgeorge/backrest"
     tags:
-      - latest
-      - latest-alpine
-      - v{{ .Major }}
-      - v{{ .Major }}.{{ .Minor }}
+      - "{{ if not .Prerelease }}latest{{ end }}"
+      - "{{ if not .Prerelease }}latest-alpine{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if .Prerelease }}beta{{ end }}"
+      - "{{ if .Prerelease }}beta-alpine{{ end }}"
       - "{{ .Tag }}"
       - "{{ .Tag }}-alpine"
     dockerfile: Dockerfile.alpine
@@ -153,9 +155,10 @@ dockers_v2:
       - garethgeorge/backrest
       - ghcr.io/garethgeorge/backrest
     tags:
-      - scratch
-      - v{{ .Major }}-scratch
-      - v{{ .Major }}.{{ .Minor }}-scratch
+      - "{{ if not .Prerelease }}scratch{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}-scratch{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}-scratch{{ end }}"
+      - "{{ if .Prerelease }}beta-scratch{{ end }}"
       - "{{ .Tag }}-scratch"
     dockerfile: Dockerfile.scratch
     flags:
@@ -177,9 +180,10 @@ dockers_v2:
       - garethgeorge/backrest
       - ghcr.io/garethgeorge/backrest
     tags:
-      - flock
-      - v{{ .Major }}-flock
-      - v{{ .Major }}.{{ .Minor }}-flock
+      - "{{ if not .Prerelease }}flock{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}-flock{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}-flock{{ end }}"
+      - "{{ if .Prerelease }}beta-flock{{ end }}"
       - "{{ .Tag }}-flock"
     dockerfile: Dockerfile.alpine
     flags:
@@ -198,6 +202,7 @@ dockers_v2:
 
 brews:
   - name: backrest
+    skip_upload: auto
     ids:
       - default
     homepage: https://github.com/garethgeorge/backrest
@@ -232,3 +237,5 @@ release:
   github:
     owner: garethgeorge
     name: backrest
+  prerelease: auto
+  make_latest: "{{ if .Prerelease }}false{{ else }}true{{ end }}"

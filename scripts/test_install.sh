@@ -554,6 +554,7 @@ setup_case() {
   export MOCK_CURL_EXPECTED_SUFFIX=""
   export MOCK_GETENT_HOME="$CASE_HOME"
   unset BACKREST_BIN_DIR || true
+  unset BACKREST_VERSION || true
   : > "$MOCK_LOG"
 }
 
@@ -1354,6 +1355,87 @@ EOF
   assert_eq "" "$(ls -A "$case_tmp")" "staging tmpdir cleaned up after successful upgrade"
 }
 
+test_e2e_version_flag() {
+  setup_case "e2e_version_flag"
+  local bin_dir="$CASE_HOME/.local/bin"
+  local artifact tarball out rc
+  artifact="$(expected_release_artifact)"
+  tarball="$CASE_RELEASE/$artifact"
+
+  # Place a local binary in stage dir to prove --version implies --from-release
+  make_mock_backrest "$CASE_STAGE/backrest" "v0.0.0-local"
+  export MOCK_RELEASE_TARBALL="$tarball"
+
+  # 1. --version v1.15.0-beta.1 downloads tagged prerelease and overrides local binary
+  export MOCK_CURL_EXPECTED_SUFFIX="/releases/download/v1.15.0-beta.1/$artifact"
+  make_release_tarball "v1.15.0-beta.1" "$tarball"
+  out="$("$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --version v1.15.0-beta.1)"
+  assert_eq "v1.15.0-beta.1" "$("$bin_dir/backrest" --version)" "installed v1.15.0-beta.1 binary"
+  assert_contains "$out" "Downloading release v1.15.0-beta.1 from GitHub" "version download message"
+  assert_mock_logged "$MOCK_LOG" "/releases/download/v1.15.0-beta.1/$artifact" "curl URL for v1.15.0-beta.1"
+
+  # 2. --version=1.15.0-beta.2 normalizes missing v prefix
+  : > "$MOCK_LOG"
+  export MOCK_CURL_EXPECTED_SUFFIX="/releases/download/v1.15.0-beta.2/$artifact"
+  make_release_tarball "v1.15.0-beta.2" "$tarball"
+  out="$("$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --version=1.15.0-beta.2)"
+  assert_eq "v1.15.0-beta.2" "$("$bin_dir/backrest" --version)" "installed v1.15.0-beta.2 binary"
+  assert_mock_logged "$MOCK_LOG" "/releases/download/v1.15.0-beta.2/$artifact" "normalized curl URL for v1.15.0-beta.2"
+
+  # 3. --version latest downloads /releases/latest/download/<artifact>
+  : > "$MOCK_LOG"
+  export MOCK_CURL_EXPECTED_SUFFIX="/releases/latest/download/$artifact"
+  make_release_tarball "v1.15.0" "$tarball"
+  out="$("$CASE_STAGE/install.sh" --bin-dir "$bin_dir" --version latest)"
+  assert_eq "v1.15.0" "$("$bin_dir/backrest" --version)" "installed latest binary"
+  assert_contains "$out" "Downloading latest release from GitHub" "latest download message"
+  assert_mock_logged "$MOCK_LOG" "/releases/latest/download/$artifact" "curl URL for latest"
+
+  # 4. BACKREST_VERSION env var works
+  : > "$MOCK_LOG"
+  export MOCK_CURL_EXPECTED_SUFFIX="/releases/download/v1.15.0-rc.1/$artifact"
+  make_release_tarball "v1.15.0-rc.1" "$tarball"
+  out="$(BACKREST_VERSION="v1.15.0-rc.1" "$CASE_STAGE/install.sh" --bin-dir "$bin_dir")"
+  assert_eq "v1.15.0-rc.1" "$("$bin_dir/backrest" --version)" "installed v1.15.0-rc.1 via BACKREST_VERSION"
+  assert_mock_logged "$MOCK_LOG" "/releases/download/v1.15.0-rc.1/$artifact" "curl URL for BACKREST_VERSION"
+
+  # 5. Invalid --version inputs fail cleanly
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version with missing value exits 1"
+  assert_contains "$out" "requires a non-empty release tag argument" "missing --version error"
+
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version= 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version= empty exits 1"
+  assert_contains "$out" "requires a non-empty release tag argument" "empty --version= error"
+
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version invalid 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version invalid exits 1"
+  assert_contains "$out" "invalid --version tag" "invalid tag error"
+
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version ../evil 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version ../evil exits 1"
+  assert_contains "$out" "invalid --version tag" "path traversal error"
+
+  # 6. Conflicting acquisition flags fail cleanly
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version v1.15.0-beta.1 --from-local 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version with --from-local exits 1"
+  assert_contains "$out" "cannot be combined with --from-local" "--from-local conflict error"
+
+  rc=0
+  out="$("$CASE_STAGE/install.sh" --version v1.15.0-beta.1 --from-source 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "--version with --from-source exits 1"
+  assert_contains "$out" "cannot be combined with --from-source" "--from-source conflict error"
+
+  # 7. --help documents --version
+  out="$("$CASE_STAGE/install.sh" --help)"
+  assert_contains "$out" "--version <tag>" "--help documents --version"
+}
+
 # =============================================================================
 # Execute suite
 # =============================================================================
@@ -1371,6 +1453,7 @@ run_test "e2e: rootless & root (--root / SUDO_USER) install/uninstall without su
 run_test "e2e: explicit BACKREST_BIN_DIR and --bin-dir=<dir> with spaces" test_e2e_explicit_bin_dir_and_spaces
 run_test "e2e: --help usage output and invalid --bin-dir failures" test_e2e_help_and_invalid_bin_dir
 run_test "e2e: staged upgrade preserves existing binary/service on download or validation failure" test_e2e_staged_upgrade_preserves_existing_on_failure
+run_test "e2e: --version and BACKREST_VERSION tag selection and validation" test_e2e_version_flag
 
 echo ""
 echo "Summary: ${PASS_COUNT}/${TOTAL_COUNT} passed (${FAIL_COUNT} failed)"
