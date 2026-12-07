@@ -96,6 +96,8 @@ const (
 	// BackrestGetRuntimeStateProcedure is the fully-qualified name of the Backrest's GetRuntimeState
 	// RPC.
 	BackrestGetRuntimeStateProcedure = "/v1.Backrest/GetRuntimeState"
+	// BackrestGetStateEventsProcedure is the fully-qualified name of the Backrest's GetStateEvents RPC.
+	BackrestGetStateEventsProcedure = "/v1.Backrest/GetStateEvents"
 )
 
 // BackrestClient is a client for the v1.Backrest service.
@@ -144,6 +146,10 @@ type BackrestClient interface {
 	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
 	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
 	GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error)
+	// GetStateEvents streams coalesced state-invalidation hints telling clients which
+	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
+	// An empty `invalidated` list acts as a stream handshake / keep-alive.
+	GetStateEvents(context.Context, *connect.Request[emptypb.Empty]) (*connect.ServerStreamForClient[v1.StateEvent], error)
 }
 
 // NewBackrestClient constructs a client for the v1.Backrest service. By default, it uses the
@@ -313,6 +319,12 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("GetRuntimeState")),
 			connect.WithClientOptions(opts...),
 		),
+		getStateEvents: connect.NewClient[emptypb.Empty, v1.StateEvent](
+			httpClient,
+			baseURL+BackrestGetStateEventsProcedure,
+			connect.WithSchema(backrestMethods.ByName("GetStateEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -344,6 +356,7 @@ type backrestClient struct {
 	getCapabilities      *connect.Client[emptypb.Empty, v1.CapabilitiesResponse]
 	pausePlan            *connect.Client[v1.PausePlanRequest, v1.RuntimeState]
 	getRuntimeState      *connect.Client[emptypb.Empty, v1.RuntimeState]
+	getStateEvents       *connect.Client[emptypb.Empty, v1.StateEvent]
 }
 
 // GetConfig calls v1.Backrest.GetConfig.
@@ -476,6 +489,11 @@ func (c *backrestClient) GetRuntimeState(ctx context.Context, req *connect.Reque
 	return c.getRuntimeState.CallUnary(ctx, req)
 }
 
+// GetStateEvents calls v1.Backrest.GetStateEvents.
+func (c *backrestClient) GetStateEvents(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.ServerStreamForClient[v1.StateEvent], error) {
+	return c.getStateEvents.CallServerStream(ctx, req)
+}
+
 // BackrestHandler is an implementation of the v1.Backrest service.
 type BackrestHandler interface {
 	GetConfig(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.Config], error)
@@ -522,6 +540,10 @@ type BackrestHandler interface {
 	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
 	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
 	GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error)
+	// GetStateEvents streams coalesced state-invalidation hints telling clients which
+	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
+	// An empty `invalidated` list acts as a stream handshake / keep-alive.
+	GetStateEvents(context.Context, *connect.Request[emptypb.Empty], *connect.ServerStream[v1.StateEvent]) error
 }
 
 // NewBackrestHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -687,6 +709,12 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("GetRuntimeState")),
 		connect.WithHandlerOptions(opts...),
 	)
+	backrestGetStateEventsHandler := connect.NewServerStreamHandler(
+		BackrestGetStateEventsProcedure,
+		svc.GetStateEvents,
+		connect.WithSchema(backrestMethods.ByName("GetStateEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/v1.Backrest/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BackrestGetConfigProcedure:
@@ -741,6 +769,8 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestPausePlanHandler.ServeHTTP(w, r)
 		case BackrestGetRuntimeStateProcedure:
 			backrestGetRuntimeStateHandler.ServeHTTP(w, r)
+		case BackrestGetStateEventsProcedure:
+			backrestGetStateEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -852,4 +882,8 @@ func (UnimplementedBackrestHandler) PausePlan(context.Context, *connect.Request[
 
 func (UnimplementedBackrestHandler) GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetRuntimeState is not implemented"))
+}
+
+func (UnimplementedBackrestHandler) GetStateEvents(context.Context, *connect.Request[emptypb.Empty], *connect.ServerStream[v1.StateEvent]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetStateEvents is not implemented"))
 }

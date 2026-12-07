@@ -43,6 +43,12 @@ type ReloadableStore interface {
 	Reload() (changed bool, err error)
 }
 
+// ChangeNotifier is optionally implemented by ConfigStore implementations
+// that broadcast configuration changes.
+type ChangeNotifier interface {
+	OnConfigChanged() *eventemitter.EventEmitter[struct{}]
+}
+
 // IsReadOnly reports whether store (or a composed inner store) marks user configuration read-only.
 func IsReadOnly(store ConfigStore) bool {
 	if ro, ok := store.(ReadOnlyStore); ok {
@@ -75,7 +81,13 @@ var (
 	_ WriteGate       = &ConfigManager{}
 	_ ReadOnlyStore   = &ConfigManager{}
 	_ ReloadableStore = &ConfigManager{}
+	_ ChangeNotifier  = &ConfigManager{}
 )
+
+// OnConfigChanged returns the emitter notified whenever the managed configuration changes.
+func (m *ConfigManager) OnConfigChanged() *eventemitter.EventEmitter[struct{}] {
+	return &m.OnChange
+}
 
 // IsReadOnly reports whether the underlying store enforces read-only user config.
 func (m *ConfigManager) IsReadOnly() bool {

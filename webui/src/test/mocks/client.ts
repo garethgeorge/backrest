@@ -73,6 +73,7 @@ export const backrestService = {
   addRepo: vi.fn(),
   removeRepo: vi.fn(),
   getOperationEvents: vi.fn(neverStream),
+  getStateEvents: vi.fn(neverStream),
   getOperations: vi.fn(async () => create(OperationListSchema, {})),
   listSnapshots: vi.fn(),
   listSnapshotFiles: vi.fn(),
@@ -98,8 +99,11 @@ export const authenticationService = {
   hashPassword: vi.fn(),
 };
 
+const defaultPeerSyncStatesStream = (req?: { subscribe?: boolean }) =>
+  req?.subscribe ? neverStream() : (async function* () {})();
+
 export const syncStateService = {
-  getPeerSyncStatesStream: vi.fn(neverStream),
+  getPeerSyncStatesStream: vi.fn(defaultPeerSyncStatesStream),
   setRemoteClientConfig: vi.fn(),
 };
 
@@ -125,6 +129,7 @@ export const resetClientMocks = () => {
     }
   }
   backrestService.getOperationEvents.mockImplementation(neverStream);
+  backrestService.getStateEvents.mockImplementation(neverStream);
   backrestService.getLogs.mockImplementation(neverStream);
   backrestService.getCapabilities.mockImplementation(async () =>
     defaultCapabilities(),
@@ -141,5 +146,7 @@ export const resetClientMocks = () => {
   backrestService.listDockerContainers.mockImplementation(async () =>
     create(ListDockerContainersResponseSchema, { available: false }),
   );
-  syncStateService.getPeerSyncStatesStream.mockImplementation(neverStream);
+  syncStateService.getPeerSyncStatesStream.mockImplementation(
+    defaultPeerSyncStatesStream,
+  );
 };

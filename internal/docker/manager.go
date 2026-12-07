@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/eventemitter"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
@@ -58,6 +59,13 @@ type Manager struct {
 	containers      []*v1.DockerContainer
 	selfInContainer bool
 	selfMappings    []PathMapping
+
+	OnChange eventemitter.EventEmitter[struct{}]
+}
+
+// OnContainersChanged returns the emitter notified whenever Docker container discovery state updates.
+func (m *Manager) OnContainersChanged() *eventemitter.EventEmitter[struct{}] {
+	return &m.OnChange
 }
 
 var _ tasks.BackupPreparer = &Manager{}
@@ -284,6 +292,7 @@ func (m *Manager) PollAndSync(ctx context.Context) error {
 	m.selfInContainer = inContainer
 	m.selfMappings = mappings
 	m.cacheMu.Unlock()
+	m.OnChange.Emit(struct{}{})
 
 	if err := m.syncConfiguredPlans(containers); err != nil {
 		zap.L().Warn("failed to synchronize docker backup plans", zap.Error(err))
@@ -295,6 +304,7 @@ func (m *Manager) PollAndSync(ctx context.Context) error {
 func (m *Manager) setUnavailable(errMsg string) {
 	m.logAvailabilityTransition(false, "", errMsg)
 	m.cacheMu.Lock()
+	changed := !m.hasSynced || m.available || m.lastError != errMsg
 	m.hasSynced = true
 	m.available = false
 	m.lastError = errMsg
@@ -302,6 +312,9 @@ func (m *Manager) setUnavailable(errMsg string) {
 	m.lastSyncedMs = time.Now().UnixMilli()
 	m.containers = nil
 	m.cacheMu.Unlock()
+	if changed {
+		m.OnChange.Emit(struct{}{})
+	}
 }
 
 func (m *Manager) logAvailabilityTransition(available bool, version string, errMsg string) {
