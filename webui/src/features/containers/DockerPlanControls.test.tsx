@@ -218,11 +218,20 @@ describe("AddPlanModal multi-container Docker integration", () => {
     expect(screen.getByTestId("add-plan-name")).toHaveValue("docker-pg-main");
     expect(screen.getByTestId("docker-db-hint")).toBeInTheDocument();
 
-    // Unreadable volume shows disabled checkbox and mount hint instead of copying.
+    // Unreadable volume shows 3-state rule control with Include disabled, Auto & Exclude enabled, and mount hint.
     const walRow = screen.getByTestId(
       "docker-mount-row-pg-main-/var/lib/postgresql/wal",
     );
-    expect(within(walRow).getByRole("checkbox")).toBeDisabled();
+    expect(
+      within(walRow).getByRole("button", {
+        name: m.containers_mount_rule_include(),
+      }),
+    ).toBeDisabled();
+    expect(
+      within(walRow).getByRole("button", {
+        name: m.containers_mount_rule_exclude(),
+      }),
+    ).not.toBeDisabled();
     expect(
       screen.getByTestId("docker-mount-hint-pg-main-/var/lib/postgresql/wal"),
     ).toHaveTextContent("/var/lib/docker/volumes:/var/lib/docker/volumes:ro");
@@ -254,14 +263,19 @@ describe("AddPlanModal multi-container Docker integration", () => {
     await user.click(repoSelect);
     await user.click(await screen.findByRole("option", { name: "r1" }));
 
-    // Uncheck pg-main's /var/lib/postgresql/extra direct mount -> records an exclusion.
+    // Exclude pg-main's /var/lib/postgresql/extra direct mount -> records an exclusion.
     const extraRow = screen.getByTestId(
       "docker-mount-row-pg-main-/var/lib/postgresql/extra",
     );
-    const extraCheckbox = within(extraRow).getByRole("checkbox");
-    expect(extraCheckbox).toBeChecked();
-    await user.click(extraCheckbox);
-    expect(extraCheckbox).not.toBeChecked();
+    const extraAutoBtn = within(extraRow).getByRole("button", {
+      name: m.containers_mount_rule_auto(),
+    });
+    const extraExcludeBtn = within(extraRow).getByRole("button", {
+      name: m.containers_mount_rule_exclude(),
+    });
+    expect(extraAutoBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(extraExcludeBtn);
+    expect(extraExcludeBtn).toHaveAttribute("aria-pressed", "true");
 
     // Add first-class stateful Stop / Start ActionDocker hooks; button disables to prevent duplicates.
     const stopStartBtn = screen.getByTestId("docker-add-stop-start-hooks");
@@ -369,11 +383,15 @@ describe("AddPlanModal multi-container Docker integration", () => {
 
     renderWithProviders(<EditModalHarness template={mixedPlan} />, { config });
 
-    // Uncheck /var/lib/postgresql/extra on online pg-main while offline-app is missing.
+    // Exclude /var/lib/postgresql/extra on online pg-main while offline-app is missing.
     const extraRow = await screen.findByTestId(
       "docker-mount-row-pg-main-/var/lib/postgresql/extra",
     );
-    await user.click(within(extraRow).getByRole("checkbox"));
+    await user.click(
+      within(extraRow).getByRole("button", {
+        name: m.containers_mount_rule_exclude(),
+      }),
+    );
 
     await user.click(screen.getByTestId("add-plan-submit"));
 
@@ -555,24 +573,146 @@ describe("AddPlanModal multi-container Docker integration", () => {
       { config },
     );
 
-    expect(
-      await screen.findByTestId("docker-mount-row-app-direct-/data"),
-    ).toBeInTheDocument();
+    const dataRow = await screen.findByTestId(
+      "docker-mount-row-app-direct-/data",
+    );
     expect(
       screen.queryByTestId("docker-no-direct-mounts-warning"),
     ).not.toBeInTheDocument();
 
-    const directCheckbox = within(
-      screen.getByTestId("docker-mount-row-app-direct-/data"),
-    ).getByRole("checkbox");
-    await user.click(directCheckbox);
+    await user.click(
+      within(dataRow).getByRole("button", {
+        name: m.containers_mount_rule_exclude(),
+      }),
+    );
     expect(
       await screen.findByTestId("docker-no-direct-mounts-warning"),
     ).toHaveTextContent("app-direct");
 
-    await user.click(directCheckbox);
+    await user.click(
+      within(dataRow).getByRole("button", {
+        name: m.containers_mount_rule_auto(),
+      }),
+    );
     expect(
       screen.queryByTestId("docker-no-direct-mounts-warning"),
     ).not.toBeInTheDocument();
+  });
+
+  it("supports pinning Include and excluding ACCESS_NEEDS_MOUNT volumes under Auto-sync, and switches to checkboxes when Auto-sync is OFF", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const appContainer = create(DockerContainerSchema, {
+      id: "cid-app",
+      name: "app-3state",
+      image: "alpine:latest",
+      state: "running",
+      mounts: [
+        {
+          type: "bind",
+          source: "/srv/app/data",
+          destination: "/data",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+          resolvedPath: "/srv/app/data",
+          recommended: true,
+        },
+        {
+          type: "volume",
+          name: "scratch_vol",
+          source: "/var/lib/docker/volumes/scratch_vol/_data",
+          destination: "/scratch",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+          mountHint: "Path /var/lib/docker/volumes/scratch_vol/_data is not readable",
+        },
+      ],
+    });
+
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [appContainer],
+      }),
+    );
+
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [],
+    });
+
+    let savedConfig: Config | null = null;
+    vi.mocked(backrestService.setConfig).mockImplementation(async (cfg) => {
+      const created = create(ConfigSchema, cfg);
+      savedConfig = created;
+      return created;
+    });
+
+    renderWithProviders(
+      <CreateModalHarness initialContainers={[appContainer]} />,
+      { config },
+    );
+
+    const dataRow = await screen.findByTestId(
+      "docker-mount-row-app-3state-/data",
+    );
+    const scratchRow = screen.getByTestId(
+      "docker-mount-row-app-3state-/scratch",
+    );
+
+    // Pin /data explicitly to Include -> saved in mountDestinations.
+    await user.click(
+      within(dataRow).getByRole("button", {
+        name: m.containers_mount_rule_include(),
+      }),
+    );
+    // Explicitly exclude unreadable /scratch -> saved in excludedMountDestinations.
+    await user.click(
+      within(scratchRow).getByRole("button", {
+        name: m.containers_mount_rule_exclude(),
+      }),
+    );
+
+    // Turn Auto-sync OFF -> switches from 3-state control to 2-state checkboxes, preserving /data.
+    await user.click(screen.getByTestId("docker-auto-sync-toggle-app-3state"));
+    expect(
+      screen.queryByTestId("docker-mount-rule-app-3state-/data"),
+    ).not.toBeInTheDocument();
+    expect(within(dataRow).getByRole("checkbox")).toBeChecked();
+    expect(within(scratchRow).getByRole("checkbox")).toBeDisabled();
+
+    // Turn Auto-sync back ON, re-pin /data to Include and exclude /scratch, then save.
+    await user.click(screen.getByTestId("docker-auto-sync-toggle-app-3state"));
+    expect(
+      await screen.findByTestId("docker-mount-rule-app-3state-/data"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dataRow).getByRole("button", {
+        name: m.containers_mount_rule_include(),
+      }),
+    );
+    await user.click(
+      within(scratchRow).getByRole("button", {
+        name: m.containers_mount_rule_exclude(),
+      }),
+    );
+
+    // Select repository and save.
+    const repoSelect = screen.getByRole("combobox", {
+      name: m.add_plan_modal_field_repository(),
+    });
+    await user.click(repoSelect);
+    await user.click(await screen.findByRole("option", { name: "r1" }));
+    await user.click(screen.getByTestId("add-plan-submit"));
+
+    await waitFor(() => {
+      expect(savedConfig).not.toBeNull();
+    });
+    const savedPlan = savedConfig!.plans.find(
+      (p) => p.id === "docker-app-3state",
+    )!;
+    const savedTarget = savedPlan.docker!.containers[0];
+    expect(savedTarget.mountDestinations).toEqual(["/data"]);
+    expect(savedTarget.excludedMountDestinations).toEqual(["/scratch"]);
   });
 });

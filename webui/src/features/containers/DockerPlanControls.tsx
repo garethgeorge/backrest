@@ -15,6 +15,7 @@ import {
   type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import type { HookFields } from "../../components/common/HooksFormList";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusBanner } from "../../components/common/StatusBanner";
 import { StatusPill } from "../../components/common/StatusPill";
 import { ToggleField } from "../../components/common/ToggleField";
@@ -25,14 +26,17 @@ import { Tooltip } from "../../components/ui/tooltip";
 import * as m from "../../paraglide/messages";
 import {
   buildDockerLifecycleHookPair,
+  getMountRuleMode,
   hasDockerHookAction,
   isMountSelected,
   isSkippedNeedsMount,
   normalizeContainerName,
   setAutoSyncInTarget,
+  setMountRuleModeInTarget,
   targetFromContainer,
   toggleMountInTarget,
   type DockerContainerTargetJson,
+  type DockerMountRuleMode,
   type DockerPlanJson,
 } from "./dockerPlanUtils";
 
@@ -433,6 +437,9 @@ export const DockerMountScopeSection: React.FC<{
         for (const mt of container.mounts) {
           if (
             mt.accessMode === DockerMount_AccessMode.ACCESS_NEEDS_MOUNT &&
+            !(target.excludedMountDestinations ?? []).includes(
+              mt.destination,
+            ) &&
             mt.mountHint
           ) {
             hintSet.add(mt.mountHint);
@@ -607,15 +614,138 @@ export const DockerMountScopeSection: React.FC<{
                         ) : (
                           <Stack gap={1.5} width="full">
                             {container.mounts.map((mount) => {
-                              const disabled =
-                                mount.accessMode !==
+                              const isDirect =
+                                mount.accessMode ===
                                 DockerMount_AccessMode.ACCESS_DIRECT;
+                              const isUnavailable =
+                                mount.accessMode ===
+                                DockerMount_AccessMode.ACCESS_UNAVAILABLE;
+                              const disabled = !isDirect;
                               const checked = isMountSelected(target, mount);
+                              const ruleMode = getMountRuleMode(target, mount);
                               const detail =
                                 mount.resolvedPath ||
                                 (mount.name
                                   ? `${mount.type}: ${mount.name}`
                                   : mount.source);
+                              const mountInfo = (
+                                <Stack gap={1} minW={0} flex={1}>
+                                  <HStack gap={2} flexWrap="wrap">
+                                    <Code fontSize="xs">
+                                      {mount.destination}
+                                    </Code>
+                                    <StatusPill tone="mono">
+                                      {mount.type}
+                                    </StatusPill>
+                                    {accessModePill(mount.accessMode)}
+                                    {mount.skipReason && (
+                                      <StatusPill tone="neutral">
+                                        {mount.skipReason}
+                                      </StatusPill>
+                                    )}
+                                  </HStack>
+                                  {detail && (
+                                    <Text fontSize="xs" color="fg.muted">
+                                      {detail}
+                                    </Text>
+                                  )}
+                                  {mount.accessMode ===
+                                    DockerMount_AccessMode.ACCESS_NEEDS_MOUNT &&
+                                    mount.mountHint && (
+                                      <Text
+                                        fontSize="xs"
+                                        color="fg.warning"
+                                        data-testid={`docker-mount-hint-${targetName}-${mount.destination}`}
+                                      >
+                                        {mount.mountHint}
+                                      </Text>
+                                    )}
+                                </Stack>
+                              );
+
+                              if (target.autoSyncMounts) {
+                                const autoTooltip =
+                                  mount.accessMode ===
+                                  DockerMount_AccessMode.ACCESS_NEEDS_MOUNT
+                                    ? m.containers_mount_rule_auto_needs_mount_tooltip()
+                                    : mount.recommended
+                                      ? m.containers_mount_rule_auto_included_tooltip()
+                                      : m.containers_mount_rule_auto_skipped_tooltip(
+                                          {
+                                            reason:
+                                              mount.skipReason ||
+                                              "not recommended",
+                                          },
+                                        );
+                                return (
+                                  <Flex
+                                    key={mount.destination}
+                                    p={2}
+                                    borderWidth="1px"
+                                    borderColor="border"
+                                    borderRadius="md"
+                                    align="flex-start"
+                                    justify="space-between"
+                                    gap={3}
+                                    wrap="wrap"
+                                    opacity={
+                                      isUnavailable ||
+                                      (!isDirect && ruleMode !== "exclude")
+                                        ? 0.7
+                                        : 1
+                                    }
+                                    data-testid={`docker-mount-row-${targetName}-${mount.destination}`}
+                                  >
+                                    {mountInfo}
+                                    <Box
+                                      flexShrink={0}
+                                      data-testid={`docker-mount-rule-${targetName}-${mount.destination}`}
+                                    >
+                                      <SegmentedControl
+                                        size="xs"
+                                        value={ruleMode}
+                                        onChange={(val) =>
+                                          handleUpdateTarget(
+                                            targetName,
+                                            (prev) =>
+                                              setMountRuleModeInTarget(
+                                                prev,
+                                                mount,
+                                                val as DockerMountRuleMode,
+                                                container,
+                                              ),
+                                          )
+                                        }
+                                        options={[
+                                          {
+                                            value: "auto",
+                                            label: m.containers_mount_rule_auto(),
+                                            tooltip: autoTooltip,
+                                          },
+                                          {
+                                            value: "include",
+                                            label:
+                                              m.containers_mount_rule_include(),
+                                            tooltip: isDirect
+                                              ? m.containers_mount_rule_include_tooltip()
+                                              : mount.mountHint ||
+                                                m.containers_access_needs_mount_tooltip(),
+                                            disabled: !isDirect,
+                                          },
+                                          {
+                                            value: "exclude",
+                                            label:
+                                              m.containers_mount_rule_exclude(),
+                                            tooltip:
+                                              m.containers_mount_rule_exclude_tooltip(),
+                                            disabled: isUnavailable,
+                                          },
+                                        ]}
+                                      />
+                                    </Box>
+                                  </Flex>
+                                );
+                              }
 
                               return (
                                 <Flex
@@ -644,38 +774,7 @@ export const DockerMountScopeSection: React.FC<{
                                       )
                                     }
                                   >
-                                    <Stack gap={1} ml={1}>
-                                      <HStack gap={2} flexWrap="wrap">
-                                        <Code fontSize="xs">
-                                          {mount.destination}
-                                        </Code>
-                                        <StatusPill tone="mono">
-                                          {mount.type}
-                                        </StatusPill>
-                                        {accessModePill(mount.accessMode)}
-                                        {mount.skipReason && (
-                                          <StatusPill tone="neutral">
-                                            {mount.skipReason}
-                                          </StatusPill>
-                                        )}
-                                      </HStack>
-                                      {detail && (
-                                        <Text fontSize="xs" color="fg.muted">
-                                          {detail}
-                                        </Text>
-                                      )}
-                                      {mount.accessMode ===
-                                        DockerMount_AccessMode.ACCESS_NEEDS_MOUNT &&
-                                        mount.mountHint && (
-                                          <Text
-                                            fontSize="xs"
-                                            color="fg.warning"
-                                            data-testid={`docker-mount-hint-${targetName}-${mount.destination}`}
-                                          >
-                                            {mount.mountHint}
-                                          </Text>
-                                        )}
-                                    </Stack>
+                                    <Box ml={1}>{mountInfo}</Box>
                                   </Checkbox>
                                 </Flex>
                               );
