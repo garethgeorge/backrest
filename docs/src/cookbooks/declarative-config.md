@@ -12,17 +12,18 @@ backrest --external-config /etc/backrest/config.json
 
 In this mode:
 
-1. **Authoritative external config:** Backrest strictly parses and validates the external file on startup (and whenever `SIGHUP` is received).
-2. **Runtime state merge in `config.json`:** Backrest reconciles the external file with its writable runtime `config.json` (`BACKREST_CONFIG`), keeping both files cleanly separated:
-   - **External-owned (authoritative):** `instance`, `repos`, `plans`, `auth`, `multihost.authorizedClients`, and `multihost.knownHosts`. Adding, updating, or removing items in the external file updates `config.json` to match. Removing a repository removes its active configuration without deleting historical entries from `oplog.sqlite`.
-   - **Runtime-owned (rejected in external file, preserved from `config.json`):** `modno`, `version`, and `multihost.identity`.
-   - **Runtime-default (optional in external file, preserved from `config.json` when omitted):** `repos[].guid` and Docker plan runtime metadata (`docker.containers[].composeProject`, `composeService`, `cachedDirectPaths`). If explicitly specified in the external file, the external value wins.
-   - **Disallowed in external mode (rejected in external file and cleared from `config.json`):** dynamic `multihost.pairingTokens`, remote-pushed `repos[].originInstanceId`, and `multihost.knownHosts[].initialPairingSecret`.
-3. **Read-only UI & API (`config_read_only`):** Mutating configuration RPCs (`SetConfig`, `AddRepo`, `RemoveRepo`, `SetupSftp`, `GeneratePairingToken`), UI edit forms, dynamic peer pairing, and remote config pushes are disabled. Operational actions — running backups, dry runs, checks, prunes, forgets, restores, browsing snapshots, running commands, viewing logs, and Docker container inspection — remain enabled. Browser-local display preferences (theme and UI language) also remain editable.
+1. **Authoritative pure overlay:** Backrest strictly parses and validates the external file on startup (and whenever `SIGHUP` is received), and overlays runtime state on top in memory. Declarative fields and secrets from the external file are **never** written back into `config.json` (`BACKREST_CONFIG`).
+2. **Clean separation of ownership:** Every field follows one of four ownership modes:
+   - **`EXTERNAL_CONFIG_EXTERNAL_ONLY` (default):** `instance`, `repos`, `plans`, `auth`, `sync.authorizedClients`, and `sync.knownHosts` (except the pinnable/runtime fields below). Values come solely from the external file and are read-only at runtime. Removing a repository removes its active configuration without deleting historical entries from `oplog.sqlite`.
+   - **`EXTERNAL_CONFIG_RUNTIME_ONLY`:** `modno`, `version`, and `externalConfigState`. Rejected if set in the external file and persisted solely in `config.json`.
+   - **`EXTERNAL_CONFIG_PINNABLE`:** `sync.identity`, `repos[].guid`, `plans[].paths`, and Docker container runtime metadata (`docker.containers[].composeProject`, `composeService`, `cachedDirectPaths`). Optional in the external file: if specified externally, the external value wins and is locked read-only; if omitted, Backrest discovers/populates and persists it in `config.json` (`sync.identity`, discovered repo GUIDs, cached Docker metadata).
+   - **`EXTERNAL_CONFIG_FORBIDDEN`:** dynamic `sync.pairingTokens`, remote-pushed `repos[].originInstanceId`, and `sync.knownHosts[].initialPairingSecret`. Rejected in the external file, cleared on overlay, and blocked on runtime writes.
+3. **Sparse runtime-only `config.json` & disabling guard:** `config.json` only stores `version`, `modno`, `externalConfigState`, and unpinned pinnable fields — declarative edits to the external file on reload do not even need to rewrite `config.json`. Once a `config.json` has been initialized in external config mode (`externalConfigState` present), Backrest refuses to start without `--external-config` (`BACKREST_EXTERNAL_CONFIG`) to protect against accidentally starting an empty/unconfigured mutable instance.
+4. **Read-only UI & API (`config_read_only`):** Mutating configuration RPCs (`SetConfig`, `AddRepo`, `RemoveRepo`, `SetupSftp`, `GeneratePairingToken`), UI edit forms, dynamic peer pairing, and remote config pushes are disabled. Operational actions — running backups, dry runs, checks, prunes, forgets, restores, browsing snapshots, running commands, viewing logs, and Docker container inspection — remain enabled. Browser-local display preferences (theme and UI language) also remain editable, and secret inputs display hints showing whether a field references `${VAR}` or `${file:/path}`.
 
 ## Validation and Live Reload
 
-Validate an external configuration file (and optional identity file) offline before reloading or deploying:
+Validate an external configuration file offline before reloading or deploying:
 
 ```bash
 backrest --validate-config --external-config /etc/backrest/config.json
@@ -38,10 +39,10 @@ If the updated file fails validation during a `SIGHUP` reload, Backrest logs the
 
 ## Secret Indirection & Password Hashes
 
-To keep secrets out of immutable nix store paths or GitOps repositories, Backrest supports runtime secret expansion on annotated secret fields (`repos[].uri`, `repos[].password`, `repos[].env`, `repos[].flags`, `auth.users[].passwordBcrypt`, and hook URLs/tokens such as Discord, Slack, Healthchecks, Gotify, Shoutrrr, and Telegram):
+To keep secrets out of immutable Nix store paths or GitOps repositories, Backrest supports runtime secret expansion on annotated secret fields (`repos[].uri`, `repos[].password`, `repos[].env`, `repos[].flags`, `auth.users[].passwordBcrypt`, `sync.identity.ed25519priv`, and hook URLs/tokens such as Discord, Slack, Healthchecks, Gotify, Shoutrrr, and Telegram):
 
 - `${VAR}` reads the environment variable `VAR` from the Backrest process environment.
-- `${file:/path/to/secret}` reads UTF-8 secret contents from a file (up to 1 MiB) and trims a single trailing newline (`\r\n` or `\n`).
+- `${file:/path/to/secret}` reads UTF-8 secret contents from a file (up to 1 MiB) and trims trailing `\r` / `\n`.
 - `${file:${CREDENTIALS_DIRECTORY}/repo-pw}` expands `${VAR}` references inside the file path (compatible with systemd `LoadCredential`).
 - `$${` escapes a literal `${` without expanding.
 
@@ -64,27 +65,30 @@ Unresolved or unreadable secret references fail repo validation/execution (or of
 }
 ```
 
-## Stateless Repository Initialization & URI Migration
+## Repository Initialization & URI Changes
 
-- **`autoInitialize: true` stays stateless:** Backrest checks whether a repository already exists before initializing it and keeps `autoInitialize: true` in `config.json` so re-syncing stays idempotent. Existing repositories without `guid` auto-discover their GUID automatically even when `autoInitialize` is `false`.
+- **Encourage `autoInitialize: true` for bootstrapped systems:** Explicit `"autoInitialize": true` (default `false`) is recommended when declaring new repositories for automated deployments. Backrest checks whether the repository already exists before initializing it, keeping `autoInitialize: true` idempotent on restarts and reloads. Existing repositories with omitted `guid` auto-discover their GUID automatically even when `autoInitialize` is `false`.
 - **Background retry with backoff:** If a repository backend is temporarily unreachable or uninitialized at startup, Backrest starts normally, skips scheduling backups for the pending repository, and retries discovery/initialization in the background with exponential backoff (15s to 15m).
-- **Safe URI migration:** Changing `uri` on an existing repository without changing/pinning `guid` defers committing the new URI until Backrest verifies the repository at the new location has the same restic/rustic GUID.
+- **Fail-fast URI migration:** Once a repository's GUID has been discovered, Backrest records a hash of the repository's URI in `externalConfigState.repoUriHashes`. Changing a repository's `uri` while still omitting `guid` fails reconciliation immediately with an actionable error telling you either to pin `"guid": "<discovered-guid>"` in your external config (to confirm moving the same repository) or to use a new repository `id` (for a new repository).
 
 ## Deterministic Multihost Identity
 
-For static multihost peering (`authorizedClients` and `knownHosts`), pin the local host's Ed25519 identity key using `BACKREST_IDENTITY_FILE` or `--identity-file`:
+For static multihost peering (`authorizedClients` and `knownHosts`), pin the local host's Ed25519 identity key directly in `sync.identity` by referencing the secret seed file or environment variable:
 
-```bash
-backrest \
-  --external-config /etc/backrest/config.json \
-  --identity-file /run/secrets/backrest-identity
+```json
+{
+  "instance": "homeserver",
+  "sync": {
+    "identity": {
+      "ed25519priv": "${file:/run/secrets/backrest-identity-seed}"
+    }
+  }
+}
 ```
 
-The identity file can contain either:
-- A JSON `PrivateKey` object (`{"keyid": "...", "ed25519priv": "...", "ed25519pub": "..."}`), or
-- A base64-encoded 32-byte Ed25519 private seed (padded or unpadded).
+You only need to supply `ed25519priv` (the raw base64-encoded 32-byte Ed25519 seed, padded or unpadded): Backrest automatically derives `ed25519pub` and `keyId` (`ed25519.<sha256>`) at runtime. If `keyId` or `ed25519pub` are also specified, Backrest verifies that they match the seed. `--validate-config --external-config` accepts `${file:...}` / `${VAR}` references in `ed25519priv` without requiring the secret file to exist on the build host.
 
-If neither `BACKREST_IDENTITY_FILE` nor an existing `config.json` identity exists, Backrest generates an identity once in `config.json` and preserves it across external reloads.
+If `sync.identity` is omitted from the external config, Backrest generates an identity once in `config.json` and preserves it across reloads. When `sync.identity` is pinned in the external config, it is never written back into `config.json`.
 
 ## Deployment Examples
 
@@ -102,6 +106,11 @@ let
           passwordBcrypt = "\${file:\${CREDENTIALS_DIRECTORY}/admin-bcrypt}";
         }
       ];
+    };
+    sync = {
+      identity = {
+        ed25519priv = "\${file:\${CREDENTIALS_DIRECTORY}/multihost-seed}";
+      };
     };
     repos = [
       {
@@ -141,6 +150,7 @@ in
       ];
       LoadCredential = [
         "admin-bcrypt:/run/secrets/backrest-admin-bcrypt"
+        "multihost-seed:/run/secrets/backrest-identity-seed"
         "repo-password:/run/secrets/backrest-repo-password"
         "b2-id:/run/secrets/backrest-b2-id"
         "b2-key:/run/secrets/backrest-b2-key"
@@ -160,8 +170,6 @@ Mount the declarative JSON via a `ConfigMap` and individual secret keys via a `S
 env:
   - name: BACKREST_EXTERNAL_CONFIG
     value: /etc/backrest/external-config.json
-  - name: BACKREST_IDENTITY_FILE
-    value: /etc/backrest/secrets/identity-seed
 volumeMounts:
   - name: config
     mountPath: /etc/backrest/external-config.json
@@ -172,7 +180,7 @@ volumeMounts:
     readOnly: true
 ```
 
-In `external-config.json`, reference `/etc/backrest/secrets/repo-password` using `${file:/etc/backrest/secrets/repo-password}`.
+In `external-config.json`, reference `/etc/backrest/secrets/repo-password` using `${file:/etc/backrest/secrets/repo-password}` and `/etc/backrest/secrets/identity-seed` under `sync.identity.ed25519priv`.
 
 ### Terraform / Ansible
 

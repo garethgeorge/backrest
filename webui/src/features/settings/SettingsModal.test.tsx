@@ -1198,4 +1198,29 @@ describe("SettingsModal (multihost permissions)", () => {
       }),
     );
   });
+
+  it("displays secret reference hints for unsealed user password references in read-only external config mode", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig({
+        auth: {
+          disabled: false,
+          users: [
+            {
+              name: "admin",
+              password: {
+                case: "passwordBcrypt",
+                value: "${file:/run/secrets/admin-bcrypt}",
+              },
+            },
+          ],
+        },
+      }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByTestId("settings-user-password-secret-hint-0"),
+    ).toHaveTextContent("File: /run/secrets/admin-bcrypt");
+  });
 });

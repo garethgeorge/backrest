@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"google.golang.org/protobuf/proto"
@@ -20,8 +21,28 @@ type PublicKey struct {
 	publicCryptoKey ed25519.PublicKey
 }
 
+// DeriveKeyID decodes a base64-encoded Ed25519 public key (padded or unpadded)
+// and returns its canonical "ed25519.<sha256>" key ID.
+func DeriveKeyID(ed25519PubB64 string) (string, error) {
+	pubBytes, err := decodeBase64Key(ed25519PubB64)
+	if err != nil {
+		return "", fmt.Errorf("decode public key: %w", err)
+	}
+	if len(pubBytes) != ed25519.PublicKeySize {
+		return "", fmt.Errorf("invalid ed25519 public key size: got %d, want %d", len(pubBytes), ed25519.PublicKeySize)
+	}
+	return deriveKeyId(ed25519.PublicKey(pubBytes)), nil
+}
+
+func decodeBase64Key(raw string) ([]byte, error) {
+	return base64.RawStdEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(raw), "="))
+}
+
 func NewPublicKey(pubkey *v1.PublicKey) (*PublicKey, error) {
-	pubBytes, err := base64.RawStdEncoding.DecodeString(pubkey.Ed25519Pub)
+	if pubkey == nil {
+		return nil, errors.New("public key is nil")
+	}
+	pubBytes, err := decodeBase64Key(pubkey.Ed25519Pub)
 	if err != nil {
 		return nil, fmt.Errorf("decode public key: %w", err)
 	}
@@ -62,7 +83,14 @@ type PrivateKey struct {
 }
 
 func NewPrivateKey(privkey *v1.PrivateKey) (*PrivateKey, error) {
-	seed, err := base64.RawStdEncoding.DecodeString(privkey.Ed25519Priv)
+	if privkey == nil {
+		return nil, errors.New("private key is nil")
+	}
+	rawPriv := strings.TrimSpace(privkey.Ed25519Priv)
+	if rawPriv == "" {
+		return nil, errors.New("missing ed25519 private key")
+	}
+	seed, err := decodeBase64Key(rawPriv)
 	if err != nil {
 		return nil, fmt.Errorf("decode private key: %w", err)
 	}
@@ -70,23 +98,43 @@ func NewPrivateKey(privkey *v1.PrivateKey) (*PrivateKey, error) {
 		return nil, fmt.Errorf("invalid ed25519 private key seed size: got %d, want %d", len(seed), ed25519.SeedSize)
 	}
 	edPrivKey := ed25519.NewKeyFromSeed(seed)
+	derivedPub := edPrivKey.Public().(ed25519.PublicKey)
+	derivedPubB64 := base64.RawStdEncoding.EncodeToString(derivedPub)
+	derivedKeyID := deriveKeyId(derivedPub)
 
-	pubKey, err := NewPublicKey(&v1.PublicKey{
-		Keyid:      privkey.Keyid,
-		Ed25519Pub: privkey.Ed25519Pub,
-	})
-	if err != nil {
-		return nil, err
+	if rawPub := strings.TrimSpace(privkey.Ed25519Pub); rawPub != "" {
+		pubBytes, err := decodeBase64Key(rawPub)
+		if err != nil {
+			return nil, fmt.Errorf("decode public key: %w", err)
+		}
+		if len(pubBytes) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("invalid ed25519 public key size: got %d, want %d", len(pubBytes), ed25519.PublicKeySize)
+		}
+		if !bytes.Equal(derivedPub, pubBytes) {
+			return nil, errors.New("private key does not match public key")
+		}
 	}
 
-	derivedPub := edPrivKey.Public().(ed25519.PublicKey)
-	if !bytes.Equal(derivedPub, pubKey.publicCryptoKey) {
-		return nil, errors.New("private key does not match public key")
+	if rawKeyID := strings.TrimSpace(privkey.Keyid); rawKeyID != "" && rawKeyID != derivedKeyID {
+		return nil, fmt.Errorf("public key_id provided does not match the derived key: %s != %s", derivedKeyID, rawKeyID)
+	}
+
+	normalized := &v1.PrivateKey{
+		Keyid:       derivedKeyID,
+		Ed25519Priv: base64.RawStdEncoding.EncodeToString(seed),
+		Ed25519Pub:  derivedPubB64,
+	}
+	pubKey := &PublicKey{
+		proto: &v1.PublicKey{
+			Keyid:      derivedKeyID,
+			Ed25519Pub: derivedPubB64,
+		},
+		publicCryptoKey: derivedPub,
 	}
 
 	return &PrivateKey{
 		PublicKey:        pubKey,
-		proto:            privkey,
+		proto:            normalized,
 		privateCryptoKey: edPrivKey,
 	}, nil
 }

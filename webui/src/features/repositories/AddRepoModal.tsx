@@ -63,6 +63,7 @@ import {
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import { SecretRefHint } from "../../components/common/SecretRefHint";
 import {
   AccordionItem,
   AccordionItemContent,
@@ -737,6 +738,10 @@ export const AddRepoModal = ({
                     onChange={(val: string) => updateField(["uri"], val)}
                     inputProps={{ "data-testid": "add-repo-uri" }}
                   />
+                  <SecretRefHint
+                    value={getField(["uri"])}
+                    testId="add-repo-uri-secret-hint"
+                  />
                 </Field>
 
                 {isRustic && isResticSchemeForRustic(getField(["uri"])) && (
@@ -796,7 +801,7 @@ export const AddRepoModal = ({
                     ) : undefined
                   }
                 >
-                  <Flex gap={2} width="full">
+                  <Flex gap={2} width="full" align="flex-start">
                     <Box flex={1}>
                       <PasswordInput
                         size="sm"
@@ -806,6 +811,8 @@ export const AddRepoModal = ({
                           updateField(["password"], e.target.value)
                         }
                         disabled={!!template}
+                        showSecretRefHint
+                        secretRefTestId="add-repo-password-secret-hint"
                       />
                     </Box>
                     {!template && (
@@ -850,6 +857,7 @@ export const AddRepoModal = ({
                     </Stack>
                   }
                   placeholder={"KEY=VALUE"}
+                  showSecretRefHint
                   testId="add-repo-env"
                 />
 
@@ -1051,6 +1059,7 @@ export const AddRepoModal = ({
                   }}
                   placeholder="--flag"
                   autocompleteType="flag"
+                  showSecretRefHint
                   testId="add-repo-flags"
                 />
               </Stack>

@@ -14,6 +14,8 @@ import (
 	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/secret"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -44,13 +46,23 @@ func getEphemeralSealKey() []byte {
 
 func newSealAEAD(cfg *v1.Config) (cipher.AEAD, error) {
 	var key []byte
-	if priv := cfg.GetMultihost().GetIdentity().GetEd25519Priv(); priv != "" {
-		derived, err := hkdf.Key(sha256.New, []byte(priv), nil, sealHKDFInfo, 32)
+	if id := cfg.GetMultihost().GetIdentity(); id != nil && id.GetEd25519Priv() != "" {
+		priv := ""
+		expanded, err := ExpandSecrets(id)
 		if err != nil {
-			return nil, fmt.Errorf("derive seal key: %w", err)
+			zap.S().Warnf("failed to expand multihost identity for seal key derivation, falling back to ephemeral seal key: %v", err)
+		} else {
+			priv = strings.TrimSpace(expanded.GetEd25519Priv())
 		}
-		key = derived
-	} else {
+		if priv != "" {
+			derived, err := hkdf.Key(sha256.New, []byte(priv), nil, sealHKDFInfo, 32)
+			if err != nil {
+				return nil, fmt.Errorf("derive seal key: %w", err)
+			}
+			key = derived
+		}
+	}
+	if key == nil {
 		key = getEphemeralSealKey()
 	}
 
@@ -76,6 +88,11 @@ func SanitizeForNetwork(config *v1.Config) *v1.Config {
 		panic(fmt.Sprintf("sanitize config: %v", err))
 	}
 	clone := proto.Clone(config).(*v1.Config)
+	if id := clone.GetMultihost().GetIdentity(); id != nil && id.GetKeyid() == "" {
+		if pk, err := ResolvePrivateKey(config.GetMultihost().GetIdentity()); err == nil {
+			id.Keyid = pk.KeyID()
+		}
+	}
 	sanitizeMessage(clone.ProtoReflect(), "", aead)
 	return clone
 }
@@ -127,7 +144,8 @@ func sanitizeMessage(msg protoreflect.Message, parentScope string, aead cipher.A
 			continue
 		}
 		v := msg.Get(fd)
-		switch getFieldMeta(fd).GetRedaction() {
+		meta := getFieldMeta(fd)
+		switch meta.GetRedaction() {
 		case v1.NetworkRedaction_NETWORK_REDACTION_STRIP:
 			msg.Clear(fd)
 			continue
@@ -138,6 +156,9 @@ func sanitizeMessage(msg protoreflect.Message, parentScope string, aead cipher.A
 					list := v.List()
 					for j := 0; j < list.Len(); j++ {
 						if s := list.Get(j).String(); s != "" {
+							if meta.GetAllowSecretExpansion() && secret.IsPureReference(s) {
+								continue
+							}
 							list.Set(j, protoreflect.ValueOfString(sealStringValue(aead, aad, s)))
 						}
 					}
@@ -145,6 +166,9 @@ func sanitizeMessage(msg protoreflect.Message, parentScope string, aead cipher.A
 				}
 				if !fd.IsMap() {
 					if s := v.String(); s != "" {
+						if meta.GetAllowSecretExpansion() && secret.IsPureReference(s) {
+							continue
+						}
 						msg.Set(fd, protoreflect.ValueOfString(sealStringValue(aead, aad, s)))
 					}
 					continue
@@ -278,13 +302,7 @@ func rehydrateStrippedFields(dst, src protoreflect.Message) {
 			}
 			idField := findIdentityKeyField(fd.Message())
 			if idField != nil {
-				srcByKey := make(map[string]protoreflect.Message, srcList.Len())
-				for j := 0; j < srcList.Len(); j++ {
-					elem := srcList.Get(j).Message()
-					if key := elem.Get(idField).String(); key != "" {
-						srcByKey[key] = elem
-					}
-				}
+				srcByKey := indexListByIdentityKey(srcList, idField)
 				for j := 0; j < dstList.Len(); j++ {
 					dstElem := dstList.Get(j).Message()
 					if key := dstElem.Get(idField).String(); key != "" {

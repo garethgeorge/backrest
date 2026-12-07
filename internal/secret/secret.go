@@ -100,6 +100,34 @@ func readSecretFile(path string) (string, error) {
 	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
+// HasReferences reports whether s contains at least one unescaped "${" secret reference.
+func HasReferences(s string) bool {
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "$${") {
+			i += 3
+			continue
+		}
+		if strings.HasPrefix(s[i:], "${") {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+// IsPureReference reports whether s is a single syntactically valid secret reference
+// with no surrounding literal text or escapes (e.g. "${VAR}" or "${file:/path}").
+func IsPureReference(s string) bool {
+	if !strings.HasPrefix(s, "${") {
+		return false
+	}
+	closeIdx, ok := findClosingBrace(s, 1)
+	if !ok || closeIdx != len(s)-1 {
+		return false
+	}
+	return ValidateSyntax(s, false) == nil
+}
+
 // ValidateSyntax checks secret reference syntax without failing on unset
 // environment variables. When checkFiles is true, it also verifies that any
 // referenced secret files can be opened and are within the size limit.

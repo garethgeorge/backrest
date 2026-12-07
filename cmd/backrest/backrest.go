@@ -217,7 +217,7 @@ func runApp() {
 func createConfigStore() config.ConfigStore {
 	var store config.ConfigStore = &config.JsonFileStore{Path: env.ConfigFilePath()}
 	if extPath := env.ExternalConfigPath(); extPath != "" {
-		store = config.NewExternalConfigStore(store, extPath, env.IdentityFilePath())
+		store = config.NewExternalConfigStore(store, extPath)
 	}
 	return store
 }
@@ -238,14 +238,7 @@ func validateConfigOffline() error {
 		if err != nil {
 			return err
 		}
-		var idOverride *v1.PrivateKey
-		if idPath := env.IdentityFilePath(); idPath != "" {
-			idOverride, err = config.LoadIdentityFile(idPath)
-			if err != nil {
-				return err
-			}
-		}
-		if _, _, _, err := config.ReconcileExternalConfig(nil, ext, idOverride); err != nil {
+		if _, err := config.ReconcileExternalConfig(nil, ext); err != nil {
 			return err
 		}
 		return nil
@@ -258,6 +251,9 @@ func validateConfigOffline() error {
 			return fmt.Errorf("config file not found at %q", cfgPath)
 		}
 		return err
+	}
+	if cfg.GetExternalConfigState() != nil {
+		return config.ErrExternalConfigRequired
 	}
 	if _, err := config.PopulateRequiredFields(cfg); err != nil {
 		return fmt.Errorf("populate required fields: %w", err)

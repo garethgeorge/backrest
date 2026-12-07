@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/hashicorp/go-multierror"
 	"google.golang.org/protobuf/proto"
@@ -34,6 +36,20 @@ func findIdentityKeyField(md protoreflect.MessageDescriptor) protoreflect.FieldD
 		}
 	}
 	return nil
+}
+
+func indexListByIdentityKey(list protoreflect.List, idField protoreflect.FieldDescriptor) map[string]protoreflect.Message {
+	if idField == nil || list == nil || list.Len() == 0 {
+		return nil
+	}
+	byKey := make(map[string]protoreflect.Message, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		elem := list.Get(i).Message()
+		if key := elem.Get(idField).String(); key != "" {
+			byKey[key] = elem
+		}
+	}
+	return byKey
 }
 
 func formatElemLabel(elem protoreflect.Message, idField protoreflect.FieldDescriptor, index int) string {
@@ -171,4 +187,17 @@ func expandSecretsInMessage(msg protoreflect.Message, path string, errs *error) 
 			expandSecretsInMessage(v.Message(), fieldPath, errs)
 		}
 	}
+}
+
+// ResolvePrivateKey expands secret references in key (e.g. ${file:...} on
+// Ed25519Priv) and parses and validates the resulting Ed25519 keypair.
+func ResolvePrivateKey(key *v1.PrivateKey) (*cryptoutil.PrivateKey, error) {
+	if key == nil {
+		return nil, errors.New("private key is nil")
+	}
+	expanded, err := ExpandSecrets(key)
+	if err != nil {
+		return nil, err
+	}
+	return cryptoutil.NewPrivateKey(expanded)
 }

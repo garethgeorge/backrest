@@ -2,84 +2,21 @@ package config
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"encoding/base64"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
-	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
-	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/hashicorp/go-multierror"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
-
-const maxIdentityFileBytes = 64 * 1024
-
-// PendingURIMigration represents a repository whose URI changed in external config
-// without pinning a new GUID. Backrest keeps the previous repo entry in config.json
-// until the orchestrator confirms the repository at the new URI shares ExpectedGUID.
-type PendingURIMigration struct {
-	Repo         *v1.Repo
-	ExpectedGUID string
-}
-
-// LoadIdentityFile loads a multihost Ed25519 private key from either a protojson
-// PrivateKey object or a base64-encoded 32-byte Ed25519 seed.
-func LoadIdentityFile(path string) (*v1.PrivateKey, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open identity file %q: %w", path, err)
-	}
-	defer f.Close()
-
-	data, err := io.ReadAll(io.LimitReader(f, maxIdentityFileBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read identity file %q: %w", path, err)
-	}
-	if len(data) > maxIdentityFileBytes {
-		return nil, fmt.Errorf("identity file %q exceeds maximum size of %d bytes", path, maxIdentityFileBytes)
-	}
-
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return nil, fmt.Errorf("identity file %q is empty", path)
-	}
-
-	if strings.HasPrefix(trimmed, "{") {
-		var key v1.PrivateKey
-		if err := (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal([]byte(trimmed), &key); err != nil {
-			return nil, fmt.Errorf("parse JSON identity file %q: %w", path, err)
-		}
-		if _, err := cryptoutil.NewPrivateKey(&key); err != nil {
-			return nil, fmt.Errorf("verify identity file %q: %w", path, err)
-		}
-		return &key, nil
-	}
-
-	seed, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(trimmed, "="))
-	if err != nil {
-		return nil, fmt.Errorf("decode base64 Ed25519 seed in identity file %q: %w", path, err)
-	}
-	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("identity file %q: expected %d-byte Ed25519 seed, got %d bytes", path, ed25519.SeedSize, len(seed))
-	}
-	key, err := cryptoutil.PrivateKeyFromSeed(seed)
-	if err != nil {
-		return nil, fmt.Errorf("build key from identity file %q: %w", path, err)
-	}
-	if _, err := cryptoutil.NewPrivateKey(key); err != nil {
-		return nil, fmt.Errorf("verify identity file %q: %w", path, err)
-	}
-	return key, nil
-}
 
 // LoadExternalConfig reads, strictly parses, and validates external-config field
 // mode policies on an external declarative configuration JSON file.
@@ -106,11 +43,11 @@ func validateExternalFieldModes(msg protoreflect.Message, path string, errs *err
 	msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		fieldPath := joinFieldPath(path, fd.JSONName())
 		switch getFieldMeta(fd).GetExternalConfig() {
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_OWNED:
-			*errs = multierror.Append(*errs, fmt.Errorf("field %q is runtime-owned and cannot be set in external config", fieldPath))
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
+			*errs = multierror.Append(*errs, fmt.Errorf("field %q is runtime-only and cannot be set in external config", fieldPath))
 			return true
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_DISALLOWED:
-			*errs = multierror.Append(*errs, fmt.Errorf("field %q is disallowed in external config mode", fieldPath))
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN:
+			*errs = multierror.Append(*errs, fmt.Errorf("field %q is forbidden in external config mode", fieldPath))
 			return true
 		}
 
@@ -133,12 +70,36 @@ func validateExternalFieldModes(msg protoreflect.Message, path string, errs *err
 	})
 }
 
-// ReconcileExternalConfig merges external over existing according to FieldMeta
-// external_config policies, preserving runtime-owned state and flagging repo URI
-// changes that require GUID verification before applying.
-func ReconcileExternalConfig(existing, external *v1.Config, identityOverride *v1.PrivateKey) (merged *v1.Config, changed bool, pendingURIs map[string]PendingURIMigration, err error) {
+func hashRepoURI(uri string) string {
+	sum := sha256.Sum256([]byte(uri))
+	return hex.EncodeToString(sum[:])
+}
+
+func syncRepoURIHashes(cfg, external *v1.Config) {
+	if cfg == nil {
+		return
+	}
+	hashes := make(map[string]string)
+	for _, repo := range cfg.Repos {
+		if repo.Guid == "" {
+			continue
+		}
+		if FindRepo(external, repo.Id).GetGuid() != "" {
+			continue
+		}
+		hashes[repo.Id] = hashRepoURI(repo.Uri)
+	}
+	cfg.ExternalConfigState = &v1.ExternalConfigState{
+		RepoUriHashes: hashes,
+	}
+}
+
+// ReconcileExternalConfig overlays external over existing according to FieldMeta
+// external_config policies, preserving runtime-only and unpinned pinnable state,
+// and failing fast if an initialized repo's URI changes while external config omits guid.
+func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) {
 	if external == nil {
-		return nil, false, nil, errors.New("external config is nil")
+		return nil, errors.New("external config is nil")
 	}
 
 	var extErr error
@@ -147,38 +108,32 @@ func ReconcileExternalConfig(existing, external *v1.Config, identityOverride *v1
 		extErr = multierror.Append(extErr, fmt.Errorf("instance ID is required in external config: %w", e))
 	}
 	if extErr != nil {
-		return nil, false, nil, extErr
+		return nil, extErr
 	}
 
 	if existing == nil {
 		existing = NewDefaultConfig()
 	}
 
-	merged = proto.Clone(external).(*v1.Config)
+	merged := proto.Clone(external).(*v1.Config)
 
-	// Preserve EXTERNAL_CONFIG_RUNTIME_OWNED fields (e.g. modno, version, sync.identity).
-	copyRuntimeOwnedFields(merged.ProtoReflect(), existing.ProtoReflect())
-
-	if identityOverride != nil {
-		if merged.Multihost == nil {
-			merged.Multihost = &v1.Multihost{}
-		}
-		merged.Multihost.Identity = proto.Clone(identityOverride).(*v1.PrivateKey)
-	}
+	// Preserve EXTERNAL_CONFIG_RUNTIME_ONLY fields (e.g. modno, version, external_config_state).
+	copyRuntimeOnlyFields(merged.ProtoReflect(), existing.ProtoReflect())
 
 	if merged.Version == 0 {
 		merged.Version = migrations.CurrentVersion
 	}
+
+	// Preserve unpinned EXTERNAL_CONFIG_PINNABLE fields omitted in external config
+	// (e.g. sync.identity, DockerContainerTarget metadata) across nested/repeated messages.
+	copyPinnableFields(merged.ProtoReflect(), existing.ProtoReflect())
+
 	if _, err := PopulateRequiredFields(merged); err != nil {
-		return nil, false, nil, fmt.Errorf("populate required fields: %w", err)
+		return nil, fmt.Errorf("populate required fields: %w", err)
 	}
 
-	// Ensure any EXTERNAL_CONFIG_DISALLOWED fields are cleared.
-	clearDisallowedFields(merged.ProtoReflect())
-
-	// Preserve EXTERNAL_CONFIG_RUNTIME_DEFAULT fields omitted in external config
-	// (e.g. DockerContainerTarget compose labels & cached_direct_paths) across nested/repeated messages.
-	copyRuntimeDefaultFields(merged.ProtoReflect(), existing.ProtoReflect())
+	// Ensure any EXTERNAL_CONFIG_FORBIDDEN fields are cleared.
+	clearForbiddenFields(merged.ProtoReflect())
 
 	// When external config omits plan.Paths, Docker plans derive Paths from their cached
 	// container paths; non-Docker plans keep Paths cleared rather than retaining stale paths.
@@ -193,10 +148,9 @@ func ReconcileExternalConfig(existing, external *v1.Config, identityOverride *v1
 		}
 	}
 
-	// Preserve discovered repo GUIDs by repo ID when the URI is unchanged, and
-	// defer URI changes on already-initialized repos until GUID verification passes.
-	pendingURIs = make(map[string]PendingURIMigration)
-	for i, extRepo := range merged.Repos {
+	// Preserve discovered repo GUIDs when the URI is unchanged; fail fast with an
+	// actionable error if an already-initialized repo's URI changes without pinning guid.
+	for _, extRepo := range merged.Repos {
 		if extRepo.Guid != "" {
 			continue
 		}
@@ -204,28 +158,127 @@ func ReconcileExternalConfig(existing, external *v1.Config, identityOverride *v1
 		if oldRepo == nil || oldRepo.OriginInstanceId != "" || oldRepo.Guid == "" {
 			continue
 		}
-		if extRepo.Uri == oldRepo.Uri {
-			extRepo.Guid = oldRepo.Guid
-			continue
+		uriMatch := false
+		if prevHash, ok := existing.GetExternalConfigState().GetRepoUriHashes()[extRepo.Id]; ok {
+			uriMatch = prevHash == hashRepoURI(extRepo.Uri)
+		} else {
+			uriMatch = oldRepo.Uri == extRepo.Uri
 		}
-		pendingURIs[extRepo.Id] = PendingURIMigration{
-			Repo:         proto.Clone(extRepo).(*v1.Repo),
-			ExpectedGUID: oldRepo.Guid,
+		if !uriMatch {
+			return nil, fmt.Errorf(
+				"repo %q URI changed while external config omits guid (previously discovered guid %q); set \"guid\": %q in external config to migrate the same repository, or use a new repo id",
+				extRepo.Id, oldRepo.Guid, oldRepo.Guid,
+			)
 		}
-		merged.Repos[i] = proto.Clone(oldRepo).(*v1.Repo)
+		extRepo.Guid = oldRepo.Guid
 	}
+
+	syncRepoURIHashes(merged, external)
 
 	if err := ValidateConfig(merged); err != nil {
-		return nil, false, nil, fmt.Errorf("validate reconciled config: %w", err)
+		return nil, fmt.Errorf("validate reconciled config: %w", err)
 	}
 
-	if configsEqualIgnoringModno(existing, merged) {
-		merged.Modno = existing.Modno
-		return merged, false, pendingURIs, nil
-	}
+	return merged, nil
+}
 
-	merged.Modno = existing.Modno + 1
-	return merged, true, pendingURIs, nil
+// extractRuntimeState extracts only sparse runtime state from merged for persistence
+// in the mutable store (config.json): EXTERNAL_CONFIG_RUNTIME_ONLY fields and
+// EXTERNAL_CONFIG_PINNABLE fields omitted from external, keeping identity keys
+// for repeated containers that hold runtime state. Declarative external-only and
+// secret fields are never persisted into config.json.
+func extractRuntimeState(merged, external *v1.Config) *v1.Config {
+	if merged == nil {
+		return nil
+	}
+	out := &v1.Config{}
+	var extMsg protoreflect.Message
+	if external != nil {
+		extMsg = external.ProtoReflect()
+	}
+	extractMessageRuntimeState(out.ProtoReflect(), merged.ProtoReflect(), extMsg)
+	return out
+}
+
+func extractMessageRuntimeState(dst, src, ext protoreflect.Message) bool {
+	copiedAny := false
+	fields := src.Descriptor().Fields()
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		if !src.Has(fd) {
+			continue
+		}
+		mode := getFieldMeta(fd).GetExternalConfig()
+		extHas := ext != nil && ext.IsValid() && ext.Has(fd)
+
+		switch mode {
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
+			copyFieldValue(dst, src, fd)
+			copiedAny = true
+			continue
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_PINNABLE:
+			if !extHas {
+				copyFieldValue(dst, src, fd)
+				copiedAny = true
+			}
+			continue
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN:
+			continue
+		}
+
+		// EXTERNAL_CONFIG_EXTERNAL_ONLY: never copy leaf values or scalar containers;
+		// recurse into submessages only to carry runtime/unpinned-pinnable descendants.
+		if fd.IsMap() || fd.Message() == nil {
+			continue
+		}
+
+		if fd.IsList() {
+			srcList := src.Get(fd).List()
+			idField := findIdentityKeyField(fd.Message())
+			var extByKey map[string]protoreflect.Message
+			var extList protoreflect.List
+			if extHas {
+				extList = ext.Get(fd).List()
+				extByKey = indexListByIdentityKey(extList, idField)
+			}
+
+			var dstList protoreflect.List
+			for j := 0; j < srcList.Len(); j++ {
+				srcElem := srcList.Get(j).Message()
+				var extElem protoreflect.Message
+				if idField != nil {
+					if key := srcElem.Get(idField).String(); key != "" && extByKey != nil {
+						extElem = extByKey[key]
+					}
+				} else if extList != nil && j < extList.Len() {
+					extElem = extList.Get(j).Message()
+				}
+
+				elemOut := srcElem.New()
+				if extractMessageRuntimeState(elemOut, srcElem, extElem) {
+					if idField != nil && srcElem.Has(idField) {
+						elemOut.Set(idField, srcElem.Get(idField))
+					}
+					if dstList == nil {
+						dstList = dst.Mutable(fd).List()
+					}
+					dstList.Append(protoreflect.ValueOfMessage(elemOut))
+					copiedAny = true
+				}
+			}
+		} else {
+			var extSub protoreflect.Message
+			if extHas {
+				extSub = ext.Get(fd).Message()
+			}
+			scratch := dst.NewField(fd).Message()
+			if extractMessageRuntimeState(scratch, src.Get(fd).Message(), extSub) {
+				dst.Set(fd, protoreflect.ValueOfMessage(scratch))
+				copiedAny = true
+			}
+		}
+	}
+	return copiedAny
 }
 
 func copyFieldValue(dst, src protoreflect.Message, fd protoreflect.FieldDescriptor) {
@@ -247,12 +300,12 @@ func copyFieldValue(dst, src protoreflect.Message, fd protoreflect.FieldDescript
 	dst.Set(fd, cloneFieldValue(fd, src.Get(fd)))
 }
 
-func copyRuntimeOwnedFields(dst, src protoreflect.Message) bool {
+func copyRuntimeOnlyFields(dst, src protoreflect.Message) bool {
 	copiedAny := false
 	fields := dst.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_OWNED {
+		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY {
 			if src.Has(fd) {
 				copyFieldValue(dst, src, fd)
 				copiedAny = true
@@ -265,12 +318,12 @@ func copyRuntimeOwnedFields(dst, src protoreflect.Message) bool {
 			continue
 		}
 		if dst.Has(fd) {
-			if copyRuntimeOwnedFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
+			if copyRuntimeOnlyFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
 				copiedAny = true
 			}
 		} else {
 			scratch := dst.NewField(fd).Message()
-			if copyRuntimeOwnedFields(scratch, src.Get(fd).Message()) {
+			if copyRuntimeOnlyFields(scratch, src.Get(fd).Message()) {
 				dst.Set(fd, protoreflect.ValueOfMessage(scratch))
 				copiedAny = true
 			}
@@ -279,26 +332,30 @@ func copyRuntimeOwnedFields(dst, src protoreflect.Message) bool {
 	return copiedAny
 }
 
-func copyRuntimeDefaultFields(dst, src protoreflect.Message) bool {
+func copyPinnableFields(dst, src protoreflect.Message) bool {
 	copiedAny := false
 	fields := dst.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		// v1.Repo.guid is handled explicitly in ReconcileExternalConfig so URI changes undergo GUID verification.
+		// v1.Repo.guid is handled explicitly in ReconcileExternalConfig so URI changes fail fast.
 		if fd.FullName() == "v1.Repo.guid" {
 			continue
 		}
-		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_DEFAULT {
+		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_PINNABLE {
 			if !dst.Has(fd) && src.Has(fd) {
 				copyFieldValue(dst, src, fd)
 				copiedAny = true
 			}
 			continue
 		}
-		if fd.IsMap() || fd.Message() == nil || !dst.Has(fd) || !src.Has(fd) {
+		if fd.IsMap() || fd.Message() == nil || !src.Has(fd) {
 			continue
 		}
+
 		if fd.IsList() {
+			if !dst.Has(fd) {
+				continue
+			}
 			dstList := dst.Get(fd).List()
 			srcList := src.Get(fd).List()
 			if dstList.Len() == 0 || srcList.Len() == 0 {
@@ -306,18 +363,12 @@ func copyRuntimeDefaultFields(dst, src protoreflect.Message) bool {
 			}
 			idField := findIdentityKeyField(fd.Message())
 			if idField != nil {
-				srcByKey := make(map[string]protoreflect.Message, srcList.Len())
-				for j := 0; j < srcList.Len(); j++ {
-					elem := srcList.Get(j).Message()
-					if key := elem.Get(idField).String(); key != "" {
-						srcByKey[key] = elem
-					}
-				}
+				srcByKey := indexListByIdentityKey(srcList, idField)
 				for j := 0; j < dstList.Len(); j++ {
 					dstElem := dstList.Get(j).Message()
 					if key := dstElem.Get(idField).String(); key != "" {
 						if srcElem, ok := srcByKey[key]; ok {
-							if copyRuntimeDefaultFields(dstElem, srcElem) {
+							if copyPinnableFields(dstElem, srcElem) {
 								copiedAny = true
 							}
 						}
@@ -326,14 +377,22 @@ func copyRuntimeDefaultFields(dst, src protoreflect.Message) bool {
 			} else {
 				limit := min(dstList.Len(), srcList.Len())
 				for j := 0; j < limit; j++ {
-					if copyRuntimeDefaultFields(dstList.Get(j).Message(), srcList.Get(j).Message()) {
+					if copyPinnableFields(dstList.Get(j).Message(), srcList.Get(j).Message()) {
 						copiedAny = true
 					}
 				}
 			}
 		} else {
-			if copyRuntimeDefaultFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
-				copiedAny = true
+			if dst.Has(fd) {
+				if copyPinnableFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
+					copiedAny = true
+				}
+			} else {
+				scratch := dst.NewField(fd).Message()
+				if copyPinnableFields(scratch, src.Get(fd).Message()) {
+					dst.Set(fd, protoreflect.ValueOfMessage(scratch))
+					copiedAny = true
+				}
 			}
 		}
 	}
@@ -358,10 +417,10 @@ func unionDockerCachedDirectPaths(targets []*v1.DockerContainerTarget) []string 
 	return paths
 }
 
-func clearDisallowedFields(msg protoreflect.Message) {
+func clearForbiddenFields(msg protoreflect.Message) {
 	var toClear []protoreflect.FieldDescriptor
 	msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_DISALLOWED {
+		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN {
 			toClear = append(toClear, fd)
 			return true
 		}
@@ -371,10 +430,10 @@ func clearDisallowedFields(msg protoreflect.Message) {
 		if fd.IsList() {
 			list := v.List()
 			for i := 0; i < list.Len(); i++ {
-				clearDisallowedFields(list.Get(i).Message())
+				clearForbiddenFields(list.Get(i).Message())
 			}
 		} else {
-			clearDisallowedFields(v.Message())
+			clearForbiddenFields(v.Message())
 		}
 		return true
 	})
@@ -394,28 +453,15 @@ func configsEqualIgnoringModno(a, b *v1.Config) bool {
 	return proto.Equal(ac, bc)
 }
 
-func pendingURIMapsEqual(a, b map[string]PendingURIMigration) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		vb, ok := b[k]
-		if !ok || va.ExpectedGUID != vb.ExpectedGUID || !proto.Equal(va.Repo, vb.Repo) {
-			return false
-		}
-	}
-	return true
-}
-
 type externalWriteTracker struct {
 	modnoChanged          bool
 	nonModnoRuntimeChange bool
 }
 
 // validateExternalWrite verifies that transitioning from before to after only mutates
-// fields permitted in external config mode (unpinned EXTERNAL_CONFIG_RUNTIME_DEFAULT
-// fields and non-pinned EXTERNAL_CONFIG_RUNTIME_OWNED fields).
-func validateExternalWrite(before, after, external *v1.Config, identityOverride *v1.PrivateKey) error {
+// fields permitted in external config mode (unpinned EXTERNAL_CONFIG_PINNABLE
+// fields and mutable EXTERNAL_CONFIG_RUNTIME_ONLY fields).
+func validateExternalWrite(before, after, external *v1.Config) error {
 	if before == nil || after == nil {
 		return fmt.Errorf("%w: missing config state", ErrConfigReadOnly)
 	}
@@ -429,7 +475,6 @@ func validateExternalWrite(before, after, external *v1.Config, identityOverride 
 		before.ProtoReflect(),
 		after.ProtoReflect(),
 		extMsg,
-		identityOverride != nil,
 		"",
 		&track,
 	); err != nil {
@@ -441,7 +486,7 @@ func validateExternalWrite(before, after, external *v1.Config, identityOverride 
 	return nil
 }
 
-func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityPinned bool, path string, track *externalWriteTracker) error {
+func checkMessageWriteAllowed(before, after, ext protoreflect.Message, path string, track *externalWriteTracker) error {
 	fields := before.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
@@ -456,18 +501,18 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityP
 		extHas := ext != nil && ext.IsValid() && ext.Has(fd)
 
 		switch mode {
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_DISALLOWED:
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN:
 			if aHas || bHas {
-				return fmt.Errorf("%w: field %q is disallowed in external config mode", ErrConfigReadOnly, fieldPath)
+				return fmt.Errorf("%w: field %q is forbidden in external config mode", ErrConfigReadOnly, fieldPath)
 			}
 			continue
 
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_OWNED:
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
 			if bHas == aHas && (!bHas || fieldValuesEqual(fd, before.Get(fd), after.Get(fd))) {
 				continue
 			}
-			if fd.FullName() == "v1.Multihost.identity" && (identityPinned || bHas) {
-				return fmt.Errorf("%w: field %q is runtime-owned and cannot be replaced", ErrConfigReadOnly, fieldPath)
+			if fd.FullName() == "v1.Config.external_config_state" {
+				return fmt.Errorf("%w: field %q cannot be modified directly", ErrConfigReadOnly, fieldPath)
 			}
 			if fd.FullName() == "v1.Config.modno" {
 				track.modnoChanged = true
@@ -476,18 +521,21 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityP
 			}
 			continue
 
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_DEFAULT:
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_PINNABLE:
 			if bHas == aHas && (!bHas || fieldValuesEqual(fd, before.Get(fd), after.Get(fd))) {
 				continue
 			}
 			if extHas {
 				return fmt.Errorf("%w: field %q is pinned by external config", ErrConfigReadOnly, fieldPath)
 			}
+			if fd.FullName() == "v1.Multihost.identity" && bHas {
+				return fmt.Errorf("%w: field %q cannot be replaced once initialized", ErrConfigReadOnly, fieldPath)
+			}
 			track.nonModnoRuntimeChange = true
 			continue
 		}
 
-		// EXTERNAL_CONFIG_MANAGED (default): must remain identical to external state.
+		// EXTERNAL_CONFIG_EXTERNAL_ONLY (default): must remain identical to external state.
 		if bHas != aHas {
 			return fmt.Errorf("%w: field %q cannot be modified in external config mode", ErrConfigReadOnly, fieldPath)
 		}
@@ -510,15 +558,7 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityP
 			var extList protoreflect.List
 			if extHas {
 				extList = ext.Get(fd).List()
-				if idField != nil {
-					extByKey = make(map[string]protoreflect.Message, extList.Len())
-					for j := 0; j < extList.Len(); j++ {
-						elem := extList.Get(j).Message()
-						if key := elem.Get(idField).String(); key != "" {
-							extByKey[key] = elem
-						}
-					}
-				}
+				extByKey = indexListByIdentityKey(extList, idField)
 			}
 
 			for j := 0; j < bList.Len(); j++ {
@@ -540,7 +580,7 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityP
 					extElem = extList.Get(j).Message()
 				}
 
-				if err := checkMessageWriteAllowed(bElem, aElem, extElem, identityPinned, elemPath, track); err != nil {
+				if err := checkMessageWriteAllowed(bElem, aElem, extElem, elemPath, track); err != nil {
 					return err
 				}
 			}
@@ -552,7 +592,7 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, identityP
 			if extHas {
 				extSub = ext.Get(fd).Message()
 			}
-			if err := checkMessageWriteAllowed(bVal.Message(), aVal.Message(), extSub, identityPinned, fieldPath, track); err != nil {
+			if err := checkMessageWriteAllowed(bVal.Message(), aVal.Message(), extSub, fieldPath, track); err != nil {
 				return err
 			}
 			continue

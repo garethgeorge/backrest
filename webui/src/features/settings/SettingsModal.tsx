@@ -421,7 +421,7 @@ export const SettingsModal = () => {
             <Field label={m.settings_auth_users()} required>
               <Stack gap={3} width="full">
                 {users.map((user: any, index: number) => (
-                  <Flex key={index} gap={2} align="center" width="full">
+                  <Flex key={index} gap={2} align="flex-start" width="full">
                     <Input
                       placeholder={m.login_username_placeholder()}
                       value={user.name}
@@ -449,6 +449,8 @@ export const SettingsModal = () => {
                         );
                         updateField(["auth", "users"], newUsers);
                       }}
+                      showSecretRefHint
+                      secretRefTestId={`settings-user-password-secret-hint-${index}`}
                       rootProps={{ flex: 1 }}
                     />
                     <IconButton

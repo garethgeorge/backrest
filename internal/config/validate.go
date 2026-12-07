@@ -11,6 +11,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -330,12 +331,37 @@ func validateMultihost(config *v1.Config) (err error) {
 		return
 	}
 
-	if multihost.GetIdentity().GetKeyid() == "" {
-		return errors.New("identity keyid is required")
+	identity := multihost.GetIdentity()
+	if identity == nil || strings.TrimSpace(identity.GetEd25519Priv()) == "" {
+		return errors.New("identity ed25519priv is required")
+	}
+	if e := secret.ValidateSyntax(identity.GetEd25519Priv(), false); e != nil {
+		return fmt.Errorf("identity ed25519priv: %w", e)
 	}
 
-	if _, err := cryptoutil.NewPrivateKey(multihost.GetIdentity()); err != nil {
-		return fmt.Errorf("verify private key: %w", err)
+	var localKeyID string
+	if secret.HasReferences(identity.GetEd25519Priv()) {
+		if identity.GetEd25519Pub() != "" {
+			derivedKeyID, e := cryptoutil.DeriveKeyID(identity.GetEd25519Pub())
+			if e != nil {
+				return fmt.Errorf("verify public key: %w", e)
+			}
+			if identity.GetKeyid() != "" && identity.GetKeyid() != derivedKeyID {
+				return fmt.Errorf("public key_id provided does not match the derived key: %s != %s", derivedKeyID, identity.GetKeyid())
+			}
+			localKeyID = derivedKeyID
+		} else if identity.GetKeyid() != "" {
+			if !strings.HasPrefix(identity.GetKeyid(), "ed25519.") || len(identity.GetKeyid()) <= len("ed25519.") {
+				return fmt.Errorf("identity keyId %q must have format ed25519.<base64url>", identity.GetKeyid())
+			}
+			localKeyID = identity.GetKeyid()
+		}
+	} else {
+		pk, e := ResolvePrivateKey(identity)
+		if e != nil {
+			return fmt.Errorf("verify private key: %w", e)
+		}
+		localKeyID = pk.KeyID()
 	}
 
 	seenInstanceIDs := make(map[string]struct{})
@@ -349,8 +375,8 @@ func validateMultihost(config *v1.Config) (err error) {
 	}
 
 	seenKeyIDs := make(map[string]struct{})
-	if keyid := multihost.GetIdentity().GetKeyid(); keyid != "" {
-		seenKeyIDs[keyid] = struct{}{}
+	if localKeyID != "" {
+		seenKeyIDs[localKeyID] = struct{}{}
 	}
 	assertKeyIDNew := func(keyid string) error {
 		if _, ok := seenKeyIDs[keyid]; ok {

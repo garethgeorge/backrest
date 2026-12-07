@@ -266,6 +266,113 @@ func TestValidateMultihostPairingTokens(t *testing.T) {
 	}
 }
 
+func TestValidateMultihostIdentity(t *testing.T) {
+	t.Parallel()
+
+	id, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		cfg     *v1.Config
+		wantErr bool
+	}{
+		{
+			name: "seed-only literal ed25519priv passes",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{Ed25519Priv: id.Ed25519Priv},
+				},
+			},
+		},
+		{
+			name: "secret reference ed25519priv passes offline without file",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{Ed25519Priv: "${file:/nonexistent/identity-seed}"},
+				},
+			},
+		},
+		{
+			name: "secret reference with matching keyId and ed25519pub passes",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{
+						Keyid:       id.Keyid,
+						Ed25519Priv: "${ENV_IDENTITY_SEED}",
+						Ed25519Pub:  id.Ed25519Pub,
+					},
+				},
+			},
+		},
+		{
+			name: "missing ed25519priv fails even if keyId is set",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{Keyid: id.Keyid},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "unclosed secret reference fails",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{Ed25519Priv: "${file:/unclosed"},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "secret reference with mismatched keyId and ed25519pub fails",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{
+						Keyid:       other.Keyid,
+						Ed25519Priv: "${file:/nonexistent/seed}",
+						Ed25519Pub:  id.Ed25519Pub,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "seed-only catches self-peering via derived keyId",
+			cfg: &v1.Config{
+				Instance: "test",
+				Multihost: &v1.Multihost{
+					Identity: &v1.PrivateKey{Ed25519Priv: id.Ed25519Priv},
+					AuthorizedClients: []*v1.Multihost_Peer{
+						{InstanceId: "peer-1", Keyid: id.Keyid},
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateConfig(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func sliceEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

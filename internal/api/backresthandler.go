@@ -1129,6 +1129,14 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 		if identity == nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("multihost identity must be configured before generating pairing tokens"))
 		}
+		keyID := identity.Keyid
+		if keyID == "" {
+			pk, err := config.ResolvePrivateKey(identity)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("resolve multihost identity: %w", err))
+			}
+			keyID = pk.KeyID()
+		}
 
 		cfg.Multihost.PairingTokens = append(cfg.Multihost.PairingTokens, &v1.Multihost_PairingToken{
 			Secret:        secret,
@@ -1141,7 +1149,7 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 		})
 		cfg.Modno++
 
-		tokenStr = cryptoutil.FormatPairingToken(identity.Keyid, secret, cfg.Instance)
+		tokenStr = cryptoutil.FormatPairingToken(keyID, secret, cfg.Instance)
 		return cfg, nil
 	}); err != nil {
 		return nil, fmt.Errorf("failed to save pairing token: %w", mapConfigError(err))

@@ -42,6 +42,7 @@ import { Tooltip } from "../ui/tooltip";
 import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
+import { SecretRefHint } from "./SecretRefHint";
 import * as m from "../../paraglide/messages";
 
 export interface DockerHookFields {
@@ -516,6 +517,7 @@ const hookTypes: {
               onChange={(e) => updateShoutrrr("shoutrrrUrl", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionShoutrrr?.shoutrrrUrl} />
           </Field>
           <Field label={m.hooks_field_text_template()}>
             <Textarea
@@ -556,6 +558,7 @@ const hookTypes: {
               onChange={(e) => updateDiscord("webhookUrl", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionDiscord?.webhookUrl} />
           </Field>
           <Field label={m.hooks_field_text_template()}>
             <Textarea
@@ -608,6 +611,7 @@ const hookTypes: {
               onChange={(e) => updateGotify("token", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionGotify?.token} />
           </Field>
           <Field label={m.hooks_field_title_template()}>
             <Input
@@ -675,6 +679,7 @@ const hookTypes: {
               onChange={(e) => updateSlack("webhookUrl", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionSlack?.webhookUrl} />
           </Field>
           <Field label={m.hooks_field_text_template()}>
             <Textarea
@@ -715,6 +720,7 @@ const hookTypes: {
               onChange={(e) => updateHealthchecks("webhookUrl", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionHealthchecks?.webhookUrl} />
           </Field>
           <Field label={m.hooks_field_text_template()}>
             <Textarea
@@ -756,6 +762,7 @@ const hookTypes: {
               onChange={(e) => updateTelegram("botToken", e.target.value)}
               size="sm"
             />
+            <SecretRefHint value={hook.actionTelegram?.botToken} />
           </Field>
           <Field label={m.hooks_field_chat_id()}>
             <Input

@@ -147,6 +147,44 @@ func TestValidateSyntax(t *testing.T) {
 	}
 }
 
+func TestHasReferencesAndIsPureReference(t *testing.T) {
+	tests := []struct {
+		input    string
+		wantRefs bool
+		wantPure bool
+	}{
+		{input: "", wantRefs: false, wantPure: false},
+		{input: "plain-secret", wantRefs: false, wantPure: false},
+		{input: "$2b$10$abc", wantRefs: false, wantPure: false},
+		{input: "$${VAR}", wantRefs: false, wantPure: false},
+		{input: "$${VAR}$${OTHER}", wantRefs: false, wantPure: false},
+		{input: "${VAR}", wantRefs: true, wantPure: true},
+		{input: "${file:/run/secrets/pw}", wantRefs: true, wantPure: true},
+		{input: "${file:${CREDENTIALS_DIRECTORY}/pw}", wantRefs: true, wantPure: true},
+		{input: "${file:$${escaped}/pw}", wantRefs: true, wantPure: true},
+		{input: "prefix-${VAR}", wantRefs: true, wantPure: false},
+		{input: "${VAR}-suffix", wantRefs: true, wantPure: false},
+		{input: "${A}${B}", wantRefs: true, wantPure: false},
+		{input: "$${ESC}${VAR}", wantRefs: true, wantPure: false},
+		{input: "${}", wantRefs: true, wantPure: false},
+		{input: "${file:}", wantRefs: true, wantPure: false},
+		{input: "${VAR", wantRefs: true, wantPure: false},
+		{input: "${file:${file:/a}}", wantRefs: true, wantPure: false},
+		{input: "${bad$var}", wantRefs: true, wantPure: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			if got := HasReferences(tc.input); got != tc.wantRefs {
+				t.Errorf("HasReferences(%q) = %v, want %v", tc.input, got, tc.wantRefs)
+			}
+			if got := IsPureReference(tc.input); got != tc.wantPure {
+				t.Errorf("IsPureReference(%q) = %v, want %v", tc.input, got, tc.wantPure)
+			}
+		})
+	}
+}
+
 func TestRedactAndSanitizeError(t *testing.T) {
 	raw := "https://hooks.example.com/${SECRET_PATH}"
 	resolved := "https://hooks.example.com/top-secret-token"

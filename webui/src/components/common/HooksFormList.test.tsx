@@ -163,4 +163,34 @@ describe("HooksFormList", () => {
       },
     ]);
   });
+
+  it("displays env and file secret reference hints on hook secret fields", () => {
+    const initial: HookFields[] = [
+      {
+        conditions: [],
+        actionDiscord: {
+          webhookUrl: "https://discord.com/api/webhooks/${DISCORD_HOOK}",
+          template: "{{ .Summary }}",
+        },
+      },
+      {
+        conditions: [],
+        actionGotify: {
+          baseUrl: "https://gotify.example.com",
+          token: "${file:/run/secrets/gotify-token}",
+          template: "{{ .Summary }}",
+          titleTemplate: "Title",
+          priority: 4,
+        },
+      },
+    ];
+    renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={vi.fn()} />,
+    );
+
+    expect(screen.getByText("Env: DISCORD_HOOK")).toBeInTheDocument();
+    expect(
+      screen.getByText("File: /run/secrets/gotify-token"),
+    ).toBeInTheDocument();
+  });
 });

@@ -1,8 +1,8 @@
 package config
 
 import (
-	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,9 +11,26 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+type countingStore struct {
+	inner   ConfigStore
+	updates int
+}
+
+func (c *countingStore) Get() (*v1.Config, error) {
+	return c.inner.Get()
+}
+
+func (c *countingStore) Update(cfg *v1.Config) error {
+	c.updates++
+	return c.inner.Update(cfg)
+}
+
+func (c *countingStore) Transform(fn func(cfg *v1.Config) (*v1.Config, error)) error {
+	return c.inner.Transform(fn)
+}
 
 func TestLoadExternalConfigValidation(t *testing.T) {
 	id, err := cryptoutil.GeneratePrivateKey()
@@ -30,13 +47,18 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		return p
 	}
 
-	t.Run("valid declarative config with secret refs and omitted guid/version/modno", func(t *testing.T) {
+	t.Run("valid declarative config with secret refs, pinnable sync.identity, and omitted guid/version/modno", func(t *testing.T) {
 		p := writeTempJSON(t, `{
 			"instance": "prod-host",
 			"auth": {
 				"users": [
 					{"name": "admin", "passwordBcrypt": "${file:/run/secrets/admin_bcrypt}"}
 				]
+			},
+			"sync": {
+				"identity": {
+					"ed25519priv": "${file:/run/secrets/identity_seed}"
+				}
 			},
 			"repos": [
 				{
@@ -72,12 +94,15 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		if cfg.Instance != "prod-host" || len(cfg.Repos) != 2 || len(cfg.Plans) != 1 {
 			t.Fatalf("unexpected parsed config: %+v", cfg)
 		}
+		if _, err := ReconcileExternalConfig(nil, cfg); err != nil {
+			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
+		}
 	})
 
 	tests := []struct {
-		name           string
-		json           string
-		errContains    string
+		name            string
+		json            string
+		errContains     string
 		failAtReconcile bool
 	}{
 		{
@@ -86,34 +111,40 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			errContains: "unknown field",
 		},
 		{
-			name:        "rejects runtime-owned modno",
+			name:        "rejects runtime-only modno",
 			json:        `{"instance": "prod", "modno": 5}`,
-			errContains: `"modno" is runtime-owned`,
+			errContains: `"modno" is runtime-only`,
 		},
 		{
-			name:        "rejects runtime-owned version",
-			json:        `{"instance": "prod", "version": 6}`,
-			errContains: `"version" is runtime-owned`,
+			name:        "rejects runtime-only version",
+			json:        `{"instance": "prod", "version": 7}`,
+			errContains: `"version" is runtime-only`,
 		},
 		{
-			name:        "rejects runtime-owned sync.identity",
-			json:        `{"instance": "prod", "sync": {"identity": {"keyId": "` + id.Keyid + `"}}}`,
-			errContains: `"sync.identity" is runtime-owned`,
+			name:        "rejects runtime-only externalConfigState",
+			json:        `{"instance": "prod", "externalConfigState": {"repoUriHashes": {"r1": "abc"}}}`,
+			errContains: `"externalConfigState" is runtime-only`,
 		},
 		{
-			name:        "rejects disallowed sync.pairingTokens",
+			name:        "rejects forbidden sync.pairingTokens",
 			json:        `{"instance": "prod", "sync": {"pairingTokens": [{"secret": "abc"}]}}`,
-			errContains: `"sync.pairingTokens" is disallowed`,
+			errContains: `"sync.pairingTokens" is forbidden`,
 		},
 		{
-			name:        "rejects disallowed repo.originInstanceId",
+			name:        "rejects forbidden repo.originInstanceId",
 			json:        `{"instance": "prod", "repos": [{"id": "b2", "uri": "/tmp/r", "originInstanceId": "remote-1"}]}`,
-			errContains: `"repos[b2].originInstanceId" is disallowed`,
+			errContains: `"repos[b2].originInstanceId" is forbidden`,
 		},
 		{
-			name:        "rejects disallowed peer initialPairingSecret",
+			name:        "rejects forbidden peer initialPairingSecret",
 			json:        `{"instance": "prod", "sync": {"knownHosts": [{"instanceId": "srv", "keyId": "k1", "instanceUrl": "https://srv", "initialPairingSecret": "sec"}]}}`,
-			errContains: `"sync.knownHosts[k1].initialPairingSecret" is disallowed`,
+			errContains: `"sync.knownHosts[k1].initialPairingSecret" is forbidden`,
+		},
+		{
+			name:            "rejects pinned sync.identity missing ed25519priv at reconcile",
+			json:            `{"instance": "prod", "sync": {"identity": {"keyId": "` + id.Keyid + `"}}}`,
+			errContains:     "identity ed25519priv is required",
+			failAtReconcile: true,
 		},
 		{
 			name:            "rejects missing instance at reconcile",
@@ -137,7 +168,7 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("LoadExternalConfig() unexpected error before reconcile: %v", err)
 				}
-				_, _, _, err = ReconcileExternalConfig(nil, cfg, nil)
+				_, err = ReconcileExternalConfig(nil, cfg)
 				if err == nil || !strings.Contains(err.Error(), tc.errContains) {
 					t.Fatalf("ReconcileExternalConfig() error = %v, want substring %q", err, tc.errContains)
 				}
@@ -162,66 +193,12 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 	})
 }
 
-func TestLoadIdentityFile(t *testing.T) {
-	origKey, err := cryptoutil.GeneratePrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("loads protojson PrivateKey", func(t *testing.T) {
-		p := filepath.Join(t.TempDir(), "id.json")
-		b, err := protojson.Marshal(origKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, b, 0600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := LoadIdentityFile(p)
-		if err != nil {
-			t.Fatalf("LoadIdentityFile() error = %v", err)
-		}
-		if !proto.Equal(got, origKey) {
-			t.Fatalf("got %+v, want %+v", got, origKey)
-		}
-	})
-
-	t.Run("loads base64 Ed25519 seed (padded and unpadded)", func(t *testing.T) {
-		seed, err := base64.RawStdEncoding.DecodeString(origKey.Ed25519Priv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		padded := base64.StdEncoding.EncodeToString(seed)
-		p := filepath.Join(t.TempDir(), "id.seed")
-		if err := os.WriteFile(p, []byte(padded+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := LoadIdentityFile(p)
-		if err != nil {
-			t.Fatalf("LoadIdentityFile() error = %v", err)
-		}
-		if !proto.Equal(got, origKey) {
-			t.Fatalf("got %+v, want %+v", got, origKey)
-		}
-	})
-
-	t.Run("rejects bad seed length", func(t *testing.T) {
-		p := filepath.Join(t.TempDir(), "bad.seed")
-		if err := os.WriteFile(p, []byte(base64.RawStdEncoding.EncodeToString([]byte("short"))), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := LoadIdentityFile(p); err == nil {
-			t.Fatal("expected error for invalid seed size")
-		}
-	})
-}
-
-func TestReconcileExternalConfig(t *testing.T) {
+func TestReconcileExternalConfigPureOverlayAndPinnable(t *testing.T) {
 	id, err := cryptoutil.GeneratePrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	overrideID, err := cryptoutil.GeneratePrivateKey()
+	pinnedSeed, err := cryptoutil.GeneratePrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,17 +241,11 @@ func TestReconcileExternalConfig(t *testing.T) {
 		},
 	}
 
-	merged, changed, pendingURIs, err := ReconcileExternalConfig(existing, external, nil)
+	merged, err := ReconcileExternalConfig(existing, external)
 	if err != nil {
 		t.Fatalf("ReconcileExternalConfig: %v", err)
 	}
-	if !changed {
-		t.Fatal("expected changed=true")
-	}
-	if len(pendingURIs) != 0 {
-		t.Fatalf("expected no pending URI migrations, got %+v", pendingURIs)
-	}
-	if merged.Modno != 8 || merged.Version != migrations.CurrentVersion {
+	if merged.Version != migrations.CurrentVersion || merged.Modno != 7 {
 		t.Fatalf("unexpected modno/version: modno=%d version=%d", merged.Modno, merged.Version)
 	}
 	if !proto.Equal(merged.GetMultihost().GetIdentity(), id) {
@@ -291,29 +262,28 @@ func TestReconcileExternalConfig(t *testing.T) {
 		t.Fatalf("expected repo-a guid=%q and AutoInitialize=true preserved, got %+v", guidA, repoA)
 	}
 
-	// Second identical reconciliation must be a no-op (changed=false, modno unchanged).
-	merged2, changed2, _, err := ReconcileExternalConfig(merged, external, nil)
+	// Pinning sync.identity in external config replaces existing identity and sparse runtime drops it.
+	externalPinned := proto.Clone(external).(*v1.Config)
+	externalPinned.Multihost = &v1.Multihost{
+		Identity: &v1.PrivateKey{Ed25519Priv: pinnedSeed.Ed25519Priv},
+	}
+	mergedPinned, err := ReconcileExternalConfig(merged, externalPinned)
 	if err != nil {
-		t.Fatalf("second ReconcileExternalConfig: %v", err)
+		t.Fatalf("pinned identity reconcile: %v", err)
 	}
-	if changed2 {
-		t.Fatal("expected changed=false on idempotent reconcile")
+	if got := mergedPinned.GetMultihost().GetIdentity().GetEd25519Priv(); got != pinnedSeed.Ed25519Priv {
+		t.Fatalf("expected pinned identity seed to win, got %q", got)
 	}
-	if merged2.Modno != merged.Modno {
-		t.Fatalf("expected Modno=%d unchanged, got %d", merged.Modno, merged2.Modno)
+	sparse := extractRuntimeState(mergedPinned, externalPinned)
+	if sparse.GetMultihost().GetIdentity() != nil {
+		t.Fatalf("expected pinned sync.identity omitted from sparse runtime state, got %+v", sparse.GetMultihost().GetIdentity())
 	}
-
-	// Identity override replaces sync.identity.
-	merged3, changed3, _, err := ReconcileExternalConfig(merged2, external, overrideID)
-	if err != nil {
-		t.Fatalf("override identity reconcile: %v", err)
-	}
-	if !changed3 || !proto.Equal(merged3.GetMultihost().GetIdentity(), overrideID) {
-		t.Fatal("expected identity override to apply and mark changed=true")
+	if sparse.GetAuth() != nil || FindRepo(sparse, "repo-a").GetUri() != "" || FindPlan(sparse, "plan-a") != nil {
+		t.Fatalf("expected sparse runtime state to exclude declarative fields, got %+v", sparse)
 	}
 }
 
-func TestReconcileExternalConfigURIChangeDeferred(t *testing.T) {
+func TestReconcileExternalConfigFailFastURIChange(t *testing.T) {
 	guidA := strings.Repeat("a", 64)
 	existing := NewDefaultConfig()
 	existing.Instance = "prod"
@@ -329,43 +299,60 @@ func TestReconcileExternalConfigURIChangeDeferred(t *testing.T) {
 		},
 	}
 
-	merged, changed, pendingURIs, err := ReconcileExternalConfig(existing, external, nil)
+	_, err := ReconcileExternalConfig(existing, external)
+	if err == nil || !strings.Contains(err.Error(), guidA) || !strings.Contains(err.Error(), "URI changed") {
+		t.Fatalf("expected fail-fast URI change error referencing %q, got %v", guidA, err)
+	}
+
+	// Pinning the guid explicitly allows the URI change.
+	external.Repos[0].Guid = guidA
+	merged, err := ReconcileExternalConfig(existing, external)
 	if err != nil {
-		t.Fatalf("ReconcileExternalConfig: %v", err)
+		t.Fatalf("ReconcileExternalConfig with pinned guid: %v", err)
 	}
-	if changed {
-		t.Fatalf("expected existing repo to remain unchanged in config until URI verification passes")
-	}
-	mig, ok := pendingURIs["repo-a"]
-	if !ok || mig.ExpectedGUID != guidA || mig.Repo.Uri != "/srv/new" {
-		t.Fatalf("unexpected pending URI migration: %+v", pendingURIs)
-	}
-	if got := FindRepo(merged, "repo-a"); got == nil || got.Uri != "/srv/old" || got.Guid != guidA {
-		t.Fatalf("expected merged config to hold old URI/GUID until verified, got %+v", got)
+	if got := FindRepo(merged, "repo-a"); got == nil || got.Uri != "/srv/new" || got.Guid != guidA {
+		t.Fatalf("expected repo-a migrated with pinned guid, got %+v", got)
 	}
 }
 
-func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
+func TestExternalConfigStorePureOverlayLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	extPath := filepath.Join(dir, "external.json")
 	cfgPath := filepath.Join(dir, "config.json")
 
 	if err := os.WriteFile(extPath, []byte(`{
 		"instance": "nix-host",
-		"repos": [{"id": "local", "uri": "/srv/v1", "autoInitialize": true}]
+		"auth": {"users": [{"name": "alice", "passwordBcrypt": "$2a$10$supersecret"}]},
+		"repos": [{"id": "local", "uri": "/srv/v1", "password": "top-secret-repo-pw", "autoInitialize": true}],
+		"plans": [{"id": "daily", "repo": "local", "paths": ["/etc"]}]
 	}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	extStore := NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath, "")
-	mgr := &ConfigManager{
-		Store: extStore,
-	}
+	fileStore := &JsonFileStore{Path: cfgPath}
+	counter := &countingStore{inner: fileStore}
+	extStore := NewExternalConfigStore(counter, extPath)
+	mgr := &ConfigManager{Store: extStore}
+
 	if !mgr.IsReadOnly() || !IsReadOnly(extStore) {
 		t.Fatal("expected IsReadOnly() = true")
 	}
 	if changed, err := mgr.Reload(); err != nil || !changed {
 		t.Fatalf("Reload(): changed=%v err=%v", changed, err)
+	}
+	if counter.updates != 1 {
+		t.Fatalf("expected 1 initial runtime state write, got %d", counter.updates)
+	}
+
+	rawBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawJSON := string(rawBytes)
+	for _, secretStr := range []string{"nix-host", "top-secret-repo-pw", "supersecret", "/srv/v1", "/etc"} {
+		if strings.Contains(rawJSON, secretStr) {
+			t.Fatalf("sparse config.json leaked declarative value %q:\n%s", secretStr, rawJSON)
+		}
 	}
 
 	cfg1, err := mgr.Get()
@@ -377,25 +364,65 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 		t.Fatal("expected generated identity keyid")
 	}
 
+	// URI edits while guid == "" are allowed.
+	if err := os.WriteFile(extPath, []byte(`{
+		"instance": "nix-host",
+		"auth": {"users": [{"name": "alice", "passwordBcrypt": "$2a$10$supersecret"}]},
+		"repos": [{"id": "local", "uri": "/srv/v1-adjusted", "password": "top-secret-repo-pw", "autoInitialize": true}],
+		"plans": [{"id": "daily", "repo": "local", "paths": ["/etc"]}]
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(pre-GUID uri change): changed=%v err=%v", changed, err)
+	}
+	// Purely declarative SIGHUP must not rewrite config.json.
+	if counter.updates != 1 {
+		t.Fatalf("expected zero config.json writes on declarative-only reload, got %d", counter.updates)
+	}
+
 	// Simulate orchestrator discovering GUID.
 	guid := strings.Repeat("d", 64)
 	if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 		c.Repos[0].Guid = guid
+		c.Modno++
 		return c, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if counter.updates != 2 {
+		t.Fatalf("expected runtime GUID write to increment updates to 2, got %d", counter.updates)
+	}
 
-	// Idempotent sync keeps GUID and identity intact.
+	// Idempotent reload keeps GUID and identity intact with no disk write.
 	if changed, err := mgr.Reload(); err != nil || changed {
 		t.Fatalf("Reload(idempotent): changed=%v err=%v", changed, err)
+	}
+	if counter.updates != 2 {
+		t.Fatalf("expected idempotent reload to perform 0 disk writes, got updates=%d", counter.updates)
+	}
+
+	// Another declarative edit on SIGHUP updates effective config in memory without touching config.json.
+	if err := os.WriteFile(extPath, []byte(`{
+		"instance": "nix-host-renamed",
+		"auth": {"users": [{"name": "alice", "passwordBcrypt": "$2a$10$supersecret"}]},
+		"repos": [{"id": "local", "uri": "/srv/v1-adjusted", "password": "rotated-password", "autoInitialize": true}],
+		"plans": [{"id": "daily", "repo": "local", "paths": ["/etc", "/var"]}]
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(declarative): changed=%v err=%v", changed, err)
+	}
+	if counter.updates != 2 {
+		t.Fatalf("expected zero disk writes on declarative reload, got %d", counter.updates)
 	}
 	cfg2, err := mgr.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg2.Repos[0].Guid != guid || cfg2.GetMultihost().GetIdentity().GetKeyid() != identityKeyID {
-		t.Fatalf("expected GUID and identity preserved across sync: %+v", cfg2)
+	if cfg2.Instance != "nix-host-renamed" || cfg2.Repos[0].Guid != guid || cfg2.GetMultihost().GetIdentity().GetKeyid() != identityKeyID {
+		t.Fatalf("expected updated overlay with preserved GUID/identity, got %+v", cfg2)
 	}
 
 	// Bad external config on reload keeps last-known-good cached config.
@@ -406,38 +433,123 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 		t.Fatal("expected error syncing invalid external config")
 	}
 	cfgAfterBad, err := mgr.Get()
-	if err != nil || cfgAfterBad.Instance != "nix-host" {
+	if err != nil || cfgAfterBad.Instance != "nix-host-renamed" {
 		t.Fatalf("expected last-known-good config preserved, got cfg=%+v err=%v", cfgAfterBad, err)
 	}
 
-	// URI change creates pending migration; CompleteURIMigration applies it.
+	// URI change while omitting guid now fails fast and keeps previous config active.
 	if err := os.WriteFile(extPath, []byte(`{
-		"instance": "nix-host",
-		"repos": [{"id": "local", "uri": "/srv/v2", "autoInitialize": true}]
+		"instance": "nix-host-renamed",
+		"auth": {"users": [{"name": "alice", "passwordBcrypt": "$2a$10$supersecret"}]},
+		"repos": [{"id": "local", "uri": "/srv/v2", "password": "rotated-password", "autoInitialize": true}],
+		"plans": [{"id": "daily", "repo": "local", "paths": ["/etc", "/var"]}]
 	}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := mgr.Reload(); err != nil || !changed {
-		t.Fatalf("Reload(uri-change): changed=%v err=%v", changed, err)
+	if _, err := mgr.Reload(); err == nil || !strings.Contains(err.Error(), guid) {
+		t.Fatalf("expected fail-fast URI change error containing %q, got %v", guid, err)
 	}
-	migs := mgr.PendingURIMigrations()
-	if len(migs) != 1 || migs["local"].ExpectedGUID != guid || migs["local"].Repo.Uri != "/srv/v2" {
-		t.Fatalf("unexpected pending migrations: %+v", migs)
-	}
-	verified := proto.Clone(migs["local"].Repo).(*v1.Repo)
-	verified.Guid = guid
-	if err := mgr.CompleteURIMigration("local", verified); err != nil {
+
+	// Pinning guid allows the URI change and prunes redundant repo runtime entry from sparse config.json.
+	if err := os.WriteFile(extPath, []byte(fmt.Sprintf(`{
+		"instance": "nix-host-renamed",
+		"auth": {"users": [{"name": "alice", "passwordBcrypt": "$2a$10$supersecret"}]},
+		"repos": [{"id": "local", "uri": "/srv/v2", "guid": %q, "password": "rotated-password", "autoInitialize": true}],
+		"plans": [{"id": "daily", "repo": "local", "paths": ["/etc", "/var"]}]
+	}`, guid)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if len(mgr.PendingURIMigrations()) != 0 {
-		t.Fatal("expected pending migrations cleared after CompleteURIMigration")
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(uri-change pinned): changed=%v err=%v", changed, err)
 	}
 	cfg3, err := mgr.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg3.Repos[0].Uri != "/srv/v2" || cfg3.Repos[0].Guid != guid {
-		t.Fatalf("expected updated URI and GUID after CompleteURIMigration, got %+v", cfg3.Repos[0])
+		t.Fatalf("expected updated URI and pinned GUID, got %+v", cfg3.Repos[0])
+	}
+
+	// Re-opening config.json without ExternalConfigStore must fail with ErrExternalConfigRequired.
+	plainMgr := &ConfigManager{Store: &JsonFileStore{Path: cfgPath}}
+	if _, err := plainMgr.Get(); !errors.Is(err, ErrExternalConfigRequired) {
+		t.Fatalf("plain ConfigManager.Get() error = %v, want ErrExternalConfigRequired", err)
+	}
+
+	// Pinning sync.identity clears generated identity from sparse config.json.
+	seed, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedFile := filepath.Join(dir, "id.seed")
+	if err := os.WriteFile(seedFile, []byte(seed.Ed25519Priv+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extPath, []byte(fmt.Sprintf(`{
+		"instance": "nix-host-renamed",
+		"sync": {"identity": {"ed25519priv": %q}}
+	}`, "${file:"+seedFile+"}")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(pinned identity): changed=%v err=%v", changed, err)
+	}
+	rawPinnedBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawPinnedBytes), seedFile) || strings.Contains(string(rawPinnedBytes), seed.Ed25519Priv) {
+		t.Fatalf("sparse config.json leaked pinned identity reference or seed:\n%s", string(rawPinnedBytes))
+	}
+}
+
+func TestExternalConfigStoreMigratesPreExistingMutableV6Config(t *testing.T) {
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+
+	key, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guid := strings.Repeat("a", 64)
+	v6Cfg := &v1.Config{
+		Version:  6,
+		Modno:    4,
+		Instance: "mutable-old",
+		Repos: []*v1.Repo{
+			{Id: "r1", Uri: "/srv/r1", Guid: guid, Password: "old-literal-${PW}"},
+		},
+		Multihost: &v1.Multihost{Identity: key},
+	}
+	if err := (&JsonFileStore{Path: cfgPath}).Update(v6Cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(extPath, []byte(`{
+		"instance": "ext-new",
+		"repos": [{"id": "r1", "uri": "/srv/r1", "password": "${file:/run/secrets/r1-pw}"}]
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &ConfigManager{
+		Store: NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath),
+	}
+	cfg, err := mgr.Get()
+	if err != nil {
+		t.Fatalf("mgr.Get() on migrated v6->external config failed: %v", err)
+	}
+	if cfg.Version != migrations.CurrentVersion || cfg.Repos[0].Guid != guid || cfg.GetMultihost().GetIdentity().GetKeyid() != key.Keyid {
+		t.Fatalf("unexpected migrated external config: %+v", cfg)
+	}
+
+	diskBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(diskBytes), "old-literal") || strings.Contains(string(diskBytes), "/srv/r1") {
+		t.Fatalf("expected declarative secrets/URIs stripped from config.json:\n%s", string(diskBytes))
 	}
 }
 
@@ -478,8 +590,6 @@ func TestReconcileExternalConfig_DockerRuntimeDefaults(t *testing.T) {
 		},
 	}
 
-	// External config declares postgres (omitting runtime-default compose & cached paths)
-	// and explicitly overrides redis composeProject and cachedDirectPaths.
 	external := &v1.Config{
 		Instance: "nix-docker",
 		Repos: []*v1.Repo{
@@ -507,12 +617,9 @@ func TestReconcileExternalConfig_DockerRuntimeDefaults(t *testing.T) {
 		},
 	}
 
-	merged, changed, _, err := ReconcileExternalConfig(existing, external, nil)
+	merged, err := ReconcileExternalConfig(existing, external)
 	if err != nil {
 		t.Fatalf("ReconcileExternalConfig: %v", err)
-	}
-	if !changed {
-		t.Fatal("expected changed=true for updated redis override")
 	}
 
 	plan := FindPlan(merged, "docker-plan")
@@ -541,6 +648,22 @@ func TestReconcileExternalConfig_DockerRuntimeDefaults(t *testing.T) {
 	wantPaths := []string{"/custom/redis", "/var/lib/docker/volumes/pgdata/_data"}
 	if len(plan.Paths) != len(wantPaths) || plan.Paths[0] != wantPaths[0] || plan.Paths[1] != wantPaths[1] {
 		t.Fatalf("expected plan.Paths=%v, got %v", wantPaths, plan.Paths)
+	}
+
+	sparse := extractRuntimeState(merged, external)
+	sparsePlan := FindPlan(sparse, "docker-plan")
+	if sparsePlan == nil || len(sparsePlan.Paths) != 2 {
+		t.Fatalf("expected unpinned plan paths persisted in sparse runtime state, got %+v", sparsePlan)
+	}
+	// redis had ComposeProject & CachedDirectPaths pinned in external, so sparse retains only unpinned ComposeService.
+	var sparseRedis *v1.DockerContainerTarget
+	for _, c := range sparsePlan.Docker.Containers {
+		if c.ContainerName == "redis" {
+			sparseRedis = c
+		}
+	}
+	if sparseRedis == nil || sparseRedis.ComposeProject != "" || len(sparseRedis.CachedDirectPaths) != 0 || sparseRedis.ComposeService != "cache" {
+		t.Fatalf("unexpected sparse docker container state for redis: %+v", sparseRedis)
 	}
 }
 
@@ -628,36 +751,24 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 		}
 	}`
 
-	setup := func(t *testing.T) (*ExternalConfigStore, *ConfigManager, *v1.PrivateKey) {
+	setup := func(t *testing.T) (*ExternalConfigStore, *ConfigManager) {
 		t.Helper()
 		dir := t.TempDir()
 		extPath := filepath.Join(dir, "external.json")
-		idPath := filepath.Join(dir, "identity.json")
 		cfgPath := filepath.Join(dir, "config.json")
 		if err := os.WriteFile(extPath, []byte(extJSON), 0600); err != nil {
 			t.Fatal(err)
 		}
-		key, err := cryptoutil.GeneratePrivateKey()
-		if err != nil {
-			t.Fatal(err)
-		}
-		idBytes, err := protojson.Marshal(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(idPath, idBytes, 0600); err != nil {
-			t.Fatal(err)
-		}
-		extStore := NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath, idPath)
+		extStore := NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath)
 		mgr := &ConfigManager{Store: extStore}
 		if _, err := mgr.Reload(); err != nil {
 			t.Fatalf("Reload: %v", err)
 		}
-		return extStore, mgr, key
+		return extStore, mgr
 	}
 
-	t.Run("allows runtime-default and modno updates via both ConfigManager and ExternalConfigStore", func(t *testing.T) {
-		extStore, mgr, _ := setup(t)
+	t.Run("allows unpinned pinnable and modno updates via both ConfigManager and ExternalConfigStore", func(t *testing.T) {
+		extStore, mgr := setup(t)
 		newGUID := strings.Repeat("f", 64)
 
 		if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
@@ -716,7 +827,7 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			mutate: func(c *v1.Config) { c.Multihost.AuthorizedClients = nil },
 		},
 		{
-			name: "rejects disallowed pairingTokens",
+			name: "rejects forbidden pairingTokens",
 			mutate: func(c *v1.Config) {
 				c.Multihost.PairingTokens = []*v1.Multihost_PairingToken{{Secret: "s"}}
 			},
@@ -734,7 +845,11 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			mutate: func(c *v1.Config) { FindPlan(c, "plan-docker").Docker.Containers[1].ComposeProject = "hijack" },
 		},
 		{
-			name: "rejects replacing identity",
+			name:   "rejects direct externalConfigState mutation",
+			mutate: func(c *v1.Config) { c.ExternalConfigState = &v1.ExternalConfigState{RepoUriHashes: map[string]string{"x": "y"}} },
+		},
+		{
+			name: "rejects replacing identity once initialized",
 			mutate: func(c *v1.Config) {
 				k2, err := cryptoutil.GeneratePrivateKey()
 				if err != nil {
@@ -751,7 +866,7 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			extStore, mgr, _ := setup(t)
+			extStore, mgr := setup(t)
 			before, err := mgr.Get()
 			if err != nil {
 				t.Fatal(err)

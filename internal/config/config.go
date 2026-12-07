@@ -14,9 +14,10 @@ import (
 )
 
 var (
-	ErrConfigNotFound   = fmt.Errorf("config not found")
-	ErrConfigReadOnly   = errors.New("configuration is managed externally and cannot be modified")
-	ErrConfigValidation = errors.New("validation error")
+	ErrConfigNotFound         = fmt.Errorf("config not found")
+	ErrConfigReadOnly         = errors.New("configuration is managed externally and cannot be modified")
+	ErrConfigValidation       = errors.New("validation error")
+	ErrExternalConfigRequired = errors.New("config.json was initialized in external config mode; start Backrest with --external-config (or BACKREST_EXTERNAL_CONFIG)")
 )
 
 type ConfigStore interface {
@@ -40,12 +41,6 @@ type ReadOnlyStore interface {
 // ReloadableStore is optionally implemented by stores that reconcile an external config source.
 type ReloadableStore interface {
 	Reload() (changed bool, err error)
-}
-
-// URIMigrationStore is optionally implemented by stores tracking deferred repository URI changes.
-type URIMigrationStore interface {
-	PendingURIMigrations() map[string]PendingURIMigration
-	CompleteURIMigration(repoID string, verifiedRepo *v1.Repo) error
 }
 
 // IsReadOnly reports whether store (or a composed inner store) marks user configuration read-only.
@@ -76,11 +71,10 @@ type ConfigManager struct {
 }
 
 var (
-	_ ConfigStore       = &ConfigManager{}
-	_ WriteGate         = &ConfigManager{}
-	_ ReadOnlyStore     = &ConfigManager{}
-	_ ReloadableStore   = &ConfigManager{}
-	_ URIMigrationStore = &ConfigManager{}
+	_ ConfigStore     = &ConfigManager{}
+	_ WriteGate       = &ConfigManager{}
+	_ ReadOnlyStore   = &ConfigManager{}
+	_ ReloadableStore = &ConfigManager{}
 )
 
 // IsReadOnly reports whether the underlying store enforces read-only user config.
@@ -136,41 +130,6 @@ func (m *ConfigManager) Reload() (bool, error) {
 	return changed, nil
 }
 
-// PendingURIMigrations returns a copy of repository URI changes awaiting GUID verification.
-func (m *ConfigManager) PendingURIMigrations() map[string]PendingURIMigration {
-	if m == nil {
-		return nil
-	}
-	if um, ok := m.Store.(URIMigrationStore); ok {
-		return um.PendingURIMigrations()
-	}
-	return nil
-}
-
-// CompleteURIMigration delegates committing a verified repo URI change to the underlying store.
-func (m *ConfigManager) CompleteURIMigration(repoID string, verifiedRepo *v1.Repo) error {
-	um, ok := m.Store.(URIMigrationStore)
-	if !ok {
-		return nil
-	}
-	m.cachedMu.Lock()
-	defer m.cachedMu.Unlock()
-
-	prev := m.cached
-	if err := um.CompleteURIMigration(repoID, verifiedRepo); err != nil {
-		return err
-	}
-	fresh, err := m.Store.Get()
-	if err != nil {
-		return err
-	}
-	m.cached = fresh
-	if !proto.Equal(prev, fresh) {
-		m.OnChange.Emit(struct{}{})
-	}
-	return nil
-}
-
 func migrateConfig(config *v1.Config, store ConfigStore) error {
 	mutated, err := PopulateRequiredFields(config)
 	if err != nil {
@@ -214,6 +173,9 @@ func (m *ConfigManager) loadBaseConfigLocked() (config *v1.Config, existed bool,
 	}
 	if config == nil {
 		return NewDefaultConfig(), false, nil
+	}
+	if !m.IsReadOnly() && config.GetExternalConfigState() != nil {
+		return nil, true, ErrExternalConfigRequired
 	}
 
 	m.migrateOnce.Do(func() {

@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -91,6 +93,94 @@ func TestSanitizeForNetwork(t *testing.T) {
 		rehydrated, err := RehydrateNetworkSanitizedConfig(sanitized, nil)
 		if err != nil {
 			t.Fatalf("RehydrateNetworkSanitizedConfig(fallback) unexpected error: %v", err)
+		}
+		if diff := cmp.Diff(orig, rehydrated, protocmp.Transform()); diff != "" {
+			t.Fatalf("roundtrip mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("expands secret-referenced identity for keyId derivation and seal key derivation", func(t *testing.T) {
+		seedPath := filepath.Join(t.TempDir(), "identity.seed")
+		if err := os.WriteFile(seedPath, []byte(id.Ed25519Priv+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		fromRef := &v1.Config{
+			Multihost: &v1.Multihost{
+				Identity: &v1.PrivateKey{Ed25519Priv: "${file:" + seedPath + "}"},
+			},
+			Auth: &v1.Auth{
+				Users: []*v1.User{
+					{Name: "lit", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "bcrypt-literal"}},
+				},
+			},
+		}
+		literalKeyCfg := &v1.Config{
+			Multihost: &v1.Multihost{Identity: id},
+		}
+
+		sanitized := SanitizeForNetwork(fromRef)
+		if gotKeyID := sanitized.GetMultihost().GetIdentity().GetKeyid(); gotKeyID != id.Keyid {
+			t.Fatalf("SanitizeForNetwork derived Keyid = %q, want %q", gotKeyID, id.Keyid)
+		}
+		if sanitized.GetMultihost().GetIdentity().GetEd25519Priv() != "" {
+			t.Fatal("expected ed25519priv stripped")
+		}
+
+		// Sealed token derived from expanded seed must decrypt with literalKeyCfg (not the template string).
+		rehydrated, err := RehydrateNetworkSanitizedConfig(sanitized, literalKeyCfg)
+		if err != nil {
+			t.Fatalf("RehydrateNetworkSanitizedConfig using resolved literal key failed: %v", err)
+		}
+		if got := rehydrated.Auth.Users[0].GetPasswordBcrypt(); got != "bcrypt-literal" {
+			t.Fatalf("unsealed password = %q, want bcrypt-literal", got)
+		}
+
+		// Missing secret file falls back gracefully to ephemeral key without panicking.
+		missingRef := &v1.Config{
+			Multihost: &v1.Multihost{
+				Identity: &v1.PrivateKey{Ed25519Priv: "${file:" + filepath.Join(t.TempDir(), "missing") + "}"},
+			},
+			Auth: &v1.Auth{
+				Users: []*v1.User{{Name: "u", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "pw"}}},
+			},
+		}
+		fallbackSanitized := SanitizeForNetwork(missingRef)
+		if !strings.HasPrefix(fallbackSanitized.Auth.Users[0].GetPasswordBcrypt(), SealedSecretPrefix) {
+			t.Fatal("expected sealed password with ephemeral fallback key")
+		}
+	})
+
+	t.Run("leaves pure secret references unsealed while sealing literals, escapes, and mixed strings", func(t *testing.T) {
+		orig := &v1.Config{
+			Multihost: &v1.Multihost{Identity: id},
+			Auth: &v1.Auth{
+				Users: []*v1.User{
+					{Name: "pure-file", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "${file:/run/secrets/pw}"}},
+					{Name: "pure-env", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "${ADMIN_BCRYPT}"}},
+					{Name: "escaped", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$${ADMIN_BCRYPT}"}},
+					{Name: "mixed", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "prefix-${ADMIN_BCRYPT}"}},
+				},
+			},
+		}
+
+		sanitized := SanitizeForNetwork(orig)
+		if got := sanitized.Auth.Users[0].GetPasswordBcrypt(); got != "${file:/run/secrets/pw}" {
+			t.Fatalf("pure file ref was sealed or altered: %q", got)
+		}
+		if got := sanitized.Auth.Users[1].GetPasswordBcrypt(); got != "${ADMIN_BCRYPT}" {
+			t.Fatalf("pure env ref was sealed or altered: %q", got)
+		}
+		if got := sanitized.Auth.Users[2].GetPasswordBcrypt(); !strings.HasPrefix(got, SealedSecretPrefix) {
+			t.Fatalf("escaped literal $${...} should be sealed, got %q", got)
+		}
+		if got := sanitized.Auth.Users[3].GetPasswordBcrypt(); !strings.HasPrefix(got, SealedSecretPrefix) {
+			t.Fatalf("mixed ref string should be sealed, got %q", got)
+		}
+
+		rehydrated, err := RehydrateNetworkSanitizedConfig(sanitized, orig)
+		if err != nil {
+			t.Fatalf("RehydrateNetworkSanitizedConfig: %v", err)
 		}
 		if diff := cmp.Diff(orig, rehydrated, protocmp.Transform()); diff != "" {
 			t.Fatalf("roundtrip mismatch (-want +got):\n%s", diff)

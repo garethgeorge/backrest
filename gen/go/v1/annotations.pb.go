@@ -22,38 +22,36 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG into config.json.
+// How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG overlay with config.json.
 type ExternalConfigMode int32
 
 const (
-	// Owned by the external config file. Whatever the external file specifies
-	// (including omitted/empty) overwrites config.json.
-	ExternalConfigMode_EXTERNAL_CONFIG_DECLARATIVE ExternalConfigMode = 0
-	// Owned exclusively by Backrest. Rejected if set in the external file;
-	// Backrest preserves the existing value in config.json across reloads.
-	ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_OWNED ExternalConfigMode = 1
-	// Populated by Backrest by default, but may be pinned in the external file.
-	// If set in the external file, that value wins; if omitted, Backrest
-	// preserves the existing value in config.json across reloads.
-	ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_DEFAULT ExternalConfigMode = 2
-	// Unsupported in external config mode. Rejected if set in the external file
-	// and cleared from config.json during reconciliation.
-	ExternalConfigMode_EXTERNAL_CONFIG_DISALLOWED ExternalConfigMode = 3
+	// Authoritative value comes from the external file; read-only at runtime
+	// and never written back to config.json.
+	ExternalConfigMode_EXTERNAL_CONFIG_EXTERNAL_ONLY ExternalConfigMode = 0
+	// Owned exclusively by Backrest at runtime (e.g. modno, version,
+	// external_config_state). Rejected in external file; persisted in config.json.
+	ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY ExternalConfigMode = 1
+	// Optional in external file; if set externally, pinned and read-only;
+	// if omitted, runtime populates and maintains it in config.json.
+	ExternalConfigMode_EXTERNAL_CONFIG_PINNABLE ExternalConfigMode = 2
+	// Rejected in external file, cleared on overlay, and rejected on runtime writes.
+	ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN ExternalConfigMode = 3
 )
 
 // Enum value maps for ExternalConfigMode.
 var (
 	ExternalConfigMode_name = map[int32]string{
-		0: "EXTERNAL_CONFIG_DECLARATIVE",
-		1: "EXTERNAL_CONFIG_RUNTIME_OWNED",
-		2: "EXTERNAL_CONFIG_RUNTIME_DEFAULT",
-		3: "EXTERNAL_CONFIG_DISALLOWED",
+		0: "EXTERNAL_CONFIG_EXTERNAL_ONLY",
+		1: "EXTERNAL_CONFIG_RUNTIME_ONLY",
+		2: "EXTERNAL_CONFIG_PINNABLE",
+		3: "EXTERNAL_CONFIG_FORBIDDEN",
 	}
 	ExternalConfigMode_value = map[string]int32{
-		"EXTERNAL_CONFIG_DECLARATIVE":     0,
-		"EXTERNAL_CONFIG_RUNTIME_OWNED":   1,
-		"EXTERNAL_CONFIG_RUNTIME_DEFAULT": 2,
-		"EXTERNAL_CONFIG_DISALLOWED":      3,
+		"EXTERNAL_CONFIG_EXTERNAL_ONLY": 0,
+		"EXTERNAL_CONFIG_RUNTIME_ONLY":  1,
+		"EXTERNAL_CONFIG_PINNABLE":      2,
+		"EXTERNAL_CONFIG_FORBIDDEN":     3,
 	}
 )
 
@@ -183,7 +181,7 @@ func (x *FieldMeta) GetExternalConfig() ExternalConfigMode {
 	if x != nil {
 		return x.ExternalConfig
 	}
-	return ExternalConfigMode_EXTERNAL_CONFIG_DECLARATIVE
+	return ExternalConfigMode_EXTERNAL_CONFIG_EXTERNAL_ONLY
 }
 
 func (x *FieldMeta) GetRedaction() NetworkRedaction {
@@ -233,12 +231,12 @@ const file_v1_annotations_proto_rawDesc = "" +
 	"\x0fexternal_config\x18\x01 \x01(\x0e2\x16.v1.ExternalConfigModeR\x0eexternalConfig\x122\n" +
 	"\tredaction\x18\x02 \x01(\x0e2\x14.v1.NetworkRedactionR\tredaction\x12!\n" +
 	"\fidentity_key\x18\x03 \x01(\bR\videntityKey\x124\n" +
-	"\x16allow_secret_expansion\x18\x04 \x01(\bR\x14allowSecretExpansion*\x9d\x01\n" +
-	"\x12ExternalConfigMode\x12\x1f\n" +
-	"\x1bEXTERNAL_CONFIG_DECLARATIVE\x10\x00\x12!\n" +
-	"\x1dEXTERNAL_CONFIG_RUNTIME_OWNED\x10\x01\x12#\n" +
-	"\x1fEXTERNAL_CONFIG_RUNTIME_DEFAULT\x10\x02\x12\x1e\n" +
-	"\x1aEXTERNAL_CONFIG_DISALLOWED\x10\x03*g\n" +
+	"\x16allow_secret_expansion\x18\x04 \x01(\bR\x14allowSecretExpansion*\x96\x01\n" +
+	"\x12ExternalConfigMode\x12!\n" +
+	"\x1dEXTERNAL_CONFIG_EXTERNAL_ONLY\x10\x00\x12 \n" +
+	"\x1cEXTERNAL_CONFIG_RUNTIME_ONLY\x10\x01\x12\x1c\n" +
+	"\x18EXTERNAL_CONFIG_PINNABLE\x10\x02\x12\x1d\n" +
+	"\x19EXTERNAL_CONFIG_FORBIDDEN\x10\x03*g\n" +
 	"\x10NetworkRedaction\x12\x1a\n" +
 	"\x16NETWORK_REDACTION_NONE\x10\x00\x12\x1b\n" +
 	"\x17NETWORK_REDACTION_STRIP\x10\x01\x12\x1a\n" +

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -640,7 +641,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 	})
 }
 
-func TestExternalConfigURIMigrationVerification(t *testing.T) {
+func TestExternalConfigInitialDiscoveryAndFailFastURIChange(t *testing.T) {
 	t.Parallel()
 
 	resticBin, err := resticinstaller.FindOrInstallResticBinary()
@@ -651,15 +652,12 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 	dir := t.TempDir()
 	repoDir1 := filepath.Join(dir, "repo1")
 	repoDir2 := filepath.Join(dir, "repo2")
-	repoDirWrong := filepath.Join(dir, "repo-wrong")
-	for _, d := range []string{repoDir1, repoDirWrong} {
-		if err := os.MkdirAll(d, 0755); err != nil {
-			t.Fatal(err)
-		}
-		r := restic.NewRepo(resticBin, d, restic.WithFlags("--no-cache", "--insecure-no-password"))
-		if err := r.Init(context.Background()); err != nil {
-			t.Fatalf("Init(%s): %v", d, err)
-		}
+	if err := os.MkdirAll(repoDir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	r := restic.NewRepo(resticBin, repoDir1, restic.WithFlags("--no-cache", "--insecure-no-password"))
+	if err := r.Init(context.Background()); err != nil {
+		t.Fatalf("Init(%s): %v", repoDir1, err)
 	}
 	// Copy repoDir1 to repoDir2 so it has the exact same restic repository GUID.
 	if err := copyDirForTest(repoDir1, repoDir2); err != nil {
@@ -668,20 +666,24 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 
 	extPath := filepath.Join(dir, "external.json")
 	cfgPath := filepath.Join(dir, "config.json")
-	writeExt := func(uri string) {
+	writeExt := func(uri, guid string) {
 		t.Helper()
+		guidField := ""
+		if guid != "" {
+			guidField = fmt.Sprintf(`, "guid": %q`, guid)
+		}
 		content := fmt.Sprintf(`{
 			"instance": "inst",
-			"repos": [{"id": "r1", "uri": %q, "flags": ["--no-cache", "--insecure-no-password"], "autoInitialize": true}]
-		}`, uri)
+			"repos": [{"id": "r1", "uri": %q%s, "flags": ["--no-cache", "--insecure-no-password"], "autoInitialize": true}]
+		}`, uri, guidField)
 		if err := os.WriteFile(extPath, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	writeExt(repoDir1)
+	writeExt(repoDir1, "")
 	cfgMgr := &config.ConfigManager{
-		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath, ""),
+		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
 	}
 	if _, err := cfgMgr.Reload(); err != nil {
 		t.Fatalf("Reload(dir1): %v", err)
@@ -706,38 +708,40 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 		t.Fatal("expected discovered GUID")
 	}
 
-	// Point external.json at repoDirWrong (different repo GUID) -> must fail verification and keep repoDir1 in config.json.
-	writeExt(repoDirWrong)
-	if _, err := cfgMgr.Reload(); err != nil {
-		t.Fatalf("Reload(wrong): %v", err)
+	// Verify sparse runtime config on disk keeps discovered GUID and URI hash without writing declarative URI.
+	diskCfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	if err != nil {
+		t.Fatalf("read disk config.json: %v", err)
 	}
-	_, _, recErr := orch.reconcilePendingRepos(context.Background())
-	if recErr == nil {
-		t.Fatal("expected GUID mismatch error when URI points to a different repository")
+	if got := config.FindRepo(diskCfg, "r1"); got == nil || got.Guid != guid1 || got.Uri != "" {
+		t.Fatalf("expected sparse repo with guid and empty uri on disk, got %+v", got)
+	}
+
+	// Changing URI without pinning guid must fail fast on reload and preserve active config.
+	writeExt(repoDir2, "")
+	if _, err := cfgMgr.Reload(); err == nil || !strings.Contains(err.Error(), guid1) {
+		t.Fatalf("expected fail-fast URI change error referencing %q, got %v", guid1, err)
 	}
 	persisted, err := cfgMgr.Get()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if persisted.Repos[0].Uri != repoDir1 || persisted.Repos[0].Guid != guid1 {
-		t.Fatalf("expected repoDir1/guid1 retained on mismatch, got %+v", persisted.Repos[0])
+		t.Fatalf("expected repoDir1/guid1 retained on failed reload, got %+v", persisted.Repos[0])
 	}
 
-	// Point external.json at repoDir2 (same repo GUID) -> verification succeeds and switches URI.
-	writeExt(repoDir2)
-	if _, err := cfgMgr.Reload(); err != nil {
-		t.Fatalf("Reload(dir2): %v", err)
-	}
-	hasPending, _, recErr := orch.reconcilePendingRepos(context.Background())
-	if recErr != nil || hasPending {
-		t.Fatalf("reconcilePendingRepos(dir2): hasPending=%v err=%v", hasPending, recErr)
+	// Pinning the discovered guid allows migrating the repository URI cleanly.
+	writeExt(repoDir2, guid1)
+	changed, err := cfgMgr.Reload()
+	if err != nil || !changed {
+		t.Fatalf("Reload(dir2 pinned): changed=%v err=%v", changed, err)
 	}
 	if err := orch.RefreshConfig(); err != nil {
 		t.Fatal(err)
 	}
 	got := config.FindRepo(orch.Config(), "r1")
 	if got == nil || got.Uri != repoDir2 || got.Guid != guid1 {
-		t.Fatalf("expected URI migrated to %q with guid %q, got %+v", repoDir2, guid1, got)
+		t.Fatalf("expected URI updated to %q with pinned guid %q, got %+v", repoDir2, guid1, got)
 	}
 }
 

@@ -168,7 +168,7 @@ func (m *SyncManager) RunSync(ctx context.Context) {
 		cancelLastSync = cancel
 
 		zap.S().Infof("sync using identity %v, spawning goroutines for %d known peers",
-			config.Multihost.GetIdentity().GetKeyid(), len(config.Multihost.GetKnownHosts()))
+			snapshot.identityKey.KeyID(), len(config.Multihost.GetKnownHosts()))
 		for _, knownHostPeer := range config.Multihost.KnownHosts {
 			if knownHostPeer.InstanceId == "" {
 				continue
@@ -410,7 +410,7 @@ func (m *SyncManager) setSyncConfigSnapshot(cfg *v1.Config) (syncConfigSnapshot,
 	}
 
 	// Pull out configuration from the new config and cache it for sync handler e.g. the config and identity key.
-	identityKey, err := cryptoutil.NewPrivateKey(cfg.GetMultihost().GetIdentity())
+	identityKey, err := config.ResolvePrivateKey(cfg.GetMultihost().GetIdentity())
 	if err != nil {
 		zap.S().Warnf("syncmanager failed to load local instance identity key, synchandler will reject requests: %v", err)
 		m.mu.Lock()

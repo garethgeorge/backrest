@@ -867,5 +867,12 @@
   "app_menu_view_plan": "View Plan",
   "app_menu_view_repo": "View Repo",
   "add_repo_modal_title_view": "View Repository",
-  "add_plan_modal_title_view": "View Plan"
+  "add_plan_modal_title_view": "View Plan",
+  "secret_ref_from_env": "Env: {name}",
+  "secret_ref_from_file": "File: {path}",
+  "secret_ref_err_unclosed": "Unclosed secret reference (use $$\\{ for literal $\\{)",
+  "secret_ref_err_empty": "Empty secret reference $\\{\\}",
+  "secret_ref_err_empty_file_path": "Empty path in $\\{file:...\\} reference",
+  "secret_ref_err_nested_file": "Nested $\\{file:...\\} reference is not allowed",
+  "secret_ref_err_invalid_var": "Invalid secret variable name"
 }

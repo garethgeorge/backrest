@@ -4455,7 +4455,7 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		}
 
 		cfgMgr := &config.ConfigManager{
-			Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath, ""),
+			Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
 		}
 		if _, err := cfgMgr.Reload(); err != nil {
 			t.Fatalf("Reload: %v", err)

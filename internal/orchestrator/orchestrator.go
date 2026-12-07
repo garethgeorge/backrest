@@ -313,7 +313,6 @@ func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bo
 	if err != nil {
 		return true, nil, fmt.Errorf("get config: %w", err)
 	}
-	pendingURIs := o.configMgr.PendingURIMigrations()
 
 	// Perform network/subprocess I/O outside the config lock, collecting results.
 	type resolvedRepo struct {
@@ -325,9 +324,6 @@ func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bo
 
 	for _, r := range cfg.Repos {
 		if r.Guid != "" {
-			continue
-		}
-		if _, isMigrating := pendingURIs[r.Id]; isMigrating {
 			continue
 		}
 
@@ -412,51 +408,6 @@ func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bo
 		}
 	}
 
-	for _, mig := range pendingURIs {
-		if mig.Repo == nil {
-			continue
-		}
-		rorch, err := o.NewRepoOrchestrator(cfg, mig.Repo)
-		if err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("configure repo %q for URI migration: %w", mig.Repo.Id, err))
-			hasPending = true
-			continue
-		}
-
-		probeCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-		existsErr := rorch.Exists(probeCtx)
-		cancel()
-		if existsErr != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("verify migrated URI for repo %q (%q): %w", mig.Repo.Id, mig.Repo.Uri, existsErr))
-			hasPending = true
-			continue
-		}
-
-		guid, err := rorch.RepoGUID()
-		if err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("read GUID at migrated URI for repo %q: %w", mig.Repo.Id, err))
-			hasPending = true
-			continue
-		}
-
-		isLegacy := config.IsLegacyPlaceholderGUID(&v1.Repo{Id: mig.Repo.Id, Guid: mig.ExpectedGUID})
-		if guid != mig.ExpectedGUID && !isLegacy {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("repo %q at new URI %q has GUID %s, expected %s", mig.Repo.Id, mig.Repo.Uri, guid, mig.ExpectedGUID))
-			hasPending = true
-			continue
-		}
-
-		verified := proto.Clone(mig.Repo).(*v1.Repo)
-		verified.Guid = guid
-		if err := o.configMgr.CompleteURIMigration(mig.Repo.Id, verified); err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("complete URI migration for repo %q: %w", mig.Repo.Id, err))
-			hasPending = true
-			continue
-		}
-		zap.L().Info("verified and completed repo URI migration", zap.String("repo", mig.Repo.Id), zap.String("uri", verified.Uri), zap.String("guid", guid))
-		newlyActive = append(newlyActive, verified)
-	}
-
 	return hasPending, newlyActive, fullErr
 }
 
@@ -500,11 +451,7 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error
 	if cfg == nil {
 		return nil, errors.New("config is nil")
 	}
-	var pendingURIs map[string]config.PendingURIMigration
-	if o.configMgr != nil {
-		pendingURIs = o.configMgr.PendingURIMigrations()
-	}
-	cfg = withoutPendingRepos(cfg, pendingURIs)
+	cfg = withoutPendingRepos(cfg)
 	for _, repo := range cfg.Repos {
 		if repo.Guid == "" {
 			return nil, errors.New("guid is required for all repos")
@@ -523,10 +470,9 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error
 	return o.scheduleDefaultTasksLocked(cfg)
 }
 
-// withoutPendingRepos returns a copy of cfg without the repos still waiting for
-// GUID discovery, auto-initialization, or URI verification, and the plans that
-// use them.
-func withoutPendingRepos(cfg *v1.Config, pendingURIs map[string]config.PendingURIMigration) *v1.Config {
+// withoutPendingRepos returns a copy of cfg without repos still waiting for
+// GUID discovery or auto-initialization, and the plans that use them.
+func withoutPendingRepos(cfg *v1.Config) *v1.Config {
 	if cfg == nil {
 		return nil
 	}
@@ -536,9 +482,6 @@ func withoutPendingRepos(cfg *v1.Config, pendingURIs map[string]config.PendingUR
 			pending[r.Id] = true
 		}
 	}
-	for id := range pendingURIs {
-		pending[id] = true
-	}
 	if len(pending) == 0 {
 		return cfg
 	}
@@ -546,7 +489,7 @@ func withoutPendingRepos(cfg *v1.Config, pendingURIs map[string]config.PendingUR
 	cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool { return pending[r.Id] })
 	cfg.Plans = slices.DeleteFunc(cfg.Plans, func(p *v1.Plan) bool {
 		if pending[p.Repo] {
-			zap.L().Warn("skipping plan until its repo is initialized or verified", zap.String("plan", p.Id), zap.String("repo", p.Repo))
+			zap.L().Warn("skipping plan until its repo is initialized", zap.String("plan", p.Id), zap.String("repo", p.Repo))
 			return true
 		}
 		return false
@@ -1021,9 +964,6 @@ func (o *Orchestrator) pendingSnapshot() string {
 		if r.Guid == "" {
 			parts = append(parts, fmt.Sprintf("guid:%s=%s:%v", r.Id, r.Uri, r.AutoInitialize))
 		}
-	}
-	for id, mig := range o.configMgr.PendingURIMigrations() {
-		parts = append(parts, fmt.Sprintf("uri:%s=%s:%s", id, mig.Repo.GetUri(), mig.ExpectedGUID))
 	}
 	slices.Sort(parts)
 	return fmt.Sprint(parts)

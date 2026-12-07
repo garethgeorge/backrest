@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file v1/annotations.proto.
  */
 export const file_v1_annotations: GenFile = /*@__PURE__*/
-  fileDesc("ChR2MS9hbm5vdGF0aW9ucy5wcm90bxICdjEimwEKCUZpZWxkTWV0YRIvCg9leHRlcm5hbF9jb25maWcYASABKA4yFi52MS5FeHRlcm5hbENvbmZpZ01vZGUSJwoJcmVkYWN0aW9uGAIgASgOMhQudjEuTmV0d29ya1JlZGFjdGlvbhIUCgxpZGVudGl0eV9rZXkYAyABKAgSHgoWYWxsb3dfc2VjcmV0X2V4cGFuc2lvbhgEIAEoCCqdAQoSRXh0ZXJuYWxDb25maWdNb2RlEh8KG0VYVEVSTkFMX0NPTkZJR19ERUNMQVJBVElWRRAAEiEKHUVYVEVSTkFMX0NPTkZJR19SVU5USU1FX09XTkVEEAESIwofRVhURVJOQUxfQ09ORklHX1JVTlRJTUVfREVGQVVMVBACEh4KGkVYVEVSTkFMX0NPTkZJR19ESVNBTExPV0VEEAMqZwoQTmV0d29ya1JlZGFjdGlvbhIaChZORVRXT1JLX1JFREFDVElPTl9OT05FEAASGwoXTkVUV09SS19SRURBQ1RJT05fU1RSSVAQARIaChZORVRXT1JLX1JFREFDVElPTl9TRUFMEAI6TQoKZmllbGRfbWV0YRIdLmdvb2dsZS5wcm90b2J1Zi5GaWVsZE9wdGlvbnMY0YYDIAEoCzINLnYxLkZpZWxkTWV0YVIJZmllbGRNZXRhQixaKmdpdGh1Yi5jb20vZ2FyZXRoZ2VvcmdlL2JhY2tyZXN0L2dlbi9nby92MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
+  fileDesc("ChR2MS9hbm5vdGF0aW9ucy5wcm90bxICdjEimwEKCUZpZWxkTWV0YRIvCg9leHRlcm5hbF9jb25maWcYASABKA4yFi52MS5FeHRlcm5hbENvbmZpZ01vZGUSJwoJcmVkYWN0aW9uGAIgASgOMhQudjEuTmV0d29ya1JlZGFjdGlvbhIUCgxpZGVudGl0eV9rZXkYAyABKAgSHgoWYWxsb3dfc2VjcmV0X2V4cGFuc2lvbhgEIAEoCCqWAQoSRXh0ZXJuYWxDb25maWdNb2RlEiEKHUVYVEVSTkFMX0NPTkZJR19FWFRFUk5BTF9PTkxZEAASIAocRVhURVJOQUxfQ09ORklHX1JVTlRJTUVfT05MWRABEhwKGEVYVEVSTkFMX0NPTkZJR19QSU5OQUJMRRACEh0KGUVYVEVSTkFMX0NPTkZJR19GT1JCSURERU4QAypnChBOZXR3b3JrUmVkYWN0aW9uEhoKFk5FVFdPUktfUkVEQUNUSU9OX05PTkUQABIbChdORVRXT1JLX1JFREFDVElPTl9TVFJJUBABEhoKFk5FVFdPUktfUkVEQUNUSU9OX1NFQUwQAjpNCgpmaWVsZF9tZXRhEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxjRhgMgASgLMg0udjEuRmllbGRNZXRhUglmaWVsZE1ldGFCLFoqZ2l0aHViLmNvbS9nYXJldGhnZW9yZ2UvYmFja3Jlc3QvZ2VuL2dvL3YxYgZwcm90bzM", [file_google_protobuf_descriptor]);
 
 /**
  * @generated from message v1.FieldMeta
@@ -54,43 +54,41 @@ export const FieldMetaSchema: GenMessage<FieldMeta> = /*@__PURE__*/
   messageDesc(file_v1_annotations, 0);
 
 /**
- * How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG into config.json.
+ * How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG overlay with config.json.
  *
  * @generated from enum v1.ExternalConfigMode
  */
 export enum ExternalConfigMode {
   /**
-   * Owned by the external config file. Whatever the external file specifies
-   * (including omitted/empty) overwrites config.json.
+   * Authoritative value comes from the external file; read-only at runtime
+   * and never written back to config.json.
    *
-   * @generated from enum value: EXTERNAL_CONFIG_DECLARATIVE = 0;
+   * @generated from enum value: EXTERNAL_CONFIG_EXTERNAL_ONLY = 0;
    */
-  EXTERNAL_CONFIG_DECLARATIVE = 0,
+  EXTERNAL_CONFIG_EXTERNAL_ONLY = 0,
 
   /**
-   * Owned exclusively by Backrest. Rejected if set in the external file;
-   * Backrest preserves the existing value in config.json across reloads.
+   * Owned exclusively by Backrest at runtime (e.g. modno, version,
+   * external_config_state). Rejected in external file; persisted in config.json.
    *
-   * @generated from enum value: EXTERNAL_CONFIG_RUNTIME_OWNED = 1;
+   * @generated from enum value: EXTERNAL_CONFIG_RUNTIME_ONLY = 1;
    */
-  EXTERNAL_CONFIG_RUNTIME_OWNED = 1,
+  EXTERNAL_CONFIG_RUNTIME_ONLY = 1,
 
   /**
-   * Populated by Backrest by default, but may be pinned in the external file.
-   * If set in the external file, that value wins; if omitted, Backrest
-   * preserves the existing value in config.json across reloads.
+   * Optional in external file; if set externally, pinned and read-only;
+   * if omitted, runtime populates and maintains it in config.json.
    *
-   * @generated from enum value: EXTERNAL_CONFIG_RUNTIME_DEFAULT = 2;
+   * @generated from enum value: EXTERNAL_CONFIG_PINNABLE = 2;
    */
-  EXTERNAL_CONFIG_RUNTIME_DEFAULT = 2,
+  EXTERNAL_CONFIG_PINNABLE = 2,
 
   /**
-   * Unsupported in external config mode. Rejected if set in the external file
-   * and cleared from config.json during reconciliation.
+   * Rejected in external file, cleared on overlay, and rejected on runtime writes.
    *
-   * @generated from enum value: EXTERNAL_CONFIG_DISALLOWED = 3;
+   * @generated from enum value: EXTERNAL_CONFIG_FORBIDDEN = 3;
    */
-  EXTERNAL_CONFIG_DISALLOWED = 3,
+  EXTERNAL_CONFIG_FORBIDDEN = 3,
 }
 
 /**

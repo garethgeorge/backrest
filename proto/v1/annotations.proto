@@ -6,24 +6,22 @@ option go_package = "github.com/garethgeorge/backrest/gen/go/v1";
 
 import "google/protobuf/descriptor.proto";
 
-// How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG into config.json.
+// How a field behaves when reconciling BACKREST_EXTERNAL_CONFIG overlay with config.json.
 enum ExternalConfigMode {
-  // Owned by the external config file. Whatever the external file specifies
-  // (including omitted/empty) overwrites config.json.
-  EXTERNAL_CONFIG_DECLARATIVE = 0;
+  // Authoritative value comes from the external file; read-only at runtime
+  // and never written back to config.json.
+  EXTERNAL_CONFIG_EXTERNAL_ONLY = 0;
 
-  // Owned exclusively by Backrest. Rejected if set in the external file;
-  // Backrest preserves the existing value in config.json across reloads.
-  EXTERNAL_CONFIG_RUNTIME_OWNED = 1;
+  // Owned exclusively by Backrest at runtime (e.g. modno, version,
+  // external_config_state). Rejected in external file; persisted in config.json.
+  EXTERNAL_CONFIG_RUNTIME_ONLY = 1;
 
-  // Populated by Backrest by default, but may be pinned in the external file.
-  // If set in the external file, that value wins; if omitted, Backrest
-  // preserves the existing value in config.json across reloads.
-  EXTERNAL_CONFIG_RUNTIME_DEFAULT = 2;
+  // Optional in external file; if set externally, pinned and read-only;
+  // if omitted, runtime populates and maintains it in config.json.
+  EXTERNAL_CONFIG_PINNABLE = 2;
 
-  // Unsupported in external config mode. Rejected if set in the external file
-  // and cleared from config.json during reconciliation.
-  EXTERNAL_CONFIG_DISALLOWED = 3;
+  // Rejected in external file, cleared on overlay, and rejected on runtime writes.
+  EXTERNAL_CONFIG_FORBIDDEN = 3;
 }
 
 // How a field is sanitized in GetConfig and rehydrated on SetConfig.

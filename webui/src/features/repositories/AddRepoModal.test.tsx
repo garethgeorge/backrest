@@ -1625,4 +1625,32 @@ describe("AddRepoModal SFTP behavior", () => {
       expect(btn).toBeEnabled();
     }
   });
+
+  it("displays env and file secret reference hints for URI, password, env vars, and flags", async () => {
+    const template = makeRepo({
+      id: "secret-repo",
+      uri: "s3:https://s3.example.com/${BUCKET_NAME}",
+      password: "${file:/run/secrets/repo-password}",
+      env: ["B2_ACCOUNT_KEY=${file:/run/secrets/b2-key}"],
+      flags: ["--password-file=${CREDS_DIR}/pw"],
+    });
+
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-uri-secret-hint"),
+    ).toHaveTextContent("Env: BUCKET_NAME");
+    expect(
+      screen.getByTestId("add-repo-password-secret-hint"),
+    ).toHaveTextContent("File: /run/secrets/repo-password");
+    expect(
+      screen.getByTestId("add-repo-env-secret-hint-0"),
+    ).toHaveTextContent("File: /run/secrets/b2-key");
+    expect(
+      screen.getByTestId("add-repo-flags-secret-hint-0"),
+    ).toHaveTextContent("Env: CREDS_DIR");
+  });
 });
