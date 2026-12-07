@@ -1103,9 +1103,9 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 				MessageType: "summary",
 				SnapshotId:  testSnapshotID,
 			},
-			onBackup: func(p *v1.Plan) {
+			onBackup: func(p *v1.Plan, paths []string) {
 				events = append(events, "backup")
-				capturedPaths = append([]string(nil), p.Paths...)
+				capturedPaths = append([]string(nil), paths...)
 			},
 		}
 		runner := setupTestRunner(t, cfg, fake)
@@ -1144,7 +1144,7 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		cfg := newTestConfig(repo, plan)
 		backupCalled := false
 		fake := &fakeRepoOrchestrator{
-			onBackup: func(p *v1.Plan) {
+			onBackup: func(p *v1.Plan, paths []string) {
 				backupCalled = true
 			},
 		}

@@ -539,7 +539,7 @@ func (m *Manager) ListContainers(ctx context.Context, forceRefresh bool) *v1.Lis
 // ResolveBackupPaths resolves directly readable mount paths across all containers in a Docker plan before restic runs.
 func (m *Manager) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
 	if plan == nil || plan.GetDocker() == nil {
-		return nil, nil, nil
+		return plan.GetPaths(), nil, nil
 	}
 	if len(plan.Docker.Containers) == 0 {
 		return nil, nil, fmt.Errorf("docker plan %q has no configured containers", plan.Id)

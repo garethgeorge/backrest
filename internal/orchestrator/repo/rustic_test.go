@@ -187,7 +187,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 		Excludes: []string{"*.log"},
 	}
 
-	drySum, err := rorch.Backup(ctx, plan, true, nil)
+	drySum, err := rorch.Backup(ctx, plan, plan.Paths, true, nil)
 	if err != nil {
 		t.Fatalf("dry-run Backup() error = %v", err)
 	}
@@ -195,7 +195,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 		t.Fatalf("expected dry-run SnapshotId empty, got %q", drySum.SnapshotId)
 	}
 
-	sum1, err := rorch.Backup(ctx, plan, false, nil)
+	sum1, err := rorch.Backup(ctx, plan, plan.Paths, false, nil)
 	if err != nil || sum1.SnapshotId == "" {
 		t.Fatalf("Backup() failed: sum=%+v err=%v", sum1, err)
 	}
@@ -252,7 +252,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcDir, "new.txt"), []byte("two\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	sum2, err := rorch.Backup(ctx, plan, false, nil)
+	sum2, err := rorch.Backup(ctx, plan, plan.Paths, false, nil)
 	if err != nil {
 		t.Fatalf("second Backup() error = %v", err)
 	}

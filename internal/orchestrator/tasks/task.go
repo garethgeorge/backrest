@@ -17,7 +17,7 @@ import (
 // The concrete implementation is in the repo package.
 type RepoOrchestrator interface {
 	UnlockIfAutoEnabled(ctx context.Context) error
-	Backup(ctx context.Context, plan *v1.Plan, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
+	Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
 	Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error)
 	ForgetSnapshot(ctx context.Context, snapshotId string) error
 	Prune(ctx context.Context, output io.Writer) error
@@ -29,8 +29,9 @@ type RepoOrchestrator interface {
 	RunCommand(ctx context.Context, command string, writer io.Writer) error
 }
 
-// BackupPathResolver resolves effective backup paths and non-fatal warnings
+// BackupPathResolver resolves the complete effective backup path list and any non-fatal warnings
 // (which mark the backup operation STATUS_WARNING) for a plan before restic runs.
+// When no special path resolution applies, implementations return plan.GetPaths().
 type BackupPathResolver interface {
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 }
@@ -76,7 +77,8 @@ type TaskRunner interface {
 	GetRepo(repoID string) (*v1.Repo, error)
 	// GetPlan returns the plan with the given ID.
 	GetPlan(planID string) (*v1.Plan, error)
-	// ResolveBackupPaths resolves effective backup paths and non-fatal warnings for a plan.
+	// ResolveBackupPaths resolves the complete effective backup path list (defaulting to plan.GetPaths())
+	// and non-fatal warnings to pass to RepoOrchestrator.Backup.
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 	// GetRepoOrchestrator returns the orchestrator for the repo with the given ID.
 	GetRepoOrchestrator(repoID string) (RepoOrchestrator, error)

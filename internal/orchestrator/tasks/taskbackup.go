@@ -15,7 +15,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
-	"google.golang.org/protobuf/proto"
 )
 
 var maxBackupErrorHistoryLength = 20 // arbitrary limit on the number of file read errors recorded in a backup operation to prevent it from growing too large.
@@ -180,23 +179,16 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})
 	}
 
-	effectivePlan := plan
-	var resolveWarnings []string
-	if paths, warnings, err := runner.ResolveBackupPaths(ctx, plan); err != nil {
+	paths, resolveWarnings, err := runner.ResolveBackupPaths(ctx, plan)
+	if err != nil {
 		return notifyError(fmt.Errorf("resolve backup paths: %w", err), HookVars{})
-	} else if paths != nil || len(warnings) > 0 {
-		resolveWarnings = warnings
-		if paths != nil {
-			effectivePlan = proto.Clone(plan).(*v1.Plan)
-			effectivePlan.Paths = paths
-		}
 	}
 
 	var sendWg sync.WaitGroup
 	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
 	var lastFiles []string
 	fileErrorCount := 0
-	summary, err := repo.Backup(ctx, effectivePlan, t.dryRun, func(entry *restic.BackupProgressEntry) {
+	summary, err := repo.Backup(ctx, plan, paths, t.dryRun, func(entry *restic.BackupProgressEntry) {
 		sendWg.Wait()
 		if entry.MessageType == "status" {
 			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.

@@ -165,7 +165,7 @@ func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestra
 func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
 	resolver := t.orchestrator.backupPathResolver
 	if resolver == nil {
-		return nil, nil, nil
+		return plan.GetPaths(), nil, nil
 	}
 	return resolver.ResolveBackupPaths(ctx, plan)
 }

@@ -123,7 +123,7 @@ func (t *testTaskRunner) GetRepoOrchestrator(repoID string) (RepoOrchestrator, e
 
 func (t *testTaskRunner) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
 	if t.backupPathResolver == nil {
-		return nil, nil, nil
+		return plan.GetPaths(), nil, nil
 	}
 	return t.backupPathResolver.ResolveBackupPaths(ctx, plan)
 }
