@@ -74,22 +74,17 @@ func (s *BackrestHandler) SetDockerProvider(p DockerProvider) {
 	s.dockerProvider = p
 }
 
-type externalConfigReporter interface {
-	IsExternallyManaged() bool
-}
-
-func (s *BackrestHandler) isConfigReadOnly() bool {
-	if reporter, ok := s.config.(externalConfigReporter); ok {
-		return reporter.IsExternallyManaged()
+func mapConfigError(err error) error {
+	if err == nil {
+		return nil
 	}
-	return false
-}
-
-func (s *BackrestHandler) requireConfigMutable() error {
-	if s.isConfigReadOnly() {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("configuration is managed externally and cannot be modified"))
+	if errors.Is(err, config.ErrConfigReadOnly) {
+		return connect.NewError(connect.CodeFailedPrecondition, err)
 	}
-	return nil
+	if errors.Is(err, config.ErrConfigValidation) {
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	return err
 }
 
 // GetCapabilities implements v1.Backrest.GetCapabilities.
@@ -100,7 +95,7 @@ func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Requ
 	} else {
 		resp = repo.NewEngineRegistry().Capabilities()
 	}
-	resp.ConfigReadOnly = s.isConfigReadOnly()
+	resp.ConfigReadOnly = config.IsReadOnly(s.config)
 	return connect.NewResponse(resp), nil
 }
 
@@ -115,9 +110,6 @@ func (s *BackrestHandler) GetConfig(ctx context.Context, req *connect.Request[em
 
 // SetConfig implements POST /v1/config
 func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1.Config]) (*connect.Response[v1.Config], error) {
-	if err := s.requireConfigMutable(); err != nil {
-		return nil, err
-	}
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		if cfg.Modno != req.Msg.Modno {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("config modno mismatch, reload and try again"))
@@ -126,13 +118,10 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("rehydrate secrets: %w", err))
 		}
-		if err := config.ValidateConfig(rehydrated); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
-		}
 		rehydrated.Modno++
 		return rehydrated, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	if s.orchestrator != nil {
@@ -318,13 +307,26 @@ func isSFTPStartupError(err error) bool {
 
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
-	if err := s.requireConfigMutable(); err != nil {
-		return nil, err
-	}
 	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
 	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
+
+	// Pre-check write policy before running slow subprocess/network I/O.
+	currentCfg, err := s.config.Get()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get config: %w", err)
+	}
+	candidate := proto.Clone(currentCfg).(*v1.Config)
+	if idx := slices.IndexFunc(candidate.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
+		candidate.Repos[idx] = newRepo
+	} else {
+		candidate.Repos = append(candidate.Repos, newRepo)
+	}
+	candidate.Modno++
+	if err := config.CheckWrite(s.config, currentCfg, candidate); err != nil {
+		return nil, mapConfigError(err)
+	}
 
 	// Perform all of the (slow) restic I/O against a candidate config BEFORE
 	// committing any config mutation. This avoids clobbering a concurrent
@@ -409,12 +411,9 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 			oldRepo = nil
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
-		if err := config.ValidateConfig(cfg); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
-		}
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	// If the GUID has changed, and we just successfully updated the config in storage, then we need to migrate the oplog.
@@ -471,18 +470,16 @@ func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newGUID string) error
 }
 
 func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v1.RemoveRepoRequest]) (*connect.Response[v1.Config], error) {
-	if err := s.requireConfigMutable(); err != nil {
-		return nil, err
-	}
 	var instanceID string
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		instanceID = cfg.Instance
 		cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool {
 			return r.Id == req.Msg.RepoId
 		})
+		cfg.Modno++
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	// Query for all operations for the repo
@@ -520,8 +517,8 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 
 // SetupSftp implements SetupSftp RPC
 func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1.SetupSftpRequest]) (*connect.Response[v1.SetupSftpResponse], error) {
-	if err := s.requireConfigMutable(); err != nil {
-		return nil, err
+	if config.IsReadOnly(s.config) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, config.ErrConfigReadOnly)
 	}
 	host := req.Msg.GetHost()
 	port := req.Msg.GetPort()
@@ -1098,9 +1095,6 @@ func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Re
 }
 
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
-	if err := s.requireConfigMutable(); err != nil {
-		return nil, err
-	}
 	for _, perm := range req.Msg.Permissions {
 		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pairing token permission type must not be PERMISSION_UNKNOWN"))
@@ -1150,7 +1144,7 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 		tokenStr = cryptoutil.FormatPairingToken(identity.Keyid, secret, cfg.Instance)
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to save pairing token: %w", err)
+		return nil, fmt.Errorf("failed to save pairing token: %w", mapConfigError(err))
 	}
 
 	return connect.NewResponse(&v1.GeneratePairingTokenResponse{

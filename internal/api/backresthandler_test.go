@@ -4455,11 +4455,10 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		}
 
 		cfgMgr := &config.ConfigManager{
-			Store:              &config.JsonFileStore{Path: cfgPath},
-			ExternalConfigPath: extPath,
+			Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath, ""),
 		}
-		if err := cfgMgr.SyncExternalConfig(); err != nil {
-			t.Fatalf("SyncExternalConfig: %v", err)
+		if _, err := cfgMgr.Reload(); err != nil {
+			t.Fatalf("Reload: %v", err)
 		}
 
 		sut := createSystemUnderTest(t, cfgMgr)

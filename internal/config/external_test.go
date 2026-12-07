@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -356,15 +357,15 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	extStore := NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath, "")
 	mgr := &ConfigManager{
-		Store:              &JsonFileStore{Path: cfgPath},
-		ExternalConfigPath: extPath,
+		Store: extStore,
 	}
-	if !mgr.IsExternallyManaged() {
-		t.Fatal("expected IsExternallyManaged() = true")
+	if !mgr.IsReadOnly() || !IsReadOnly(extStore) {
+		t.Fatal("expected IsReadOnly() = true")
 	}
-	if err := mgr.SyncExternalConfig(); err != nil {
-		t.Fatalf("SyncExternalConfig: %v", err)
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(): changed=%v err=%v", changed, err)
 	}
 
 	cfg1, err := mgr.Get()
@@ -386,8 +387,8 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 	}
 
 	// Idempotent sync keeps GUID and identity intact.
-	if err := mgr.SyncExternalConfig(); err != nil {
-		t.Fatal(err)
+	if changed, err := mgr.Reload(); err != nil || changed {
+		t.Fatalf("Reload(idempotent): changed=%v err=%v", changed, err)
 	}
 	cfg2, err := mgr.Get()
 	if err != nil {
@@ -401,7 +402,7 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 	if err := os.WriteFile(extPath, []byte(`{"instance": "nix-host", "unknownField": 123}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.SyncExternalConfig(); err == nil {
+	if _, err := mgr.Reload(); err == nil {
 		t.Fatal("expected error syncing invalid external config")
 	}
 	cfgAfterBad, err := mgr.Get()
@@ -416,8 +417,8 @@ func TestConfigManagerSyncExternalConfigAndCompleteURIMigration(t *testing.T) {
 	}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.SyncExternalConfig(); err != nil {
-		t.Fatal(err)
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload(uri-change): changed=%v err=%v", changed, err)
 	}
 	migs := mgr.PendingURIMigrations()
 	if len(migs) != 1 || migs["local"].ExpectedGUID != guid || migs["local"].Repo.Uri != "/srv/v2" {
@@ -584,5 +585,201 @@ func TestExpandSecrets(t *testing.T) {
 
 	if nilRepo, err := ExpandSecrets((*v1.Repo)(nil)); err != nil || nilRepo != nil {
 		t.Fatalf("ExpandSecrets(nil) = (%v, %v), want (nil, nil)", nilRepo, err)
+	}
+}
+
+func TestExternalConfigStoreWriteGates(t *testing.T) {
+	t.Parallel()
+
+	pinnedGUID := strings.Repeat("e", 64)
+	extJSON := `{
+		"instance": "decl-host",
+		"auth": {
+			"disabled": false,
+			"users": [
+				{"name": "alice", "passwordBcrypt": "$2a$10$aaaaaaaaaaaaaaaaaaaaaa"}
+			]
+		},
+		"repos": [
+			{"id": "repo-unpinned", "uri": "/srv/unpinned", "autoInitialize": true},
+			{"id": "repo-pinned", "uri": "/srv/pinned", "guid": "` + pinnedGUID + `", "autoInitialize": true}
+		],
+		"plans": [
+			{
+				"id": "plan-pinned",
+				"repo": "repo-pinned",
+				"paths": ["/data/fixed"]
+			},
+			{
+				"id": "plan-docker",
+				"repo": "repo-unpinned",
+				"docker": {
+					"containers": [
+						{"containerName": "pg", "autoSyncMounts": true},
+						{"containerName": "redis", "composeProject": "pinned-proj", "autoSyncMounts": true}
+					]
+				}
+			}
+		],
+		"sync": {
+			"authorizedClients": [
+				{"instanceId": "peer-1", "keyId": "k1"}
+			]
+		}
+	}`
+
+	setup := func(t *testing.T) (*ExternalConfigStore, *ConfigManager, *v1.PrivateKey) {
+		t.Helper()
+		dir := t.TempDir()
+		extPath := filepath.Join(dir, "external.json")
+		idPath := filepath.Join(dir, "identity.json")
+		cfgPath := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(extPath, []byte(extJSON), 0600); err != nil {
+			t.Fatal(err)
+		}
+		key, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		idBytes, err := protojson.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(idPath, idBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		extStore := NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath, idPath)
+		mgr := &ConfigManager{Store: extStore}
+		if _, err := mgr.Reload(); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		return extStore, mgr, key
+	}
+
+	t.Run("allows runtime-default and modno updates via both ConfigManager and ExternalConfigStore", func(t *testing.T) {
+		extStore, mgr, _ := setup(t)
+		newGUID := strings.Repeat("f", 64)
+
+		if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			FindRepo(c, "repo-unpinned").Guid = newGUID
+			plan := FindPlan(c, "plan-docker")
+			plan.Paths = []string{"/var/lib/docker/volumes/pg/_data"}
+			plan.Docker.Containers[0].ComposeProject = "immich"
+			plan.Docker.Containers[0].ComposeService = "db"
+			plan.Docker.Containers[0].CachedDirectPaths = []string{"/var/lib/docker/volumes/pg/_data"}
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatalf("allowed Transform failed: %v", err)
+		}
+
+		// Also verify direct standalone ExternalConfigStore.Transform allows unpinned runtime updates.
+		if err := extStore.Transform(func(c *v1.Config) (*v1.Config, error) {
+			FindPlan(c, "plan-docker").Docker.Containers[1].ComposeService = "cache"
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatalf("direct ExternalConfigStore.Transform failed: %v", err)
+		}
+	})
+
+	rejectCases := []struct {
+		name   string
+		mutate func(c *v1.Config)
+	}{
+		{
+			name:   "rejects instance change",
+			mutate: func(c *v1.Config) { c.Instance = "other-host" },
+		},
+		{
+			name:   "rejects adding repo",
+			mutate: func(c *v1.Config) { c.Repos = append(c.Repos, &v1.Repo{Id: "repo-extra", Uri: "/srv/extra"}) },
+		},
+		{
+			name:   "rejects removing repo",
+			mutate: func(c *v1.Config) { c.Repos = c.Repos[:1] },
+		},
+		{
+			name:   "rejects editing repo uri",
+			mutate: func(c *v1.Config) { FindRepo(c, "repo-unpinned").Uri = "/srv/changed" },
+		},
+		{
+			name:   "rejects adding plan",
+			mutate: func(c *v1.Config) { c.Plans = append(c.Plans, &v1.Plan{Id: "p-extra", Repo: "repo-pinned", Paths: []string{"/x"}}) },
+		},
+		{
+			name:   "rejects editing user password",
+			mutate: func(c *v1.Config) { c.Auth.Users[0].Password = &v1.User_PasswordBcrypt{PasswordBcrypt: "new-hash"} },
+		},
+		{
+			name:   "rejects editing authorized clients",
+			mutate: func(c *v1.Config) { c.Multihost.AuthorizedClients = nil },
+		},
+		{
+			name: "rejects disallowed pairingTokens",
+			mutate: func(c *v1.Config) {
+				c.Multihost.PairingTokens = []*v1.Multihost_PairingToken{{Secret: "s"}}
+			},
+		},
+		{
+			name:   "rejects pinned repo guid change",
+			mutate: func(c *v1.Config) { FindRepo(c, "repo-pinned").Guid = strings.Repeat("1", 64) },
+		},
+		{
+			name:   "rejects pinned plan paths change",
+			mutate: func(c *v1.Config) { FindPlan(c, "plan-pinned").Paths = []string{"/other"} },
+		},
+		{
+			name:   "rejects pinned docker composeProject change",
+			mutate: func(c *v1.Config) { FindPlan(c, "plan-docker").Docker.Containers[1].ComposeProject = "hijack" },
+		},
+		{
+			name: "rejects replacing identity",
+			mutate: func(c *v1.Config) {
+				k2, err := cryptoutil.GeneratePrivateKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Multihost.Identity = k2
+			},
+		},
+		{
+			name:   "rejects no-op modno-only bump",
+			mutate: func(c *v1.Config) { c.Modno++ },
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			extStore, mgr, _ := setup(t)
+			before, err := mgr.Get()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Test via ConfigManager.Transform
+			err = mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+				tc.mutate(c)
+				return c, nil
+			})
+			if !errors.Is(err, ErrConfigReadOnly) {
+				t.Fatalf("mgr.Transform error = %v, want ErrConfigReadOnly", err)
+			}
+
+			// Test via standalone ExternalConfigStore.Update
+			candidate := proto.Clone(before).(*v1.Config)
+			tc.mutate(candidate)
+			if err := extStore.Update(candidate); !errors.Is(err, ErrConfigReadOnly) {
+				t.Fatalf("extStore.Update error = %v, want ErrConfigReadOnly", err)
+			}
+
+			after, err := mgr.Get()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(before, after) {
+				t.Fatalf("config mutated on rejected write")
+			}
+		})
 	}
 }

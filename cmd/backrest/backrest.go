@@ -110,12 +110,14 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
 	}
-	if configMgr.IsExternallyManaged() {
+	if configMgr.IsReadOnly() {
 		zap.L().Info("external config mode active (API/UI config mutations disabled)",
 			zap.String("external_config", env.ExternalConfigPath()))
+	}
+	if _, ok := configMgr.Store.(config.ReloadableStore); ok {
 		go onReloadSignal(ctx, func() {
-			zap.L().Info("received reload signal, syncing external config")
-			if err := configMgr.SyncExternalConfig(); err != nil {
+			zap.L().Info("received reload signal, reloading config")
+			if _, err := configMgr.Reload(); err != nil {
 				zap.L().Error("failed to reload external config, keeping previous config active", zap.Error(err))
 				return
 			}
@@ -213,19 +215,19 @@ func runApp() {
 }
 
 func createConfigStore() config.ConfigStore {
-	return &config.JsonFileStore{Path: env.ConfigFilePath()}
+	var store config.ConfigStore = &config.JsonFileStore{Path: env.ConfigFilePath()}
+	if extPath := env.ExternalConfigPath(); extPath != "" {
+		store = config.NewExternalConfigStore(store, extPath, env.IdentityFilePath())
+	}
+	return store
 }
 
 func newAppConfigManager() (*config.ConfigManager, error) {
 	configMgr := &config.ConfigManager{
-		Store:              createConfigStore(),
-		ExternalConfigPath: env.ExternalConfigPath(),
-		IdentityFilePath:   env.IdentityFilePath(),
+		Store: createConfigStore(),
 	}
-	if configMgr.IsExternallyManaged() {
-		if err := configMgr.SyncExternalConfig(); err != nil {
-			return nil, fmt.Errorf("sync external config: %w", err)
-		}
+	if _, err := configMgr.Get(); err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 	return configMgr, nil
 }

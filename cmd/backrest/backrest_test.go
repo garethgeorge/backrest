@@ -341,8 +341,9 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		if err := os.WriteFile(extPath, []byte(`{"instance":"app-2"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := mgr.SyncExternalConfig(); err != nil {
-			t.Fatalf("SyncExternalConfig(reload): %v", err)
+		changed, err := mgr.Reload()
+		if err != nil || !changed {
+			t.Fatalf("Reload(): changed=%v err=%v", changed, err)
 		}
 		if got, _ := mgr.Get(); got.Instance != "app-2" {
 			t.Fatalf("expected updated instance app-2, got %+v", got)

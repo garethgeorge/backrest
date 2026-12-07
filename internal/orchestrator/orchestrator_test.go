@@ -681,11 +681,10 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 
 	writeExt(repoDir1)
 	cfgMgr := &config.ConfigManager{
-		Store:              &config.JsonFileStore{Path: cfgPath},
-		ExternalConfigPath: extPath,
+		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath, ""),
 	}
-	if err := cfgMgr.SyncExternalConfig(); err != nil {
-		t.Fatalf("SyncExternalConfig(dir1): %v", err)
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload(dir1): %v", err)
 	}
 
 	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
@@ -709,8 +708,8 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 
 	// Point external.json at repoDirWrong (different repo GUID) -> must fail verification and keep repoDir1 in config.json.
 	writeExt(repoDirWrong)
-	if err := cfgMgr.SyncExternalConfig(); err != nil {
-		t.Fatalf("SyncExternalConfig(wrong): %v", err)
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload(wrong): %v", err)
 	}
 	_, _, recErr := orch.reconcilePendingRepos(context.Background())
 	if recErr == nil {
@@ -726,8 +725,8 @@ func TestExternalConfigURIMigrationVerification(t *testing.T) {
 
 	// Point external.json at repoDir2 (same repo GUID) -> verification succeeds and switches URI.
 	writeExt(repoDir2)
-	if err := cfgMgr.SyncExternalConfig(); err != nil {
-		t.Fatalf("SyncExternalConfig(dir2): %v", err)
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload(dir2): %v", err)
 	}
 	hasPending, _, recErr := orch.reconcilePendingRepos(context.Background())
 	if recErr != nil || hasPending {

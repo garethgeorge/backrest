@@ -23,6 +23,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
@@ -1509,29 +1510,43 @@ func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
 	}
 
 	cfgMgr := &config.ConfigManager{
-		Store:              &config.JsonFileStore{Path: cfgPath},
-		ExternalConfigPath: extPath,
+		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath, ""),
 	}
-	if err := cfgMgr.SyncExternalConfig(); err != nil {
-		t.Fatalf("SyncExternalConfig: %v", err)
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
 
 	mgr := &SyncManager{configMgr: cfgMgr}
 
-	t.Run("HandleSetConfig rejects remote config mutations when externally managed", func(t *testing.T) {
-		clientHandler := &syncSessionHandlerClient{
-			mgr:  mgr,
-			peer: &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+	t.Run("HandleSetConfig rejects remote config mutations via store write gate", func(t *testing.T) {
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG,
+				Scopes: []string{"*"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         mgr,
+			peer:        &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+		err = clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
 			Plans: []*v1.Plan{{Id: "remote-plan", Repo: "r1", Paths: []string{"/tmp"}}},
 		})
-		if err == nil || !strings.Contains(err.Error(), "externally") {
-			t.Fatalf("expected external config rejection from HandleSetConfig, got: %v", err)
+		if !errors.Is(err, config.ErrConfigReadOnly) {
+			t.Fatalf("expected ErrConfigReadOnly from HandleSetConfig, got: %v", err)
+		}
+		var syncErr *SyncError
+		if !errors.As(err, &syncErr) || syncErr.State != v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH {
+			t.Fatalf("expected SyncError Auth, got: %v", err)
 		}
 	})
 
-	t.Run("handleUnknownPeerPairing rejects dynamic pairing when externally managed", func(t *testing.T) {
+	t.Run("handleUnknownPeerPairing rejects dynamic pairing without valid pairing tokens", func(t *testing.T) {
 		syncHandler := &BackrestSyncHandler{mgr: mgr}
 		onUnknown := syncHandler.handleUnknownPeerPairing()
 		_, err := onUnknown(&v1sync.SyncStreamItem{
@@ -1543,12 +1558,12 @@ func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
 				},
 			},
 		})
-		if err == nil || !strings.Contains(err.Error(), "externally") {
-			t.Fatalf("expected external config rejection from handleUnknownPeerPairing, got: %v", err)
+		if err == nil {
+			t.Fatal("expected error from handleUnknownPeerPairing when external config mode is active")
 		}
 	})
 
-	t.Run("OnPeerConfirmed skips config write when externally managed", func(t *testing.T) {
+	t.Run("OnPeerConfirmed skips config write when initialPairingSecret is already absent", func(t *testing.T) {
 		clientHandler := &syncSessionHandlerClient{
 			mgr:              mgr,
 			hasPairingSecret: true,
@@ -1556,7 +1571,7 @@ func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
 		}
 		clientHandler.OnPeerConfirmed()
 		if !clientHandler.pairingSecretCleared {
-			t.Fatal("expected pairingSecretCleared=true in memory without writing to disk")
+			t.Fatal("expected pairingSecretCleared=true without modifying config")
 		}
 	})
 }

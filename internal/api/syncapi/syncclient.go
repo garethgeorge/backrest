@@ -19,6 +19,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -648,10 +649,6 @@ func (c *syncSessionHandlerClient) OnPeerConfirmed() {
 	if !c.hasPairingSecret || c.pairingSecretCleared {
 		return
 	}
-	if c.mgr.configMgr != nil && c.mgr.configMgr.IsExternallyManaged() {
-		c.pairingSecretCleared = true
-		return
-	}
 	var cleared bool
 	if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		idx := slices.IndexFunc(cfg.GetMultihost().GetKnownHosts(), func(kh *v1.Multihost_Peer) bool {
@@ -770,10 +767,7 @@ func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stre
 }
 
 func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionSetConfig) error {
-	if c.mgr.configMgr != nil && c.mgr.configMgr.IsExternallyManaged() {
-		return NewSyncErrorAuth(errors.New("remote config updates are disabled: configuration is managed externally"))
-	}
-	return c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+	if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		snapshot := proto.Clone(cfg).(*v1.Config) // snapshot for change detection
 
 		var plansNew, plansUpdated, plansUnchanged int
@@ -892,7 +886,13 @@ func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *
 			return nil, nil
 		}
 		return cfg, nil
-	})
+	}); err != nil {
+		if errors.Is(err, config.ErrConfigReadOnly) {
+			return NewSyncErrorAuth(err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *syncSessionHandlerClient) sendConfig(ctx context.Context, stream *bidiSyncCommandStream) (int, int, error) {
