@@ -10,6 +10,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
 
@@ -20,21 +21,27 @@ func (slackHandler) Name() string {
 }
 
 func (slackHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
-
 	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionSlack().GetTemplate(), hookutil.DefaultTemplate, vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
+	rawURL := cmd.GetActionSlack().GetWebhookUrl()
+	webhookURL, err := secret.Expand(rawURL)
+	if err != nil {
+		return fmt.Errorf("expanding slack webhook URL: %w", err)
+	}
+	redactedURL := secret.RedactForLog(rawURL, webhookURL)
+
 	l := runner.Logger(ctx)
 
 	var requestBytes []byte
 	if json.Valid([]byte(payload)) {
-		l.Sugar().Infof("Sending advanced slack message to %s", cmd.GetActionSlack().GetWebhookUrl())
+		l.Sugar().Infof("Sending advanced slack message to %s", redactedURL)
 		l.Sugar().Debugf("Sending advanced slack message: %s", payload)
 		requestBytes = []byte(payload)
 	} else {
-		l.Sugar().Infof("Sending slack message to %s", cmd.GetActionSlack().GetWebhookUrl())
+		l.Sugar().Infof("Sending slack message to %s", redactedURL)
 		l.Debug("Sending slack message", zap.String("payload", payload))
 		request := struct {
 			Text string `json:"text"`
@@ -44,9 +51,9 @@ func (slackHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{},
 		requestBytes, _ = json.Marshal(request)
 	}
 
-	body, err := hookutil.PostRequestContext(ctx, cmd.GetActionSlack().GetWebhookUrl(), "application/json", bytes.NewReader(requestBytes))
+	body, err := hookutil.PostRequestContext(ctx, webhookURL, "application/json", bytes.NewReader(requestBytes))
 	if err != nil {
-		return fmt.Errorf("sending slack message to %q: %w", cmd.GetActionSlack().GetWebhookUrl(), err)
+		return fmt.Errorf("sending slack message to %q: %w", redactedURL, secret.SanitizeError(err, webhookURL, redactedURL))
 	}
 
 	l.Debug("Slack response", zap.String("body", body))

@@ -32,6 +32,7 @@ import {
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import {
+  canMutateConfig,
   isEngineAvailable,
   useCapabilities,
   useConfig,
@@ -56,11 +57,13 @@ import { ConfirmButton } from "../../components/common/SpinButton";
 import { StatusBanner } from "../../components/common/StatusBanner";
 import { ToggleField } from "../../components/common/ToggleField";
 import {
+  ReadOnlyFieldset,
   TwoPaneModal,
   TwoPaneSection,
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import { SecretRefHint } from "../../components/common/SecretRefHint";
 import {
   AccordionItem,
   AccordionItemContent,
@@ -154,6 +157,8 @@ export const AddRepoModal = ({
   const capabilities = useCapabilities();
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const isRemoteOrigin = !!template?.originInstanceId;
+  const isExternalReadOnly = !onSaveOverride && !canMutateConfig(capabilities);
+  const isReadOnly = isRemoteOrigin || isExternalReadOnly;
 
   const [formData, setFormData] = useState<any>(
     template
@@ -498,19 +503,21 @@ export const AddRepoModal = ({
         isOpen={true}
         onClose={() => showModal(null)}
         title={
-          isRustic
-            ? template
-              ? m.add_repo_modal_title_edit_rustic()
-              : m.add_repo_modal_title_add_rustic()
-            : template
-              ? m.add_repo_modal_title_edit()
+          template
+            ? isExternalReadOnly
+              ? m.add_repo_modal_title_view()
+              : isRustic
+                ? m.add_repo_modal_title_edit_rustic()
+                : m.add_repo_modal_title_edit()
+            : isRustic
+              ? m.add_repo_modal_title_add_rustic()
               : m.add_repo_modal_title_add()
         }
         headerIcon={<FiTag size={14} />}
         sections={sections}
         footerMode="submit"
         leftActions={
-          template ? (
+          template && !isExternalReadOnly ? (
             <ConfirmButton
               danger
               variant="outline"
@@ -523,45 +530,41 @@ export const AddRepoModal = ({
           ) : undefined
         }
         extraActions={
-          !isRemoteOrigin ? (
-            <Button
-              variant="outline"
-              size="sm"
-              loading={confirmLoading}
-              onClick={handleTest}
-              data-testid="add-repo-test-config"
-            >
-              {m.add_repo_modal_test_config()}
-            </Button>
-          ) : undefined
+          <Button
+            variant="outline"
+            size="sm"
+            loading={confirmLoading}
+            onClick={handleTest}
+            data-testid="add-repo-test-config"
+          >
+            {m.add_repo_modal_test_config()}
+          </Button>
         }
         onSubmit={handleOk}
         submitLabel={m.add_plan_modal_button_submit()}
         submitting={confirmLoading}
-        hideSubmit={isRemoteOrigin}
+        readOnly={isReadOnly}
+        readOnlyBanner={
+          isRemoteOrigin ? (
+            <StatusBanner status="info">
+              <CText>
+                {m.add_repo_modal_this_repository_is_managed_by_remote_instance()}{" "}
+                <strong>{template?.originInstanceId}</strong>{" "}
+                {m.add_repo_modal_and_cannot_be_edited_you_may_delete_it_to_remove_the_local_c()}
+              </CText>
+            </StatusBanner>
+          ) : (
+            <StatusBanner
+              status="info"
+              data-testid="external-config-modal-banner"
+            >
+              <CText>{m.external_config_modal_notice()}</CText>
+            </StatusBanner>
+          )
+        }
         submitTestId="add-repo-submit"
       >
-        {isRemoteOrigin && (
-          <StatusBanner status="info" mb={4}>
-            <CText>
-              {m.add_repo_modal_this_repository_is_managed_by_remote_instance()}{" "}
-              <strong>{template?.originInstanceId}</strong>{" "}
-              {m.add_repo_modal_and_cannot_be_edited_you_may_delete_it_to_remove_the_local_c()}
-            </CText>
-          </StatusBanner>
-        )}
-
-        <fieldset
-          disabled={isRemoteOrigin}
-          style={{
-            border: 0,
-            padding: 0,
-            margin: 0,
-            minWidth: 0,
-            opacity: isRemoteOrigin ? 0.7 : 1,
-            pointerEvents: isRemoteOrigin ? "none" : undefined,
-          }}
-        >
+        <ReadOnlyFieldset disabled={isReadOnly}>
           {/* Identity Section */}
           <TwoPaneSection id="identity">
             <SectionCard
@@ -616,7 +619,7 @@ export const AddRepoModal = ({
                         ariaLabel={m.add_repo_modal_field_engine()}
                         options={engineOptions}
                         value={isRustic ? "ENGINE_RUSTIC" : "ENGINE_RESTIC"}
-                        disabled={!!template || isRemoteOrigin}
+                        disabled={!!template || isReadOnly}
                         portalled={false}
                         onChange={(val) => handleEngineChange(val as string)}
                       />
@@ -650,7 +653,7 @@ export const AddRepoModal = ({
                     onChange={(v) => updateField(["autoUnlock"], v)}
                     label={m.add_repo_modal_field_auto_unlock()}
                     hint={m.add_repo_modal_field_auto_unlock_tooltip()}
-                    disabled={isRemoteOrigin}
+                    disabled={isReadOnly}
                   />
                 )}
 
@@ -659,7 +662,7 @@ export const AddRepoModal = ({
                   onChange={(v) => updateField(["shared"], v)}
                   label={m.add_repo_modal_shared()}
                   hint="If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
-                  disabled={isRemoteOrigin}
+                  disabled={isReadOnly}
                 />
                 {getField(["shared"]) && (
                   <StatusBanner status="warning">
@@ -719,7 +722,7 @@ export const AddRepoModal = ({
                           </li>
                         </Box>
                       )}
-                      {template && !isRemoteOrigin && (
+                      {template && !isReadOnly && (
                         <Box mt={2} color="fg.muted">
                           {m.add_repo_modal_field_uri_edit_hint()}
                         </Box>
@@ -730,10 +733,14 @@ export const AddRepoModal = ({
                 >
                   <URIAutocomplete
                     size="sm"
-                    disabled={isRemoteOrigin}
+                    disabled={isReadOnly}
                     value={getField(["uri"])}
                     onChange={(val: string) => updateField(["uri"], val)}
                     inputProps={{ "data-testid": "add-repo-uri" }}
+                  />
+                  <SecretRefHint
+                    value={getField(["uri"])}
+                    testId="add-repo-uri-secret-hint"
                   />
                 </Field>
 
@@ -748,7 +755,7 @@ export const AddRepoModal = ({
                 )}
 
                 {!!template &&
-                  !isRemoteOrigin &&
+                  !isReadOnly &&
                   (getField(["uri"]) || "") !== template.uri && (
                     <StatusBanner
                       status="warning"
@@ -794,7 +801,7 @@ export const AddRepoModal = ({
                     ) : undefined
                   }
                 >
-                  <Flex gap={2} width="full">
+                  <Flex gap={2} width="full" align="flex-start">
                     <Box flex={1}>
                       <PasswordInput
                         size="sm"
@@ -804,6 +811,8 @@ export const AddRepoModal = ({
                           updateField(["password"], e.target.value)
                         }
                         disabled={!!template}
+                        showSecretRefHint
+                        secretRefTestId="add-repo-password-secret-hint"
                       />
                     </Box>
                     {!template && (
@@ -848,6 +857,7 @@ export const AddRepoModal = ({
                     </Stack>
                   }
                   placeholder={"KEY=VALUE"}
+                  showSecretRefHint
                   testId="add-repo-env"
                 />
 
@@ -1049,12 +1059,13 @@ export const AddRepoModal = ({
                   }}
                   placeholder="--flag"
                   autocompleteType="flag"
+                  showSecretRefHint
                   testId="add-repo-flags"
                 />
               </Stack>
             </SectionCard>
           </TwoPaneSection>
-        </fieldset>
+        </ReadOnlyFieldset>
 
         {/* JSON Preview (kept outside disabled fieldset so remote-origin configs remain inspectable) */}
         <AccordionRoot collapsible variant="plain">

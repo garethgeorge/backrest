@@ -25,6 +25,7 @@ import (
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/auth"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/hook/types"
@@ -48,6 +49,7 @@ import (
 
 var installDepsOnly = flag.Bool("install-deps-only", false, "install dependencies and exit")
 var printVersion = flag.Bool("version", false, "print version and exit")
+var validateConfig = flag.Bool("validate-config", false, "validate config (or --external-config) offline and exit")
 
 var (
 	version = "unknown"
@@ -63,6 +65,14 @@ func runApp() {
 	flag.Parse()
 	if *printVersion {
 		fmt.Printf("backrest version: %s, commit: %s\n", version, commit)
+		os.Exit(0)
+	}
+	if *validateConfig {
+		if err := validateConfigOffline(); err != nil {
+			fmt.Fprintf(os.Stderr, "config validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("config is valid")
 		os.Exit(0)
 	}
 	installLoggers(version, commit)
@@ -92,10 +102,27 @@ func runApp() {
 	go onterm(os.Interrupt, newForceKillHandler())
 
 	// Create dependency components
-	configMgr := &config.ConfigManager{Store: createConfigStore()}
+	configMgr, err := newAppConfigManager()
+	if err != nil {
+		zap.L().Fatal("error initializing config", zap.Error(err))
+	}
 	cfg, err := configMgr.Get()
 	if err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
+	}
+	if configMgr.IsReadOnly() {
+		zap.L().Info("external config mode active (API/UI config mutations disabled)",
+			zap.String("external_config", env.ExternalConfigPath()))
+	}
+	if _, ok := configMgr.Store.(config.ReloadableStore); ok {
+		go onReloadSignal(ctx, func() {
+			zap.L().Info("received reload signal, reloading config")
+			if _, err := configMgr.Reload(); err != nil {
+				zap.L().Error("failed to reload external config, keeping previous config active", zap.Error(err))
+				return
+			}
+			zap.L().Info("external config reloaded successfully")
+		})
 	}
 
 	opLog, opLogStore, err := newOpLog(cfg)
@@ -188,7 +215,58 @@ func runApp() {
 }
 
 func createConfigStore() config.ConfigStore {
-	return &config.JsonFileStore{Path: env.ConfigFilePath()}
+	var store config.ConfigStore = &config.JsonFileStore{Path: env.ConfigFilePath()}
+	if extPath := env.ExternalConfigPath(); extPath != "" {
+		store = config.NewExternalConfigStore(store, extPath)
+	}
+	return store
+}
+
+func newAppConfigManager() (*config.ConfigManager, error) {
+	configMgr := &config.ConfigManager{
+		Store: createConfigStore(),
+	}
+	if _, err := configMgr.Get(); err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	return configMgr, nil
+}
+
+func validateConfigOffline() error {
+	if extPath := env.ExternalConfigPath(); extPath != "" {
+		ext, err := config.LoadExternalConfig(extPath)
+		if err != nil {
+			return err
+		}
+		if _, err := config.ReconcileExternalConfig(nil, ext); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	cfgPath := env.ConfigFilePath()
+	cfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	if err != nil {
+		if errors.Is(err, config.ErrConfigNotFound) {
+			return fmt.Errorf("config file not found at %q", cfgPath)
+		}
+		return err
+	}
+	if cfg.GetExternalConfigState() != nil {
+		return config.ErrExternalConfigRequired
+	}
+	if _, err := config.PopulateRequiredFields(cfg); err != nil {
+		return fmt.Errorf("populate required fields: %w", err)
+	}
+	if cfg.Version < migrations.CurrentVersion {
+		if err := migrations.ApplyMigrations(cfg); err != nil {
+			return fmt.Errorf("apply migrations: %w", err)
+		}
+		if _, err := config.PopulateRequiredFields(cfg); err != nil {
+			return fmt.Errorf("populate required fields after migration: %w", err)
+		}
+	}
+	return config.ValidateConfig(cfg)
 }
 
 func newOpLog(cfg *v1.Config) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {

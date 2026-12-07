@@ -12,6 +12,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/protoutil"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
 
@@ -56,18 +57,25 @@ func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars int
 	}
 
 	l := runner.Logger(ctx)
-	baseURL := cmd.GetActionHealthchecks().GetWebhookUrl()
-	l.Sugar().Infof("Sending healthchecks message to %s", baseURL)
+	rawURL := cmd.GetActionHealthchecks().GetWebhookUrl()
+	baseURL, err := secret.Expand(rawURL)
+	if err != nil {
+		return fmt.Errorf("expanding healthchecks webhook URL: %w", err)
+	}
+	redactedURL := secret.RedactForLog(rawURL, baseURL)
+	l.Sugar().Infof("Sending healthchecks message to %s", redactedURL)
 	l.Debug("Sending healthchecks message", zap.String("payload", payload))
 
 	pingUrl, err := buildHealthchecksPingURL(baseURL, event)
 	if err != nil {
-		return err
+		return secret.SanitizeError(err, baseURL, redactedURL)
 	}
 
 	body, err := hookutil.PostRequestWithClient(ctx, h.client, pingUrl, "text/plain", bytes.NewBufferString(payload))
 	if err != nil {
-		return fmt.Errorf("sending healthchecks message to %q: %w", pingUrl, err)
+		err = secret.SanitizeError(err, pingUrl, redactedURL)
+		err = secret.SanitizeError(err, baseURL, redactedURL)
+		return fmt.Errorf("sending healthchecks message to %q: %w", redactedURL, err)
 	}
 
 	l.Debug("Healthchecks response", zap.String("body", body))

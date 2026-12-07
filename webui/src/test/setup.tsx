@@ -99,4 +99,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   const { resetClientMocks } = await import("./mocks/client");
   resetClientMocks();
+  const { resetRuntimeStateStore } = await import("../state/runtimeState");
+  resetRuntimeStateStore();
 });

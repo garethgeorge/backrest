@@ -17,6 +17,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/platformutil"
@@ -69,10 +70,15 @@ func ValidateRepoPassword(repoConfig *v1.Repo) error {
 		return errors.New("repo is required")
 	}
 
-	if EngineFromProto(repoConfig) == EngineRustic {
-		return validateRusticRepoPassword(repoConfig)
+	expanded, err := config.ExpandSecrets(repoConfig)
+	if err != nil {
+		return fmt.Errorf("expand secrets for repo %q: %w", repoConfig.GetId(), err)
 	}
-	return validateResticRepoPassword(repoConfig)
+
+	if EngineFromProto(expanded) == EngineRustic {
+		return validateRusticRepoPassword(expanded)
+	}
+	return validateResticRepoPassword(expanded)
 }
 
 func resolveCredentialEnv(repoConfig *v1.Repo, envKeys []string, inlineKey string) map[string]string {
@@ -89,7 +95,7 @@ func resolveCredentialEnv(repoConfig *v1.Repo, envKeys []string, inlineKey strin
 	}
 
 	for _, e := range repoConfig.GetEnv() {
-		key, val, ok := strings.Cut(ExpandEnv(e), "=")
+		key, val, ok := strings.Cut(e, "=")
 		if !ok {
 			continue
 		}
@@ -182,23 +188,27 @@ func validateRusticRepoPassword(repoConfig *v1.Repo) error {
 }
 
 // NewRepoOrchestrator accepts a config and a repo that is configured with the properties of that config object.
-func NewRepoOrchestrator(config *v1.Config, repoConfig *v1.Repo, resticPath string) (*RepoOrchestrator, error) {
-	return NewRepoOrchestratorWithEngine(config, repoConfig, EngineFromProto(repoConfig), resticPath)
+func NewRepoOrchestrator(cfg *v1.Config, repoConfig *v1.Repo, resticPath string) (*RepoOrchestrator, error) {
+	return NewRepoOrchestratorWithEngine(cfg, repoConfig, EngineFromProto(repoConfig), resticPath)
 }
 
 // NewRepoOrchestratorWithEngine instantiates a RepoOrchestrator backed by the given engine and binary path.
-func NewRepoOrchestratorWithEngine(config *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
-	if config.Instance == "" {
+func NewRepoOrchestratorWithEngine(cfg *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
+	if cfg.Instance == "" {
 		return nil, errors.New("instance is a required field in the backrest config")
 	}
 
+	expandedRepo, err := config.ExpandSecrets(repoConfig)
+	if err != nil {
+		return nil, fmt.Errorf("expand secrets for repo %q: %w", repoConfig.GetId(), err)
+	}
+
 	var client RepoClient
-	var err error
 	switch engine {
 	case EngineRustic:
-		client, err = newRusticClient(repoConfig, binPath)
+		client, err = newRusticClient(expandedRepo, binPath)
 	case EngineRestic:
-		client, err = newResticClient(repoConfig, binPath)
+		client, err = newResticClient(expandedRepo, binPath)
 	default:
 		return nil, fmt.Errorf("unsupported repo engine %q", engine)
 	}
@@ -207,7 +217,7 @@ func NewRepoOrchestratorWithEngine(config *v1.Config, repoConfig *v1.Repo, engin
 	}
 
 	return &RepoOrchestrator{
-		config:     config,
+		config:     cfg,
 		repoConfig: repoConfig,
 		engine:     engine,
 		repo:       client,
@@ -239,8 +249,11 @@ func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) 
 	if r.engine == EngineRustic {
 		return "", nil
 	}
-	expandedURI := ExpandEnv(r.repoConfig.GetUri())
-	args, ok := sftpProbeArgs(expandedURI, r.repoConfig.GetId(), r.repoConfig.GetFlags())
+	expandedRepo, err := config.ExpandSecrets(r.repoConfig)
+	if err != nil {
+		return "", err
+	}
+	args, ok := sftpProbeArgs(expandedRepo.GetUri(), expandedRepo.GetId(), expandedRepo.GetFlags())
 	if !ok {
 		return "", nil
 	}
@@ -253,17 +266,14 @@ func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) 
 
 	cmd := exec.CommandContext(probeCtx, "ssh", args...)
 	platformutil.SetPlatformOptions(cmd)
-	cmd.Env = os.Environ()
-	for _, e := range r.repoConfig.GetEnv() {
-		cmd.Env = append(cmd.Env, ExpandEnv(e))
-	}
+	cmd.Env = append(os.Environ(), expandedRepo.GetEnv()...)
 	// cmd.Stdin left nil -> os.DevNull, so internal-sftp exits immediately on
 	// EOF if authentication succeeds rather than hanging.
 	cmd.Stdout = io.Discard
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	return stderr.String(), err
 }
 
@@ -727,7 +737,7 @@ func escapeGlob(s string) string {
 func parseRepoFlags(rawFlags []string, repoID string) ([]string, error) {
 	var parsedFlags []string
 	for _, f := range rawFlags {
-		args, err := shlex.Split(ExpandEnv(f))
+		args, err := shlex.Split(f)
 		if err != nil {
 			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoID, err)
 		}

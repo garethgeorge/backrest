@@ -36,7 +36,11 @@ import {
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { ConfirmButton } from "../../components/common/SpinButton";
-import { useConfig } from "../../app/provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { backrestService } from "../../api/client";
 import { clone, create, equals, fromJson, toJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
@@ -52,11 +56,13 @@ import {
 } from "../../components/common/HooksFormList";
 import { DynamicList } from "../../components/common/DynamicList";
 import {
+  ReadOnlyFieldset,
   TwoPaneModal,
   TwoPaneSection,
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
+import { StatusBanner } from "../../components/common/StatusBanner";
 import {
   DockerContainerBanner,
   DockerHookPresets,
@@ -134,6 +140,8 @@ export const AddPlanModal = ({
   const [confirmLoading, setConfirmLoading] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
+  const capabilities = useCapabilities();
+  const isExternalReadOnly = !onSaveOverride && !canMutateConfig(capabilities);
 
   const [formData, setFormData] = useState<any>(() =>
     buildInitialPlanFormData(
@@ -415,19 +423,21 @@ export const AddPlanModal = ({
       isOpen={true}
       onClose={() => showModal(null)}
       title={
-        isDockerPlan
-          ? template
-            ? m.containers_modal_title_edit()
-            : m.containers_modal_title_create()
-          : template
-            ? m.add_plan_modal_title_update()
+        template
+          ? isExternalReadOnly
+            ? m.add_plan_modal_title_view()
+            : isDockerPlan
+              ? m.containers_modal_title_edit()
+              : m.add_plan_modal_title_update()
+          : isDockerPlan
+            ? m.containers_modal_title_create()
             : m.app_menu_add_plan()
       }
       headerIcon={<FiFileText size={14} />}
       sections={sections}
       footerMode="submit"
       leftActions={
-        template ? (
+        template && !isExternalReadOnly ? (
           <ConfirmButton
             danger
             variant="outline"
@@ -442,9 +452,19 @@ export const AddPlanModal = ({
       onSubmit={handleOk}
       submitLabel={m.add_plan_modal_button_submit()}
       submitting={confirmLoading}
+      readOnly={isExternalReadOnly}
+      readOnlyBanner={
+        <StatusBanner
+          status="info"
+          data-testid="external-config-modal-banner"
+        >
+          <CText>{m.external_config_modal_notice()}</CText>
+        </StatusBanner>
+      }
       submitTestId="add-plan-submit"
     >
-      {/* Details Section */}
+      <ReadOnlyFieldset disabled={isExternalReadOnly}>
+        {/* Details Section */}
       <TwoPaneSection id="details">
         <SectionCard
           icon={<FiFileText size={16} />}
@@ -736,9 +756,10 @@ export const AddPlanModal = ({
                 onChange={(v: any) => updateField(["hooks"], v)}
               />
             </Stack>
-          </Stack>
-        </SectionCard>
-      </TwoPaneSection>
+            </Stack>
+          </SectionCard>
+        </TwoPaneSection>
+      </ReadOnlyFieldset>
 
       {/* JSON Preview */}
       <AccordionRoot collapsible variant="plain">

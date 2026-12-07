@@ -13,7 +13,51 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-var ErrConfigNotFound = fmt.Errorf("config not found")
+var (
+	ErrConfigNotFound         = fmt.Errorf("config not found")
+	ErrConfigReadOnly         = errors.New("configuration is managed externally and cannot be modified")
+	ErrConfigValidation       = errors.New("validation error")
+	ErrExternalConfigRequired = errors.New("config.json was initialized in external config mode; start Backrest with --external-config (or BACKREST_EXTERNAL_CONFIG)")
+)
+
+type ConfigStore interface {
+	Get() (*v1.Config, error)
+	Update(config *v1.Config) error
+	// Transform atomically reads the current config, passes a deep clone to fn,
+	// and if fn returns a non-nil config, saves it. Returning (nil, nil) skips the update.
+	Transform(fn func(cfg *v1.Config) (*v1.Config, error)) error
+}
+
+// WriteGate is optionally implemented by stores that enforce policy constraints on mutations.
+type WriteGate interface {
+	CheckWrite(before, after *v1.Config) error
+}
+
+// ReadOnlyStore is optionally implemented by stores whose user-editable config is externally managed.
+type ReadOnlyStore interface {
+	IsReadOnly() bool
+}
+
+// ReloadableStore is optionally implemented by stores that reconcile an external config source.
+type ReloadableStore interface {
+	Reload() (changed bool, err error)
+}
+
+// IsReadOnly reports whether store (or a composed inner store) marks user configuration read-only.
+func IsReadOnly(store ConfigStore) bool {
+	if ro, ok := store.(ReadOnlyStore); ok {
+		return ro.IsReadOnly()
+	}
+	return false
+}
+
+// CheckWrite runs store's WriteGate check if supported.
+func CheckWrite(store ConfigStore, before, after *v1.Config) error {
+	if wg, ok := store.(WriteGate); ok {
+		return wg.CheckWrite(before, after)
+	}
+	return nil
+}
 
 type ConfigManager struct {
 	Store    ConfigStore
@@ -26,10 +70,67 @@ type ConfigManager struct {
 	cached   *v1.Config
 }
 
-var _ ConfigStore = &ConfigManager{}
+var (
+	_ ConfigStore     = &ConfigManager{}
+	_ WriteGate       = &ConfigManager{}
+	_ ReadOnlyStore   = &ConfigManager{}
+	_ ReloadableStore = &ConfigManager{}
+)
 
-func (m *ConfigManager) migrate(config *v1.Config) error {
-	// Check if we need to migrate
+// IsReadOnly reports whether the underlying store enforces read-only user config.
+func (m *ConfigManager) IsReadOnly() bool {
+	return m != nil && IsReadOnly(m.Store)
+}
+
+// CheckWrite delegates write-policy validation to the underlying store, fetching
+// the current cached config if before is nil.
+func (m *ConfigManager) CheckWrite(before, after *v1.Config) error {
+	if m == nil {
+		return nil
+	}
+	if _, ok := m.Store.(WriteGate); !ok {
+		return nil
+	}
+	if before == nil {
+		m.cachedMu.Lock()
+		var err error
+		before, err = m.getCachedLocked()
+		m.cachedMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return CheckWrite(m.Store, before, after)
+}
+
+// Reload asks the underlying ReloadableStore (if any) to reload and refreshes the cache.
+func (m *ConfigManager) Reload() (bool, error) {
+	rs, ok := m.Store.(ReloadableStore)
+	if !ok {
+		return false, nil
+	}
+	m.cachedMu.Lock()
+	defer m.cachedMu.Unlock()
+
+	changed, err := rs.Reload()
+	if err != nil {
+		return false, err
+	}
+	fresh, err := m.Store.Get()
+	if err != nil {
+		return false, err
+	}
+	if err := ValidateConfig(fresh); err != nil {
+		return false, fmt.Errorf("%w: %w", ErrConfigValidation, err)
+	}
+	m.cached = fresh
+	if changed {
+		m.OnChange.Emit(struct{}{})
+	}
+	return changed, nil
+}
+
+func migrateConfig(config *v1.Config, store ConfigStore) error {
 	mutated, err := PopulateRequiredFields(config)
 	if err != nil {
 		return fmt.Errorf("populate required fields: %w", err)
@@ -46,13 +147,10 @@ func (m *ConfigManager) migrate(config *v1.Config) error {
 		mutated = true
 	}
 	if mutated {
-		// Check validations
 		if err := ValidateConfig(config); err != nil {
-			return fmt.Errorf("validation after migration: %v", err)
+			return fmt.Errorf("validation after migration: %w", err)
 		}
-
-		// Write back the migrated config.
-		if err := m.Store.Update(config); err != nil {
+		if err := store.Update(config); err != nil {
 			return err
 		}
 	}
@@ -65,6 +163,30 @@ func (m *ConfigManager) Get() (*v1.Config, error) {
 	return m.getCachedLocked()
 }
 
+func (m *ConfigManager) loadBaseConfigLocked() (config *v1.Config, existed bool, err error) {
+	config, err = m.Store.Get()
+	if err != nil {
+		if errors.Is(err, ErrConfigNotFound) {
+			return NewDefaultConfig(), false, nil
+		}
+		return nil, false, err
+	}
+	if config == nil {
+		return NewDefaultConfig(), false, nil
+	}
+	if !m.IsReadOnly() && config.GetExternalConfigState() != nil {
+		return nil, true, ErrExternalConfigRequired
+	}
+
+	m.migrateOnce.Do(func() {
+		m.migrateErr = migrateConfig(config, m.Store)
+	})
+	if m.migrateErr != nil {
+		return nil, true, m.migrateErr
+	}
+	return config, true, nil
+}
+
 // getCachedLocked returns the cached config, loading from the store if necessary.
 // Must be called with cachedMu held.
 func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
@@ -72,44 +194,42 @@ func (m *ConfigManager) getCachedLocked() (*v1.Config, error) {
 		return m.cached, nil
 	}
 
-	config, err := m.Store.Get()
+	config, existed, err := m.loadBaseConfigLocked()
 	if err != nil {
-		if errors.Is(err, ErrConfigNotFound) {
-			m.cached = NewDefaultConfig()
-			return m.cached, nil
-		}
 		return nil, err
 	}
-
-	// Try to apply migrations
-	m.migrateOnce.Do(func() {
-		m.migrateErr = m.migrate(config)
-	})
-	if m.migrateErr != nil {
-		return nil, m.migrateErr
+	if !existed {
+		m.cached = config
+		return m.cached, nil
 	}
 
-	// Validate the config
 	if err := ValidateConfig(config); err != nil {
 		return nil, err
 	}
 
-	// Finally cache it for performance
 	m.cached = config
-
-	return config, err
+	return config, nil
 }
 
 func (m *ConfigManager) Update(config *v1.Config) error {
 	m.cachedMu.Lock()
 	defer m.cachedMu.Unlock()
 
-	if err := ValidateConfig(config); err != nil {
-		return err
+	if wg, ok := m.Store.(WriteGate); ok {
+		current, err := m.getCachedLocked()
+		if err != nil {
+			return err
+		}
+		if err := wg.CheckWrite(current, config); err != nil {
+			return err
+		}
 	}
 
-	err := m.Store.Update(config)
-	if err != nil {
+	if err := ValidateConfig(config); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfigValidation, err)
+	}
+
+	if err := m.Store.Update(config); err != nil {
 		return err
 	}
 	m.cached = config
@@ -138,8 +258,12 @@ func (m *ConfigManager) Transform(fn func(cfg *v1.Config) (*v1.Config, error)) e
 		return nil // no update requested
 	}
 
-	if err := ValidateConfig(result); err != nil {
+	if err := CheckWrite(m.Store, current, result); err != nil {
 		return err
+	}
+
+	if err := ValidateConfig(result); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfigValidation, err)
 	}
 
 	if err := m.Store.Update(result); err != nil {
@@ -148,14 +272,6 @@ func (m *ConfigManager) Transform(fn func(cfg *v1.Config) (*v1.Config, error)) e
 	m.cached = result
 	m.OnChange.Emit(struct{}{})
 	return nil
-}
-
-type ConfigStore interface {
-	Get() (*v1.Config, error)
-	Update(config *v1.Config) error
-	// Transform atomically reads the current config, passes a deep clone to fn,
-	// and if fn returns a non-nil config, saves it. Returning (nil, nil) skips the update.
-	Transform(fn func(cfg *v1.Config) (*v1.Config, error)) error
 }
 
 func NewDefaultConfig() *v1.Config {

@@ -82,8 +82,15 @@ service Backrest {
   // ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
   rpc ListDockerContainers(ListDockerContainersRequest) returns (ListDockerContainersResponse) {}
 
-  // GetCapabilities returns server capabilities including available backup engines.
+  // GetCapabilities returns server capabilities including available backup engines and config mutability.
   rpc GetCapabilities(google.protobuf.Empty) returns (CapabilitiesResponse) {}
+
+  // PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+  // Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+  rpc PausePlan(PausePlanRequest) returns (RuntimeState) {}
+
+  // GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+  rpc GetRuntimeState(google.protobuf.Empty) returns (RuntimeState) {}
 }
 
 // OpSelector is a message that can be used to select operations e.g. by query.
@@ -329,4 +336,21 @@ message CapabilitiesResponse {
     string version = 3;
   }
   repeated EngineInfo engines = 1;
+  bool config_read_only = 2;
+}
+
+message PausePlanRequest {
+  string plan_id = 1;
+  int64 duration_seconds = 2; // > 0 pauses for this duration from now; <= 0 resumes immediately
+}
+
+message RuntimeState {
+  // Active in-memory plan pauses: plan_id -> unix timestamp in ms when pause expires.
+  map<string, int64> paused_plans_until_ms = 1;
+  // Current server wall-clock time (unix ms) when this snapshot was produced.
+  int64 server_time_ms = 2;
+  // Server local timezone name (IANA name when resolvable, else zone abbreviation).
+  string server_timezone = 3;
+  // Server UTC offset in seconds east of UTC at server_time_ms.
+  int32 server_timezone_offset_seconds = 4;
 }

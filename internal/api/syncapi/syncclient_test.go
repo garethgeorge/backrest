@@ -23,6 +23,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
@@ -1496,4 +1497,81 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 				cycle, bakFilesNow, bakFilesAfterPairing)
 		}
 	}
+}
+
+func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(extPath, []byte(`{"instance":"ext-peer"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr := &config.ConfigManager{
+		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
+	}
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	mgr := &SyncManager{configMgr: cfgMgr}
+
+	t.Run("HandleSetConfig rejects remote config mutations via store write gate", func(t *testing.T) {
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG,
+				Scopes: []string{"*"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         mgr,
+			peer:        &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+		err = clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Plans: []*v1.Plan{{Id: "remote-plan", Repo: "r1", Paths: []string{"/tmp"}}},
+		})
+		if !errors.Is(err, config.ErrConfigReadOnly) {
+			t.Fatalf("expected ErrConfigReadOnly from HandleSetConfig, got: %v", err)
+		}
+		var syncErr *SyncError
+		if !errors.As(err, &syncErr) || syncErr.State != v1sync.ConnectionState_CONNECTION_STATE_ERROR_AUTH {
+			t.Fatalf("expected SyncError Auth, got: %v", err)
+		}
+	})
+
+	t.Run("handleUnknownPeerPairing rejects dynamic pairing without valid pairing tokens", func(t *testing.T) {
+		syncHandler := &BackrestSyncHandler{mgr: mgr}
+		onUnknown := syncHandler.handleUnknownPeerPairing()
+		_, err := onUnknown(&v1sync.SyncStreamItem{
+			Action: &v1sync.SyncStreamItem_Handshake{
+				Handshake: &v1sync.SyncStreamItem_SyncActionHandshake{
+					InstanceId:    "unknown-client",
+					PairingSecret: "secret",
+					PublicKey:     &v1.PublicKey{Keyid: "k-client"},
+				},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error from handleUnknownPeerPairing when external config mode is active")
+		}
+	})
+
+	t.Run("OnPeerConfirmed skips config write when initialPairingSecret is already absent", func(t *testing.T) {
+		clientHandler := &syncSessionHandlerClient{
+			mgr:              mgr,
+			hasPairingSecret: true,
+			peer:             &v1.Multihost_Peer{InstanceId: "host", Keyid: "k-host"},
+		}
+		clientHandler.OnPeerConfirmed()
+		if !clientHandler.pairingSecretCleared {
+			t.Fatal("expected pairingSecretCleared=true without modifying config")
+		}
+	})
 }

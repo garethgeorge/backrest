@@ -91,6 +91,11 @@ const (
 	// BackrestGetCapabilitiesProcedure is the fully-qualified name of the Backrest's GetCapabilities
 	// RPC.
 	BackrestGetCapabilitiesProcedure = "/v1.Backrest/GetCapabilities"
+	// BackrestPausePlanProcedure is the fully-qualified name of the Backrest's PausePlan RPC.
+	BackrestPausePlanProcedure = "/v1.Backrest/PausePlan"
+	// BackrestGetRuntimeStateProcedure is the fully-qualified name of the Backrest's GetRuntimeState
+	// RPC.
+	BackrestGetRuntimeStateProcedure = "/v1.Backrest/GetRuntimeState"
 )
 
 // BackrestClient is a client for the v1.Backrest service.
@@ -132,8 +137,13 @@ type BackrestClient interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
+	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
+	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+	GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error)
 }
 
 // NewBackrestClient constructs a client for the v1.Backrest service. By default, it uses the
@@ -291,6 +301,18 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
 			connect.WithClientOptions(opts...),
 		),
+		pausePlan: connect.NewClient[v1.PausePlanRequest, v1.RuntimeState](
+			httpClient,
+			baseURL+BackrestPausePlanProcedure,
+			connect.WithSchema(backrestMethods.ByName("PausePlan")),
+			connect.WithClientOptions(opts...),
+		),
+		getRuntimeState: connect.NewClient[emptypb.Empty, v1.RuntimeState](
+			httpClient,
+			baseURL+BackrestGetRuntimeStateProcedure,
+			connect.WithSchema(backrestMethods.ByName("GetRuntimeState")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -320,6 +342,8 @@ type backrestClient struct {
 	generatePairingToken *connect.Client[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse]
 	listDockerContainers *connect.Client[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse]
 	getCapabilities      *connect.Client[emptypb.Empty, v1.CapabilitiesResponse]
+	pausePlan            *connect.Client[v1.PausePlanRequest, v1.RuntimeState]
+	getRuntimeState      *connect.Client[emptypb.Empty, v1.RuntimeState]
 }
 
 // GetConfig calls v1.Backrest.GetConfig.
@@ -442,6 +466,16 @@ func (c *backrestClient) GetCapabilities(ctx context.Context, req *connect.Reque
 	return c.getCapabilities.CallUnary(ctx, req)
 }
 
+// PausePlan calls v1.Backrest.PausePlan.
+func (c *backrestClient) PausePlan(ctx context.Context, req *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error) {
+	return c.pausePlan.CallUnary(ctx, req)
+}
+
+// GetRuntimeState calls v1.Backrest.GetRuntimeState.
+func (c *backrestClient) GetRuntimeState(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error) {
+	return c.getRuntimeState.CallUnary(ctx, req)
+}
+
 // BackrestHandler is an implementation of the v1.Backrest service.
 type BackrestHandler interface {
 	GetConfig(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.Config], error)
@@ -481,8 +515,13 @@ type BackrestHandler interface {
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
+	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
+	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+	GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error)
 }
 
 // NewBackrestHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -636,6 +675,18 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
 		connect.WithHandlerOptions(opts...),
 	)
+	backrestPausePlanHandler := connect.NewUnaryHandler(
+		BackrestPausePlanProcedure,
+		svc.PausePlan,
+		connect.WithSchema(backrestMethods.ByName("PausePlan")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backrestGetRuntimeStateHandler := connect.NewUnaryHandler(
+		BackrestGetRuntimeStateProcedure,
+		svc.GetRuntimeState,
+		connect.WithSchema(backrestMethods.ByName("GetRuntimeState")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/v1.Backrest/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BackrestGetConfigProcedure:
@@ -686,6 +737,10 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestListDockerContainersHandler.ServeHTTP(w, r)
 		case BackrestGetCapabilitiesProcedure:
 			backrestGetCapabilitiesHandler.ServeHTTP(w, r)
+		case BackrestPausePlanProcedure:
+			backrestPausePlanHandler.ServeHTTP(w, r)
+		case BackrestGetRuntimeStateProcedure:
+			backrestGetRuntimeStateHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -789,4 +844,12 @@ func (UnimplementedBackrestHandler) ListDockerContainers(context.Context, *conne
 
 func (UnimplementedBackrestHandler) GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetCapabilities is not implemented"))
+}
+
+func (UnimplementedBackrestHandler) PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.PausePlan is not implemented"))
+}
+
+func (UnimplementedBackrestHandler) GetRuntimeState(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetRuntimeState is not implemented"))
 }

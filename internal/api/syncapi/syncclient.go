@@ -19,6 +19,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -766,7 +767,7 @@ func (c *syncSessionHandlerClient) HandleReceiveConfig(ctx context.Context, stre
 }
 
 func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *bidiSyncCommandStream, item *v1sync.SyncStreamItem_SyncActionSetConfig) error {
-	return c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+	if err := c.mgr.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		snapshot := proto.Clone(cfg).(*v1.Config) // snapshot for change detection
 
 		var plansNew, plansUpdated, plansUnchanged int
@@ -885,7 +886,13 @@ func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *
 			return nil, nil
 		}
 		return cfg, nil
-	})
+	}); err != nil {
+		if errors.Is(err, config.ErrConfigReadOnly) {
+			return NewSyncErrorAuth(err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *syncSessionHandlerClient) sendConfig(ctx context.Context, stream *bidiSyncCommandStream) (int, int, error) {

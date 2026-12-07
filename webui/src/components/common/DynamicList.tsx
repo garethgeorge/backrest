@@ -29,6 +29,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { Button } from "../ui/button";
 import { URIAutocomplete } from "./URIAutocomplete";
+import { SecretRefHint } from "./SecretRefHint";
 import {
   ComboboxRoot,
   ComboboxInput,
@@ -46,6 +47,7 @@ interface DynamicListProps {
   placeholder?: string;
   required?: boolean;
   autocompleteType?: "uri" | "flag" | "none";
+  showSecretRefHint?: boolean;
   /**
    * data-testid prefix for e2e tests. When set, the container gets
    * `${testId}`, each item's input gets `${testId}-input` and the add
@@ -157,6 +159,7 @@ export const DynamicList = ({
   placeholder,
   required,
   autocompleteType = "none",
+  showSecretRefHint = false,
   testId,
 }: DynamicListProps) => {
   const sensors = useSensors(
@@ -247,7 +250,7 @@ export const DynamicList = ({
               const id = ids[index] || `temp-${index}`;
               return (
                 <SortableItem key={id} id={id} index={index}>
-                  <HStack gap={2} width="full">
+                  <HStack gap={2} width="full" align="flex-start">
                     <Box flex={1}>
                       {autocompleteType === "uri" ? (
                         <URIAutocomplete
@@ -282,6 +285,14 @@ export const DynamicList = ({
                           placeholder={placeholder}
                           size="sm"
                           data-testid={testId ? `${testId}-input` : undefined}
+                        />
+                      )}
+                      {showSecretRefHint && (
+                        <SecretRefHint
+                          value={item}
+                          testId={
+                            testId ? `${testId}-secret-hint-${index}` : undefined
+                          }
                         />
                       )}
                     </Box>

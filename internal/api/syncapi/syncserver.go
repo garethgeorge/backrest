@@ -13,6 +13,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -61,10 +62,10 @@ func (h *BackrestSyncHandler) Sync(ctx context.Context, stream *connect.BidiStre
 		if cfg.GetMultihost().GetIdentity() == nil {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("sync server is not configured"))
 		}
-		if snapshot != nil && snapshot.identityKey != nil && snapshot.identityKey.KeyID() == cfg.GetMultihost().GetIdentity().GetKeyid() {
+		if keyID := cfg.GetMultihost().GetIdentity().GetKeyid(); snapshot != nil && snapshot.identityKey != nil && keyID != "" && snapshot.identityKey.KeyID() == keyID {
 			identityKey = snapshot.identityKey
 		} else {
-			identityKey, err = cryptoutil.NewPrivateKey(cfg.GetMultihost().GetIdentity())
+			identityKey, err = config.ResolvePrivateKey(cfg.GetMultihost().GetIdentity())
 			if err != nil {
 				return connect.NewError(connect.CodePermissionDenied, errors.New("sync server is not configured"))
 			}

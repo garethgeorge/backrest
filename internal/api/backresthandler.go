@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -76,12 +74,29 @@ func (s *BackrestHandler) SetDockerProvider(p DockerProvider) {
 	s.dockerProvider = p
 }
 
+func mapConfigError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, config.ErrConfigReadOnly) {
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	}
+	if errors.Is(err, config.ErrConfigValidation) {
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	return err
+}
+
 // GetCapabilities implements v1.Backrest.GetCapabilities.
 func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
+	var resp *v1.CapabilitiesResponse
 	if s.orchestrator != nil {
-		return connect.NewResponse(s.orchestrator.Capabilities()), nil
+		resp = s.orchestrator.Capabilities()
+	} else {
+		resp = repo.NewEngineRegistry().Capabilities()
 	}
-	return connect.NewResponse(repo.NewEngineRegistry().Capabilities()), nil
+	resp.ConfigReadOnly = config.IsReadOnly(s.config)
+	return connect.NewResponse(resp), nil
 }
 
 // GetConfig implements GET /v1/config
@@ -99,14 +114,14 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 		if cfg.Modno != req.Msg.Modno {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("config modno mismatch, reload and try again"))
 		}
-		rehydrated := config.RehydrateNetworkSanitizedConfig(req.Msg, cfg)
-		if err := config.ValidateConfig(rehydrated); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+		rehydrated, err := config.RehydrateNetworkSanitizedConfig(req.Msg, cfg)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("rehydrate secrets: %w", err))
 		}
 		rehydrated.Modno++
 		return rehydrated, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	if s.orchestrator != nil {
@@ -129,6 +144,9 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 	cfg, err = s.config.Get()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to get config: %w", err)
+	}
+	if err := config.UnsealMessage(r, cfg); err != nil {
+		return nil, nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unseal repo secrets: %w", err))
 	}
 
 	engine := repo.EngineFromProto(r)
@@ -207,7 +225,7 @@ func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Requ
 		}
 		return connect.NewResponse(resp), nil
 	}
-	if oldRepo != nil && oldRepo.Uri != repoCfg.Uri && oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) {
+	if oldRepo != nil && oldRepo.Uri != repoCfg.Uri && oldRepo.Guid != "" && !config.IsLegacyPlaceholderGUID(oldRepo) {
 		if guid, err := r.RepoGUID(); err == nil {
 			if err := validateRepoGUIDOnURIChange(oldRepo, repoCfg.Uri, guid); err != nil {
 				return connect.NewResponse(&v1.CheckRepoExistsResponse{
@@ -294,6 +312,22 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	}
 	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
 
+	// Pre-check write policy before running slow subprocess/network I/O.
+	currentCfg, err := s.config.Get()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get config: %w", err)
+	}
+	candidate := proto.Clone(currentCfg).(*v1.Config)
+	if idx := slices.IndexFunc(candidate.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
+		candidate.Repos[idx] = newRepo
+	} else {
+		candidate.Repos = append(candidate.Repos, newRepo)
+	}
+	candidate.Modno++
+	if err := config.CheckWrite(s.config, currentCfg, candidate); err != nil {
+		return nil, mapConfigError(err)
+	}
+
 	// Perform all of the (slow) restic I/O against a candidate config BEFORE
 	// committing any config mutation. This avoids clobbering a concurrent
 	// SetConfig that lands during the I/O window: the actual config mutation is
@@ -377,12 +411,9 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 			oldRepo = nil
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
-		if err := config.ValidateConfig(cfg); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
-		}
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	// If the GUID has changed, and we just successfully updated the config in storage, then we need to migrate the oplog.
@@ -425,18 +456,6 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
 }
 
-// isLegacyPlaceholderGUID reports whether r.Guid equals the deterministic
-// sha256(r.Id) placeholder generated by migration 004 before real restic
-// config GUIDs were populated.
-func isLegacyPlaceholderGUID(r *v1.Repo) bool {
-	if r == nil || r.Guid == "" {
-		return false
-	}
-	h := sha256.New()
-	h.Write([]byte(r.Id))
-	return r.Guid == hex.EncodeToString(h.Sum(nil))
-}
-
 // validateRepoGUIDOnURIChange verifies that updating an existing repo's URI
 // resolves to the same restic repository GUID rather than silently rebinding
 // history and plans to a different repository.
@@ -444,7 +463,7 @@ func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newGUID string) error
 	if oldRepo == nil || oldRepo.Uri == newURI {
 		return nil
 	}
-	if oldRepo.Guid != "" && !isLegacyPlaceholderGUID(oldRepo) && newGUID != oldRepo.Guid {
+	if oldRepo.Guid != "" && !config.IsLegacyPlaceholderGUID(oldRepo) && newGUID != oldRepo.Guid {
 		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repository at %q has GUID %s which does not match existing repo %q (GUID %s); updated URI must point to the same restic repository", newURI, newGUID, oldRepo.Id, oldRepo.Guid))
 	}
 	return nil
@@ -457,9 +476,10 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 		cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool {
 			return r.Id == req.Msg.RepoId
 		})
+		cfg.Modno++
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to update config: %w", err)
+		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
 	// Query for all operations for the repo
@@ -497,6 +517,9 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 
 // SetupSftp implements SetupSftp RPC
 func (s *BackrestHandler) SetupSftp(ctx context.Context, req *connect.Request[v1.SetupSftpRequest]) (*connect.Response[v1.SetupSftpResponse], error) {
+	if config.IsReadOnly(s.config) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, config.ErrConfigReadOnly)
+	}
 	host := req.Msg.GetHost()
 	port := req.Msg.GetPort()
 	if err := sftputil.ValidateHostPort(host, port); err != nil {
@@ -1106,6 +1129,14 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 		if identity == nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("multihost identity must be configured before generating pairing tokens"))
 		}
+		keyID := identity.Keyid
+		if keyID == "" {
+			pk, err := config.ResolvePrivateKey(identity)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("resolve multihost identity: %w", err))
+			}
+			keyID = pk.KeyID()
+		}
 
 		cfg.Multihost.PairingTokens = append(cfg.Multihost.PairingTokens, &v1.Multihost_PairingToken{
 			Secret:        secret,
@@ -1118,10 +1149,10 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 		})
 		cfg.Modno++
 
-		tokenStr = cryptoutil.FormatPairingToken(identity.Keyid, secret, cfg.Instance)
+		tokenStr = cryptoutil.FormatPairingToken(keyID, secret, cfg.Instance)
 		return cfg, nil
 	}); err != nil {
-		return nil, fmt.Errorf("failed to save pairing token: %w", err)
+		return nil, fmt.Errorf("failed to save pairing token: %w", mapConfigError(err))
 	}
 
 	return connect.NewResponse(&v1.GeneratePairingTokenResponse{
@@ -1136,6 +1167,42 @@ func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect
 		}), nil
 	}
 	return connect.NewResponse(s.dockerProvider.ListContainers(ctx, req.Msg.GetForceRefresh())), nil
+}
+
+const maxPlanPauseDuration = 30 * 24 * time.Hour
+
+// PausePlan sets or clears an in-memory scheduled-backup pause for a plan.
+func (s *BackrestHandler) PausePlan(ctx context.Context, req *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error) {
+	planID := strings.TrimSpace(req.Msg.GetPlanId())
+	if planID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("plan_id is required"))
+	}
+	secs := req.Msg.GetDurationSeconds()
+	maxSecs := int64(maxPlanPauseDuration / time.Second)
+	if secs > maxSecs {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("duration_seconds must not exceed %d", maxSecs))
+	}
+	if s.orchestrator == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("orchestrator not available"))
+	}
+
+	var dur time.Duration
+	if secs > 0 {
+		dur = time.Duration(secs) * time.Second
+	}
+	state, err := s.orchestrator.PausePlan(planID, dur)
+	if err != nil {
+		return nil, withLookupCode(err)
+	}
+	return connect.NewResponse(state), nil
+}
+
+// GetRuntimeState returns ephemeral in-memory server state including active plan pauses, server clock, and timezone.
+func (s *BackrestHandler) GetRuntimeState(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error) {
+	if s.orchestrator == nil {
+		return connect.NewResponse(orchestrator.BuildRuntimeState(time.Now(), nil)), nil
+	}
+	return connect.NewResponse(s.orchestrator.RuntimeState()), nil
 }
 
 // withLookupCode tags err with connect.CodeNotFound when it stems from a missing

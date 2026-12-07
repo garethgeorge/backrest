@@ -3,12 +3,15 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,11 +20,14 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/testutil"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -67,8 +73,8 @@ func TestAutoInitializeRepos(t *testing.T) {
 	if newConfig.Repos[0].Guid == "" {
 		t.Fatalf("expected repo guid to be set")
 	}
-	if newConfig.Repos[0].AutoInitialize {
-		t.Fatalf("expected repo auto-initialize to be false")
+	if !newConfig.Repos[0].AutoInitialize {
+		t.Fatalf("expected repo auto-initialize flag to stay true as a stateless setting")
 	}
 }
 
@@ -191,8 +197,8 @@ func TestAutoInitializeReposPartialFailurePersistsSuccess(t *testing.T) {
 	if repoOK == nil || repoOK.Guid == "" {
 		t.Fatalf("expected repo-ok GUID to be persisted despite repo-bad failure")
 	}
-	if repoOK.AutoInitialize {
-		t.Fatalf("expected repo-ok AutoInitialize=false to be persisted despite repo-bad failure")
+	if !repoOK.AutoInitialize {
+		t.Fatalf("expected repo-ok AutoInitialize=true to be preserved")
 	}
 	repoBad := config.FindRepo(updated, "repo-bad")
 	if repoBad == nil || !repoBad.AutoInitialize {
@@ -404,8 +410,8 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 
 	newConfig, _ := configMgr.Get()
 	broken, ok := newConfig.Repos[0], newConfig.Repos[1]
-	if ok.Guid == "" || ok.AutoInitialize {
-		t.Fatalf("expected repo %q to be initialized, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
+	if ok.Guid == "" || !ok.AutoInitialize {
+		t.Fatalf("expected repo %q to be initialized with AutoInitialize preserved, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
 	}
 	if broken.Guid != "" || !broken.AutoInitialize {
 		t.Fatalf("expected repo %q to stay pending, got guid=%q autoInitialize=%v", broken.Id, broken.Guid, broken.AutoInitialize)
@@ -458,7 +464,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	}
 	recoveredConfig, _ := configMgr.Get()
 	recoveredBroken := config.FindRepo(recoveredConfig, "broken")
-	if recoveredBroken == nil || recoveredBroken.Guid == "" || recoveredBroken.AutoInitialize {
+	if recoveredBroken == nil || recoveredBroken.Guid == "" || !recoveredBroken.AutoInitialize {
 		t.Fatalf("expected pending repo to initialize once reachable, got %+v", recoveredBroken)
 	}
 	if config.FindRepo(restarted.Config(), "broken") == nil || config.FindPlan(restarted.Config(), "plan-broken") == nil {
@@ -480,18 +486,520 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	}
 }
 
-func TestApplyConfigRejectsMissingGUIDWithoutAutoInitialize(t *testing.T) {
+func TestPendingRepoWithoutAutoInitializeDoesNotInit(t *testing.T) {
 	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{Id: "uninitialized", Uri: repoDir, Flags: flags, AutoInitialize: false},
+		},
+		Plans: []*v1.Plan{
+			{Id: "plan1", Repo: "uninitialized", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("expected NewOrchestrator to keep uninitialized repo pending without error, got: %v", err)
+	}
+	if config.FindRepo(orch.Config(), "uninitialized") != nil || config.FindPlan(orch.Config(), "plan1") != nil {
+		t.Fatal("expected uninitialized repo and its plan to be excluded while pending")
+	}
+
+	// Verify restic init was NOT run against repoDir.
+	r := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := r.Exists(context.Background()); !errors.Is(err, restic.ErrRepoNotFound) {
+		t.Fatalf("expected repoDir to remain uninitialized (ErrRepoNotFound), got: %v", err)
+	}
+}
+
+func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	preRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := preRepo.Init(context.Background()); err != nil {
+		t.Fatalf("preRepo.Init: %v", err)
+	}
+	wantCfg, err := preRepo.Config(context.Background())
+	if err != nil {
+		t.Fatalf("preRepo.Config: %v", err)
+	}
+	wantGUID := cryptoutil.TruncateID(wantCfg.Id, cryptoutil.DefaultIDBits)
 
 	cfg := &v1.Config{
 		Version:  migrations.CurrentVersion,
 		Instance: "test-instance",
 		Repos: []*v1.Repo{
-			{Id: "missing-guid", Uri: t.TempDir()},
+			{Id: "existing", Uri: repoDir, Flags: flags, AutoInitialize: false},
 		},
 	}
 	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	if _, err := NewOrchestrator("", configMgr, nil, nil); err == nil {
-		t.Fatalf("expected NewOrchestrator to reject repo without GUID and without AutoInitialize")
+	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
 	}
+
+	got := config.FindRepo(orch.Config(), "existing")
+	if got == nil || got.Guid != wantGUID || got.AutoInitialize {
+		t.Fatalf("expected discovered repo guid=%q with AutoInitialize=false, got %+v", wantGUID, got)
+	}
+}
+
+func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{Id: "pending", Uri: repoDir, Flags: flags, AutoInitialize: false},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "plan-pending",
+				Repo:     "pending",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+			},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLogStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	orch.reconcileInitialBackoff = 50 * time.Millisecond
+
+	if config.FindRepo(orch.Config(), "pending") != nil {
+		t.Fatal("expected pending repo to initially be excluded")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orch.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	// Externally initialize the repository while orchestrator is running.
+	extRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
+	if err := extRepo.Init(context.Background()); err != nil {
+		t.Fatalf("extRepo.Init: %v", err)
+	}
+
+	testutil.Try(t, context.Background(), func() error {
+		if config.FindRepo(orch.Config(), "pending") == nil {
+			return errors.New("pending repo not active yet")
+		}
+		if config.FindPlan(orch.Config(), "plan-pending") == nil {
+			return errors.New("plan-pending not active yet")
+		}
+		for _, c := range orch.taskQueue.GetAll() {
+			if c.Task.Type() == "backup" && c.Task.PlanID() == "plan-pending" {
+				return nil
+			}
+		}
+		return errors.New("backup task for plan-pending not scheduled yet")
+	})
+}
+
+func TestExternalConfigInitialDiscoveryAndFailFastURIChange(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	dir := t.TempDir()
+	repoDir1 := filepath.Join(dir, "repo1")
+	repoDir2 := filepath.Join(dir, "repo2")
+	if err := os.MkdirAll(repoDir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	r := restic.NewRepo(resticBin, repoDir1, restic.WithFlags("--no-cache", "--insecure-no-password"))
+	if err := r.Init(context.Background()); err != nil {
+		t.Fatalf("Init(%s): %v", repoDir1, err)
+	}
+	// Copy repoDir1 to repoDir2 so it has the exact same restic repository GUID.
+	if err := copyDirForTest(repoDir1, repoDir2); err != nil {
+		t.Fatalf("copyDirForTest: %v", err)
+	}
+
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+	writeExt := func(uri, guid string) {
+		t.Helper()
+		guidField := ""
+		if guid != "" {
+			guidField = fmt.Sprintf(`, "guid": %q`, guid)
+		}
+		content := fmt.Sprintf(`{
+			"instance": "inst",
+			"repos": [{"id": "r1", "uri": %q%s, "flags": ["--no-cache", "--insecure-no-password"], "autoInitialize": true}]
+		}`, uri, guidField)
+		if err := os.WriteFile(extPath, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeExt(repoDir1, "")
+	cfgMgr := &config.ConfigManager{
+		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
+	}
+	if _, err := cfgMgr.Reload(); err != nil {
+		t.Fatalf("Reload(dir1): %v", err)
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	guid1 := config.FindRepo(orch.Config(), "r1").Guid
+	if guid1 == "" {
+		t.Fatal("expected discovered GUID")
+	}
+
+	// Verify sparse runtime config on disk keeps discovered GUID and URI hash without writing declarative URI.
+	diskCfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	if err != nil {
+		t.Fatalf("read disk config.json: %v", err)
+	}
+	if got := config.FindRepo(diskCfg, "r1"); got == nil || got.Guid != guid1 || got.Uri != "" {
+		t.Fatalf("expected sparse repo with guid and empty uri on disk, got %+v", got)
+	}
+
+	// Changing URI without pinning guid must fail fast on reload and preserve active config.
+	writeExt(repoDir2, "")
+	if _, err := cfgMgr.Reload(); err == nil || !strings.Contains(err.Error(), guid1) {
+		t.Fatalf("expected fail-fast URI change error referencing %q, got %v", guid1, err)
+	}
+	persisted, err := cfgMgr.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Repos[0].Uri != repoDir1 || persisted.Repos[0].Guid != guid1 {
+		t.Fatalf("expected repoDir1/guid1 retained on failed reload, got %+v", persisted.Repos[0])
+	}
+
+	// Pinning the discovered guid allows migrating the repository URI cleanly.
+	writeExt(repoDir2, guid1)
+	changed, err := cfgMgr.Reload()
+	if err != nil || !changed {
+		t.Fatalf("Reload(dir2 pinned): changed=%v err=%v", changed, err)
+	}
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatal(err)
+	}
+	got := config.FindRepo(orch.Config(), "r1")
+	if got == nil || got.Uri != repoDir2 || got.Guid != guid1 {
+		t.Fatalf("expected URI updated to %q with pinned guid %q, got %+v", repoDir2, guid1, got)
+	}
+}
+
+func TestOrchestratorPausePlan(t *testing.T) {
+	t.Parallel()
+
+	guid := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	baseTime := time.Date(2025, 1, 1, 10, 15, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curTime := baseTime
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	setNow := func(ts time.Time) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		curTime = ts
+	}
+
+	makeCfg := func(includeRemoved bool) *v1.Config {
+		plans := []*v1.Plan{
+			{
+				Id:    "cron-plan",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+					Clock:    v1.Schedule_CLOCK_UTC,
+				},
+			},
+			{
+				Id:    "interval-last-run",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1},
+					Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+				},
+			},
+			{
+				Id:    "interval-local",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1},
+					Clock:    v1.Schedule_CLOCK_LOCAL,
+				},
+			},
+		}
+		if includeRemoved {
+			plans = append(plans, &v1.Plan{
+				Id:    "removed-plan",
+				Repo:  "repo1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+					Clock:    v1.Schedule_CLOCK_UTC,
+				},
+			})
+		}
+		return &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "pause-test",
+			Repos: []*v1.Repo{
+				{
+					Id:       "repo1",
+					Guid:     guid,
+					Uri:      t.TempDir(),
+					Password: "test",
+				},
+			},
+			Plans: plans,
+		}
+	}
+
+	cfg := makeCfg(true)
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a prior completed backup for interval-last-run at 09:00Z.
+	if err := opLog.Add(&v1.Operation{
+		InstanceId:      "pause-test",
+		RepoId:          "repo1",
+		RepoGuid:        guid,
+		PlanId:          "interval-last-run",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: baseTime.Add(-75 * time.Minute).UnixMilli(),
+		UnixTimeEndMs:   baseTime.Add(-75 * time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestratorWithEngines: %v", err)
+	}
+	orch.now = getNow
+	if err := orch.ScheduleDefaultTasks(cfg); err != nil {
+		t.Fatalf("ScheduleDefaultTasks: %v", err)
+	}
+
+	pendingBackupRunAt := func(planID string) []time.Time {
+		t.Helper()
+		var times []time.Time
+		if err := opLog.Query(oplog.Query{}.SetPlanID(planID), func(op *v1.Operation) error {
+			if op.Status == v1.OperationStatus_STATUS_PENDING && op.GetOperationBackup() != nil {
+				times = append(times, time.UnixMilli(op.UnixTimeStartMs).UTC())
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return times
+	}
+
+	// Unknown plan must return ErrPlanNotFound.
+	if _, err := orch.PausePlan("does-not-exist", time.Hour); !errors.Is(err, ErrPlanNotFound) {
+		t.Fatalf("expected ErrPlanNotFound for unknown plan, got %v", err)
+	}
+
+	// Initial cron backup is queued for 11:00Z.
+	if got := pendingBackupRunAt("cron-plan"); len(got) != 1 || !got[0].Equal(time.Date(2025, 1, 1, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected initial cron pending run at 11:00Z, got %v", got)
+	}
+
+	// Pause cron-plan for 2 hours -> pausedUntil 12:15Z -> next cron tick is 13:00Z.
+	state, err := orch.PausePlan("cron-plan", 2*time.Hour)
+	if err != nil {
+		t.Fatalf("PausePlan(cron-plan, 2h): %v", err)
+	}
+	wantPauseUntil := baseTime.Add(2 * time.Hour)
+	if state.PausedPlansUntilMs["cron-plan"] != wantPauseUntil.UnixMilli() {
+		t.Fatalf("expected paused_until_ms=%d, got %v", wantPauseUntil.UnixMilli(), state.PausedPlansUntilMs)
+	}
+	if state.ServerTimeMs != baseTime.UnixMilli() || state.ServerTimezone == "" {
+		t.Fatalf("expected ServerTimeMs=%d and non-empty ServerTimezone, got %+v", baseTime.UnixMilli(), state)
+	}
+	rtState := orch.RuntimeState()
+	if rtState.PausedPlansUntilMs["cron-plan"] != wantPauseUntil.UnixMilli() || rtState.ServerTimeMs != baseTime.UnixMilli() || rtState.ServerTimezone == "" {
+		t.Fatalf("unexpected RuntimeState(): %+v", rtState)
+	}
+	// Check ServerTimezoneOffsetSeconds matches baseTime.Zone().
+	_, wantOffset := baseTime.Zone()
+	if rtState.ServerTimezoneOffsetSeconds != int32(wantOffset) {
+		t.Fatalf("expected ServerTimezoneOffsetSeconds=%d, got %d", wantOffset, rtState.ServerTimezoneOffsetSeconds)
+	}
+	if got := pendingBackupRunAt("cron-plan"); len(got) != 1 || !got[0].Equal(time.Date(2025, 1, 1, 13, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected paused cron pending run at 13:00Z, got %v", got)
+	}
+
+	// Manual one-off backup still schedules immediately while paused.
+	cronPlan := config.FindPlan(cfg, "cron-plan")
+	repoProto := config.FindRepo(cfg, "repo1")
+	oneoffID, err := orch.ScheduleTask(tasks.NewOneoffBackupTask(repoProto, cronPlan, getNow(), false), tasks.TaskPriorityInteractive)
+	if err != nil || oneoffID == 0 {
+		t.Fatalf("expected one-off backup while paused to schedule, id=%d err=%v", oneoffID, err)
+	}
+	oneoffOp, err := opLog.Get(oneoffID)
+	if err != nil || oneoffOp.UnixTimeStartMs != baseTime.UnixMilli() {
+		t.Fatalf("expected one-off backup at %v, got %+v err=%v", baseTime, oneoffOp, err)
+	}
+	if err := orch.CancelOperation(oneoffID, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+		t.Fatalf("CancelOperation(oneoff): %v", err)
+	}
+
+	// Interval CLOCK_LAST_RUN_TIME (last ran 09:00Z -> due 10:00Z) paused 2h -> clamped to pausedUntil 12:15Z.
+	if _, err := orch.PausePlan("interval-last-run", 2*time.Hour); err != nil {
+		t.Fatalf("PausePlan(interval-last-run): %v", err)
+	}
+	if got := pendingBackupRunAt("interval-last-run"); len(got) != 1 || !got[0].Equal(wantPauseUntil) {
+		t.Fatalf("expected interval-last-run pending run at %v, got %v", wantPauseUntil, got)
+	}
+
+	// Interval CLOCK_LOCAL paused 30m stays at 11:15Z (1h > 30m); paused 2h clamps to 12:15Z.
+	if _, err := orch.PausePlan("interval-local", 30*time.Minute); err != nil {
+		t.Fatalf("PausePlan(interval-local, 30m): %v", err)
+	}
+	if got := pendingBackupRunAt("interval-local"); len(got) != 1 || !got[0].Equal(baseTime.Add(time.Hour)) {
+		t.Fatalf("expected interval-local pending run to remain 11:15Z, got %v", got)
+	}
+	if _, err := orch.PausePlan("interval-local", 2*time.Hour); err != nil {
+		t.Fatalf("PausePlan(interval-local, 2h): %v", err)
+	}
+	if got := pendingBackupRunAt("interval-local"); len(got) != 1 || !got[0].Equal(wantPauseUntil) {
+		t.Fatalf("expected interval-local pending run clamped to %v, got %v", wantPauseUntil, got)
+	}
+
+	// Config reload preserves active pause for surviving plan and prunes removed-plan.
+	if _, err := orch.PausePlan("removed-plan", time.Hour); err != nil {
+		t.Fatalf("PausePlan(removed-plan): %v", err)
+	}
+	if err := orch.applyConfig(makeCfg(false)); err != nil {
+		t.Fatalf("applyConfig(without removed-plan): %v", err)
+	}
+	reloadedStates := orch.RuntimeState().PausedPlansUntilMs
+	if _, ok := reloadedStates["removed-plan"]; ok {
+		t.Fatalf("expected deleted plan pause to be pruned on reload, got %v", reloadedStates)
+	}
+	if reloadedStates["cron-plan"] != wantPauseUntil.UnixMilli() {
+		t.Fatalf("expected cron-plan pause preserved across reload, got %v", reloadedStates)
+	}
+
+	// Resume clears pause and immediately restores 11:00Z tick.
+	resumedState, err := orch.PausePlan("cron-plan", 0)
+	if err != nil {
+		t.Fatalf("PausePlan(cron-plan, 0): %v", err)
+	}
+	if _, ok := resumedState.PausedPlansUntilMs["cron-plan"]; ok {
+		t.Fatalf("expected cron-plan removed from pause states on resume, got %v", resumedState.PausedPlansUntilMs)
+	}
+	if got := pendingBackupRunAt("cron-plan"); len(got) != 1 || !got[0].Equal(time.Date(2025, 1, 1, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected resumed cron pending run back at 11:00Z, got %v", got)
+	}
+
+	// Advance clock past interval pauses -> auto-expiry clears them and reschedules normally.
+	setNow(baseTime.Add(3 * time.Hour)) // 13:15Z
+	if !orch.PlanPausedUntil("interval-local").IsZero() {
+		t.Fatalf("expected expired pause to return zero time")
+	}
+	if got := orch.RuntimeState().PausedPlansUntilMs; len(got) != 0 {
+		t.Fatalf("expected all pauses expired and empty, got %v", got)
+	}
+	if err := orch.ScheduleDefaultTasks(makeCfg(false)); err != nil {
+		t.Fatalf("ScheduleDefaultTasks after expiry: %v", err)
+	}
+	if got := pendingBackupRunAt("cron-plan"); len(got) != 1 || !got[0].Equal(time.Date(2025, 1, 1, 14, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected cron run at 14:00Z after clock advance, got %v", got)
+	}
+}
+
+func copyDirForTest(src, dst string) error {
+	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode())
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode())
+	})
 }

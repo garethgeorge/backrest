@@ -95,4 +95,30 @@ describe("DynamicList", () => {
     await user.click(screen.getByRole("button", { name: "shrink" }));
     expect(screen.getAllByRole("textbox")).toHaveLength(1);
   });
+
+  it("renders secret reference hints below items only when showSecretRefHint is enabled", () => {
+    const { unmount } = renderWithProviders(
+      <DynamicList
+        label="Env"
+        items={["KEY=${SECRET_VAL}"]}
+        onUpdate={vi.fn()}
+        testId="env-list"
+      />,
+    );
+    expect(screen.queryByTestId("env-list-secret-hint-0")).not.toBeInTheDocument();
+
+    unmount();
+    renderWithProviders(
+      <DynamicList
+        label="Env"
+        items={["KEY=${SECRET_VAL}"]}
+        onUpdate={vi.fn()}
+        showSecretRefHint
+        testId="env-list"
+      />,
+    );
+    expect(screen.getByTestId("env-list-secret-hint-0")).toHaveTextContent(
+      "Env: SECRET_VAL",
+    );
+  });
 });

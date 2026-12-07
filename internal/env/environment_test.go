@@ -246,3 +246,18 @@ func TestRusticBinPath(t *testing.T) {
 		}
 	})
 }
+
+func TestExternalConfigPathEnv(t *testing.T) {
+	t.Run("ExternalConfigPath flag overrides env", func(t *testing.T) {
+		t.Setenv(EnvVarExternalConfigPath, "/env/ext.json")
+		if got := ExternalConfigPath(); got != "/env/ext.json" {
+			t.Fatalf("ExternalConfigPath() = %q, want /env/ext.json", got)
+		}
+		orig := *flagExternalConfigPath
+		*flagExternalConfigPath = "/flag/ext.json"
+		t.Cleanup(func() { *flagExternalConfigPath = orig })
+		if got := ExternalConfigPath(); got != "/flag/ext.json" {
+			t.Fatalf("ExternalConfigPath() = %q, want /flag/ext.json", got)
+		}
+	})
+}

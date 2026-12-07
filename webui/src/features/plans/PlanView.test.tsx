@@ -6,6 +6,7 @@ import { PlanView } from "./PlanView";
 import { renderWithProviders } from "../../test/render";
 import {
   makeConfig,
+  makeCapabilities,
   makeRepo,
   makePlan,
   connectError,
@@ -19,8 +20,11 @@ import {
   DockerMount_AccessMode,
   DoRepoTaskRequest_Task,
   ListDockerContainersResponseSchema,
+  RuntimeStateSchema,
 } from "../../../gen/ts/v1/service_pb";
+import { formatTime } from "../../lib/formatting";
 import { resetDockerContainersStore } from "../containers/useDockerContainers";
+import { resetRuntimeStateStore } from "../../state/runtimeState";
 
 // The tree/list views pull in Chakra TreeView/Splitter machinery that isn't
 // relevant to the action-button behavior under test here, and jsdom lacks
@@ -50,10 +54,12 @@ const openMenu = async (
 describe("PlanView", () => {
   beforeEach(() => {
     resetDockerContainersStore();
+    resetRuntimeStateStore();
   });
 
   afterEach(() => {
     resetDockerContainersStore();
+    resetRuntimeStateStore();
   });
 
   it("renders the plan heading, Edit Plan button, and backup button", async () => {
@@ -367,5 +373,88 @@ describe("PlanView", () => {
         "docker-banner-skipped-mount-demo-web-/etc/localtime",
       ),
     ).not.toBeInTheDocument();
+  });
+
+  it("hides Pause menu items when a plan has no active schedule", async () => {
+    const { user } = renderWithProviders(<PlanView plan={plan} />, { config });
+
+    await openMenu(user);
+    expect(
+      screen.queryByRole("menuitem", { name: m.plan_action_pause_1h() }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: m.plan_action_resume() }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("allows pausing and resuming a scheduled plan in read-only external config mode", async () => {
+    const scheduledPlan = makePlan({
+      id: "scheduled-plan",
+      repo: "test-repo",
+      schedule: {
+        schedule: { case: "cron", value: "0 * * * *" },
+      },
+    });
+    const scheduledConfig = makeConfig({
+      repos: config.repos,
+      plans: [scheduledPlan],
+    });
+    const pausedUntilMs = Date.now() + 3600 * 1000;
+    vi.mocked(backrestService.pausePlan)
+      .mockResolvedValueOnce(
+        create(RuntimeStateSchema, {
+          pausedPlansUntilMs: { "scheduled-plan": BigInt(pausedUntilMs) },
+          serverTimeMs: BigInt(Date.now()),
+          serverTimezone: "UTC",
+          serverTimezoneOffsetSeconds: 0,
+        }),
+      )
+      .mockResolvedValueOnce(create(RuntimeStateSchema, {}));
+
+    const { user } = renderWithProviders(<PlanView plan={scheduledPlan} />, {
+      config: scheduledConfig,
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByRole("button", { name: m.app_menu_view_plan() }),
+    ).toBeInTheDocument();
+
+    await openMenu(user);
+    const pauseItem = await screen.findByRole("menuitem", {
+      name: m.plan_action_pause_1h(),
+    });
+    await user.click(pauseItem);
+
+    await waitFor(() => {
+      expect(backrestService.pausePlan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          planId: "scheduled-plan",
+          durationSeconds: 3600n,
+        }),
+      );
+    });
+
+    const expectedLabel = m.plan_paused_until({
+      time: formatTime(pausedUntilMs),
+    });
+    expect(await screen.findByText(expectedLabel)).toBeInTheDocument();
+    const resumeButton = screen.getByTestId("plan-resume");
+    expect(resumeButton).toHaveTextContent(m.plan_action_resume());
+
+    await user.click(resumeButton);
+
+    await waitFor(() => {
+      expect(backrestService.pausePlan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          planId: "scheduled-plan",
+          durationSeconds: 0n,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(expectedLabel)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("plan-resume")).not.toBeInTheDocument();
+    });
   });
 });

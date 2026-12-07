@@ -33,12 +33,12 @@ func newResticClient(repoConfig *v1.Repo, resticPath string) (*resticClient, err
 	}
 
 	for _, e := range repoConfig.GetEnv() {
-		opts = append(opts, restic.WithEnv(ExpandEnv(e)))
+		opts = append(opts, restic.WithEnv(e))
 	}
 
-	expandedURI := ExpandEnv(repoConfig.GetUri())
+	uri := repoConfig.GetUri()
 
-	flags, err := prepareResticFlags(expandedURI, repoConfig.Id, repoConfig.GetFlags())
+	flags, err := prepareResticFlags(uri, repoConfig.Id, repoConfig.GetFlags())
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func newResticClient(repoConfig *v1.Repo, resticPath string) (*resticClient, err
 	opts = append(opts, extraOpts...)
 
 	return &resticClient{
-		repo: restic.NewRepo(resticPath, expandedURI, opts...),
+		repo: restic.NewRepo(resticPath, uri, opts...),
 	}, nil
 }
 

@@ -45,6 +45,8 @@ const (
 	Backrest_GeneratePairingToken_FullMethodName = "/v1.Backrest/GeneratePairingToken"
 	Backrest_ListDockerContainers_FullMethodName = "/v1.Backrest/ListDockerContainers"
 	Backrest_GetCapabilities_FullMethodName      = "/v1.Backrest/GetCapabilities"
+	Backrest_PausePlan_FullMethodName            = "/v1.Backrest/PausePlan"
+	Backrest_GetRuntimeState_FullMethodName      = "/v1.Backrest/GetRuntimeState"
 )
 
 // BackrestClient is the client API for Backrest service.
@@ -88,8 +90,13 @@ type BackrestClient interface {
 	GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error)
+	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+	PausePlan(ctx context.Context, in *PausePlanRequest, opts ...grpc.CallOption) (*RuntimeState, error)
+	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+	GetRuntimeState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*RuntimeState, error)
 }
 
 type backrestClient struct {
@@ -358,6 +365,26 @@ func (c *backrestClient) GetCapabilities(ctx context.Context, in *emptypb.Empty,
 	return out, nil
 }
 
+func (c *backrestClient) PausePlan(ctx context.Context, in *PausePlanRequest, opts ...grpc.CallOption) (*RuntimeState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RuntimeState)
+	err := c.cc.Invoke(ctx, Backrest_PausePlan_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *backrestClient) GetRuntimeState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*RuntimeState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RuntimeState)
+	err := c.cc.Invoke(ctx, Backrest_GetRuntimeState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackrestServer is the server API for Backrest service.
 // All implementations must embed UnimplementedBackrestServer
 // for forward compatibility.
@@ -399,8 +426,13 @@ type BackrestServer interface {
 	GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error)
 	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
 	ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines.
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
 	GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error)
+	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+	PausePlan(context.Context, *PausePlanRequest) (*RuntimeState, error)
+	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+	GetRuntimeState(context.Context, *emptypb.Empty) (*RuntimeState, error)
 	mustEmbedUnimplementedBackrestServer()
 }
 
@@ -482,6 +514,12 @@ func (UnimplementedBackrestServer) ListDockerContainers(context.Context, *ListDo
 }
 func (UnimplementedBackrestServer) GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetCapabilities not implemented")
+}
+func (UnimplementedBackrestServer) PausePlan(context.Context, *PausePlanRequest) (*RuntimeState, error) {
+	return nil, status.Error(codes.Unimplemented, "method PausePlan not implemented")
+}
+func (UnimplementedBackrestServer) GetRuntimeState(context.Context, *emptypb.Empty) (*RuntimeState, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRuntimeState not implemented")
 }
 func (UnimplementedBackrestServer) mustEmbedUnimplementedBackrestServer() {}
 func (UnimplementedBackrestServer) testEmbeddedByValue()                  {}
@@ -922,6 +960,42 @@ func _Backrest_GetCapabilities_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Backrest_PausePlan_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PausePlanRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestServer).PausePlan(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Backrest_PausePlan_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestServer).PausePlan(ctx, req.(*PausePlanRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Backrest_GetRuntimeState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(emptypb.Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestServer).GetRuntimeState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Backrest_GetRuntimeState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestServer).GetRuntimeState(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Backrest_ServiceDesc is the grpc.ServiceDesc for Backrest service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1016,6 +1090,14 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetCapabilities",
 			Handler:    _Backrest_GetCapabilities_Handler,
+		},
+		{
+			MethodName: "PausePlan",
+			Handler:    _Backrest_PausePlan_Handler,
+		},
+		{
+			MethodName: "GetRuntimeState",
+			Handler:    _Backrest_GetRuntimeState_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

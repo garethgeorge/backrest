@@ -1581,4 +1581,76 @@ describe("AddRepoModal SFTP behavior", () => {
       expect(screen.getByTestId("add-repo-sftp-generate-key")).toBeEnabled(),
     );
   });
+
+  it("renders read-only view mode when configReadOnly is true while preserving JSON preview and close", async () => {
+    const template = makeRepo({
+      id: "ext-repo",
+      uri: "/srv/ext",
+      password: "pw",
+    });
+
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByText(m.add_repo_modal_title_view()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("external-config-modal-banner"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("add-repo-submit")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("add-repo-test-config")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: m.add_plan_modal_button_delete() }),
+    ).not.toBeInTheDocument();
+
+    const nameInput = screen.getByTestId("add-repo-name") as HTMLInputElement;
+    expect(nameInput.closest("fieldset")).toBeDisabled();
+    expect(getUriInput()).toBeDisabled();
+
+    const previewTrigger = screen.getByRole("button", {
+      name: m.add_repo_modal_preview_json(),
+    });
+    expect(previewTrigger).toBeEnabled();
+    await user.click(previewTrigger);
+    expect(await screen.findByText(/"id": "ext-repo"/)).toBeInTheDocument();
+
+    const closeButtons = screen.getAllByRole("button", {
+      name: m.button_close(),
+    });
+    expect(closeButtons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of closeButtons) {
+      expect(btn).toBeEnabled();
+    }
+  });
+
+  it("displays env and file secret reference hints for URI, password, env vars, and flags", async () => {
+    const template = makeRepo({
+      id: "secret-repo",
+      uri: "s3:https://s3.example.com/${BUCKET_NAME}",
+      password: "${file:/run/secrets/repo-password}",
+      env: ["B2_ACCOUNT_KEY=${file:/run/secrets/b2-key}"],
+      flags: ["--password-file=${CREDS_DIR}/pw"],
+    });
+
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-uri-secret-hint"),
+    ).toHaveTextContent("Env: BUCKET_NAME");
+    expect(
+      screen.getByTestId("add-repo-password-secret-hint"),
+    ).toHaveTextContent("File: /run/secrets/repo-password");
+    expect(
+      screen.getByTestId("add-repo-env-secret-hint-0"),
+    ).toHaveTextContent("File: /run/secrets/b2-key");
+    expect(
+      screen.getByTestId("add-repo-flags-secret-hint-0"),
+    ).toHaveTextContent("Env: CREDS_DIR");
+  });
 });

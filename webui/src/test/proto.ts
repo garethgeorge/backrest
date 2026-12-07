@@ -55,11 +55,13 @@ export const makeCapabilities = ({
   rusticAvailable = false,
   resticVersion = "",
   rusticVersion = "",
+  configReadOnly = false,
 }: {
   resticAvailable?: boolean;
   rusticAvailable?: boolean;
   resticVersion?: string;
   rusticVersion?: string;
+  configReadOnly?: boolean;
 } = {}): CapabilitiesResponse =>
   create(CapabilitiesResponseSchema, {
     engines: [
@@ -74,6 +76,7 @@ export const makeCapabilities = ({
         version: rusticVersion,
       },
     ],
+    configReadOnly,
   });
 
 /**

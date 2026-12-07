@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Box, Flex, IconButton, Input, Text, chakra } from "@chakra-ui/react";
 import { clone, create } from "@bufbuild/protobuf";
-import { FiBox, FiChevronRight, FiPlus, FiRefreshCw } from "react-icons/fi";
+import { FiBox, FiChevronRight, FiEye, FiPlus, FiRefreshCw } from "react-icons/fi";
 import {
   ConfigSchema,
   DockerContainerTargetSchema,
@@ -13,7 +13,11 @@ import {
   type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
-import { useConfig } from "../../app/provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
@@ -57,6 +61,7 @@ export const SidebarContainersSection: React.FC<{
   onClose?: () => void;
 }> = ({ containerPlans, reposById, isActive, onNav, onClose }) => {
   const [config, setConfig] = useConfig();
+  const configMutable = canMutateConfig(useCapabilities());
   const { available, error, containers, loading } = useDockerContainers();
   const showModal = useShowModal();
   const [showUnprotected, setShowUnprotected] = useState(false);
@@ -158,7 +163,10 @@ export const SidebarContainersSection: React.FC<{
     }
   };
 
-  if (!available && containerPlans.length === 0) {
+  if (
+    (!available || (!configMutable && containers.length === 0)) &&
+    containerPlans.length === 0
+  ) {
     return null;
   }
 
@@ -201,7 +209,7 @@ export const SidebarContainersSection: React.FC<{
         </Flex>
       </AccordionItemTrigger>
       <AccordionItemContent pb={2}>
-        {available && (
+        {available && configMutable && (
           <Flex align="center" gap={1} pr={2} mb={1}>
             <Button
               variant="ghost"
@@ -264,7 +272,12 @@ export const SidebarContainersSection: React.FC<{
                 showModal(<AddPlanModal template={plan} dockerMode />);
                 onClose?.();
               }}
-              editLabel={m.containers_edit_backup()}
+              editIcon={!configMutable ? <FiEye /> : undefined}
+              editLabel={
+                configMutable
+                  ? m.containers_edit_backup()
+                  : m.app_menu_view_plan()
+              }
               testId={`sidebar-item-container-${plan.id}`}
             />
           );
@@ -292,43 +305,66 @@ export const SidebarContainersSection: React.FC<{
           </Flex>
         )}
 
+        {available &&
+          !configMutable &&
+          unprotected.length === 0 &&
+          containerPlans.length > 0 && (
+            <Flex
+              align="center"
+              justify="space-between"
+              gap={1}
+              pl={6}
+              pr={2}
+              py={1}
+            >
+              <Text fontSize="xs" color="fg.muted">
+                {m.containers_unprotected_count({ count: 0 })}
+              </Text>
+              {refreshButton}
+            </Flex>
+          )}
+
         {unprotected.length > 0 && (
           <Box mt={containerPlans.length > 0 ? 1 : 0}>
-            <chakra.button
-              type="button"
-              aria-expanded={showUnprotected}
-              data-testid="sidebar-unprotected-toggle"
-              display="flex"
-              alignItems="center"
-              w="full"
-              pl={6}
-              pr={3}
-              py={1.5}
-              borderLeftWidth="3px"
-              borderLeftColor="transparent"
-              bg="transparent"
-              border={0}
-              textAlign="left"
-              cursor="pointer"
-              color="fg.muted"
-              fontSize="xs"
-              _hover={{ bg: "bg.muted", color: "fg" }}
-              onClick={() => setShowUnprotected((prev) => !prev)}
-            >
-              <Box
-                transform={showUnprotected ? "rotate(90deg)" : undefined}
-                transition="transform 0.2s"
-                display="inline-flex"
+            <Flex align="center" gap={1} pr={!configMutable && available ? 2 : 0}>
+              <chakra.button
+                type="button"
+                aria-expanded={showUnprotected}
+                data-testid="sidebar-unprotected-toggle"
+                display="flex"
                 alignItems="center"
-                mr={1.5}
-                flexShrink={0}
+                flex="1"
+                minW={0}
+                pl={6}
+                pr={3}
+                py={1.5}
+                borderLeftWidth="3px"
+                borderLeftColor="transparent"
+                bg="transparent"
+                border={0}
+                textAlign="left"
+                cursor="pointer"
+                color="fg.muted"
+                fontSize="xs"
+                _hover={{ bg: "bg.muted", color: "fg" }}
+                onClick={() => setShowUnprotected((prev) => !prev)}
               >
-                <FiChevronRight size={13} />
-              </Box>
-              <Text>
-                {m.containers_unprotected_count({ count: unprotected.length })}
-              </Text>
-            </chakra.button>
+                <Box
+                  transform={showUnprotected ? "rotate(90deg)" : undefined}
+                  transition="transform 0.2s"
+                  display="inline-flex"
+                  alignItems="center"
+                  mr={1.5}
+                  flexShrink={0}
+                >
+                  <FiChevronRight size={13} />
+                </Box>
+                <Text>
+                  {m.containers_unprotected_count({ count: unprotected.length })}
+                </Text>
+              </chakra.button>
+              {!configMutable && available && refreshButton}
+            </Flex>
 
             {showUnprotected && (
               <Box>
@@ -361,8 +397,10 @@ export const SidebarContainersSection: React.FC<{
                       bg="transparent"
                       border={0}
                       textAlign="left"
-                      cursor="pointer"
-                      _hover={{ bg: "bg.muted" }}
+                      disabled={!configMutable}
+                      cursor={configMutable ? "pointer" : "default"}
+                      opacity={configMutable ? 1 : 0.7}
+                      _hover={configMutable ? { bg: "bg.muted" } : undefined}
                       onClick={onClick}
                     >
                       <Box
@@ -397,6 +435,10 @@ export const SidebarContainersSection: React.FC<{
                       </Box>
                     </chakra.button>
                   );
+
+                  if (!configMutable) {
+                    return rowButton();
+                  }
 
                   if (containerPlans.length === 0) {
                     return rowButton(() => void openNewPlanModal([c]));
