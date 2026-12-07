@@ -248,16 +248,16 @@ jobs:
           fi
       - name: Package bundle
         run: |
-          zip -r "backrest_Darwin_${{ steps.arch.outputs.name }}.zip" Backrest.app
+          zip -r "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip" Backrest.app
       - name: Upload as artifact
         if: ${{ inputs.snapshot }}
         uses: actions/upload-artifact@v4
         with:
           name: backrest-macos-${{ steps.arch.outputs.name }}
-          path: "backrest_Darwin_${{ steps.arch.outputs.name }}.zip"
+          path: "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip"
       - name: Upload to release
         if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.ref_name }}" "backrest_Darwin_${{ steps.arch.outputs.name }}.zip" --clobber
+          gh release upload "${{ github.ref_name }}" "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip" --clobber
