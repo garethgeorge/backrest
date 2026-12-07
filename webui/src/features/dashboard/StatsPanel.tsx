@@ -29,6 +29,22 @@ interface StatsPoint {
   totalBlobCount: number;
 }
 
+// Tooltip label for a hovered/tapped chart position. Recharts reports the x value
+// of the active axis tick, which can fall outside the data (e.g. near the chart edge
+// on touch devices, where it can resolve to 0 = 1970). Snap to the nearest real
+// data point so the label always shows a timestamp that exists in the stats.
+export const tooltipTimeLabel = (label: unknown, data: StatsPoint[]): string => {
+  const x = Number(label);
+  if (!Number.isFinite(x) || data.length === 0) return "";
+  let nearest = data[0];
+  for (const point of data) {
+    if (Math.abs(point.time - x) < Math.abs(nearest.time - x)) {
+      nearest = point;
+    }
+  }
+  return formatTime(nearest.time);
+};
+
 const fmtShortDateTime = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -155,7 +171,7 @@ const StatChartCard = ({
         <Tooltip
           contentStyle={tooltipContentStyle}
           labelStyle={tooltipLabelStyle}
-          labelFormatter={(x) => formatTime(Number(x))}
+          labelFormatter={(x) => tooltipTimeLabel(x, data)}
           formatter={(y) => [formatValue(Number(y ?? 0)), title]}
         />
         <Line
