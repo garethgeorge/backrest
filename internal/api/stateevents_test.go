@@ -61,9 +61,8 @@ func TestGetStateEventsStream(t *testing.T) {
 			},
 		},
 	})
-	sut := createSystemUnderTest(t, cfgMgr)
 	dockerProv := &notifyingDockerProvider{}
-	sut.handler.SetDockerProvider(dockerProv)
+	sut := createSystemUnderTest(t, cfgMgr, WithDockerProvider(dockerProv))
 
 	mux := http.NewServeMux()
 	mux.Handle(v1connect.NewBackrestHandler(sut.handler))

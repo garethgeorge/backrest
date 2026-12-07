@@ -32,7 +32,6 @@ import {
   setAutoSyncInTarget,
   targetFromContainer,
   toggleMountInTarget,
-  unionPlanDirectPaths,
   type DockerContainerTargetJson,
   type DockerPlanJson,
 } from "./dockerPlanUtils";
@@ -299,7 +298,7 @@ export const DockerMountScopeSection: React.FC<{
   containersByName: Record<string, DockerContainer | undefined>;
   otherPlansByContainer?: Record<string, string[]>;
   hidePicker?: boolean;
-  onChange: (nextDocker: DockerPlanJson, nextPaths: string[]) => void;
+  onChange: (nextDocker: DockerPlanJson) => void;
 }> = ({
   dockerCfg,
   availableContainers,
@@ -329,7 +328,7 @@ export const DockerMountScopeSection: React.FC<{
 
   const commitTargets = (nextTargets: DockerContainerTargetJson[]) => {
     const nextDocker: DockerPlanJson = { containers: nextTargets };
-    onChange(nextDocker, unionPlanDirectPaths(nextDocker));
+    onChange(nextDocker);
   };
 
   const handleToggleContainerInPlan = (

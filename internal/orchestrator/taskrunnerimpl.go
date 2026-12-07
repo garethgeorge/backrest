@@ -113,7 +113,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 		}
 	}
 
-	hookTasks, err := hook.TasksTriggeredByEvent(cfg, repoID, planID, t.op, events, vars)
+	hookTasks, err := hook.TasksTriggeredByEventWithRegistry(t.orchestrator.hookRegistry, cfg, repoID, planID, t.op, events, vars)
 	if err != nil {
 		return err
 	}
@@ -162,10 +162,12 @@ func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestra
 	return t.orchestrator.GetRepoOrchestrator(repoID)
 }
 
-func (t *taskRunnerImpl) BackupPreparer() tasks.BackupPreparer {
-	t.orchestrator.mu.Lock()
-	defer t.orchestrator.mu.Unlock()
-	return t.orchestrator.backupPreparer
+func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	resolver := t.orchestrator.backupPathResolver
+	if resolver == nil {
+		return nil, nil, nil
+	}
+	return resolver.ResolveBackupPaths(ctx, plan)
 }
 
 func (t *taskRunnerImpl) PlanPausedUntil(planID string) time.Time {

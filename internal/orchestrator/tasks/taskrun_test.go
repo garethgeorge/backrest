@@ -1071,17 +1071,16 @@ func TestIndexSnapshotsDeduplicationAndForget(t *testing.T) {
 	})
 }
 
-type fakeBackupPreparer struct {
-	prepareFn func(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error)
+type fakeBackupPathResolver struct {
+	resolveFn func(ctx context.Context, plan *v1.Plan) ([]string, []string, error)
 }
 
-func (f *fakeBackupPreparer) PrepareBackup(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error) {
-	return f.prepareFn(ctx, plan, dryRun)
+func (f *fakeBackupPathResolver) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	return f.resolveFn(ctx, plan)
 }
 
-func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
-	runCase := func(t *testing.T, backupErr error) []string {
-		t.Helper()
+func TestBackupTaskWithPathResolver(t *testing.T) {
+	t.Run("resolves paths without mutating original plan", func(t *testing.T) {
 		var events []string
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		plan := &v1.Plan{
@@ -1104,7 +1103,6 @@ func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
 				MessageType: "summary",
 				SnapshotId:  testSnapshotID,
 			},
-			backupErr: backupErr,
 			onBackup: func(p *v1.Plan) {
 				events = append(events, "backup")
 				capturedPaths = append([]string(nil), p.Paths...)
@@ -1122,43 +1120,49 @@ func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
 			}
 			return nil
 		}
-		runner.backupPreparer = &fakeBackupPreparer{
-			prepareFn: func(ctx context.Context, p *v1.Plan, dryRun bool) (*BackupPreparation, error) {
-				events = append(events, "prepare")
-				return &BackupPreparation{
-					Paths: []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"},
-					Cleanup: func() error {
-						events = append(events, "cleanup")
-						return nil
-					},
-				}, nil
+		runner.backupPathResolver = &fakeBackupPathResolver{
+			resolveFn: func(ctx context.Context, p *v1.Plan) ([]string, []string, error) {
+				events = append(events, "resolve")
+				return []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, nil, nil
+			},
+		}
+
+		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
+		st := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
+		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
+		assert.Equal(t, []string{"hook_start", "resolve", "backup", "hook_end"}, events)
+	})
+
+	t.Run("resolver error fails backup before repo.Backup", func(t *testing.T) {
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		plan := &v1.Plan{
+			Id:   "docker-plan",
+			Repo: "repo1",
+		}
+		cfg := newTestConfig(repo, plan)
+		backupCalled := false
+		fake := &fakeRepoOrchestrator{
+			onBackup: func(p *v1.Plan) {
+				backupCalled = true
+			},
+		}
+		runner := setupTestRunner(t, cfg, fake)
+		runner.backupPathResolver = &fakeBackupPathResolver{
+			resolveFn: func(ctx context.Context, p *v1.Plan) ([]string, []string, error) {
+				return nil, nil, fmt.Errorf("no readable mounts")
 			},
 		}
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
 		st := nextAndCreate(t, task, runner)
 		err := task.Run(context.Background(), st, runner)
-		if backupErr != nil {
-			require.Error(t, err)
-		} else {
-			require.NoError(t, err)
-		}
-		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
-		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
-		return events
-	}
-
-	t.Run("success ordering", func(t *testing.T) {
-		events := runCase(t, nil)
-		assert.Equal(t, []string{"hook_start", "prepare", "backup", "cleanup", "hook_end"}, events)
+		require.Error(t, err)
+		assert.False(t, backupCalled)
 	})
 
-	t.Run("cleanup runs before end hook on backup error", func(t *testing.T) {
-		events := runCase(t, fmt.Errorf("restic failed"))
-		assert.Equal(t, []string{"hook_start", "prepare", "backup", "cleanup", "hook_end"}, events)
-	})
-
-	t.Run("preparation warnings mark operation WARNING and fire warning hook", func(t *testing.T) {
+	t.Run("resolver warnings mark operation WARNING and fire warning hook", func(t *testing.T) {
 		var seenConditions []v1.Hook_Condition
 		var seenVarsError string
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
@@ -1186,12 +1190,9 @@ func TestBackupTaskWithPreparerLifecycle(t *testing.T) {
 			}
 			return nil
 		}
-		runner.backupPreparer = &fakeBackupPreparer{
-			prepareFn: func(ctx context.Context, p *v1.Plan, dryRun bool) (*BackupPreparation, error) {
-				return &BackupPreparation{
-					Paths:    []string{"/srv/pg/data"},
-					Warnings: []string{"Skipped vol-only:/data — Path /var/lib/docker/volumes/vol/_data is not readable"},
-				}, nil
+		runner.backupPathResolver = &fakeBackupPathResolver{
+			resolveFn: func(ctx context.Context, p *v1.Plan) ([]string, []string, error) {
+				return []string{"/srv/pg/data"}, []string{"Skipped vol-only:/data — Path /var/lib/docker/volumes/vol/_data is not readable"}, nil
 			},
 		}
 

@@ -53,22 +53,13 @@ type dockerHandler struct {
 	flows  map[dockerFlowKey]*dockerFlowState
 }
 
-var defaultDockerHandler = &dockerHandler{
-	flows: make(map[dockerFlowKey]*dockerFlowState),
-}
-
-// SetDockerClient configures the Docker client used by Hook_ActionDocker execution.
-func SetDockerClient(c *docker.Client) {
-	defaultDockerHandler.clientMu.Lock()
-	defaultDockerHandler.client = c
-	defaultDockerHandler.clientMu.Unlock()
-}
-
-// ResetDockerHookMemory clears stored per-flow container state (intended for tests).
-func ResetDockerHookMemory() {
-	defaultDockerHandler.flowMu.Lock()
-	defaultDockerHandler.flows = make(map[dockerFlowKey]*dockerFlowState)
-	defaultDockerHandler.flowMu.Unlock()
+// NewDockerHandler creates an isolated Docker hook handler using the given client
+// (or a lazy env-configured client when client is nil).
+func NewDockerHandler(client *docker.Client) Handler {
+	return &dockerHandler{
+		client: client,
+		flows:  make(map[dockerFlowKey]*dockerFlowState),
+	}
 }
 
 func (h *dockerHandler) getClient() *docker.Client {
@@ -436,5 +427,5 @@ func (h *dockerHandler) executeUnpause(
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(defaultDockerHandler)
+	DefaultRegistry().RegisterHandler(NewDockerHandler(nil))
 }

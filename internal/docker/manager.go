@@ -27,17 +27,11 @@ const (
 	defaultUnsupportedEvents = 10 * time.Minute
 )
 
-// ConfigRefresher notifies the orchestrator when background Docker sync updates config.
-type ConfigRefresher interface {
-	RefreshConfig() error
-}
-
 // Manager discovers Docker containers, synchronizes configured Docker backup plans on diffs,
 // and resolves directly readable backup paths before restic runs.
 type Manager struct {
 	client             *Client
 	configMgr          *config.ConfigManager
-	refresher          ConfigRefresher
 	eventDebounce      time.Duration
 	eventBackoffMin    time.Duration
 	eventBackoffMax    time.Duration
@@ -68,14 +62,13 @@ func (m *Manager) OnContainersChanged() *eventemitter.EventEmitter[struct{}] {
 	return &m.OnChange
 }
 
-var _ tasks.BackupPreparer = &Manager{}
+var _ tasks.BackupPathResolver = &Manager{}
 
-// NewManager creates a Docker manager using the given client, config manager, and optional refresher.
-func NewManager(client *Client, configMgr *config.ConfigManager, refresher ConfigRefresher) *Manager {
+// NewManager creates a Docker manager using the given client and config manager.
+func NewManager(client *Client, configMgr *config.ConfigManager) *Manager {
 	return &Manager{
 		client:             client,
 		configMgr:          configMgr,
-		refresher:          refresher,
 		eventDebounce:      defaultEventDebounce,
 		eventBackoffMin:    defaultEventBackoffMin,
 		eventBackoffMax:    defaultEventBackoffMax,
@@ -230,7 +223,6 @@ func extractDockerPlansDigest(cfg *v1.Config) []*v1.Plan {
 		}
 		out = append(out, &v1.Plan{
 			Id:     p.Id,
-			Paths:  slices.Clone(p.Paths),
 			Docker: proto.Clone(d).(*v1.DockerPlanConfig),
 		})
 	}
@@ -425,24 +417,6 @@ func allTargetsEmptyCache(targets []*v1.DockerContainerTarget) bool {
 	return true
 }
 
-func unionCachedDirectPaths(targets []*v1.DockerContainerTarget) []string {
-	seen := make(map[string]bool)
-	var paths []string
-	for _, target := range targets {
-		if target == nil {
-			continue
-		}
-		for _, p := range target.CachedDirectPaths {
-			if p != "" && !seen[p] {
-				seen[p] = true
-				paths = append(paths, p)
-			}
-		}
-	}
-	slices.Sort(paths)
-	return paths
-}
-
 func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 	if m.configMgr == nil {
 		return nil
@@ -453,8 +427,7 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 		byName[NormalizeContainerName(c.Name)] = c
 	}
 
-	changed := false
-	err := m.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+	return m.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		before := proto.Clone(cfg).(*v1.Config)
 
 		for _, plan := range cfg.Plans {
@@ -463,7 +436,6 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 				continue
 			}
 
-			foundCount := 0
 			for _, target := range d.Containers {
 				if target == nil {
 					continue
@@ -474,18 +446,11 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 					// Leave missing container targets' CachedDirectPaths intact.
 					continue
 				}
-				foundCount++
 				effective := SelectEffectiveMounts(target, c.Mounts)
 				target.CachedDirectPaths = collectDirectPaths(effective)
 				target.ComposeProject = c.ComposeProject
 				target.ComposeService = c.ComposeService
 			}
-
-			if foundCount == 0 && allTargetsEmptyCache(d.Containers) {
-				// Preserve legacy/existing paths if no containers are currently reachable and caches aren't populated yet.
-				continue
-			}
-			plan.Paths = unionCachedDirectPaths(d.Containers)
 		}
 
 		digest := extractDockerPlansDigest(cfg)
@@ -498,19 +463,8 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 		}
 
 		cfg.Modno++
-		changed = true
 		return cfg, nil
 	})
-	if err != nil {
-		return err
-	}
-
-	if changed && m.refresher != nil {
-		if err := m.refresher.RefreshConfig(); err != nil {
-			return fmt.Errorf("refresh orchestrator after docker sync: %w", err)
-		}
-	}
-	return nil
 }
 
 func collectDirectPaths(mounts []*v1.DockerMount) []string {
@@ -582,13 +536,13 @@ func (m *Manager) ListContainers(ctx context.Context, forceRefresh bool) *v1.Lis
 	}
 }
 
-// PrepareBackup resolves directly readable mount paths across all containers in a Docker plan before restic runs.
-func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*tasks.BackupPreparation, error) {
+// ResolveBackupPaths resolves directly readable mount paths across all containers in a Docker plan before restic runs.
+func (m *Manager) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
 	if plan == nil || plan.GetDocker() == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if len(plan.Docker.Containers) == 0 {
-		return nil, fmt.Errorf("docker plan %q has no configured containers", plan.Id)
+		return nil, nil, fmt.Errorf("docker plan %q has no configured containers", plan.Id)
 	}
 
 	logWriter := logging.WriterFromContext(ctx)
@@ -601,7 +555,7 @@ func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*ta
 	}
 
 	if m.client == nil {
-		return nil, errors.New("docker client is not configured")
+		return nil, nil, errors.New("docker client is not configured")
 	}
 
 	type resolvedTarget struct {
@@ -626,7 +580,7 @@ func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*ta
 				logf("warning: container %q not found; falling back to cached direct paths (%d)", containerName, len(target.CachedDirectPaths))
 				continue
 			}
-			return nil, fmt.Errorf("inspect docker container %q: %w", containerName, err)
+			return nil, nil, fmt.Errorf("inspect docker container %q: %w", containerName, err)
 		}
 		resolved = append(resolved, resolvedTarget{
 			target:  target,
@@ -698,20 +652,17 @@ func (m *Manager) PrepareBackup(ctx context.Context, plan *v1.Plan, _ bool) (*ta
 
 	if len(paths) == 0 && len(resolved) == 0 && allTargetsEmptyCache(plan.Docker.Containers) && len(plan.Paths) > 0 {
 		logf("no configured containers found; falling back to %d legacy configured direct path(s)", len(plan.Paths))
-		return &tasks.BackupPreparation{Paths: slices.Clone(plan.Paths)}, nil
+		return slices.Clone(plan.Paths), nil, nil
 	}
 
 	if len(paths) == 0 {
 		if sawNeedsMount {
-			return nil, fmt.Errorf("docker plan %q has no directly readable mounts (grant read-only host/volume mount access to Backrest)", plan.Id)
+			return nil, nil, fmt.Errorf("docker plan %q has no directly readable mounts (grant read-only host/volume mount access to Backrest)", plan.Id)
 		}
-		return nil, fmt.Errorf("docker plan %q matched 0 backupable paths across %d container(s)", plan.Id, len(plan.Docker.Containers))
+		return nil, nil, fmt.Errorf("docker plan %q matched 0 backupable paths across %d container(s)", plan.Id, len(plan.Docker.Containers))
 	}
 
-	return &tasks.BackupPreparation{
-		Paths:    paths,
-		Warnings: warnings,
-	}, nil
+	return paths, warnings, nil
 }
 
 func (m *Manager) detectSelfMappingsForBackup(ctx context.Context, preinspected ...ContainerInspect) (bool, []PathMapping) {

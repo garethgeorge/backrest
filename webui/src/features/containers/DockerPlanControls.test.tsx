@@ -278,11 +278,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     });
     const savedPlan = savedConfig!.plans.find((p) => p.id === "docker-pg-main");
     expect(savedPlan).toBeDefined();
-    expect(savedPlan!.paths).toEqual([
-      "/userdata/pg/data",
-      "/userdata/redis/data",
-      "/userdata/worker/data",
-    ]);
+    expect(savedPlan!.paths).toEqual([]);
     expect(savedPlan!.docker?.containers).toHaveLength(3);
     const savedPg = savedPlan!.docker?.containers.find(
       (c) => c.containerName === "pg-main",
@@ -292,6 +288,14 @@ describe("AddPlanModal multi-container Docker integration", () => {
       "/var/lib/postgresql/extra",
     ]);
     expect(savedPg?.cachedDirectPaths).toEqual(["/userdata/pg/data"]);
+    const savedRedis = savedPlan!.docker?.containers.find(
+      (c) => c.containerName === "redis",
+    );
+    expect(savedRedis?.cachedDirectPaths).toEqual(["/userdata/redis/data"]);
+    const savedWorker = savedPlan!.docker?.containers.find(
+      (c) => c.containerName === "worker",
+    );
+    expect(savedWorker?.cachedDirectPaths).toEqual(["/userdata/worker/data"]);
 
     expect(savedPlan!.hooks).toHaveLength(2);
     expect(savedPlan!.hooks[0].conditions).toEqual([
@@ -377,7 +381,10 @@ describe("AddPlanModal multi-container Docker integration", () => {
       expect(savedConfig).not.toBeNull();
     });
     const updated = savedConfig!.plans.find((p) => p.id === "docker-mixed")!;
-    expect(updated.paths).toEqual(["/srv/offline", "/userdata/pg/data"]);
+    const updatedPg = updated.docker?.containers.find(
+      (c) => c.containerName === "pg-main",
+    );
+    expect(updatedPg?.cachedDirectPaths).toEqual(["/userdata/pg/data"]);
     const updatedOffline = updated.docker?.containers.find(
       (c) => c.containerName === "offline-app",
     );

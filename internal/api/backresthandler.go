@@ -63,7 +63,17 @@ type BackrestHandler struct {
 
 var _ v1connect.BackrestHandler = &BackrestHandler{}
 
-func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.PeerStateManager, orchestrator *orchestrator.Orchestrator, oplog *oplog.OpLog, logStore *logstore.LogStore) *BackrestHandler {
+// HandlerOption configures optional dependencies on a BackrestHandler.
+type HandlerOption func(*BackrestHandler)
+
+// WithDockerProvider attaches a DockerProvider used by ListDockerContainers and GetStateEvents.
+func WithDockerProvider(p DockerProvider) HandlerOption {
+	return func(s *BackrestHandler) {
+		s.dockerProvider = p
+	}
+}
+
+func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.PeerStateManager, orchestrator *orchestrator.Orchestrator, oplog *oplog.OpLog, logStore *logstore.LogStore, opts ...HandlerOption) *BackrestHandler {
 	s := &BackrestHandler{
 		config:           config,
 		orchestrator:     orchestrator,
@@ -71,13 +81,13 @@ func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.Peer
 		logStore:         logStore,
 		peerStateManager: peerStateManager,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 
 	return s
-}
-
-// SetDockerProvider attaches a DockerProvider used by ListDockerContainers.
-func (s *BackrestHandler) SetDockerProvider(p DockerProvider) {
-	s.dockerProvider = p
 }
 
 func mapConfigError(err error) error {

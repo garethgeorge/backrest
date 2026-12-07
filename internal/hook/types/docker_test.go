@@ -117,16 +117,11 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 	}
 }
 
-func setupDockerHookTest(t *testing.T, state *fakeHookDockerServer) {
+func setupDockerHookTest(t *testing.T, state *fakeHookDockerServer) *dockerHandler {
 	t.Helper()
-	ResetDockerHookMemory()
 	srv := httptest.NewServer(state.handler())
-	SetDockerClient(docker.NewClientWithHTTP(srv.Client(), srv.URL))
-	t.Cleanup(func() {
-		srv.Close()
-		SetDockerClient(nil)
-		ResetDockerHookMemory()
-	})
+	t.Cleanup(srv.Close)
+	return NewDockerHandler(docker.NewClientWithHTTP(srv.Client(), srv.URL)).(*dockerHandler)
 }
 
 func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
@@ -137,7 +132,7 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 			"worker": {id: "id-worker", name: "worker", running: false},
 		},
 	}
-	setupDockerHookTest(t, state)
+	handler := setupDockerHookTest(t, state)
 
 	plan := &v1.Plan{
 		Id:   "docker-hourly",
@@ -168,11 +163,6 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 				OnlyRestoreAffected: true,
 			},
 		},
-	}
-
-	handler, err := DefaultRegistry().GetHandler(stopHook)
-	if err != nil {
-		t.Fatalf("GetHandler error = %v", err)
 	}
 
 	ctx := ContextWithFlowID(context.Background(), 42)
@@ -228,7 +218,7 @@ func TestDockerHookPauseUnpauseFlowMemory(t *testing.T) {
 			"off": {id: "id-off", name: "off", running: false, paused: false},
 		},
 	}
-	setupDockerHookTest(t, state)
+	handler := setupDockerHookTest(t, state)
 
 	pauseHook := &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
@@ -247,11 +237,6 @@ func TestDockerHookPauseUnpauseFlowMemory(t *testing.T) {
 				OnlyRestoreAffected: true,
 			},
 		},
-	}
-
-	handler, err := DefaultRegistry().GetHandler(pauseHook)
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	ctx := ContextWithFlowID(context.Background(), 99)
@@ -281,9 +266,8 @@ func TestDockerHookRollbackOnMidBatchFailure(t *testing.T) {
 		failStopFor:  "second",
 		failPauseFor: "second",
 	}
-	setupDockerHookTest(t, state)
+	handler := setupDockerHookTest(t, state)
 
-	handler, _ := DefaultRegistry().GetHandler(&v1.Hook{Action: &v1.Hook_ActionDocker{}})
 	ctx := ContextWithFlowID(context.Background(), 7)
 	vars := tasks.HookVars{
 		Plan: &v1.Plan{
@@ -325,9 +309,8 @@ func TestDockerHookReadOnlySocketError(t *testing.T) {
 		},
 		forbidAll: true,
 	}
-	setupDockerHookTest(t, state)
+	handler := setupDockerHookTest(t, state)
 
-	handler, _ := DefaultRegistry().GetHandler(&v1.Hook{Action: &v1.Hook_ActionDocker{}})
 	err := handler.Execute(ContextWithFlowID(context.Background(), 11), &v1.Hook{
 		Action: &v1.Hook_ActionDocker{
 			ActionDocker: &v1.Hook_Docker{
@@ -348,18 +331,10 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 			"pg":       {id: "id-pg", name: "pg", running: true},
 		},
 	}
-	setupDockerHookTest(t, state)
-
-	defaultDockerHandler.clientMu.Lock()
-	defaultDockerHandler.isSelf = func(insp docker.ContainerInspect) bool {
+	handler := setupDockerHookTest(t, state)
+	handler.isSelf = func(insp docker.ContainerInspect) bool {
 		return insp.ID == "id-backrest"
 	}
-	defaultDockerHandler.clientMu.Unlock()
-	t.Cleanup(func() {
-		defaultDockerHandler.clientMu.Lock()
-		defaultDockerHandler.isSelf = nil
-		defaultDockerHandler.clientMu.Unlock()
-	})
 
 	plan := &v1.Plan{
 		Id:   "p-self",
@@ -370,11 +345,6 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 				{ContainerName: "pg", AutoSyncMounts: true},
 			},
 		},
-	}
-
-	handler, err := DefaultRegistry().GetHandler(&v1.Hook{Action: &v1.Hook_ActionDocker{}})
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	var stopLogs bytes.Buffer

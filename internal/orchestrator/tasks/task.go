@@ -29,22 +29,10 @@ type RepoOrchestrator interface {
 	RunCommand(ctx context.Context, command string, writer io.Writer) error
 }
 
-// BackupPreparation holds resolved paths, non-fatal warnings (which mark the backup
-// operation STATUS_WARNING), and an optional cleanup hook produced before backup runs.
-type BackupPreparation struct {
-	Paths    []string
-	Warnings []string
-	Cleanup  func() error
-}
-
-// BackupPreparer prepares backup sources (such as Docker containers and mounts) before restic runs.
-type BackupPreparer interface {
-	PrepareBackup(ctx context.Context, plan *v1.Plan, dryRun bool) (*BackupPreparation, error)
-}
-
-// BackupPreparerProvider is optionally implemented by a TaskRunner to expose a BackupPreparer.
-type BackupPreparerProvider interface {
-	BackupPreparer() BackupPreparer
+// BackupPathResolver resolves effective backup paths and non-fatal warnings
+// (which mark the backup operation STATUS_WARNING) for a plan before restic runs.
+type BackupPathResolver interface {
+	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 }
 
 // PlanPauseProvider is optionally implemented by a TaskRunner to report active in-memory plan pauses.
@@ -88,6 +76,8 @@ type TaskRunner interface {
 	GetRepo(repoID string) (*v1.Repo, error)
 	// GetPlan returns the plan with the given ID.
 	GetPlan(planID string) (*v1.Plan, error)
+	// ResolveBackupPaths resolves effective backup paths and non-fatal warnings for a plan.
+	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 	// GetRepoOrchestrator returns the orchestrator for the repo with the given ID.
 	GetRepoOrchestrator(repoID string) (RepoOrchestrator, error)
 	// ScheduleTask schedules a task to run at a specific time.

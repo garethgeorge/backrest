@@ -140,12 +140,6 @@ export const SidebarContainersSection: React.FC<{
             cachedDirectPaths: targetJson.cachedDirectPaths ?? [],
           }),
         );
-        planCopy.paths = Array.from(
-          new Set([
-            ...planCopy.paths,
-            ...(targetJson.cachedDirectPaths ?? []),
-          ]),
-        ).sort();
       }
 
       const updated = await backrestService.setConfig(configCopy);
