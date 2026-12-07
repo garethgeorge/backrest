@@ -147,12 +147,23 @@ export const recomputeTargetDirectPaths = (
       paths.push(mount.resolvedPath);
     }
   }
-  return {
+  const composeProject = container.composeProject || target.composeProject;
+  const composeService = container.composeService || target.composeService;
+  const next: DockerContainerTargetJson = {
     ...target,
-    composeProject: container.composeProject || target.composeProject || undefined,
-    composeService: container.composeService || target.composeService || undefined,
     cachedDirectPaths: paths.sort(),
   };
+  if (composeProject) {
+    next.composeProject = composeProject;
+  } else {
+    delete next.composeProject;
+  }
+  if (composeService) {
+    next.composeService = composeService;
+  } else {
+    delete next.composeService;
+  }
+  return next;
 };
 
 export const targetFromContainer = (
@@ -161,8 +172,6 @@ export const targetFromContainer = (
   recomputeTargetDirectPaths(
     {
       containerName: normalizeContainerName(container.name),
-      composeProject: container.composeProject || undefined,
-      composeService: container.composeService || undefined,
       autoSyncMounts: true,
       mountDestinations: [],
       excludedMountDestinations: [],
@@ -197,6 +206,51 @@ export const computeDirectPathsFromDocker = (
     }
   }
   return Array.from(seen).sort();
+};
+
+export type DockerMountRuleMode = "auto" | "include" | "exclude";
+
+export const getMountRuleMode = (
+  target: DockerContainerTargetJson | undefined,
+  mount: DockerMount,
+): DockerMountRuleMode => {
+  if ((target?.excludedMountDestinations ?? []).includes(mount.destination)) {
+    return "exclude";
+  }
+  if ((target?.mountDestinations ?? []).includes(mount.destination)) {
+    return "include";
+  }
+  return "auto";
+};
+
+export const setMountRuleModeInTarget = (
+  target: DockerContainerTargetJson,
+  mount: DockerMount,
+  mode: DockerMountRuleMode,
+  container?: DockerContainer | null,
+): DockerContainerTargetJson => {
+  const mountDestinations = new Set(target.mountDestinations ?? []);
+  const excludedMountDestinations = new Set(
+    target.excludedMountDestinations ?? [],
+  );
+
+  mountDestinations.delete(mount.destination);
+  excludedMountDestinations.delete(mount.destination);
+
+  if (mode === "include") {
+    mountDestinations.add(mount.destination);
+  } else if (mode === "exclude") {
+    excludedMountDestinations.add(mount.destination);
+  }
+
+  return recomputeTargetDirectPaths(
+    {
+      ...target,
+      mountDestinations: Array.from(mountDestinations).sort(),
+      excludedMountDestinations: Array.from(excludedMountDestinations).sort(),
+    },
+    container,
+  );
 };
 
 export const toggleMountInTarget = (

@@ -7,6 +7,7 @@ export interface SegmentedControlOption {
   value: string;
   label: React.ReactNode;
   tooltip?: React.ReactNode;
+  disabled?: boolean;
 }
 
 export interface SegmentedControlProps {
@@ -45,6 +46,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
             type="button"
             size={size === "xs" ? "2xs" : "xs"}
             variant="ghost"
+            disabled={opt.disabled}
             aria-pressed={active}
             flex={fullWidth ? 1 : undefined}
             onClick={() => onChange(opt.value)}
