@@ -17,8 +17,8 @@ type testTaskRunner struct {
 	oplog  *oplog.OpLog
 
 	// Configurable for Run() testing
-	orchestrator    RepoOrchestrator
-	backupPreparer  BackupPreparer
+	orchestrator       RepoOrchestrator
+	backupPathResolver BackupPathResolver
 	hookCalls       []hookCall
 	scheduledTasks  []scheduledTaskCall
 	onExecuteHooks  func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
@@ -121,8 +121,11 @@ func (t *testTaskRunner) GetRepoOrchestrator(repoID string) (RepoOrchestrator, e
 	return t.orchestrator, nil
 }
 
-func (t *testTaskRunner) BackupPreparer() BackupPreparer {
-	return t.backupPreparer
+func (t *testTaskRunner) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	if t.backupPathResolver == nil {
+		return plan.GetPaths(), nil, nil
+	}
+	return t.backupPathResolver.ResolveBackupPaths(ctx, plan)
 }
 
 func (t *testTaskRunner) ScheduleTask(task Task, priority int) error {

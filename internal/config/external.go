@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
@@ -134,19 +133,6 @@ func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) 
 
 	// Ensure any EXTERNAL_CONFIG_FORBIDDEN fields are cleared.
 	clearForbiddenFields(merged.ProtoReflect())
-
-	// When external config omits plan.Paths, Docker plans derive Paths from their cached
-	// container paths; non-Docker plans keep Paths cleared rather than retaining stale paths.
-	for _, plan := range merged.Plans {
-		if len(FindPlan(external, plan.Id).GetPaths()) != 0 {
-			continue
-		}
-		if plan.GetDocker() != nil {
-			plan.Paths = unionDockerCachedDirectPaths(plan.GetDocker().GetContainers())
-		} else {
-			plan.Paths = nil
-		}
-	}
 
 	// Preserve discovered repo GUIDs when the URI is unchanged; fail fast with an
 	// actionable error if an already-initialized repo's URI changes without pinning guid.
@@ -397,24 +383,6 @@ func copyPinnableFields(dst, src protoreflect.Message) bool {
 		}
 	}
 	return copiedAny
-}
-
-func unionDockerCachedDirectPaths(targets []*v1.DockerContainerTarget) []string {
-	seen := make(map[string]struct{})
-	var paths []string
-	for _, target := range targets {
-		for _, p := range target.GetCachedDirectPaths() {
-			if p == "" {
-				continue
-			}
-			if _, ok := seen[p]; !ok {
-				seen[p] = struct{}{}
-				paths = append(paths, p)
-			}
-		}
-	}
-	slices.Sort(paths)
-	return paths
 }
 
 func clearForbiddenFields(msg protoreflect.Message) {

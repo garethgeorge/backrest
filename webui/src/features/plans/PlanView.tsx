@@ -41,7 +41,10 @@ import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
 import { DockerContainerBanner } from "../containers/DockerPlanControls";
-import { normalizeContainerName } from "../containers/dockerPlanUtils";
+import {
+  normalizeContainerName,
+  unionPlanDirectPaths,
+} from "../containers/dockerPlanUtils";
 import { useDockerContainers } from "../containers/useDockerContainers";
 import {
   estimatedServerNowMs,
@@ -250,7 +253,13 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     );
   }
 
-  const pathCount = plan.paths?.length ?? 0;
+  const dockerPaths = plan.docker ? unionPlanDirectPaths(plan.docker) : [];
+  const effectivePaths = plan.docker
+    ? dockerPaths.length > 0
+      ? dockerPaths
+      : (plan.paths ?? [])
+    : (plan.paths ?? []);
+  const pathCount = effectivePaths.length;
   const hookCount = plan.hooks?.length ?? 0;
   const scheduleSummary = formatScheduleSummary(plan.schedule);
   const repoHasScheduledForget =
@@ -407,7 +416,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           <DockerContainerBanner
             dockerCfg={plan.docker}
             containersByName={containersByName}
-            paths={plan.paths}
+            paths={effectivePaths}
             showMounts
           />
         </Box>

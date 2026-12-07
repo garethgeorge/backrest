@@ -69,7 +69,7 @@ func TestDockerDaemonIntegration(t *testing.T) {
 		_ = exec.Command("docker", "rm", "-f", containerName).Run()
 	})
 
-	mgr := NewManager(client, nil, nil)
+	mgr := NewManager(client, nil)
 	resp := mgr.ListContainers(ctx, true)
 	if !resp.Available {
 		t.Fatalf("expected daemon available, got error %q", resp.Error)
@@ -119,15 +119,12 @@ func TestDockerDaemonIntegration(t *testing.T) {
 			},
 		},
 	}
-	prep, err := mgr.PrepareBackup(ctx, plan, false)
+	paths, _, err := mgr.ResolveBackupPaths(ctx, plan)
 	if err != nil {
-		t.Fatalf("PrepareBackup() error = %v", err)
-	}
-	if prep.Cleanup != nil {
-		_ = prep.Cleanup()
+		t.Fatalf("ResolveBackupPaths() error = %v", err)
 	}
 
-	if len(prep.Paths) < 1 || prep.Paths[0] != bindDir {
-		t.Fatalf("expected direct bind path %q in %v", bindDir, prep.Paths)
+	if len(paths) < 1 || paths[0] != bindDir {
+		t.Fatalf("expected direct bind path %q in %v", bindDir, paths)
 	}
 }

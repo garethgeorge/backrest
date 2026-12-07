@@ -1669,7 +1669,7 @@ type systemUnderTest struct {
 	config   *v1.Config
 }
 
-func createSystemUnderTest(t *testing.T, config *config.ConfigManager) systemUnderTest {
+func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...HandlerOption) systemUnderTest {
 	dir := t.TempDir()
 
 	cfg, err := config.Get()
@@ -1713,7 +1713,7 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager) systemUnd
 		}
 	}
 
-	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore)
+	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore, opts...)
 
 	return systemUnderTest{
 		handler:  h,
@@ -4388,9 +4388,12 @@ func TestListDockerContainersHandler(t *testing.T) {
 			},
 		},
 	}
-	sut.handler.SetDockerProvider(provider)
+	sutWithProvider := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "test",
+	}), WithDockerProvider(provider))
 
-	resp2, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
+	resp2, err := sutWithProvider.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
 	if err != nil {
 		t.Fatalf("ListDockerContainers() with provider error = %v", err)
 	}

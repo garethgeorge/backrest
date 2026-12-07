@@ -270,7 +270,7 @@ describe("SidebarContainersSection", () => {
       (c) => c.containerName === "caddy",
     );
     expect(updatedCaddy?.cachedDirectPaths).toEqual(["/srv/caddy"]);
-    expect(updatedHourly?.paths).toEqual(["/srv/caddy", "/srv/postgres"]);
+    expect(updatedHourly?.paths).toEqual(["/srv/postgres"]);
     expect(successSpy).toHaveBeenCalledWith(
       m.containers_added_to_plan_success({
         container: "caddy",

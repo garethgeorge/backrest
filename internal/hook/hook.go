@@ -16,6 +16,14 @@ import (
 )
 
 func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, parentOp *v1.Operation, events []v1.Hook_Condition, vars interface{}) ([]tasks.Task, error) {
+	return TasksTriggeredByEventWithRegistry(nil, config, repoID, planID, parentOp, events, vars)
+}
+
+func TasksTriggeredByEventWithRegistry(registry *types.HandlerRegistry, config *v1.Config, repoID string, planID string, parentOp *v1.Operation, events []v1.Hook_Condition, vars interface{}) ([]tasks.Task, error) {
+	if registry == nil {
+		registry = types.DefaultRegistry()
+	}
+
 	var taskSet []tasks.Task
 
 	repo := cfg.FindRepo(config, repoID)
@@ -31,7 +39,7 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 		}
 
 		name := fmt.Sprintf("repo/%v/hook/%v", repo.Id, idx)
-		task, err := newOneoffRunHookTask(name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
+		task, err := newOneoffRunHookTask(registry, name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -45,7 +53,7 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 		}
 
 		name := fmt.Sprintf("plan/%v/hook/%v", plan.Id, idx)
-		task, err := newOneoffRunHookTask(name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
+		task, err := newOneoffRunHookTask(registry, name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -55,8 +63,8 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 	return taskSet, nil
 }
 
-func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string, parentOp *v1.Operation, at time.Time, hook *v1.Hook, event v1.Hook_Condition, vars interface{}) (tasks.Task, error) {
-	h, err := types.DefaultRegistry().GetHandler(hook)
+func newOneoffRunHookTask(registry *types.HandlerRegistry, title, instanceID string, repo *v1.Repo, planID string, parentOp *v1.Operation, at time.Time, hook *v1.Hook, event v1.Hook_Condition, vars interface{}) (tasks.Task, error) {
+	h, err := registry.GetHandler(hook)
 	if err != nil {
 		return nil, fmt.Errorf("no handler for hook type %T", hook.Action)
 	}

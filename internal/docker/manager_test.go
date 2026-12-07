@@ -23,24 +23,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 )
 
-type mockRefresher struct {
-	mu    sync.Mutex
-	calls int
-}
-
-func (r *mockRefresher) RefreshConfig() error {
-	r.mu.Lock()
-	r.calls++
-	r.mu.Unlock()
-	return nil
-}
-
-func (r *mockRefresher) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.calls
-}
-
 type fakeDockerState struct {
 	mu            sync.Mutex
 	available     bool
@@ -225,11 +207,24 @@ func TestManagerPollAndSyncDiffIdempotency(t *testing.T) {
 			},
 		},
 	}
-	refresher := &mockRefresher{}
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr, refresher)
+	onChangeCh := cfgMgr.OnConfigChanged().SubscribeWithCapacity(8)
+	defer cfgMgr.OnConfigChanged().Unsubscribe(onChangeCh)
+	configChanges := 0
+	drainConfigChanges := func() int {
+		for {
+			select {
+			case <-onChangeCh:
+				configChanges++
+			default:
+				return configChanges
+			}
+		}
+	}
+
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr)
 	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return false, nil }
 
-	// First sync populates Paths, CachedDirectPaths, and Compose metadata for my-app, leaving missing-container intact.
+	// First sync populates CachedDirectPaths and Compose metadata for my-app, leaving plan.Paths and missing-container intact.
 	if err := mgr.PollAndSync(context.Background()); err != nil {
 		t.Fatalf("PollAndSync #1 error = %v", err)
 	}
@@ -240,12 +235,12 @@ func TestManagerPollAndSyncDiffIdempotency(t *testing.T) {
 	if cfg1.Modno != 2 {
 		t.Fatalf("expected Modno 2 after initial diff, got %d", cfg1.Modno)
 	}
-	if refresher.count() != 1 {
-		t.Fatalf("expected 1 refresh call, got %d", refresher.count())
+	if got := drainConfigChanges(); got != 1 {
+		t.Fatalf("expected 1 config change notification, got %d", got)
 	}
 	appPlan := config.FindPlan(cfg1, "docker-my-app")
-	if len(appPlan.Paths) != 1 || appPlan.Paths[0] != directDir1 {
-		t.Fatalf("unexpected synced paths: %v", appPlan.Paths)
+	if len(appPlan.Paths) != 0 {
+		t.Fatalf("expected Docker sync not to populate plan.Paths, got %v", appPlan.Paths)
 	}
 	target0 := appPlan.Docker.Containers[0]
 	if target0.ComposeProject != "web" || target0.ComposeService != "db" {
@@ -259,7 +254,7 @@ func TestManagerPollAndSyncDiffIdempotency(t *testing.T) {
 		t.Fatalf("missing container plan paths should be preserved, got %v", missingPlan.Paths)
 	}
 
-	// Second sync with no changes must NOT increment Modno or refresh orchestrator.
+	// Second sync with no changes must NOT increment Modno or emit config change.
 	if err := mgr.PollAndSync(context.Background()); err != nil {
 		t.Fatalf("PollAndSync #2 error = %v", err)
 	}
@@ -267,8 +262,8 @@ func TestManagerPollAndSyncDiffIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cfgMgr.Get() #2 error = %v", err)
 	}
-	if cfg2.Modno != 2 || refresher.count() != 1 {
-		t.Fatalf("expected no-op on identical state, got Modno=%d refreshCalls=%d", cfg2.Modno, refresher.count())
+	if cfg2.Modno != 2 || drainConfigChanges() != 1 {
+		t.Fatalf("expected no-op on identical state, got Modno=%d configChanges=%d", cfg2.Modno, configChanges)
 	}
 
 	// Add a new mount to the running container -> auto-sync picks up diff.
@@ -285,12 +280,15 @@ func TestManagerPollAndSyncDiffIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cfgMgr.Get() #3 error = %v", err)
 	}
-	if cfg3.Modno != 3 || refresher.count() != 2 {
-		t.Fatalf("expected Modno=3 refreshCalls=2 after new mount, got Modno=%d refreshCalls=%d", cfg3.Modno, refresher.count())
+	if cfg3.Modno != 3 || drainConfigChanges() != 2 {
+		t.Fatalf("expected Modno=3 configChanges=2 after new mount, got Modno=%d configChanges=%d", cfg3.Modno, configChanges)
 	}
 	appPlan = config.FindPlan(cfg3, "docker-my-app")
-	if len(appPlan.Paths) != 2 {
-		t.Fatalf("expected 2 synced paths, got %v", appPlan.Paths)
+	if len(appPlan.Paths) != 0 {
+		t.Fatalf("expected Docker sync not to populate plan.Paths, got %v", appPlan.Paths)
+	}
+	if len(appPlan.Docker.Containers[0].CachedDirectPaths) != 2 {
+		t.Fatalf("expected 2 synced CachedDirectPaths, got %v", appPlan.Docker.Containers[0].CachedDirectPaths)
 	}
 
 	// ListContainers stamps sorted PlanIds and IsDatabase.
@@ -351,7 +349,7 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 	srv := newFakeDockerServer(state)
 	defer srv.Close()
 
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil, nil)
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil)
 	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return true, nil }
 	mgr.probeReadable = func(p string) bool { return p == directDir }
 	// Override translate host mapping just for directDir via inContainer=false.
@@ -372,18 +370,15 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	ctx := logging.ContextWithWriter(context.Background(), &logBuf)
-	prep, err := mgr.PrepareBackup(ctx, plan, false)
+	paths, warnings, err := mgr.ResolveBackupPaths(ctx, plan)
 	if err != nil {
-		t.Fatalf("PrepareBackup() error = %v", err)
+		t.Fatalf("ResolveBackupPaths() error = %v", err)
 	}
-	if !slices.Equal(prep.Paths, []string{directDir}) {
-		t.Fatalf("expected only direct path [%s], got %v", directDir, prep.Paths)
+	if !slices.Equal(paths, []string{directDir}) {
+		t.Fatalf("expected only direct path [%s], got %v", directDir, paths)
 	}
-	if prep.Cleanup != nil {
-		t.Fatalf("expected nil Cleanup for direct-only backup preparation")
-	}
-	if len(prep.Warnings) != 1 || !strings.Contains(prep.Warnings[0], "svc:/var/lib/app") {
-		t.Fatalf("expected 1 auto-sync warning for svc:/var/lib/app (and none for ro bind or system path), got %v", prep.Warnings)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "svc:/var/lib/app") {
+		t.Fatalf("expected 1 auto-sync warning for svc:/var/lib/app (and none for ro bind or system path), got %v", warnings)
 	}
 
 	// Explicit selection of a read-only unreadable mount does warn when AutoSyncMounts is false.
@@ -400,12 +395,12 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 			},
 		},
 	}
-	prepExplicit, err := mgr.PrepareBackup(ctx, explicitPlan, false)
+	_, explicitWarnings, err := mgr.ResolveBackupPaths(ctx, explicitPlan)
 	if err != nil {
-		t.Fatalf("PrepareBackup() explicit error = %v", err)
+		t.Fatalf("ResolveBackupPaths() explicit error = %v", err)
 	}
-	if len(prepExplicit.Warnings) != 1 || !strings.Contains(prepExplicit.Warnings[0], "svc:/etc/app.conf") {
-		t.Fatalf("expected 1 explicit warning for svc:/etc/app.conf, got %v", prepExplicit.Warnings)
+	if len(explicitWarnings) != 1 || !strings.Contains(explicitWarnings[0], "svc:/etc/app.conf") {
+		t.Fatalf("expected 1 explicit warning for svc:/etc/app.conf, got %v", explicitWarnings)
 	}
 
 	// Unreadable-only container fails with clear error rather than copying volumes to staging.
@@ -418,7 +413,7 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 			},
 		},
 	}
-	if _, err := mgr.PrepareBackup(ctx, unreadablePlan, false); err == nil {
+	if _, _, err := mgr.ResolveBackupPaths(ctx, unreadablePlan); err == nil {
 		t.Fatal("expected error for plan with no directly readable mounts")
 	}
 
@@ -436,12 +431,12 @@ func TestManagerPrepareBackupDirectAndNeedsMount(t *testing.T) {
 			},
 		},
 	}
-	prepFallback, err := mgr.PrepareBackup(ctx, missingDirectPlan, false)
+	fallbackPaths, _, err := mgr.ResolveBackupPaths(ctx, missingDirectPlan)
 	if err != nil {
-		t.Fatalf("PrepareBackup() fallback error = %v", err)
+		t.Fatalf("ResolveBackupPaths() fallback error = %v", err)
 	}
-	if !slices.Equal(prepFallback.Paths, []string{directDir}) {
-		t.Fatalf("unexpected fallback paths: %v", prepFallback.Paths)
+	if !slices.Equal(fallbackPaths, []string{directDir}) {
+		t.Fatalf("unexpected fallback paths: %v", fallbackPaths)
 	}
 }
 
@@ -504,7 +499,7 @@ func TestManagerMultiContainerStalePathsAndPartialFallback(t *testing.T) {
 			},
 		},
 	}
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr, &mockRefresher{})
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr)
 	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return false, nil }
 
 	if err := mgr.PollAndSync(context.Background()); err != nil {
@@ -515,8 +510,16 @@ func TestManagerMultiContainerStalePathsAndPartialFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	hourly := config.FindPlan(cfg1, "docker-hourly")
-	if want := []string{directDirA, directDirA2, directDirB}; !slices.Equal(hourly.Paths, want) {
-		t.Fatalf("got paths %v, want %v", hourly.Paths, want)
+	if len(hourly.Paths) != 0 {
+		t.Fatalf("expected plan.Paths untouched by Docker sync, got %v", hourly.Paths)
+	}
+	wantAlpha1 := []string{directDirA, directDirA2}
+	slices.Sort(wantAlpha1)
+	if !slices.Equal(hourly.Docker.Containers[0].CachedDirectPaths, wantAlpha1) {
+		t.Fatalf("got alpha CachedDirectPaths %v, want %v", hourly.Docker.Containers[0].CachedDirectPaths, wantAlpha1)
+	}
+	if !slices.Equal(hourly.Docker.Containers[1].CachedDirectPaths, []string{directDirB}) {
+		t.Fatalf("got beta CachedDirectPaths %v, want [%s]", hourly.Docker.Containers[1].CachedDirectPaths, directDirB)
 	}
 
 	// Remove beta from Docker (simulating offline/recreating sibling), AND exclude /extra on alpha.
@@ -527,7 +530,6 @@ func TestManagerMultiContainerStalePathsAndPartialFallback(t *testing.T) {
 	if err := cfgMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		p := config.FindPlan(cfg, "docker-hourly")
 		p.Docker.Containers[0].ExcludedMountDestinations = []string{"/extra"}
-		// Simulate UI or partial sync still having directDirA2 in p.Paths before PollAndSync runs.
 		return cfg, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -541,25 +543,28 @@ func TestManagerMultiContainerStalePathsAndPartialFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	hourly2 := config.FindPlan(cfg2, "docker-hourly")
-	// Excluded directDirA2 must be dropped immediately while offline beta's directDirB is preserved.
+	// Excluded directDirA2 must be dropped immediately from alpha's cache while offline beta's directDirB is preserved.
+	if !slices.Equal(hourly2.Docker.Containers[0].CachedDirectPaths, []string{directDirA}) {
+		t.Fatalf("expected alpha CachedDirectPaths [%s], got %v", directDirA, hourly2.Docker.Containers[0].CachedDirectPaths)
+	}
+	if !slices.Equal(hourly2.Docker.Containers[1].CachedDirectPaths, []string{directDirB}) {
+		t.Fatalf("expected offline beta CachedDirectPaths [%s], got %v", directDirB, hourly2.Docker.Containers[1].CachedDirectPaths)
+	}
 	wantAfterExclude := []string{directDirA, directDirB}
 	slices.Sort(wantAfterExclude)
-	if !slices.Equal(hourly2.Paths, wantAfterExclude) {
-		t.Fatalf("expected stale path dropped and offline sibling kept: got %v, want %v", hourly2.Paths, wantAfterExclude)
-	}
 
-	// PrepareBackup when alpha is live and beta is 404 keeps BOTH alpha's live mount and beta's CachedDirectPaths.
-	prepPartial, err := mgr.PrepareBackup(context.Background(), hourly2, false)
+	// ResolveBackupPaths when alpha is live and beta is 404 keeps BOTH alpha's live mount and beta's CachedDirectPaths.
+	partialPaths, _, err := mgr.ResolveBackupPaths(context.Background(), hourly2)
 	if err != nil {
-		t.Fatalf("PrepareBackup partial error = %v", err)
+		t.Fatalf("ResolveBackupPaths partial error = %v", err)
 	}
-	gotPrepared := slices.Clone(prepPartial.Paths)
+	gotPrepared := slices.Clone(partialPaths)
 	slices.Sort(gotPrepared)
 	if !slices.Equal(gotPrepared, wantAfterExclude) {
 		t.Fatalf("expected prepared paths %v, got %v", wantAfterExclude, gotPrepared)
 	}
 
-	// Even if alpha is removed from the plan while beta is offline, plan.Paths must drop directDirA.
+	// Removing alpha leaves only beta's cached path in ResolveBackupPaths.
 	if err := cfgMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		p := config.FindPlan(cfg, "docker-hourly")
 		p.Docker.Containers = []*v1.DockerContainerTarget{p.Docker.Containers[1]} // beta only
@@ -575,8 +580,15 @@ func TestManagerMultiContainerStalePathsAndPartialFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	hourly3 := config.FindPlan(cfg3, "docker-hourly")
-	if !slices.Equal(hourly3.Paths, []string{directDirB}) {
-		t.Fatalf("expected only beta's cached path [%s] after removing alpha, got %v", directDirB, hourly3.Paths)
+	if !slices.Equal(hourly3.Docker.Containers[0].CachedDirectPaths, []string{directDirB}) {
+		t.Fatalf("expected only beta's cached path [%s] after removing alpha, got %v", directDirB, hourly3.Docker.Containers[0].CachedDirectPaths)
+	}
+	afterRemovalPaths, _, err := mgr.ResolveBackupPaths(context.Background(), hourly3)
+	if err != nil {
+		t.Fatalf("ResolveBackupPaths after removal error = %v", err)
+	}
+	if !slices.Equal(afterRemovalPaths, []string{directDirB}) {
+		t.Fatalf("expected ResolveBackupPaths [%s] after removing alpha, got %v", directDirB, afterRemovalPaths)
 	}
 }
 
@@ -616,7 +628,7 @@ func TestManagerRunEventDebounceAndOnChange(t *testing.T) {
 		},
 	}
 
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr, &mockRefresher{})
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), cfgMgr)
 	mgr.eventDebounce = 60 * time.Millisecond
 	mgr.eventBackoffMin = 20 * time.Millisecond
 	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return false, nil }
@@ -678,15 +690,18 @@ func TestManagerRunEventDebounceAndOnChange(t *testing.T) {
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		cfg, _ := cfgMgr.Get()
-		if p := config.FindPlan(cfg, "docker-app"); p != nil && slices.Equal(p.Paths, []string{directDir}) {
+		if p := config.FindPlan(cfg, "docker-app"); p != nil && len(p.Docker.GetContainers()) == 1 && slices.Equal(p.Docker.Containers[0].CachedDirectPaths, []string{directDir}) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cfgFinal, _ := cfgMgr.Get()
 	p := config.FindPlan(cfgFinal, "docker-app")
-	if p == nil || !slices.Equal(p.Paths, []string{directDir}) {
-		t.Fatalf("expected OnChange sync to populate plan paths, got %+v", p)
+	if p == nil || len(p.Docker.GetContainers()) != 1 || !slices.Equal(p.Docker.Containers[0].CachedDirectPaths, []string{directDir}) {
+		t.Fatalf("expected OnChange sync to populate target CachedDirectPaths, got %+v", p)
+	}
+	if len(p.Paths) != 0 {
+		t.Fatalf("expected plan.Paths untouched by Docker sync, got %v", p.Paths)
 	}
 
 	cancel()
@@ -719,7 +734,7 @@ func TestManagerSingleContainerInspectErrorDoesNotBreakDiscovery(t *testing.T) {
 	srv := newFakeDockerServer(state)
 	defer srv.Close()
 
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil, nil)
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil)
 	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return false, nil }
 
 	resp := mgr.ListContainers(context.Background(), true)
@@ -737,12 +752,12 @@ func TestManagerPrepareBackupErrorsHandled(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil, nil)
-	_, err := mgr.PrepareBackup(context.Background(), &v1.Plan{
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil)
+	_, _, err := mgr.ResolveBackupPaths(context.Background(), &v1.Plan{
 		Id:     "p",
 		Repo:   "r",
 		Docker: &v1.DockerPlanConfig{Containers: []*v1.DockerContainerTarget{{ContainerName: "c", AutoSyncMounts: true}}},
-	}, false)
+	})
 	if err == nil || errors.Is(err, ErrContainerNotFound) {
 		t.Fatalf("expected 500 inspect error, got %v", err)
 	}

@@ -87,7 +87,7 @@ func TestRestoreLiteralBrackets(t *testing.T) {
 
 	r := &v1.Repo{Id: "literal-brackets", Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}}
 	orchestrator := initRepoHelper(t, configForTest, r)
-	backup, err := orchestrator.Backup(context.Background(), &v1.Plan{Id: "test", Repo: r.Id, Paths: []string{source}}, false, nil)
+	backup, err := orchestrator.Backup(context.Background(), &v1.Plan{Id: "test", Repo: r.Id, Paths: []string{source}}, []string{source}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

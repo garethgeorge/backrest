@@ -159,7 +159,19 @@ func runApp() {
 			VersionProbe: rusticinstaller.GetRusticVersion,
 		})
 	}
-	orch, err := orchestrator.NewOrchestratorWithEngines(engines, configMgr, opLog, logStore)
+	dockerClient := docker.NewClientFromEnv()
+	dockerMgr := docker.NewManager(dockerClient, configMgr)
+	hookRegistry := types.DefaultRegistry().Clone()
+	hookRegistry.RegisterHandler(types.NewDockerHandler(dockerClient))
+
+	orch, err := orchestrator.NewOrchestratorWithEngines(
+		engines,
+		configMgr,
+		opLog,
+		logStore,
+		orchestrator.WithBackupPathResolver(dockerMgr),
+		orchestrator.WithHookRegistry(hookRegistry),
+	)
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}
@@ -177,10 +189,6 @@ func runApp() {
 	}
 	syncMgr := syncapi.NewSyncManager(configMgr, opLog, orch, peerStateManager)
 	authenticator := newAuthenticator(configMgr)
-	dockerClient := docker.NewClientFromEnv()
-	types.SetDockerClient(dockerClient)
-	dockerMgr := docker.NewManager(dockerClient, configMgr, orch)
-	orch.SetBackupPreparer(dockerMgr)
 
 	// Start background services
 	var wg sync.WaitGroup
@@ -364,8 +372,7 @@ func newServer(
 	dockerProvider api.DockerProvider,
 ) *http.Server {
 	// API Handlers
-	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore)
-	apiBackrestHandler.SetDockerProvider(dockerProvider)
+	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)

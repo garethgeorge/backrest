@@ -15,6 +15,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/eventemitter"
+	"github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -62,7 +63,8 @@ type Orchestrator struct {
 	stopped                 bool
 	logStore                *logstore.LogStore
 	engines                 *repo.EngineRegistry
-	backupPreparer          tasks.BackupPreparer
+	backupPathResolver      tasks.BackupPathResolver
+	hookRegistry            *types.HandlerRegistry
 	pausedPlans             map[string]time.Time // in-memory planID -> pausedUntil; protected by mu.
 	OnRuntimeStateChange    eventemitter.EventEmitter[struct{}]
 
@@ -149,13 +151,30 @@ func (st stContainer) Less(other stContainer) bool {
 	return st.ScheduledTask.Less(other.ScheduledTask)
 }
 
-func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
+// Option configures optional dependencies on an Orchestrator during construction.
+type Option func(*Orchestrator)
+
+// WithBackupPathResolver configures an optional BackupPathResolver (e.g. Docker container mount resolution).
+func WithBackupPathResolver(r tasks.BackupPathResolver) Option {
+	return func(o *Orchestrator) {
+		o.backupPathResolver = r
+	}
+}
+
+// WithHookRegistry configures the hook HandlerRegistry used when executing hooks.
+func WithHookRegistry(r *types.HandlerRegistry) Option {
+	return func(o *Orchestrator) {
+		o.hookRegistry = r
+	}
+}
+
+func NewOrchestrator(resticBin string, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore, opts ...Option) (*Orchestrator, error) {
 	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{BinPath: resticBin})
-	return NewOrchestratorWithEngines(engines, cfgMgr, log, logStore)
+	return NewOrchestratorWithEngines(engines, cfgMgr, log, logStore, opts...)
 }
 
 // NewOrchestratorWithEngines creates an Orchestrator backed by the given EngineRegistry.
-func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore) (*Orchestrator, error) {
+func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.ConfigManager, log *oplog.OpLog, logStore *logstore.LogStore, opts ...Option) (*Orchestrator, error) {
 	if engines == nil {
 		engines = repo.NewEngineRegistry()
 	}
@@ -171,9 +190,15 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		taskCancel:              make(map[int64]context.CancelFunc),
 		taskCancelStatus:        make(map[int64]v1.OperationStatus),
 		engines:                 engines,
+		hookRegistry:            types.DefaultRegistry(),
 		pausedPlans:             make(map[string]time.Time),
 		reconcileInitialBackoff: defaultReconcileInitialBackoff,
 		reconcileTrigger:        make(chan struct{}, 1),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(o)
+		}
 	}
 
 	// verify the operation log and mark any incomplete operations as failed.
@@ -1446,13 +1471,6 @@ func (o *Orchestrator) Config() *v1.Config {
 		return nil
 	}
 	return proto.Clone(o.config).(*v1.Config)
-}
-
-// SetBackupPreparer configures an optional BackupPreparer (e.g. Docker container mount preparation).
-func (o *Orchestrator) SetBackupPreparer(p tasks.BackupPreparer) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.backupPreparer = p
 }
 
 // prunePausedPlansLocked deletes expired in-memory plan pauses. Caller must hold o.mu.

@@ -25,9 +25,20 @@ type HandlerRegistry struct {
 	actionHandlers map[reflect.Type]Handler
 }
 
-// RegisterHandler registers a handler with the default registry.
+// RegisterHandler registers a handler with the registry.
 func (r *HandlerRegistry) RegisterHandler(handler Handler) {
 	r.actionHandlers[handler.ActionType()] = handler
+}
+
+// Clone returns a shallow copy of the registry so per-instance overrides do not mutate the default registry.
+func (r *HandlerRegistry) Clone() *HandlerRegistry {
+	cloned := &HandlerRegistry{
+		actionHandlers: make(map[reflect.Type]Handler, len(r.actionHandlers)),
+	}
+	for k, v := range r.actionHandlers {
+		cloned.actionHandlers[k] = v
+	}
+	return cloned
 }
 
 func (r *HandlerRegistry) GetHandler(hook *v1.Hook) (Handler, error) {

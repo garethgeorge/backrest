@@ -645,15 +645,14 @@ func TestReconcileExternalConfig_DockerRuntimeDefaults(t *testing.T) {
 		t.Fatalf("expected external override on redis with compose_service preserved, got %+v", redisTarget)
 	}
 
-	wantPaths := []string{"/custom/redis", "/var/lib/docker/volumes/pgdata/_data"}
-	if len(plan.Paths) != len(wantPaths) || plan.Paths[0] != wantPaths[0] || plan.Paths[1] != wantPaths[1] {
-		t.Fatalf("expected plan.Paths=%v, got %v", wantPaths, plan.Paths)
+	if len(plan.Paths) != 0 {
+		t.Fatalf("expected plan.Paths to remain empty when omitted in external config, got %v", plan.Paths)
 	}
 
 	sparse := extractRuntimeState(merged, external)
 	sparsePlan := FindPlan(sparse, "docker-plan")
-	if sparsePlan == nil || len(sparsePlan.Paths) != 2 {
-		t.Fatalf("expected unpinned plan paths persisted in sparse runtime state, got %+v", sparsePlan)
+	if sparsePlan == nil || len(sparsePlan.Paths) != 0 {
+		t.Fatalf("expected plan.Paths omitted from sparse runtime state, got %+v", sparsePlan)
 	}
 	// redis had ComposeProject & CachedDirectPaths pinned in external, so sparse retains only unpinned ComposeService.
 	var sparseRedis *v1.DockerContainerTarget
@@ -774,7 +773,6 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 		if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 			FindRepo(c, "repo-unpinned").Guid = newGUID
 			plan := FindPlan(c, "plan-docker")
-			plan.Paths = []string{"/var/lib/docker/volumes/pg/_data"}
 			plan.Docker.Containers[0].ComposeProject = "immich"
 			plan.Docker.Containers[0].ComposeService = "db"
 			plan.Docker.Containers[0].CachedDirectPaths = []string{"/var/lib/docker/volumes/pg/_data"}
@@ -839,6 +837,10 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 		{
 			name:   "rejects pinned plan paths change",
 			mutate: func(c *v1.Config) { FindPlan(c, "plan-pinned").Paths = []string{"/other"} },
+		},
+		{
+			name:   "rejects docker plan paths change",
+			mutate: func(c *v1.Config) { FindPlan(c, "plan-docker").Paths = []string{"/var/lib/docker/volumes/pg/_data"} },
 		},
 		{
 			name:   "rejects pinned docker composeProject change",

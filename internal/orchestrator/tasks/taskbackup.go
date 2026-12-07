@@ -15,7 +15,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
-	"google.golang.org/protobuf/proto"
 )
 
 var maxBackupErrorHistoryLength = 20 // arbitrary limit on the number of file read errors recorded in a backup operation to prevent it from growing too large.
@@ -180,40 +179,16 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})
 	}
 
-	effectivePlan := plan
-	var prepWarnings []string
-	var prepCleanup func() error
-	var cleanupOnce sync.Once
-	var cleanupErr error
-	runCleanup := func() {
-		cleanupOnce.Do(func() {
-			if prepCleanup != nil {
-				cleanupErr = prepCleanup()
-			}
-		})
-	}
-	defer runCleanup()
-
-	if provider, ok := runner.(BackupPreparerProvider); ok {
-		if preparer := provider.BackupPreparer(); preparer != nil {
-			prep, prepErr := preparer.PrepareBackup(ctx, plan, t.dryRun)
-			if prepErr != nil {
-				return notifyError(fmt.Errorf("prepare backup: %w", prepErr), HookVars{})
-			}
-			if prep != nil {
-				prepWarnings = prep.Warnings
-				prepCleanup = prep.Cleanup
-				effectivePlan = proto.Clone(plan).(*v1.Plan)
-				effectivePlan.Paths = prep.Paths
-			}
-		}
+	paths, resolveWarnings, err := runner.ResolveBackupPaths(ctx, plan)
+	if err != nil {
+		return notifyError(fmt.Errorf("resolve backup paths: %w", err), HookVars{})
 	}
 
 	var sendWg sync.WaitGroup
 	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
 	var lastFiles []string
 	fileErrorCount := 0
-	summary, err := repo.Backup(ctx, effectivePlan, t.dryRun, func(entry *restic.BackupProgressEntry) {
+	summary, err := repo.Backup(ctx, plan, paths, t.dryRun, func(entry *restic.BackupProgressEntry) {
 		sendWg.Wait()
 		if entry.MessageType == "status" {
 			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
@@ -257,11 +232,6 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		}()
 	})
 	sendWg.Wait()
-
-	runCleanup()
-	if cleanupErr != nil {
-		l.Warn("backup preparation cleanup failed", zap.Error(cleanupErr))
-	}
 
 	if summary == nil {
 		summary = &restic.BackupProgressEntry{}
@@ -332,13 +302,8 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		}
 	}
 
-	if len(prepWarnings) > 0 {
-		var warnMsg string
-		if len(prepWarnings) == 1 {
-			warnMsg = prepWarnings[0]
-		} else {
-			warnMsg = fmt.Sprintf("Skipped %d unreadable mount(s):\n%s", len(prepWarnings), strings.Join(prepWarnings, "\n"))
-		}
+	if len(resolveWarnings) > 0 {
+		warnMsg := strings.Join(resolveWarnings, "\n")
 		op.Status = v1.OperationStatus_STATUS_WARNING
 		if op.DisplayMessage != "" {
 			op.DisplayMessage += "\n" + warnMsg
@@ -352,7 +317,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		}
 	}
 
-	if err == nil && len(prepWarnings) == 0 {
+	if err == nil && len(resolveWarnings) == 0 {
 		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 	} else {
 		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)

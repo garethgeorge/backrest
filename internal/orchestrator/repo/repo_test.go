@@ -81,7 +81,7 @@ func TestBackup(t *testing.T) {
 
 			orchestrator := initRepoHelper(t, configForTest, tc.repo)
 
-			summary, err := orchestrator.Backup(context.Background(), tc.plan, false, nil)
+			summary, err := orchestrator.Backup(context.Background(), tc.plan, tc.plan.Paths, false, nil)
 			if err != nil {
 				t.Fatalf("backup error: %v", err)
 			}
@@ -130,7 +130,7 @@ func TestRestore(t *testing.T) {
 	orchestrator := initRepoHelper(t, configForTest, r)
 
 	// Create a backup of the single file
-	summary, err := orchestrator.Backup(context.Background(), plan, false, nil)
+	summary, err := orchestrator.Backup(context.Background(), plan, plan.Paths, false, nil)
 	if err != nil {
 		t.Fatalf("backup error: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestSnapshotParenting(t *testing.T) {
 	for _, plan := range plans {
 		eg.Go(func() error {
 			for i := 0; i < 2; i++ {
-				summary, err := orchestrator.Backup(context.Background(), plan, false, nil)
+				summary, err := orchestrator.Backup(context.Background(), plan, plan.Paths, false, nil)
 				if err != nil {
 					return fmt.Errorf("failed to backup plan %s: %v", plan.Id, err)
 				}
@@ -451,7 +451,7 @@ func TestRestoreAmbiguity(t *testing.T) {
 
 	orchestrator := initRepoHelper(t, configForTest, r)
 
-	summary, err := orchestrator.Backup(context.Background(), plan, false, nil)
+	summary, err := orchestrator.Backup(context.Background(), plan, plan.Paths, false, nil)
 	if err != nil {
 		t.Fatalf("backup error: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestForgetKeepAllAndInvalidPolicies(t *testing.T) {
 	orchestrator := initRepoHelper(t, configForTest, r)
 
 	for i := 0; i < 2; i++ {
-		if _, err := orchestrator.Backup(context.Background(), plan, false, nil); err != nil {
+		if _, err := orchestrator.Backup(context.Background(), plan, plan.Paths, false, nil); err != nil {
 			t.Fatalf("backup %d error: %v", i, err)
 		}
 	}

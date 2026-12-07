@@ -73,7 +73,6 @@ import {
   normalizeContainerName,
   recomputeTargetDirectPaths,
   targetFromContainer,
-  unionPlanDirectPaths,
   type DockerPlanJson,
 } from "../containers/dockerPlanUtils";
 import {
@@ -121,7 +120,6 @@ const buildInitialPlanFormData = (
     };
     base.id = defaultDockerPlanId(seeded, existingPlanIds);
     base.docker = dockerCfg;
-    base.paths = unionPlanDirectPaths(dockerCfg);
   }
   return base;
 };
@@ -337,17 +335,9 @@ export const AddPlanModal = ({
             ...dockerCfg,
             containers: syncedTargets,
           };
-          const computedPaths = unionPlanDirectPaths(syncedDocker);
-          const allOfflineLegacy =
-            syncedTargets.every(
-              (t) => !containersByName[normalizeContainerName(t.containerName)],
-            ) &&
-            computedPaths.length === 0 &&
-            (formData.paths?.length ?? 0) > 0;
           submissionData = {
             ...formData,
             docker: syncedDocker,
-            paths: allOfflineLegacy ? formData.paths : computedPaths,
           };
         }
       }
@@ -592,29 +582,11 @@ export const AddPlanModal = ({
                 containersByName={containersByName}
                 otherPlansByContainer={otherPlansByContainer}
                 hidePicker={isRemoteEdit}
-                onChange={(nextDocker, nextPaths) => {
-                  setFormData((prev: any) => {
-                    if (isRemoteEdit) {
-                      return {
-                        ...prev,
-                        docker: nextDocker,
-                      };
-                    }
-                    const nextTargets = nextDocker.containers ?? [];
-                    const allOfflineLegacy =
-                      nextPaths.length === 0 &&
-                      nextTargets.every(
-                        (t) =>
-                          !containersByName[
-                            normalizeContainerName(t.containerName)
-                          ] && !(t.cachedDirectPaths?.length),
-                      );
-                    return {
-                      ...prev,
-                      docker: nextDocker,
-                      paths: allOfflineLegacy ? (prev.paths ?? []) : nextPaths,
-                    };
-                  });
+                onChange={(nextDocker) => {
+                  setFormData((prev: any) => ({
+                    ...prev,
+                    docker: nextDocker,
+                  }));
                 }}
               />
             ) : (
