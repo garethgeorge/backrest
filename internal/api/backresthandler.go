@@ -1169,6 +1169,42 @@ func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect
 	return connect.NewResponse(s.dockerProvider.ListContainers(ctx, req.Msg.GetForceRefresh())), nil
 }
 
+const maxPlanPauseDuration = 30 * 24 * time.Hour
+
+// PausePlan sets or clears an in-memory scheduled-backup pause for a plan.
+func (s *BackrestHandler) PausePlan(ctx context.Context, req *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error) {
+	planID := strings.TrimSpace(req.Msg.GetPlanId())
+	if planID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("plan_id is required"))
+	}
+	secs := req.Msg.GetDurationSeconds()
+	maxSecs := int64(maxPlanPauseDuration / time.Second)
+	if secs > maxSecs {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("duration_seconds must not exceed %d", maxSecs))
+	}
+	if s.orchestrator == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("orchestrator not available"))
+	}
+
+	var dur time.Duration
+	if secs > 0 {
+		dur = time.Duration(secs) * time.Second
+	}
+	state, err := s.orchestrator.PausePlan(planID, dur)
+	if err != nil {
+		return nil, withLookupCode(err)
+	}
+	return connect.NewResponse(state), nil
+}
+
+// GetRuntimeState returns ephemeral in-memory server state including active plan pauses, server clock, and timezone.
+func (s *BackrestHandler) GetRuntimeState(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.RuntimeState], error) {
+	if s.orchestrator == nil {
+		return connect.NewResponse(orchestrator.BuildRuntimeState(time.Now(), nil)), nil
+	}
+	return connect.NewResponse(s.orchestrator.RuntimeState()), nil
+}
+
 // withLookupCode tags err with connect.CodeNotFound when it stems from a missing
 // repo or plan lookup (orchestrator.ErrRepoNotFound / ErrPlanNotFound), preserving
 // the original message. Other errors are returned unchanged.

@@ -480,5 +480,96 @@ describe("SidebarContainersSection", () => {
     );
     expect(caddyBtn).toBeDisabled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const toggle = screen.getByTestId("sidebar-unprotected-toggle");
+    const refreshBtn = screen.getByTestId("sidebar-containers-refresh");
+    expect(toggle.parentElement).toBe(refreshBtn.parentElement);
+    vi.mocked(backrestService.listDockerContainers).mockClear();
+    await user.click(refreshBtn);
+    await waitFor(() => {
+      expect(backrestService.listDockerContainers).toHaveBeenCalledWith(
+        expect.objectContaining({ forceRefresh: true }),
+      );
+    });
+  });
+
+  it("places refresh inline with unprotected toggle when containerPlans is empty in read-only mode and hides when 0 containers", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "c-web",
+            name: "demo-web",
+            image: "nginx:alpine",
+            state: "running",
+          }),
+        ],
+      }),
+    );
+
+    const repo = makeRepo({ id: "r1", guid: "g1" });
+    const config = makeConfig({ repos: [repo], plans: [] });
+
+    const { user, unmount } = renderWithProviders(
+      <AccordionRoot multiple defaultValue={["containers"]}>
+        <SidebarContainersSection
+          containerPlans={[]}
+          reposById={{ r1: repo }}
+          isActive={() => false}
+          onNav={vi.fn()}
+        />
+      </AccordionRoot>,
+      {
+        config,
+        capabilities: makeCapabilities({ configReadOnly: true }),
+      },
+    );
+
+    const toggle = await screen.findByTestId("sidebar-unprotected-toggle");
+    const refreshBtn = screen.getByTestId("sidebar-containers-refresh");
+    expect(
+      screen.queryByTestId("sidebar-add-container-plan"),
+    ).not.toBeInTheDocument();
+    expect(toggle.parentElement).toBe(refreshBtn.parentElement);
+
+    vi.mocked(backrestService.listDockerContainers).mockClear();
+    await user.click(refreshBtn);
+    await waitFor(() => {
+      expect(backrestService.listDockerContainers).toHaveBeenCalledWith(
+        expect.objectContaining({ forceRefresh: true }),
+      );
+    });
+
+    unmount();
+    resetDockerContainersStore();
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [],
+      }),
+    );
+
+    renderWithProviders(
+      <AccordionRoot multiple defaultValue={["containers"]}>
+        <SidebarContainersSection
+          containerPlans={[]}
+          reposById={{ r1: repo }}
+          isActive={() => false}
+          onNav={vi.fn()}
+        />
+      </AccordionRoot>,
+      {
+        config,
+        capabilities: makeCapabilities({ configReadOnly: true }),
+      },
+    );
+
+    await waitFor(() => {
+      expect(backrestService.listDockerContainers).toHaveBeenCalled();
+    });
+    expect(screen.queryByText(m.app_menu_containers())).not.toBeInTheDocument();
   });
 });

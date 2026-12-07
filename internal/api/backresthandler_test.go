@@ -4506,12 +4506,157 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
 		}
 
-		// Operational RPCs (e.g. Backup, DoRepoTask) still work in external config mode.
+		// Operational RPCs (e.g. Backup, DoRepoTask, PausePlan) still work in external config mode.
 		if _, err := sut.handler.Backup(orchCtx, connect.NewRequest(&v1.BackupRequest{Value: "p1"})); err != nil {
 			t.Fatalf("Backup in external config mode failed: %v", err)
 		}
 		if _, err := sut.handler.DoRepoTask(orchCtx, connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "r1", Task: v1.DoRepoTaskRequest_TASK_INDEX_SNAPSHOTS})); err != nil {
 			t.Fatalf("DoRepoTask in external config mode failed: %v", err)
 		}
+
+		// Timed in-memory plan pause & resume also work in read-only external config mode
+		// without modifying config.json on disk.
+		diskBeforePause, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("ReadFile(config.json): %v", err)
+		}
+		pauseResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+			PlanId:          "p1",
+			DurationSeconds: 3600,
+		}))
+		if err != nil {
+			t.Fatalf("PausePlan in external config mode failed: %v", err)
+		}
+		if pauseResp.Msg.PausedPlansUntilMs["p1"] <= 0 {
+			t.Fatalf("expected positive PausedPlansUntilMs for p1, got %v", pauseResp.Msg.PausedPlansUntilMs)
+		}
+		if pauseResp.Msg.ServerTimeMs <= 0 || pauseResp.Msg.ServerTimezone == "" {
+			t.Fatalf("expected server clock & timezone metadata, got %+v", pauseResp.Msg)
+		}
+		statesResp, err := sut.handler.GetRuntimeState(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil || statesResp.Msg.PausedPlansUntilMs["p1"] != pauseResp.Msg.PausedPlansUntilMs["p1"] {
+			t.Fatalf("GetRuntimeState: resp=%+v err=%v", statesResp, err)
+		}
+		if statesResp.Msg.ServerTimeMs <= 0 || statesResp.Msg.ServerTimezone == "" {
+			t.Fatalf("expected server clock & timezone metadata in GetRuntimeState, got %+v", statesResp.Msg)
+		}
+		resumeResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+			PlanId:          "p1",
+			DurationSeconds: 0,
+		}))
+		if err != nil {
+			t.Fatalf("PausePlan(resume) in external config mode failed: %v", err)
+		}
+		if _, stillPaused := resumeResp.Msg.PausedPlansUntilMs["p1"]; stillPaused {
+			t.Fatalf("expected p1 resumed, got %v", resumeResp.Msg.PausedPlansUntilMs)
+		}
+		diskAfterPause, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("ReadFile(config.json) after pause: %v", err)
+		}
+		if string(diskBeforePause) != string(diskAfterPause) {
+			t.Fatalf("PausePlan/Resume must not modify sparse config.json on disk")
+		}
 	})
+}
+
+func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	guid := strings.Repeat("a", 64)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "pause-api-test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "r1",
+				Guid:     guid,
+				Uri:      t.TempDir(),
+				Password: "pw",
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:    "p1",
+				Repo:  "r1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Cron{Cron: "*/5 * * * *"},
+					Clock:    v1.Schedule_CLOCK_UTC,
+				},
+			},
+		},
+	}))
+
+	// Empty plan_id -> InvalidArgument.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "  ", DurationSeconds: 60})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("empty plan_id: got code %v (err=%v), want CodeInvalidArgument", connect.CodeOf(err), err)
+	}
+	// Excessive duration (> 30 days) -> InvalidArgument.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "p1", DurationSeconds: 31 * 24 * 3600})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("excessive duration: got code %v (err=%v), want CodeInvalidArgument", connect.CodeOf(err), err)
+	}
+	// Unknown plan -> NotFound.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "missing", DurationSeconds: 60})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("missing plan: got code %v (err=%v), want CodeNotFound", connect.CodeOf(err), err)
+	}
+
+	// Capture unpaused next backup timestamp, pause for 2 hours, verify RuntimeState + delayed next run.
+	beforeSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard before pause: %v", err)
+	}
+	if len(beforeSummary.Msg.PlanSummaries) != 1 {
+		t.Fatalf("unexpected initial plan summary: %+v", beforeSummary.Msg.PlanSummaries)
+	}
+	beforeNextMs := beforeSummary.Msg.PlanSummaries[0].NextBackupTimeMs
+
+	pauseResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+		PlanId:          "p1",
+		DurationSeconds: 7200,
+	}))
+	if err != nil {
+		t.Fatalf("PausePlan: %v", err)
+	}
+	pausedUntilMs := pauseResp.Msg.PausedPlansUntilMs["p1"]
+	if pausedUntilMs <= time.Now().UnixMilli() {
+		t.Fatalf("expected pausedUntilMs in future, got %d", pausedUntilMs)
+	}
+	if pauseResp.Msg.ServerTimeMs <= 0 || pauseResp.Msg.ServerTimezone == "" {
+		t.Fatalf("expected ServerTimeMs and ServerTimezone, got %+v", pauseResp.Msg)
+	}
+
+	rtResp, err := sut.handler.GetRuntimeState(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetRuntimeState: %v", err)
+	}
+	if rtResp.Msg.PausedPlansUntilMs["p1"] != pausedUntilMs {
+		t.Fatalf("expected GetRuntimeState PausedPlansUntilMs[p1]=%d, got %d", pausedUntilMs, rtResp.Msg.PausedPlansUntilMs["p1"])
+	}
+
+	pausedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard while paused: %v", err)
+	}
+	ps := pausedSummary.Msg.PlanSummaries[0]
+	if ps.NextBackupTimeMs < pausedUntilMs || ps.NextBackupTimeMs <= beforeNextMs {
+		t.Fatalf("expected delayed NextBackupTimeMs >= %d and > %d, got %d", pausedUntilMs, beforeNextMs, ps.NextBackupTimeMs)
+	}
+
+	// Resume clears RuntimeState pause and restores earlier next backup time.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+		PlanId:          "p1",
+		DurationSeconds: 0,
+	})); err != nil {
+		t.Fatalf("PausePlan(resume): %v", err)
+	}
+	resumedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard after resume: %v", err)
+	}
+	rs := resumedSummary.Msg.PlanSummaries[0]
+	if rs.NextBackupTimeMs >= pausedUntilMs {
+		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
+	}
 }

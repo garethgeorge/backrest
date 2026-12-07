@@ -108,6 +108,19 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		return NeverScheduledTask, fmt.Errorf("resolving schedule: %w", err)
 	}
 
+	if pauseProvider, ok := runner.(PlanPauseProvider); ok {
+		if pausedUntil := pauseProvider.PlanPausedUntil(t.PlanID()); pausedUntil.After(nextRun) {
+			if _, isCron := plan.Schedule.GetSchedule().(*v1.Schedule_Cron); isCron && plan.Schedule.GetClock() != v1.Schedule_CLOCK_LAST_RUN_TIME {
+				nextRun, err = protoutil.ResolveSchedule(plan.Schedule, lastRan, pausedUntil)
+				if err != nil {
+					return NeverScheduledTask, fmt.Errorf("resolving schedule after pause: %w", err)
+				}
+			} else {
+				nextRun = pausedUntil
+			}
+		}
+	}
+
 	return ScheduledTask{
 		RunAt: nextRun,
 		Op: &v1.Operation{

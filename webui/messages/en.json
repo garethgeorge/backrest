@@ -861,8 +861,8 @@
   "add_repo_modal_command_priority_extra_flags_and_raw_rustic_options": "Command priority, extra flags, and raw rustic options.",
   "repo_command_tooltip_rustic": "Run a rustic command e.g. 'snapshots' or 'repoinfo'",
   "repo_badge_rustic_experimental": "rustic (experimental)",
-  "external_config_banner": "Configuration is managed externally and is read-only in the UI. Edit your external config file and send SIGHUP (or restart Backrest) to apply changes.",
-  "external_config_modal_notice": "This configuration is managed externally and cannot be modified here. Update your external config file and reload Backrest to make changes.",
+  "external_config_banner": "Configuration is externally managed and read-only. Edit your external config file to make changes.",
+  "external_config_modal_notice": "Configuration is externally managed and read-only. Edit your external config file to make changes.",
   "external_config_pairing_disabled": "Dynamic pairing tokens are disabled while external config mode is active. Declare peers statically in your external config file.",
   "app_menu_view_plan": "View Plan",
   "app_menu_view_repo": "View Repo",
@@ -874,5 +874,15 @@
   "secret_ref_err_empty": "Empty secret reference $\\{\\}",
   "secret_ref_err_empty_file_path": "Empty path in $\\{file:...\\} reference",
   "secret_ref_err_nested_file": "Nested $\\{file:...\\} reference is not allowed",
-  "secret_ref_err_invalid_var": "Invalid secret variable name"
+  "secret_ref_err_invalid_var": "Invalid secret variable name",
+  "plan_paused_until": "Paused until {time}",
+  "plan_action_resume": "Resume Schedule",
+  "plan_action_pause_1h": "Pause 1 hour",
+  "plan_action_pause_6h": "Pause 6 hours",
+  "plan_action_pause_24h": "Pause 24 hours",
+  "plan_action_pause_7d": "Pause 7 days",
+  "plan_paused_toast": "Scheduled backups paused until {time}",
+  "plan_resumed_toast": "Scheduled backups resumed",
+  "plan_error_pause": "Failed to pause plan: ",
+  "plan_error_resume": "Failed to resume plan: "
 }

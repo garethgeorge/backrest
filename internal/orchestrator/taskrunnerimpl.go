@@ -168,6 +168,10 @@ func (t *taskRunnerImpl) BackupPreparer() tasks.BackupPreparer {
 	return t.orchestrator.backupPreparer
 }
 
+func (t *taskRunnerImpl) PlanPausedUntil(planID string) time.Time {
+	return t.orchestrator.PlanPausedUntil(planID)
+}
+
 func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {
 	_, err := t.orchestrator.ScheduleTask(task, priority)
 	return err

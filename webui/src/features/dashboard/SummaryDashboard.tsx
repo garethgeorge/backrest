@@ -17,6 +17,7 @@ import {
   FiAlertTriangle,
   FiCheck,
   FiDatabase,
+  FiPauseCircle,
   FiRefreshCw,
   FiServer,
 } from "react-icons/fi";
@@ -56,6 +57,7 @@ import { EmptyState } from "../../components/ui/empty-state";
 import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
 import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
+import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
 import * as m from "../../paraglide/messages";
 import { HistoryStrip } from "./HistoryStrip";
 
@@ -680,6 +682,9 @@ const PlanCard = ({
   const schedLine = scheduleText(planCfg?.schedule);
   const destLabel = planCfg?.repo ?? "";
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
+  const runtimeState = useRuntimeState();
+  const pausedUntilMs = runtimeState.pausedPlansUntilMs[summary.id] ?? 0;
+  const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
   const protectedBytes = Number(summary.protectedBytes);
   const lastUploadBytes = Number(summary.recentBackups?.bytesAdded[0] ?? 0);
 
@@ -704,6 +709,14 @@ const PlanCard = ({
       historyBuckets={summary.historyLast30days}
       retentionTextLine={retLine}
     >
+      {isPaused && (
+        <Box mt={2}>
+          <StatusPill size="xs" tone="warn" icon={<FiPauseCircle />}>
+            {m.plan_paused_until({ time: formatTime(pausedUntilMs) })}
+          </StatusPill>
+        </Box>
+      )}
+
       {/* Progress bar when running */}
       {running && (
         <>

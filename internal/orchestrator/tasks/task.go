@@ -47,6 +47,11 @@ type BackupPreparerProvider interface {
 	BackupPreparer() BackupPreparer
 }
 
+// PlanPauseProvider is optionally implemented by a TaskRunner to report active in-memory plan pauses.
+type PlanPauseProvider interface {
+	PlanPausedUntil(planID string) time.Time
+}
+
 var NeverScheduledTask = ScheduledTask{}
 
 const (

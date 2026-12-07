@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +62,7 @@ type Orchestrator struct {
 	logStore                *logstore.LogStore
 	engines                 *repo.EngineRegistry
 	backupPreparer          tasks.BackupPreparer
+	pausedPlans             map[string]time.Time // in-memory planID -> pausedUntil; protected by mu.
 
 	taskCancelMu sync.Mutex
 	taskCancel   map[int64]context.CancelFunc
@@ -165,6 +169,7 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		taskCancel:              make(map[int64]context.CancelFunc),
 		taskCancelStatus:        make(map[int64]v1.OperationStatus),
 		engines:                 engines,
+		pausedPlans:             make(map[string]time.Time),
 		reconcileInitialBackoff: defaultReconcileInitialBackoff,
 		reconcileTrigger:        make(chan struct{}, 1),
 	}
@@ -465,6 +470,12 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error
 	}
 	o.config = proto.Clone(cfg).(*v1.Config)
 	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
+	o.prunePausedPlansLocked(o.curTime())
+	for planID := range o.pausedPlans {
+		if config.FindPlan(o.config, planID) == nil {
+			delete(o.pausedPlans, planID)
+		}
+	}
 	o.mu.Unlock()
 
 	return o.scheduleDefaultTasksLocked(cfg)
@@ -1431,4 +1442,141 @@ func (o *Orchestrator) SetBackupPreparer(p tasks.BackupPreparer) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.backupPreparer = p
+}
+
+// prunePausedPlansLocked deletes expired in-memory plan pauses. Caller must hold o.mu.
+func (o *Orchestrator) prunePausedPlansLocked(now time.Time) {
+	for id, until := range o.pausedPlans {
+		if !until.After(now) {
+			delete(o.pausedPlans, id)
+		}
+	}
+}
+
+// PlanPausedUntil returns the active in-memory pause expiration for planID, or
+// the zero time if not paused or expired.
+func (o *Orchestrator) PlanPausedUntil(planID string) time.Time {
+	now := o.curTime()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	until, ok := o.pausedPlans[planID]
+	if !ok || !until.After(now) {
+		delete(o.pausedPlans, planID)
+		return time.Time{}
+	}
+	return until
+}
+
+func serverTimezoneName(now time.Time) string {
+	if loc := now.Location().String(); loc != "" && loc != "Local" {
+		return loc
+	}
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		return strings.TrimPrefix(tz, ":")
+	}
+	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
+		if _, iana, ok := strings.Cut(filepath.ToSlash(target), "zoneinfo/"); ok && iana != "" {
+			return iana
+		}
+	}
+	name, _ := now.Zone()
+	return name
+}
+
+// BuildRuntimeState snapshots ephemeral runtime state alongside server clock and timezone metadata.
+func BuildRuntimeState(now time.Time, pausedPlans map[string]int64) *v1.RuntimeState {
+	_, offset := now.Zone()
+	return &v1.RuntimeState{
+		PausedPlansUntilMs:          pausedPlans,
+		ServerTimeMs:                now.UnixMilli(),
+		ServerTimezone:              serverTimezoneName(now),
+		ServerTimezoneOffsetSeconds: int32(offset),
+	}
+}
+
+// RuntimeState returns ephemeral in-memory server state (active plan pauses,
+// server wall clock, and timezone metadata), pruning any expired entries.
+func (o *Orchestrator) RuntimeState() *v1.RuntimeState {
+	now := o.curTime()
+	o.mu.Lock()
+	o.prunePausedPlansLocked(now)
+	paused := make(map[string]int64, len(o.pausedPlans))
+	for id, until := range o.pausedPlans {
+		paused[id] = until.UnixMilli()
+	}
+	o.mu.Unlock()
+	return BuildRuntimeState(now, paused)
+}
+
+// PausePlan sets or clears an in-memory scheduled-backup pause for planID and
+// immediately reschedules that plan's default backup task. Passing duration <= 0
+// clears any active pause.
+func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.RuntimeState, error) {
+	o.scheduleMu.Lock()
+	now := o.curTime()
+
+	o.mu.Lock()
+	plan := config.FindPlan(o.config, planID)
+	if plan == nil {
+		o.mu.Unlock()
+		o.scheduleMu.Unlock()
+		return nil, fmt.Errorf("pause plan %q: %w", planID, ErrPlanNotFound)
+	}
+	plan = proto.Clone(plan).(*v1.Plan)
+	var repoProto *v1.Repo
+	if r := config.FindRepo(o.config, plan.Repo); r != nil {
+		repoProto = proto.Clone(r).(*v1.Repo)
+	}
+	instanceID := o.config.GetInstance()
+	stopped := o.stopped
+
+	if o.pausedPlans == nil {
+		o.pausedPlans = make(map[string]time.Time)
+	}
+	if duration <= 0 {
+		delete(o.pausedPlans, planID)
+	} else {
+		o.pausedPlans[planID] = now.Add(duration)
+	}
+	o.prunePausedPlansLocked(now)
+	states := make(map[string]int64, len(o.pausedPlans))
+	for id, until := range o.pausedPlans {
+		states[id] = until.UnixMilli()
+	}
+	o.mu.Unlock()
+
+	var discarded []discardedTask
+	var scheduleErr error
+	if o.OpLog != nil && repoProto != nil && !stopped {
+		o.taskQueue.Filter(func(c *stContainer) bool {
+			if c.isDefault && c.Task != nil && c.Task.Type() == "backup" && c.Task.PlanID() == plan.GetId() {
+				discarded = append(discarded, discardedTask{
+					container: *c,
+					err:       fmt.Errorf("%w: plan pause updated", &tasks.TaskCancelledError{}),
+				})
+				return false
+			}
+			return true
+		})
+		for _, d := range discarded {
+			o.untrackScheduledBackupLocked(d.container.Op)
+		}
+		o.cleanupDiscardedOps(discarded)
+
+		key := backupKey{instanceID: instanceID, repoGUID: repoProto.GetGuid(), planID: plan.GetId()}
+		running := false
+		for _, activeKey := range o.scheduledBackupOps {
+			if activeKey == key {
+				running = true
+				break
+			}
+		}
+		if !running {
+			_, scheduleErr = o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repoProto, plan), tasks.TaskPriorityDefault, true)
+		}
+	}
+	o.scheduleMu.Unlock()
+
+	o.notifyDiscardedTasks(discarded)
+	return BuildRuntimeState(now, states), scheduleErr
 }

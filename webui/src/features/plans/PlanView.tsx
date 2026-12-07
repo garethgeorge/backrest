@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
-import { FiDatabase, FiEdit2, FiEye } from "react-icons/fi";
+import { FiDatabase, FiEdit2, FiEye, FiPauseCircle, FiPlay } from "react-icons/fi";
 import {
   Plan,
   RetentionPolicy,
@@ -28,7 +28,7 @@ import { ResourceActionHeader } from "../../components/common/ResourceActionHead
 import { StatusPill } from "../../components/common/StatusPill";
 import { Button } from "../../components/ui/button";
 import { Link } from "../../components/ui/link";
-import { MenuItem } from "../../components/ui/menu";
+import { MenuItem, MenuSeparator } from "../../components/ui/menu";
 import {
   TabsContent,
   TabsList,
@@ -36,12 +36,18 @@ import {
   TabsTrigger,
 } from "../../components/ui/tabs";
 import { MAX_OPERATION_HISTORY } from "../../constants";
+import { formatTime } from "../../lib/formatting";
 import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
 import { DockerContainerBanner } from "../containers/DockerPlanControls";
 import { normalizeContainerName } from "../containers/dockerPlanUtils";
 import { useDockerContainers } from "../containers/useDockerContainers";
+import {
+  estimatedServerNowMs,
+  setPlanPause,
+  useRuntimeState,
+} from "../../state/runtimeState";
 
 /** Formats a Schedule proto into a concise human-readable summary. */
 export const formatScheduleSummary = (schedule?: Schedule): string | null => {
@@ -121,6 +127,14 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const configMutable = canMutateConfig(useCapabilities());
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
+  const runtimeState = useRuntimeState();
+  const pausedUntilMs = runtimeState.pausedPlansUntilMs[plan.id] ?? 0;
+  const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
+  const hasActiveSchedule = Boolean(
+    plan.schedule &&
+      plan.schedule.schedule.case !== undefined &&
+      plan.schedule.schedule.case !== "disabled",
+  );
   const { containers } = useDockerContainers(Boolean(plan.docker));
   const containersByName = useMemo(() => {
     const map: Record<string, DockerContainer> = {};
@@ -193,6 +207,31 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     );
   };
 
+  const handlePausePlan = async (durationSeconds: number) => {
+    try {
+      const untilMs = await setPlanPause(plan.id, durationSeconds);
+      alerts.success(
+        m.plan_paused_toast({
+          time: formatTime(
+            untilMs ||
+              estimatedServerNowMs(runtimeState) + durationSeconds * 1000,
+          ),
+        }),
+      );
+    } catch (e: any) {
+      alerts.error(formatErrorAlert(e, m.plan_error_pause()));
+    }
+  };
+
+  const handleResumePlan = async () => {
+    try {
+      await setPlanPause(plan.id, 0);
+      alerts.success(m.plan_resumed_toast());
+    } catch (e: any) {
+      alerts.error(formatErrorAlert(e, m.plan_error_resume()));
+    }
+  };
+
   if (!repo) {
     return (
       <Flex gap={4} align="center" wrap="wrap">
@@ -231,14 +270,27 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       <ResourceActionHeader
         title={plan.id}
         secondaryAction={
-          <Button
-            variant="outline"
-            onClick={handleEditPlan}
-            data-testid="plan-edit"
-          >
-            {configMutable ? <FiEdit2 /> : <FiEye />}
-            {configMutable ? m.app_menu_edit_plan() : m.app_menu_view_plan()}
-          </Button>
+          <Flex gap={2} align="center">
+            {isPaused && (
+              <Button
+                variant="outline"
+                colorPalette="orange"
+                onClick={handleResumePlan}
+                data-testid="plan-resume"
+              >
+                <FiPlay />
+                {m.plan_action_resume()}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              onClick={handleEditPlan}
+              data-testid="plan-edit"
+            >
+              {configMutable ? <FiEdit2 /> : <FiEye />}
+              {configMutable ? m.app_menu_edit_plan() : m.app_menu_view_plan()}
+            </Button>
+          </Flex>
         }
         primaryLabel={m.plan_button_backup()}
         onPrimaryClick={handleBackupNow}
@@ -266,6 +318,11 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
             {scheduleSummary && (
               <StatusPill size="xs" tone="neutral">
                 {scheduleSummary}
+              </StatusPill>
+            )}
+            {isPaused && (
+              <StatusPill size="xs" tone="warn" icon={<FiPauseCircle />}>
+                {m.plan_paused_until({ time: formatTime(pausedUntilMs) })}
               </StatusPill>
             )}
             {retentionSummary && (
@@ -303,6 +360,44 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
             <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
               {m.plan_button_clear_history()}
             </MenuItem>
+            {(hasActiveSchedule || isPaused) && (
+              <>
+                <MenuSeparator />
+                {isPaused && (
+                  <MenuItem value="resume-plan" onClick={handleResumePlan}>
+                    {m.plan_action_resume()}
+                  </MenuItem>
+                )}
+                {hasActiveSchedule && (
+                  <>
+                    <MenuItem
+                      value="pause-1h"
+                      onClick={() => handlePausePlan(3600)}
+                    >
+                      {m.plan_action_pause_1h()}
+                    </MenuItem>
+                    <MenuItem
+                      value="pause-6h"
+                      onClick={() => handlePausePlan(21600)}
+                    >
+                      {m.plan_action_pause_6h()}
+                    </MenuItem>
+                    <MenuItem
+                      value="pause-24h"
+                      onClick={() => handlePausePlan(86400)}
+                    >
+                      {m.plan_action_pause_24h()}
+                    </MenuItem>
+                    <MenuItem
+                      value="pause-7d"
+                      onClick={() => handlePausePlan(604800)}
+                    >
+                      {m.plan_action_pause_7d()}
+                    </MenuItem>
+                  </>
+                )}
+              </>
+            )}
           </>
         }
       />

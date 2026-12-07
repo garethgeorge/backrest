@@ -8,6 +8,7 @@ import {
 import {
   CapabilitiesResponseSchema,
   ListDockerContainersResponseSchema,
+  RuntimeStateSchema,
 } from "../../../gen/ts/v1/service_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
@@ -64,6 +65,8 @@ const defaultCapabilities = () =>
 export const backrestService = {
   getConfig: vi.fn(),
   getCapabilities: vi.fn(async () => defaultCapabilities()),
+  pausePlan: vi.fn(async () => create(RuntimeStateSchema, {})),
+  getRuntimeState: vi.fn(async () => create(RuntimeStateSchema, {})),
   setConfig: vi.fn(),
   setupSftp: vi.fn(),
   checkRepoExists: vi.fn(),
@@ -125,6 +128,12 @@ export const resetClientMocks = () => {
   backrestService.getLogs.mockImplementation(neverStream);
   backrestService.getCapabilities.mockImplementation(async () =>
     defaultCapabilities(),
+  );
+  backrestService.pausePlan.mockImplementation(async () =>
+    create(RuntimeStateSchema, {}),
+  );
+  backrestService.getRuntimeState.mockImplementation(async () =>
+    create(RuntimeStateSchema, {}),
   );
   backrestService.getOperations.mockImplementation(async () =>
     create(OperationListSchema, {}),
