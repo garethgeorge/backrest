@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/eventemitter"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -63,6 +64,7 @@ type Orchestrator struct {
 	engines                 *repo.EngineRegistry
 	backupPreparer          tasks.BackupPreparer
 	pausedPlans             map[string]time.Time // in-memory planID -> pausedUntil; protected by mu.
+	OnRuntimeStateChange    eventemitter.EventEmitter[struct{}]
 
 	taskCancelMu sync.Mutex
 	taskCancel   map[int64]context.CancelFunc
@@ -425,10 +427,13 @@ func (o *Orchestrator) curTime() time.Time {
 
 func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
 	o.scheduleMu.Lock()
-	discarded, err := o.applyConfigLocked(cfg)
+	discarded, prunedPaused, err := o.applyConfigLocked(cfg)
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
+	if prunedPaused {
+		o.OnRuntimeStateChange.Emit(struct{}{})
+	}
 	return err
 }
 
@@ -445,40 +450,46 @@ func (o *Orchestrator) RefreshConfig() error {
 		o.scheduleMu.Unlock()
 		return fmt.Errorf("get config: %w", err)
 	}
-	discarded, err := o.applyConfigLocked(cfg)
+	discarded, prunedPaused, err := o.applyConfigLocked(cfg)
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
+	if prunedPaused {
+		o.OnRuntimeStateChange.Emit(struct{}{})
+	}
 	return err
 }
 
-func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, error) {
+func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool, error) {
 	if cfg == nil {
-		return nil, errors.New("config is nil")
+		return nil, false, errors.New("config is nil")
 	}
 	cfg = withoutPendingRepos(cfg)
 	for _, repo := range cfg.Repos {
 		if repo.Guid == "" {
-			return nil, errors.New("guid is required for all repos")
+			return nil, false, errors.New("guid is required for all repos")
 		}
 	}
 
 	o.mu.Lock()
 	if o.config != nil && proto.Equal(o.config, cfg) {
 		o.mu.Unlock()
-		return nil, nil
+		return nil, false, nil
 	}
 	o.config = proto.Clone(cfg).(*v1.Config)
 	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
+	beforePaused := len(o.pausedPlans)
 	o.prunePausedPlansLocked(o.curTime())
 	for planID := range o.pausedPlans {
 		if config.FindPlan(o.config, planID) == nil {
 			delete(o.pausedPlans, planID)
 		}
 	}
+	prunedPaused := len(o.pausedPlans) != beforePaused
 	o.mu.Unlock()
 
-	return o.scheduleDefaultTasksLocked(cfg)
+	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	return discarded, prunedPaused, err
 }
 
 // withoutPendingRepos returns a copy of cfg without repos still waiting for
@@ -1578,5 +1589,6 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
+	o.OnRuntimeStateChange.Emit(struct{}{})
 	return BuildRuntimeState(now, states), scheduleErr
 }

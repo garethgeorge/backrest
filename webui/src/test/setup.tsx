@@ -101,4 +101,11 @@ afterEach(async () => {
   resetClientMocks();
   const { resetRuntimeStateStore } = await import("../state/runtimeState");
   resetRuntimeStateStore();
+  const { resetDockerContainersStore } =
+    await import("../features/containers/useDockerContainers");
+  resetDockerContainersStore();
+  const { resetPeerStatesStore } = await import("../state/peerStates");
+  resetPeerStatesStore();
+  const { resetStateEventsStore } = await import("../state/stateEvents");
+  resetStateEventsStore();
 });

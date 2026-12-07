@@ -47,6 +47,7 @@ const (
 	Backrest_GetCapabilities_FullMethodName      = "/v1.Backrest/GetCapabilities"
 	Backrest_PausePlan_FullMethodName            = "/v1.Backrest/PausePlan"
 	Backrest_GetRuntimeState_FullMethodName      = "/v1.Backrest/GetRuntimeState"
+	Backrest_GetStateEvents_FullMethodName       = "/v1.Backrest/GetStateEvents"
 )
 
 // BackrestClient is the client API for Backrest service.
@@ -97,6 +98,10 @@ type BackrestClient interface {
 	PausePlan(ctx context.Context, in *PausePlanRequest, opts ...grpc.CallOption) (*RuntimeState, error)
 	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
 	GetRuntimeState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*RuntimeState, error)
+	// GetStateEvents streams coalesced state-invalidation hints telling clients which
+	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
+	// An empty `invalidated` list acts as a stream handshake / keep-alive.
+	GetStateEvents(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StateEvent], error)
 }
 
 type backrestClient struct {
@@ -385,6 +390,25 @@ func (c *backrestClient) GetRuntimeState(ctx context.Context, in *emptypb.Empty,
 	return out, nil
 }
 
+func (c *backrestClient) GetStateEvents(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StateEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Backrest_ServiceDesc.Streams[2], Backrest_GetStateEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[emptypb.Empty, StateEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Backrest_GetStateEventsClient = grpc.ServerStreamingClient[StateEvent]
+
 // BackrestServer is the server API for Backrest service.
 // All implementations must embed UnimplementedBackrestServer
 // for forward compatibility.
@@ -433,6 +457,10 @@ type BackrestServer interface {
 	PausePlan(context.Context, *PausePlanRequest) (*RuntimeState, error)
 	// GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
 	GetRuntimeState(context.Context, *emptypb.Empty) (*RuntimeState, error)
+	// GetStateEvents streams coalesced state-invalidation hints telling clients which
+	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
+	// An empty `invalidated` list acts as a stream handshake / keep-alive.
+	GetStateEvents(*emptypb.Empty, grpc.ServerStreamingServer[StateEvent]) error
 	mustEmbedUnimplementedBackrestServer()
 }
 
@@ -520,6 +548,9 @@ func (UnimplementedBackrestServer) PausePlan(context.Context, *PausePlanRequest)
 }
 func (UnimplementedBackrestServer) GetRuntimeState(context.Context, *emptypb.Empty) (*RuntimeState, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetRuntimeState not implemented")
+}
+func (UnimplementedBackrestServer) GetStateEvents(*emptypb.Empty, grpc.ServerStreamingServer[StateEvent]) error {
+	return status.Error(codes.Unimplemented, "method GetStateEvents not implemented")
 }
 func (UnimplementedBackrestServer) mustEmbedUnimplementedBackrestServer() {}
 func (UnimplementedBackrestServer) testEmbeddedByValue()                  {}
@@ -996,6 +1027,17 @@ func _Backrest_GetRuntimeState_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Backrest_GetStateEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(emptypb.Empty)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(BackrestServer).GetStateEvents(m, &grpc.GenericServerStream[emptypb.Empty, StateEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Backrest_GetStateEventsServer = grpc.ServerStreamingServer[StateEvent]
+
 // Backrest_ServiceDesc is the grpc.ServiceDesc for Backrest service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1109,6 +1151,11 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "GetLogs",
 			Handler:       _Backrest_GetLogs_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "GetStateEvents",
+			Handler:       _Backrest_GetStateEvents_Handler,
 			ServerStreams: true,
 		},
 	},

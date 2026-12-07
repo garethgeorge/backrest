@@ -25,6 +25,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/env"
+	"github.com/garethgeorge/backrest/internal/eventemitter"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
@@ -43,6 +44,11 @@ import (
 // DockerProvider serves Docker container discovery snapshots to the API layer.
 type DockerProvider interface {
 	ListContainers(ctx context.Context, forceRefresh bool) *v1.ListDockerContainersResponse
+}
+
+// DockerChangeNotifier is optionally implemented by a DockerProvider to emit container cache changes.
+type DockerChangeNotifier interface {
+	OnContainersChanged() *eventemitter.EventEmitter[struct{}]
 }
 
 type BackrestHandler struct {

@@ -1,10 +1,18 @@
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { ThemeProvider } from "next-themes";
-import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useUserPreferences } from "../lib/userPreferences";
 import { Config, Repo, Repo_Engine } from "../../gen/ts/v1/config_pb";
-import { CapabilitiesResponse } from "../../gen/ts/v1/service_pb";
+import { CapabilitiesResponse, StateTopic } from "../../gen/ts/v1/service_pb";
 import { backrestService } from "../api/client";
+import { subscribeStateTopic } from "../state/stateEvents";
 
 // Config Context Logic
 type ConfigCtx = [Config | null, (config: Config) => void];
@@ -73,19 +81,29 @@ export const useReposByGuid = (): Map<string, Repo> => {
 
 export function AppProvider(props: { children: React.ReactNode }) {
   useUserPreferences(); // Ensure locale is synced on startup
-  const [config, setConfig] = useState<Config | null>(null);
+  const [config, setConfigState] = useState<Config | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(
     null,
   );
   const configRef = useRef(config);
   configRef.current = config;
+  const configSeqRef = useRef(0);
+  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
+  const pendingRefreshRef = useRef(false);
+
+  const setConfig = useCallback((next: Config) => {
+    configSeqRef.current++;
+    pendingRefreshRef.current = false;
+    configRef.current = next;
+    setConfigState(next);
+  }, []);
 
   // Memoize the context value: a fresh array per render re-rendered every
   // useConfig() consumer (and cascaded into full tree remounts) on each
-  // config save/focus refresh.
+  // config save/refresh.
   const configValue = useMemo<[Config | null, (config: Config) => void]>(
     () => [config, setConfig],
-    [config],
+    [config, setConfig],
   );
 
   const capabilitiesValue = useMemo<CapabilitiesCtx>(
@@ -93,23 +111,49 @@ export function AppProvider(props: { children: React.ReactNode }) {
     [capabilities],
   );
 
-  // Refresh config from the backend when the window regains focus,
-  // so background config changes (e.g. from another tab or peer sync)
-  // become visible without a manual reload.
+  // Refresh config from the backend when notified of server-side config changes
+  // or when the shared state-events stream reconnects / reclaims focus.
+  const hasConfig = config !== null;
   useEffect(() => {
-    const handleFocus = async () => {
-      // Skip the initial focus tick before bootstrap has loaded a config.
-      if (!configRef.current) return;
-      try {
-        const fresh = await backrestService.getConfig({});
-        setConfig(fresh);
-      } catch {
-        // Ignore: transient fetch failures shouldn't break the UI.
+    if (!hasConfig) return;
+    let active = true;
+    const refresh = () => {
+      if (!active || !configRef.current) return;
+      if (inFlightRefreshRef.current) {
+        pendingRefreshRef.current = true;
+        return;
       }
+      const seq = configSeqRef.current;
+      let req: Promise<void> | null = null;
+      req = (async () => {
+        try {
+          const fresh = await backrestService.getConfig({});
+          if (!active || seq !== configSeqRef.current || !configRef.current) {
+            return;
+          }
+          configSeqRef.current++;
+          configRef.current = fresh;
+          setConfigState(fresh);
+        } catch {
+          // Ignore: transient fetch failures shouldn't break the UI.
+        } finally {
+          if (inFlightRefreshRef.current === req) {
+            inFlightRefreshRef.current = null;
+          }
+          if (active && pendingRefreshRef.current && configRef.current) {
+            pendingRefreshRef.current = false;
+            refresh();
+          }
+        }
+      })();
+      inFlightRefreshRef.current = req;
     };
-    window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
-  }, []);
+
+    return subscribeStateTopic(StateTopic.CONFIG, {
+      onInvalidate: refresh,
+      onResync: refresh,
+    });
+  }, [hasConfig]);
 
   return (
     <ChakraProvider value={defaultSystem}>
