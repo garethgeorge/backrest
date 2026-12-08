@@ -11,13 +11,24 @@ before:
     - sh -c "GOOS=windows BACKREST_BUILD_VERSION={{.Version}} go generate ./..."
 
 builds:
-  - id: other
+  - id: darwin
     main: ./cmd/backrest
     binary: backrest
     env:
       - CGO_ENABLED=0
     goos:
       - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+  - id: freebsd
+    main: ./cmd/backrest
+    binary: backrest
+    env:
+      - CGO_ENABLED=0
+    goos:
       - freebsd
     goarch:
       - amd64
@@ -98,7 +109,8 @@ builds:
 archives:
   - id: default
     ids:
-      - other
+      - darwin
+      - freebsd
       - linux
       - windows
     formats:
@@ -232,6 +244,21 @@ changelog:
     exclude:
       - "^docs:"
       - "^test:"
+
+notarize:
+  macos:
+    - enabled: '{{ if index .Env "MACOS_CERT_P12_BASE64" }}true{{ else }}false{{ end }}'
+      ids:
+        - darwin
+      sign:
+        certificate: "{{ .Env.MACOS_CERT_P12_BASE64 }}"
+        password: "{{ .Env.MACOS_CERT_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.APPLE_API_ISSUER_ID }}"
+        key_id: "{{ .Env.APPLE_API_KEY_ID }}"
+        key: "{{ .Env.APPLE_API_KEY_P8_BASE64 }}"
+        wait: true
+        timeout: 20m
 
 release:
   github:

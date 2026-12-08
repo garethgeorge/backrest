@@ -10,6 +10,8 @@ fi
 OUT_DIR="${2:-$HOME/backrest-apple-signing}"
 KEY_FILE="$OUT_DIR/dev-id.key"
 PEM_FILE="$OUT_DIR/dev-id.pem"
+G2_CER="${APPLE_G2_CA_CER:-$OUT_DIR/DeveloperIDG2CA.cer}"
+G2_PEM="$OUT_DIR/DeveloperIDG2CA.pem"
 P12_FILE="$OUT_DIR/dev-id.p12"
 B64_FILE="$OUT_DIR/dev-id.p12.b64"
 PASS_FILE="$OUT_DIR/dev-id.p12.password"
@@ -26,8 +28,18 @@ fi
 
 mkdir -p "$OUT_DIR"
 
-# Convert Apple's DER .cer to PEM
+# Include Apple's Developer ID G2 intermediate CA so dev-id.p12 contains the full
+# certificate chain required by GoReleaser (anchore/quill) and CI keychains.
+if [ -z "${APPLE_G2_CA_CER:-}" ]; then
+  curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$G2_CER"
+elif [ ! -f "$G2_CER" ]; then
+  echo "Error: APPLE_G2_CA_CER file not found: $G2_CER" >&2
+  exit 1
+fi
+
+# Convert Apple's DER .cer files to PEM
 openssl x509 -in "$CER_FILE" -inform DER -out "$PEM_FILE"
+openssl x509 -in "$G2_CER" -inform DER -out "$G2_PEM"
 
 # OpenSSL 3 defaults to PBES2/AES which macOS `security import` rejects in CI
 LEGACY_ARGS=()
@@ -45,7 +57,8 @@ openssl pkcs12 -export \
   -passout env:MACOS_CERT_PASSWORD \
   -out "$P12_FILE" \
   -inkey "$KEY_FILE" \
-  -in "$PEM_FILE"
+  -in "$PEM_FILE" \
+  -certfile "$G2_PEM"
 
 printf '%s' "$MACOS_CERT_PASSWORD" > "$PASS_FILE"
 base64 < "$P12_FILE" | tr -d '\n' > "$B64_FILE"

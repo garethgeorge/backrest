@@ -14,6 +14,18 @@ on:
         required: false
       HOMEBREW_GITHUB_TOKEN:
         required: false
+      MACOS_CERT_P12_BASE64:
+        required: false
+      MACOS_CERT_PASSWORD:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      APPLE_API_KEY_P8_BASE64:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
 
 jobs:
   goreleaser:
@@ -71,6 +83,33 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify macOS signing secrets
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          missing=()
+          for var in \
+            MACOS_CERT_P12_BASE64 \
+            MACOS_CERT_PASSWORD \
+            MACOS_SIGNING_IDENTITY \
+            APPLE_API_KEY_P8_BASE64 \
+            APPLE_API_KEY_ID \
+            APPLE_API_ISSUER_ID; do
+            if [ -z "${!var:-}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required macOS signing secret(s): ${missing[*]}"
+            exit 1
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -80,6 +119,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_GITHUB_TOKEN: ${{ secrets.HOMEBREW_GITHUB_TOKEN }}
+          MACOS_CERT_P12_BASE64: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.MACOS_CERT_P12_BASE64 || '' }}
+          MACOS_CERT_PASSWORD: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.MACOS_CERT_PASSWORD || '' }}
+          APPLE_API_KEY_P8_BASE64: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_KEY_P8_BASE64 || '' }}
+          APPLE_API_KEY_ID: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER_ID: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_ISSUER_ID || '' }}
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -236,7 +280,41 @@ jobs:
           go build -tags tray \
             -ldflags "-s -w -X main.version=${{ steps.version.outputs.version }} -X main.commit=${{ github.sha }}" \
             -o backrest ./cmd/backrest/
+      - name: Import Apple signing certificate
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          P12_PATH="$RUNNER_TEMP/dev-id.p12"
+          G2_CER_PATH="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$P12_PATH"
+          curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "$G2_CER_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security import "$G2_CER_PATH" -k "$KEYCHAIN_PATH" || true
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          existing_keychains=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line#\"}"
+            line="${line%\"}"
+            [ -n "$line" ] && existing_keychains+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
       - name: Create app bundle
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.MACOS_SIGNING_IDENTITY || '' }}
         run: ./build/darwin/bundle.sh ./backrest ${{ steps.version.outputs.version }}
       - name: Compute arch name
         id: arch
@@ -248,7 +326,60 @@ jobs:
           fi
       - name: Package bundle
         run: |
-          zip -r "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip" Backrest.app
+          ditto -c -k --keepParent Backrest.app "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip"
+      - name: Notarize, staple, and re-archive app bundle
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          ARCH_NAME: ${{ steps.arch.outputs.name }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="Backrest-macOS-${ARCH_NAME}.app.zip"
+          API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          NOTARY_OUT="$RUNNER_TEMP/notary-result.json"
+
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$API_KEY_PATH"
+          chmod 600 "$API_KEY_PATH"
+
+          rc=0
+          xcrun notarytool submit "$ARCHIVE" \
+            --key "$API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait \
+            --output-format json > "$NOTARY_OUT" || rc=$?
+
+          cat "$NOTARY_OUT"
+          sub_id="$(python3 -c 'import json,sys
+          try:
+              print(json.load(open(sys.argv[1])).get("id", ""))
+          except Exception:
+              pass' "$NOTARY_OUT")"
+          status="$(python3 -c 'import json,sys
+          try:
+              print(json.load(open(sys.argv[1])).get("status", ""))
+          except Exception:
+              pass' "$NOTARY_OUT")"
+
+          if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
+            if [ -n "$sub_id" ]; then
+              xcrun notarytool log "$sub_id" \
+                --key "$API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" || true
+            fi
+            echo "::error::macOS notarization failed (rc=$rc, status=${status:-unknown})"
+            exit 1
+          fi
+
+          xcrun stapler staple Backrest.app
+          xcrun stapler validate Backrest.app
+          spctl --assess --type execute --verbose=4 Backrest.app
+
+          rm -f "$ARCHIVE"
+          ditto -c -k --keepParent Backrest.app "$ARCHIVE"
       - name: Upload as artifact
         if: ${{ inputs.snapshot }}
         uses: actions/upload-artifact@v7
@@ -261,3 +392,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.ref_name }}" "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip" --clobber
+      - name: Clean up signing credentials
+        if: ${{ always() && !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/app-signing.keychain-db" \
+            "$RUNNER_TEMP/dev-id.p12" \
+            "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
+            "$RUNNER_TEMP/notary-result.json" \
+            "$RUNNER_TEMP"/AuthKey_*.p8
