@@ -596,14 +596,14 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		if c.isDefault {
 			discarded = append(discarded, discardedTask{
 				container: *c,
-				err:       fmt.Errorf("%w: task queue reset", &tasks.TaskCancelledError{}),
+				err:       fmt.Errorf("%w: task queue reset", tasks.TaskCancelledError{}),
 			})
 			return false
 		}
 		if err := validateTaskForConfig(c.Task, config); err != nil {
 			discarded = append(discarded, discardedTask{
 				container: *c,
-				err:       fmt.Errorf("%w: %w", &tasks.TaskCancelledError{}, err),
+				err:       fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, err),
 			})
 			return false
 		}
@@ -849,7 +849,7 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 	o.untrackScheduledBackupLocked(t.Op)
 	o.clearPendingBackupAfterResetLocked(t.Op)
 
-	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", &tasks.TaskCancelledError{}, status)
+	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", tasks.TaskCancelledError{}, status)
 	if t.Op != nil && o.OpLog != nil {
 		t.Op.Status = status
 		t.Op.UnixTimeEndMs = time.Now().UnixMilli()
@@ -968,7 +968,7 @@ func (o *Orchestrator) shutdownQueue(ctx context.Context) {
 	if cause == nil {
 		cause = context.Canceled
 	}
-	cancelErr := fmt.Errorf("%w: %w: %w", &tasks.TaskCancelledError{}, ErrOrchestratorStopped, cause)
+	cancelErr := fmt.Errorf("%w: %w: %w", tasks.TaskCancelledError{}, ErrOrchestratorStopped, cause)
 	discarded := make([]discardedTask, 0, len(removedTasks))
 	for _, t := range removedTasks {
 		if t.Task == nil {
@@ -1352,9 +1352,8 @@ func (o *Orchestrator) updateOperationStatus(ctx context.Context, op *v1.Operati
 		cancelRequested = cancelRequested && ctx.Err() != nil
 
 		// Handle different error types
-		var taskCancelledError *tasks.TaskCancelledError
 		var taskRetryError *tasks.TaskRetryError
-		if errors.As(err, &taskCancelledError) {
+		if errors.Is(err, tasks.TaskCancelledError{}) {
 			op.Status = v1.OperationStatus_STATUS_USER_CANCELLED
 		} else if errors.As(err, &taskRetryError) {
 			op.Status = v1.OperationStatus_STATUS_PENDING
@@ -1581,7 +1580,7 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 			if c.isDefault && c.Task != nil && c.Task.Type() == "backup" && c.Task.PlanID() == plan.GetId() {
 				discarded = append(discarded, discardedTask{
 					container: *c,
-					err:       fmt.Errorf("%w: plan pause updated", &tasks.TaskCancelledError{}),
+					err:       fmt.Errorf("%w: plan pause updated", tasks.TaskCancelledError{}),
 				})
 				return false
 			}
