@@ -170,6 +170,7 @@ services:
     cap_drop:
       - ALL
     cap_add:
+      # Replace with 'CAP_DAC_OVERRIDE' if you need to write to local repos from this instance
       - CAP_DAC_READ_SEARCH
     security_opt:
       - no-new-privileges:true
