@@ -479,7 +479,16 @@ describe("RestoreModal & SnapshotBrowser", () => {
       .getByText("/var/www/data")
       .closest('[data-testid="snapshot-browser-entry"]') as HTMLElement;
     await user.click(within(mountRow).getByRole("button"));
-    await user.click(await screen.findByTestId("snapshot-restore"));
+    await waitFor(() => {
+      const openItem = screen
+        .queryAllByTestId("snapshot-restore")
+        .find((el) => !el.closest('[hidden], [data-state="closed"]'));
+      expect(openItem).toBeDefined();
+    });
+    const openRestoreItem = screen
+      .getAllByTestId("snapshot-restore")
+      .find((el) => !el.closest('[hidden], [data-state="closed"]'))!;
+    await user.click(openRestoreItem);
     dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("/tmp/backrest-demo/web-data");
     await user.click(

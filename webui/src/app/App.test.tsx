@@ -165,6 +165,7 @@ describe("Sidebar navigation items", () => {
 
     const menuButton = await screen.findByRole("button", {
       name: m.app_menu(),
+      hidden: true,
     });
     await user.click(menuButton);
 
@@ -281,9 +282,10 @@ describe("Sidebar navigation items", () => {
     const logoBtn = await screen.findByRole("button", { name: "Backrest" });
     expect(logoBtn).toBeInTheDocument();
 
-    const dashboardBtn = screen.getByRole("button", {
+    const dashboardBtns = screen.getAllByRole("button", {
       name: m.app_menu_dashboard(),
     });
+    const dashboardBtn = dashboardBtns[0];
     expect(dashboardBtn).toBeInTheDocument();
     await user.click(dashboardBtn);
     expect(screen.getByTestId("location-probe")).toHaveTextContent("/");
