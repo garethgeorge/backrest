@@ -42,9 +42,33 @@ export const getSnapshotIDForOp = (op: Operation): string => {
   return "";
 };
 
+const primaryOpRank = (op: Operation): number => {
+  switch (op.op.case) {
+    case "operationBackup":
+      return 0;
+    case "operationRestore":
+    case "operationPrune":
+    case "operationCheck":
+    case "operationForget":
+    case "operationStats":
+    case "operationRunCommand":
+      return 1;
+    case "operationIndexSnapshot":
+      return 2;
+    case "operationRunHook":
+      return 3;
+    default:
+      return 4;
+  }
+};
+
 export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
   const sortedOps = [...ops].sort((a, b) => Number(a.id - b.id));
-  const firstOp = sortedOps[0];
+  const firstOp = [...sortedOps].sort((a, b) => {
+    const rankDiff = primaryOpRank(a) - primaryOpRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return Number(a.id - b.id);
+  })[0];
 
   let snapshotID = getSnapshotIDForOp(firstOp);
   if (!snapshotID) {

@@ -368,6 +368,31 @@ func (h *syncSessionHandlerServer) HandleReceiveResources(ctx context.Context, s
 	})
 }
 
+func (h *syncSessionHandlerServer) findExistingIndexSnapshot(op *v1.Operation) (*v1.Operation, error) {
+	if op.GetOperationIndexSnapshot() == nil {
+		return nil, nil
+	}
+	snapID := op.GetSnapshotId()
+	if snapID == "" {
+		snapID = op.GetOperationIndexSnapshot().GetSnapshot().GetId()
+	}
+	repoGUID := op.GetRepoGuid()
+	if repoGUID == "" || snapID == "" {
+		return nil, nil
+	}
+	var match *v1.Operation
+	if err := h.mgr.oplog.Query(oplog.Query{}.SetSnapshotID(snapID), func(cand *v1.Operation) error {
+		if cand.GetRepoGuid() == repoGUID && cand.GetOperationIndexSnapshot() != nil {
+			match = cand
+			return oplog.ErrStopIteration
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return match, nil
+}
+
 func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation) error {
 	// Returns a localOpID and localFlowID or 0 if not found in which case a new ID will be assigned by the insert.
 	origOpID := op.Id
@@ -375,6 +400,26 @@ func (h *syncSessionHandlerServer) insertOrUpdate(op *v1.Operation) error {
 	localOpID, localFlowID, err := h.mapper.TranslateOpIdAndFlowID(h.peer.Keyid, origOpID, origFlowID)
 	if err != nil {
 		return fmt.Errorf("translating operation ID and flow ID: %w", err)
+	}
+	if localOpID == 0 && op.GetOperationIndexSnapshot() != nil {
+		existing, err := h.findExistingIndexSnapshot(op)
+		if err != nil {
+			return fmt.Errorf("finding existing index snapshot: %w", err)
+		}
+		if existing != nil {
+			if h.peer.InstanceId == "" || h.peer.InstanceId != op.GetInstanceId() {
+				// Non-source peer reported a snapshot already tracked locally; drop duplicate.
+				return nil
+			}
+			// Source is authoritative: adopt the existing row in place and attach to peer flow if known.
+			if existing.OriginalInstanceKeyid != "" {
+				h.mapper.Evict(existing.OriginalInstanceKeyid, existing.OriginalId, 0)
+			}
+			localOpID = existing.Id
+			if localFlowID == 0 {
+				localFlowID = existing.FlowId
+			}
+		}
 	}
 	op.OriginalInstanceKeyid = h.peer.Keyid
 	op.OriginalId = origOpID
