@@ -16,7 +16,7 @@ Output defaults to `~/backrest-apple-signing` (outside the repository).
    ```bash
    ./scripts/macos-codesigning/build-p12.sh /path/to/developerID_application.cer
    ```
-   Set an export password when prompted (or pass `MACOS_CERT_PASSWORD`). This writes `dev-id.p12`, `dev-id.p12.b64`, and prints the `MACOS_SIGNING_IDENTITY` string.
+   This auto-generates a random export password (saved to `dev-id.p12.password` and printed), writes `dev-id.p12` and `dev-id.p12.b64`, and prints `MACOS_SIGNING_IDENTITY`.
 
 3. **Create an App Store Connect API Key (for notarization):**
    - Open [appstoreconnect.apple.com](https://appstoreconnect.apple.com) → **Users and Access → Integrations → App Store Connect API** (**Team Keys**).
@@ -28,7 +28,7 @@ Output defaults to `~/backrest-apple-signing` (outside the repository).
 
 4. **Add GitHub Actions repository secrets (`Settings → Secrets and variables → Actions`):**
    - `MACOS_CERT_P12_BASE64`: contents of `~/backrest-apple-signing/dev-id.p12.b64`
-   - `MACOS_CERT_PASSWORD`: the `.p12` export password
+   - `MACOS_CERT_PASSWORD`: contents of `~/backrest-apple-signing/dev-id.p12.password` (printed by `build-p12.sh`)
    - `MACOS_SIGNING_IDENTITY`: printed by `build-p12.sh` (e.g. `Developer ID Application: ... (<TEAM_ID>)`)
    - `APPLE_API_KEY_P8_BASE64`: contents of `~/backrest-apple-signing/apple-api-key.p8.b64`
    - `APPLE_API_KEY_ID`: 10-character Key ID

@@ -12,6 +12,7 @@ KEY_FILE="$OUT_DIR/dev-id.key"
 PEM_FILE="$OUT_DIR/dev-id.pem"
 P12_FILE="$OUT_DIR/dev-id.p12"
 B64_FILE="$OUT_DIR/dev-id.p12.b64"
+PASS_FILE="$OUT_DIR/dev-id.p12.password"
 
 if [ ! -f "$CER_FILE" ]; then
   echo "Error: certificate file not found: $CER_FILE" >&2
@@ -34,27 +35,27 @@ if openssl pkcs12 -help 2>&1 | grep -q -- '-legacy'; then
   LEGACY_ARGS=(-legacy)
 fi
 
-PASS_ARGS=()
-if [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
-  PASS_ARGS=(-passout env:MACOS_CERT_PASSWORD)
-else
-  echo "Enter an export password for the .p12 (save it as MACOS_CERT_PASSWORD):"
+if [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
+  MACOS_CERT_PASSWORD="$(openssl rand -hex 24)"
 fi
+export MACOS_CERT_PASSWORD
 
 openssl pkcs12 -export \
   ${LEGACY_ARGS[@]+"${LEGACY_ARGS[@]}"} \
-  ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} \
+  -passout env:MACOS_CERT_PASSWORD \
   -out "$P12_FILE" \
   -inkey "$KEY_FILE" \
   -in "$PEM_FILE"
 
+printf '%s' "$MACOS_CERT_PASSWORD" > "$PASS_FILE"
 base64 < "$P12_FILE" | tr -d '\n' > "$B64_FILE"
-chmod 600 "$P12_FILE" "$B64_FILE"
+chmod 600 "$P12_FILE" "$B64_FILE" "$PASS_FILE"
 
 identity="$(openssl x509 -in "$PEM_FILE" -noout -subject -nameopt RFC2253 | sed -E 's/.*CN=([^,]+).*/\1/')"
 
 echo ""
-echo "Created PKCS#12 bundle and base64 secret:"
+echo "Created PKCS#12 bundle and CI secrets:"
 echo "  P12 backup            : $P12_FILE"
 echo "  MACOS_CERT_P12_BASE64 : $B64_FILE"
+echo "  MACOS_CERT_PASSWORD   : $PASS_FILE ($MACOS_CERT_PASSWORD)"
 echo "  MACOS_SIGNING_IDENTITY: $identity"
