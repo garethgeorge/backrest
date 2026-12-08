@@ -99,7 +99,7 @@ func TestBackupTaskErrorHookPaths(t *testing.T) {
 			setup: func(repo *v1.Repo, plan *v1.Plan, runner *testTaskRunner, fake *fakeRepoOrchestrator) {
 				runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
 					if slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_START) {
-						return fmt.Errorf("start hook: %w: %w", &TaskCancelledError{}, errors.New("user hook cancel"))
+						return fmt.Errorf("start hook: %w: %w", TaskCancelledError{}, errors.New("user hook cancel"))
 					}
 					return nil
 				}

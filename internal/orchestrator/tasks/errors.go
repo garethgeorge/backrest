@@ -35,11 +35,11 @@ type TaskRetryError struct {
 	Backoff RetryBackoffPolicy
 }
 
-func (e TaskRetryError) Error() string {
+func (e *TaskRetryError) Error() string {
 	return fmt.Sprintf("retry: %v", e.Err.Error())
 }
 
-func (e TaskRetryError) Unwrap() error {
+func (e *TaskRetryError) Unwrap() error {
 	return e.Err
 }
 
