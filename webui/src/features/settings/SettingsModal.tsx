@@ -1179,7 +1179,7 @@ const PeerPermissionsTile = ({
   //     supports per-repo scopes). The other enum values exist on the proto
   //     but are no-ops on the host, so we don't expose them in the UI.
   // Permission type values must match what toJson produces for enum fields (string names, not numbers).
-  const basePermissionTypeItems = isAuthorizedClient
+  const basePermissionTypeItems: { label: string; value: string }[] = isAuthorizedClient
     ? [
         {
           label: m.settings_modal_push_shared_repos(),
@@ -1460,14 +1460,7 @@ const UserSettingsForm = () => {
   });
 
   return (
-    <Field
-      label={
-        // @ts-ignore
-        m.settings_field_language
-          ? m.settings_field_language()
-          : m.settings_field_language()
-      }
-    >
+    <Field label={m.settings_field_language()}>
       <SelectRoot
         collection={languageOptions}
         value={[preferences.language]}
