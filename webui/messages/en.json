@@ -884,6 +884,7 @@
   "secret_ref_err_nested_file": "Nested $\\{file:...\\} reference is not allowed",
   "secret_ref_err_invalid_var": "Invalid secret variable name",
   "plan_paused_until": "Paused until {time}",
+  "plan_manual_only_label": "Manual only · automatic scheduling disabled",
   "plan_action_resume": "Resume Schedule",
   "plan_action_pause_1h": "Pause 1 hour",
   "plan_action_pause_6h": "Pause 6 hours",
