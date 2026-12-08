@@ -513,9 +513,11 @@ func TestSyncClient_DoesNotForwardForeignInstanceSnapshots(t *testing.T) {
 	peerHost, peerClient, peerHostAddr, peerClientAddr, knownHost := newClientHostPairForOpSync(t, repoGUID)
 
 	const (
-		ownSnapID     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		foreignSnapID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		unassocSnapID = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		ownSnapID          = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		ownLiveSnapID      = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		ownReconnectSnapID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+		foreignSnapID      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		unassocSnapID      = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	)
 
 	now := time.Now().UnixMilli()
@@ -571,7 +573,7 @@ func TestSyncClient_DoesNotForwardForeignInstanceSnapshots(t *testing.T) {
 	// Add live operations as well: foreign instance must not be forwarded live,
 	// while own-instance op must converge.
 	foreignLive := makeIndexSnapOp("other-peer", foreignSnapID, "foreign-live")
-	ownLive := makeIndexSnapOp(defaultClientID, ownSnapID, "own-live")
+	ownLive := makeIndexSnapOp(defaultClientID, ownLiveSnapID, "own-live")
 	if err := peerClient.oplog.Add(foreignLive, ownLive); err != nil {
 		t.Fatalf("client oplog.Add live: %v", err)
 	}
@@ -599,7 +601,7 @@ func TestSyncClient_DoesNotForwardForeignInstanceSnapshots(t *testing.T) {
 	startSync()
 
 	// Add one more own-instance op after reconnect as a synchronization barrier.
-	ownAfterReconnect := makeIndexSnapOp(defaultClientID, ownSnapID, "own-after-reconnect")
+	ownAfterReconnect := makeIndexSnapOp(defaultClientID, ownReconnectSnapID, "own-after-reconnect")
 	if err := peerClient.oplog.Add(ownAfterReconnect); err != nil {
 		t.Fatalf("client oplog.Add after reconnect: %v", err)
 	}

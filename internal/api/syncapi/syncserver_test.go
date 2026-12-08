@@ -64,6 +64,7 @@ func newTestSyncServerHandler(t *testing.T, peerKeyID string) (*syncSessionHandl
 
 func makeRemoteOp(id, flowID, modno int64, msg string) *v1.Operation {
 	now := time.Now().UnixMilli()
+	snapID := fmt.Sprintf("%064x", id)
 	return &v1.Operation{
 		Id:              id,
 		FlowId:          flowID,
@@ -72,6 +73,7 @@ func makeRemoteOp(id, flowID, modno int64, msg string) *v1.Operation {
 		RepoId:          defaultRepoID,
 		RepoGuid:        defaultRepoGUID,
 		PlanId:          defaultPlanID,
+		SnapshotId:      snapID,
 		UnixTimeStartMs: now - 1000,
 		UnixTimeEndMs:   now,
 		Status:          v1.OperationStatus_STATUS_SUCCESS,
@@ -79,7 +81,7 @@ func makeRemoteOp(id, flowID, modno int64, msg string) *v1.Operation {
 		Op: &v1.Operation_OperationIndexSnapshot{
 			OperationIndexSnapshot: &v1.OperationIndexSnapshot{
 				Snapshot: &v1.ResticSnapshot{
-					Id:         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+					Id:         snapID,
 					UnixTimeMs: now - 1000,
 				},
 			},
@@ -1068,4 +1070,173 @@ func TestSyncStateHandler_SnapshotStreamCompletesCleanly(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("got peer key IDs %v, want %v", got, want)
 	}
+}
+
+func TestSyncServer_IndexSnapshotDeduplication(t *testing.T) {
+	testutil.InstallZapLogger(t)
+	const snapID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	makeBackup := func(remoteID, remoteFlow, modno int64) *v1.Operation {
+		now := time.Now().UnixMilli()
+		return &v1.Operation{
+			Id:              remoteID,
+			FlowId:          remoteFlow,
+			Modno:           modno,
+			InstanceId:      defaultClientID,
+			RepoId:          defaultRepoID,
+			RepoGuid:        defaultRepoGUID,
+			PlanId:          defaultPlanID,
+			SnapshotId:      snapID,
+			UnixTimeStartMs: now,
+			UnixTimeEndMs:   now + 100,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}
+	}
+	makeIndex := func(remoteID, remoteFlow, modno int64, instID, msg string, forgot bool) *v1.Operation {
+		now := time.Now().UnixMilli()
+		return &v1.Operation{
+			Id:              remoteID,
+			FlowId:          remoteFlow,
+			Modno:           modno,
+			InstanceId:      instID,
+			RepoId:          defaultRepoID,
+			RepoGuid:        defaultRepoGUID,
+			PlanId:          defaultPlanID,
+			SnapshotId:      snapID,
+			DisplayMessage:  msg,
+			UnixTimeStartMs: now,
+			UnixTimeEndMs:   now + 50,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			Op: &v1.Operation_OperationIndexSnapshot{
+				OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+					Forgot:   forgot,
+					Snapshot: &v1.ResticSnapshot{Id: snapID, UnixTimeMs: now},
+				},
+			},
+		}
+	}
+	addHubStandaloneIndex := func(t *testing.T, log *oplog.OpLog, instID string) {
+		t.Helper()
+		op := makeIndex(0, 0, 0, instID, "hub-local-index", false)
+		if err := log.Add(op); err != nil {
+			t.Fatalf("log.Add hub index: %v", err)
+		}
+	}
+	sendCreated := func(t *testing.T, h *syncSessionHandlerServer, op *v1.Operation) {
+		t.Helper()
+		if err := receiveOps(t, h, &v1.OperationEvent{
+			Event: &v1.OperationEvent_CreatedOperations{
+				CreatedOperations: &v1.OperationList{Operations: []*v1.Operation{proto.Clone(op).(*v1.Operation)}},
+			},
+		}); err != nil {
+			t.Fatalf("receiveOps: %v", err)
+		}
+	}
+	assertConverged := func(t *testing.T, log *oplog.OpLog) {
+		t.Helper()
+		ops := getOperations(t, log, oplog.Query{})
+		var backups, indexes []*v1.Operation
+		for _, op := range ops {
+			if op.GetOperationBackup() != nil {
+				backups = append(backups, op)
+			}
+			if op.GetOperationIndexSnapshot() != nil {
+				indexes = append(indexes, op)
+			}
+		}
+		if len(backups) != 1 || len(indexes) != 1 {
+			t.Fatalf("expected 1 backup + 1 index op, got %d backups and %d indexes", len(backups), len(indexes))
+		}
+		if backups[0].FlowId != indexes[0].FlowId {
+			t.Fatalf("expected backup (%d) and index (%d) in same FlowId", backups[0].FlowId, indexes[0].FlowId)
+		}
+		if indexes[0].OriginalInstanceKeyid != "peer-key-1" || indexes[0].OriginalId != 11 || indexes[0].OriginalFlowId != 10 {
+			t.Fatalf("expected index op adopted by source spoke, got %+v", indexes[0])
+		}
+	}
+
+	t.Run("spoke backup then spoke index", func(t *testing.T) {
+		h, log, _ := newTestSyncServerHandler(t, "peer-key-1")
+		sendCreated(t, h, makeBackup(10, 10, 1))
+		sendCreated(t, h, makeIndex(11, 10, 2, defaultClientID, "spoke-index", false))
+		assertConverged(t, log)
+	})
+
+	t.Run("spoke index then spoke backup", func(t *testing.T) {
+		h, log, _ := newTestSyncServerHandler(t, "peer-key-1")
+		sendCreated(t, h, makeIndex(11, 10, 1, defaultClientID, "spoke-index", false))
+		sendCreated(t, h, makeBackup(10, 10, 2))
+		assertConverged(t, log)
+	})
+
+	t.Run("hub local index then spoke backup then spoke index", func(t *testing.T) {
+		h, log, _ := newTestSyncServerHandler(t, "peer-key-1")
+		addHubStandaloneIndex(t, log, defaultClientID)
+		sendCreated(t, h, makeBackup(10, 10, 1))
+		sendCreated(t, h, makeIndex(11, 10, 2, defaultClientID, "spoke-index", false))
+		assertConverged(t, log)
+	})
+
+	t.Run("hub local index then spoke index then spoke backup", func(t *testing.T) {
+		h, log, _ := newTestSyncServerHandler(t, "peer-key-1")
+		addHubStandaloneIndex(t, log, defaultClientID)
+		sendCreated(t, h, makeIndex(11, 10, 1, defaultClientID, "spoke-index", false))
+		sendCreated(t, h, makeBackup(10, 10, 2))
+		assertConverged(t, log)
+	})
+
+	t.Run("non-source peer drops duplicate and does not overwrite hub or source", func(t *testing.T) {
+		hNonSource, log, _ := newTestSyncServerHandler(t, "observer-key")
+		addHubStandaloneIndex(t, log, defaultHostID)
+
+		// observer-peer sends OperationIndexSnapshot belonging to defaultHostID.
+		sendCreated(t, hNonSource, makeIndex(50, 50, 1, defaultHostID, "observer-copy", true))
+
+		ops := getOperations(t, log, oplog.Query{})
+		if len(ops) != 1 || ops[0].OriginalInstanceKeyid != "" || ops[0].DisplayMessage != "hub-local-index" {
+			t.Fatalf("expected hub local copy untouched without duplicates, got %+v", ops)
+		}
+	})
+
+	t.Run("source peer authoritatively overwrites prior non-source peer row", func(t *testing.T) {
+		log := newTestOpLog(t)
+		mapper, err := newRemoteOpIDMapper(log, 64)
+		if err != nil {
+			t.Fatalf("newRemoteOpIDMapper: %v", err)
+		}
+
+		// Simulate an existing row previously synced by an observer peer with Forgot=true.
+		observerOp := makeIndex(0, 0, 0, "spoke1", "observer-copy", true)
+		observerOp.OriginalInstanceKeyid = "observer-key"
+		observerOp.OriginalId = 70
+		observerOp.OriginalFlowId = 70
+		if err := log.Add(observerOp); err != nil {
+			t.Fatalf("log.Add observerOp: %v", err)
+		}
+		mapper.Set("observer-key", 70, observerOp.Id, 70, observerOp.FlowId)
+
+		hSource := &syncSessionHandlerServer{
+			mgr:    &SyncManager{oplog: log},
+			peer:   &v1.Multihost_Peer{InstanceId: "spoke1", Keyid: "source-key"},
+			mapper: mapper,
+			l:      zap.NewNop(),
+		}
+
+		// Source peer sends its authoritative copy (Forgot=false).
+		sendCreated(t, hSource, makeIndex(12, 12, 5, "spoke1", "authoritative-source", false))
+
+		ops := getOperations(t, log, oplog.Query{})
+		if len(ops) != 1 {
+			t.Fatalf("expected 1 canonical row after source takeover, got %d", len(ops))
+		}
+		got := ops[0]
+		if got.Id != observerOp.Id || got.OriginalInstanceKeyid != "source-key" || got.OriginalId != 12 ||
+			got.DisplayMessage != "authoritative-source" || got.GetOperationIndexSnapshot().GetForgot() {
+			t.Fatalf("expected source to adopt row and overwrite fields authoritatively, got %+v", got)
+		}
+		if prevOpID, _, err := mapper.TranslateOpIdAndFlowID("observer-key", 70, 70); err != nil || prevOpID != 0 {
+			t.Fatalf("expected observer opID evicted from mapper, got opID=%d err=%v", prevOpID, err)
+		}
+	})
 }

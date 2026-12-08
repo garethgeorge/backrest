@@ -99,4 +99,43 @@ describe("displayInfoForFlow", () => {
     expect(info.snapshotID).toBe("abcdef1234567890");
     expect(info.type).toBe(DisplayType.BACKUP);
   });
+
+  it("prefers operationBackup as primary op even when an earlier index snapshot has a lower ID", () => {
+    const earlierIndex = create(OperationSchema, {
+      id: 1n,
+      flowId: 2n,
+      planId: "plan1",
+      repoId: "repo1",
+      instanceId: "inst1",
+      snapshotId: "abcdef1234567890",
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1_700_000_061_000n,
+      unixTimeEndMs: 1_700_000_062_000n,
+      op: {
+        case: "operationIndexSnapshot",
+        value: create(OperationIndexSnapshotSchema, { forgot: false }),
+      },
+    });
+    const laterBackup = create(OperationSchema, {
+      id: 2n,
+      flowId: 2n,
+      planId: "plan1",
+      repoId: "repo1",
+      instanceId: "inst1",
+      snapshotId: "abcdef1234567890",
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_060_000n,
+      op: {
+        case: "operationBackup",
+        value: create(OperationBackupSchema, { snapshotForgot: false }),
+      },
+    });
+
+    const info = displayInfoForFlow([earlierIndex, laterBackup]);
+
+    expect(info.type).toBe(DisplayType.BACKUP);
+    expect(info.displayTime).toBe(1_700_000_000_000);
+    expect(info.operations.map((o) => o.id)).toEqual([1n, 2n]);
+  });
 });
