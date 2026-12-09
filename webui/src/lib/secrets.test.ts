@@ -141,5 +141,22 @@ describe("parseSecretRefs", () => {
       isPureReference: false,
       error: "invalid_var",
     });
+    expect(parseSecretRefs("p7#x${a b}9kL!")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("p7#x${#!}9kL!")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("${1ABC}")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("${_valid_Var_123}")).toEqual({
+      refs: [{ kind: "env", name: "_valid_Var_123", raw: "${_valid_Var_123}" }],
+      isPureReference: true,
+      hasEscapes: false,
+    });
   });
 });
