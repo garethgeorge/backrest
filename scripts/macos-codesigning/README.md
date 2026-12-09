@@ -1,6 +1,6 @@
 # macOS Code Signing & Notarization Setup
 
-Configures Apple Developer ID signing and notarization for both Backrest macOS targets (`Backrest.app` via `codesign` / `xcrun notarytool` / `xcrun stapler`, and the CLI binary via GoReleaser / `anchore/quill`) using portable `openssl` scripts (works on Linux or macOS without Keychain Access).
+Configures Apple Developer ID signing and notarization for both Backrest macOS targets (`Backrest.app` and the standalone CLI binary, both signed and notarized natively on `macos-latest` via `codesign` / `xcrun notarytool` / `xcrun stapler`) using portable `openssl` scripts (works on Linux or macOS without Keychain Access).
 
 Generated files default to `~/backrest-apple-signing` (outside the repository).
 
