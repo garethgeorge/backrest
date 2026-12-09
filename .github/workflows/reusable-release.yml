@@ -29,6 +29,7 @@ on:
 
 jobs:
   goreleaser:
+    needs: [macos-bundle]
     permissions:
       contents: write
       packages: write
@@ -95,32 +96,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify macOS signing secrets
+      - name: Download signed macOS CLI binaries
         if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
-        env:
-          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: backrest-macos-cli-*
+          path: ${{ runner.temp }}/macos-cli
+          merge-multiple: true
+
+      - name: Verify signed macOS CLI binaries
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
         run: |
-          missing=()
-          for var in \
-            MACOS_CERT_P12_BASE64 \
-            MACOS_CERT_PASSWORD \
-            MACOS_SIGNING_IDENTITY \
-            APPLE_API_KEY_P8_BASE64 \
-            APPLE_API_KEY_ID \
-            APPLE_API_ISSUER_ID; do
-            if [ -z "${!var:-}" ]; then
-              missing+=("$var")
+          for arch in amd64 arm64; do
+            if [ ! -f "$RUNNER_TEMP/macos-cli/backrest_darwin_${arch}" ]; then
+              echo "::error::Missing signed macOS CLI binary: backrest_darwin_${arch}"
+              exit 1
             fi
           done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required macOS signing secret(s): ${missing[*]}"
-            exit 1
-          fi
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
@@ -131,11 +123,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_GITHUB_TOKEN: ${{ secrets.HOMEBREW_GITHUB_TOKEN }}
-          MACOS_CERT_P12_BASE64: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.MACOS_CERT_P12_BASE64 || '' }}
-          MACOS_CERT_PASSWORD: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.MACOS_CERT_PASSWORD || '' }}
-          APPLE_API_KEY_P8_BASE64: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_KEY_P8_BASE64 || '' }}
-          APPLE_API_KEY_ID: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_KEY_ID || '' }}
-          APPLE_API_ISSUER_ID: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_API_ISSUER_ID || '' }}
+          MACOS_PREBUILT_CLI_DIR: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') && format('{0}/macos-cli', runner.temp) || '' }}
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -253,6 +241,32 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
+      - name: Verify macOS signing secrets
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          missing=()
+          for var in \
+            MACOS_CERT_P12_BASE64 \
+            MACOS_CERT_PASSWORD \
+            MACOS_SIGNING_IDENTITY \
+            APPLE_API_KEY_P8_BASE64 \
+            APPLE_API_KEY_ID \
+            APPLE_API_ISSUER_ID; do
+            if [ -z "${!var:-}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required macOS signing secret(s): ${missing[*]}"
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -289,6 +303,16 @@ jobs:
           go build -tags tray \
             -ldflags "-s -w -X main.version=${{ steps.version.outputs.version }} -X main.commit=${{ github.sha }}" \
             -o backrest ./cmd/backrest/
+      - name: Build standalone CLI binary
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          CGO_ENABLED: "0"
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go build \
+            -ldflags "-s -w -X main.version=${{ steps.version.outputs.version }} -X main.commit=${{ github.sha }} -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o "backrest_darwin_${{ matrix.goarch }}" ./cmd/backrest/
       - name: Import Apple signing certificate
         if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
         env:
@@ -389,6 +413,69 @@ jobs:
 
           rm -f "$ARCHIVE"
           ditto -c -k --keepParent Backrest.app "$ARCHIVE"
+      - name: Sign and notarize standalone CLI binary
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          CLI_BIN="backrest_darwin_${{ matrix.goarch }}"
+          CLI_ZIP="$RUNNER_TEMP/backrest-cli.zip"
+          API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          NOTARY_OUT="$RUNNER_TEMP/notary-cli-result.json"
+
+          codesign --force --options runtime --timestamp \
+            --identifier "com.garethgeorge.backrest.cli" \
+            --sign "$MACOS_SIGNING_IDENTITY" \
+            "$CLI_BIN"
+          codesign --verify --strict --verbose=2 "$CLI_BIN"
+
+          ditto -c -k "$CLI_BIN" "$CLI_ZIP"
+          if [ ! -f "$API_KEY_PATH" ]; then
+            printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$API_KEY_PATH"
+            chmod 600 "$API_KEY_PATH"
+          fi
+
+          rc=0
+          xcrun notarytool submit "$CLI_ZIP" \
+            --key "$API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait \
+            --output-format json > "$NOTARY_OUT" || rc=$?
+
+          cat "$NOTARY_OUT"
+          sub_id="$(python3 -c 'import json,sys
+          try:
+              print(json.load(open(sys.argv[1])).get("id", ""))
+          except Exception:
+              pass' "$NOTARY_OUT")"
+          status="$(python3 -c 'import json,sys
+          try:
+              print(json.load(open(sys.argv[1])).get("status", ""))
+          except Exception:
+              pass' "$NOTARY_OUT")"
+
+          if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
+            if [ -n "$sub_id" ]; then
+              xcrun notarytool log "$sub_id" \
+                --key "$API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" || true
+            fi
+            echo "::error::macOS CLI notarization failed (rc=$rc, status=${status:-unknown})"
+            exit 1
+          fi
+          rm -f "$CLI_ZIP"
+      - name: Upload signed CLI binary as artifact
+        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: backrest-macos-cli-${{ matrix.goarch }}
+          path: "backrest_darwin_${{ matrix.goarch }}"
       - name: Upload as artifact
         uses: actions/upload-artifact@v7
         with:
@@ -402,6 +489,8 @@ jobs:
             "$RUNNER_TEMP/dev-id.p12" \
             "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
             "$RUNNER_TEMP/notary-result.json" \
+            "$RUNNER_TEMP/notary-cli-result.json" \
+            "$RUNNER_TEMP/backrest-cli.zip" \
             "$RUNNER_TEMP"/AuthKey_*.p8
 
   upload-macos-release:
