@@ -12,7 +12,7 @@ import (
 func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at time.Time, snapshotID string) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   "forget_snapshot",
+			TaskType:   TaskTypeForgetSnapshot,
 			TaskName:   fmt.Sprintf("forget snapshot %q for plan %q in repo %q", snapshotID, planID, repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: planID,

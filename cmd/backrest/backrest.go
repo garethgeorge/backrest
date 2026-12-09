@@ -408,6 +408,7 @@ func newRootMux(
 	authedMux.Handle(backrestPath, backrestHandler)
 	syncStatePath, syncStateHandlerUnauthed := v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler)
 	authedMux.Handle(syncStatePath, syncStateHandlerUnauthed)
+	metric.GetRegistry().SetBuildInfo(version, commit)
 	authedMux.Handle("/metrics", metric.GetRegistry().Handler())
 
 	// Unauthenticated routes

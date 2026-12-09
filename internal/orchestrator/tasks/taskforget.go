@@ -19,7 +19,7 @@ import (
 func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at time.Time) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   "forget",
+			TaskType:   TaskTypeForget,
 			TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,
@@ -76,7 +76,7 @@ type ScheduledForgetTask struct {
 func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
 	return &ScheduledForgetTask{
 		BaseTask: BaseTask{
-			TaskType:   "scheduled_forget",
+			TaskType:   TaskTypeScheduledForget,
 			TaskName:   fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,

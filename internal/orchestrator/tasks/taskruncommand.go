@@ -14,7 +14,7 @@ var DefaultCommandOutputSizeLimit uint64 = 2_000_000 // 2MB
 func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time.Time, command string) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   "run_command",
+			TaskType:   TaskTypeRunCommand,
 			TaskName:   fmt.Sprintf("run command in repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: planID,

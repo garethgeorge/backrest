@@ -428,7 +428,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	// Only plan-ok should have a scheduled backup task initially.
 	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
 		for _, c := range o.taskQueue.GetAll() {
-			if c.Task.Type() == "backup" && c.Task.PlanID() == planID {
+			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
 				return true
 			}
 		}
@@ -633,7 +633,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 			return errors.New("plan-pending not active yet")
 		}
 		for _, c := range orch.taskQueue.GetAll() {
-			if c.Task.Type() == "backup" && c.Task.PlanID() == "plan-pending" {
+			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
 				return nil
 			}
 		}

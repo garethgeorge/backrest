@@ -57,6 +57,24 @@ const (
 	TaskPriorityInteractive    = 1 << 6 // highest priority
 )
 
+// Task type identifiers returned by Task.Type(). These are also used as the
+// task_type label on exported Prometheus metrics, so changing a value is a
+// breaking change for users' dashboards and alerts.
+const (
+	TaskTypeBackup          = "backup"
+	TaskTypeForget          = "forget"
+	TaskTypeScheduledForget = "scheduled_forget"
+	TaskTypePrune           = "prune"
+	TaskTypeCheck           = "check"
+	TaskTypeStats           = "stats"
+	TaskTypeRestore         = "restore"
+	TaskTypeRunCommand      = "run_command"
+	TaskTypeForgetSnapshot  = "forget_snapshot"
+	TaskTypeIndexSnapshots  = "index_snapshots"
+	TaskTypeCollectGarbage  = "collect_garbage"
+	TaskTypeHook            = "hook"
+)
+
 // TaskRunner is an interface for running tasks. It is used by tasks to create operations and write logs.
 type TaskRunner interface {
 	// InstanceID returns the instance ID executing this task.

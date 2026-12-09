@@ -76,7 +76,7 @@ func newOneoffRunHookTask(registry *types.HandlerRegistry, title, instanceID str
 
 	return &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "hook",
+			TaskType:   tasks.TaskTypeHook,
 			TaskName:   fmt.Sprintf("run hook %v", title),
 			TaskRepo:   repo,
 			TaskPlanID: planID,
