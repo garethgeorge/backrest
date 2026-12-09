@@ -53,10 +53,22 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Set up Go
+        id: setup-go
         uses: actions/setup-go@v7
         with:
           go-version: "1.27"
           check-latest: true
+          cache: false
+
+      - name: Cache Go modules and cross-compile build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: goreleaser-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            goreleaser-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
 
       - name: Setup NodeJS
         uses: actions/setup-node@v7
@@ -236,10 +248,7 @@ jobs:
 
   macos-bundle:
     name: macOS app bundle (${{ matrix.goarch }})
-    needs: [goreleaser]
     runs-on: macos-latest
-    permissions:
-      contents: write
     strategy:
       matrix:
         goarch: [amd64, arm64]
@@ -381,17 +390,10 @@ jobs:
           rm -f "$ARCHIVE"
           ditto -c -k --keepParent Backrest.app "$ARCHIVE"
       - name: Upload as artifact
-        if: ${{ inputs.snapshot }}
         uses: actions/upload-artifact@v7
         with:
           name: backrest-macos-${{ steps.arch.outputs.name }}
           path: "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip"
-      - name: Upload to release
-        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.ref_name }}" "Backrest-macOS-${{ steps.arch.outputs.name }}.app.zip" --clobber
       - name: Clean up signing credentials
         if: ${{ always() && !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
         run: |
@@ -401,3 +403,31 @@ jobs:
             "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
             "$RUNNER_TEMP/notary-result.json" \
             "$RUNNER_TEMP"/AuthKey_*.p8
+
+  upload-macos-release:
+    name: Upload macOS bundles to release
+    needs: [goreleaser, macos-bundle]
+    if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS bundle artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: backrest-macos-*
+          merge-multiple: true
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(Backrest-macOS-*.app.zip)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No macOS bundle files found to upload"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            gh release upload "${{ github.ref_name }}" "$f" --clobber
+          done

@@ -72,7 +72,12 @@ jobs:
         run: cd webui && pnpm run check
 
   test-e2e-web:
+    name: test-e2e-web (${{ matrix.project }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
     env:
       # Not RCLONE_*: rclone reads RCLONE_VERSION as its --version flag.
       E2E_RCLONE_VERSION: v1.69.1
@@ -100,6 +105,10 @@ jobs:
       - name: Install dependencies
         run: cd webui && pnpm install --frozen-lockfile
 
+      - name: Resolve Playwright version
+        id: pw-version
+        run: echo "version=$(node -p "require('./webui/node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Build WebUI
         run: cd webui && pnpm run build
 
@@ -116,25 +125,39 @@ jobs:
           path: webui/e2e/.cache/restic-data
           key: restic-e2e-${{ hashFiles('internal/resticinstaller/resticinstaller.go') }}
 
-      - name: Cache playwright browsers
+      - name: Cache playwright browser
+        id: cache-playwright
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-browsers-ubuntu-24.04-${{ hashFiles('webui/pnpm-lock.yaml') }}
+          key: playwright-${{ matrix.project }}-ubuntu-24.04-${{ steps.pw-version.outputs.version }}
 
-      - name: Install playwright browsers
-        run: cd webui && pnpm exec playwright install --with-deps chromium webkit
+      - name: Install playwright browser
+        if: steps.cache-playwright.outputs.cache-hit != 'true'
+        run: |
+          cd webui
+          if [ "${{ matrix.project }}" = "chromium" ]; then
+            pnpm exec playwright install --only-shell chromium
+          else
+            pnpm exec playwright install webkit
+          fi
+
+      - name: Install webkit system dependencies
+        if: matrix.project == 'webkit'
+        run: cd webui && pnpm exec playwright install-deps webkit
 
       # restic's rclone backend spawns the `rclone` binary; the rclone-repo
       # e2e spec skips itself if rclone is absent, so provision it for coverage.
       - name: Cache rclone
         id: cache-rclone
+        if: matrix.project == 'chromium'
         uses: actions/cache@v6
         with:
           path: webui/e2e/.cache/rclone-bin
           key: rclone-${{ env.E2E_RCLONE_VERSION }}
 
       - name: Install rclone
+        if: matrix.project == 'chromium'
         run: |
           dest="$PWD/webui/e2e/.cache/rclone-bin"
           if [ ! -x "$dest/rclone" ]; then
@@ -149,13 +172,13 @@ jobs:
       - name: Run e2e tests
         run: |
           cd webui
-          E2E_SKIP_WEBUI_BUILD=1 E2E_BACKREST_BIN=$PWD/e2e/.cache/backrest pnpm run e2e
+          E2E_SKIP_WEBUI_BUILD=1 E2E_BACKREST_BIN=$PWD/e2e/.cache/backrest pnpm exec playwright test --project=${{ matrix.project }}
 
       - name: Upload playwright report
         uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.project }}
           path: |
             webui/playwright-report/
             webui/test-results/
