@@ -42,6 +42,10 @@ func initRegistry() *Registry {
 			Name: "backrest_last_task_status",
 			Help: "The status of the last task",
 		}, append(slices.Clone(commonDims), "task_type", "status")),
+		lastTaskCompletion: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "backrest_last_task_completion_timestamp_seconds",
+			Help: "Unix timestamp of the last completion of a task, by status",
+		}, append(slices.Clone(commonDims), "task_type", "status")),
 	}
 
 	registry.reg.MustRegister(registry.backupBytesProcessed)
@@ -50,6 +54,7 @@ func initRegistry() *Registry {
 	registry.reg.MustRegister(registry.tasksDuration)
 	registry.reg.MustRegister(registry.tasksRun)
 	registry.reg.MustRegister(registry.lastTaskStatus)
+	registry.reg.MustRegister(registry.lastTaskCompletion)
 
 	return registry
 }
@@ -66,6 +71,32 @@ type Registry struct {
 	tasksDuration        *prometheus.GaugeVec
 	tasksRun             *prometheus.CounterVec
 	lastTaskStatus       *prometheus.GaugeVec
+	lastTaskCompletion   *prometheus.GaugeVec
+}
+
+// taskStatuses are the status label values recorded by RecordTaskRun.
+var taskStatuses = []string{"success", "failed"}
+
+func normalizeIDs(repoID, planID string) (string, string) {
+	if repoID == "" {
+		repoID = "_unassociated_"
+	}
+	if planID == "" {
+		planID = "_unassociated_"
+	}
+	return repoID, planID
+}
+
+// InitTaskSeries pre-registers the backrest_tasks_run_total series for the given
+// repo, plan and task type at zero for every status. Without this a counter
+// series only appears after its first increment (already at 1), so scrapers that
+// compute deltas cannot observe that first run (e.g. the first backup after a
+// restart). It is safe to call repeatedly; existing values are left untouched.
+func (r *Registry) InitTaskSeries(repoID, planID, taskType string) {
+	repoID, planID = normalizeIDs(repoID, planID)
+	for _, status := range taskStatuses {
+		r.tasksRun.WithLabelValues(repoID, planID, taskType, status)
+	}
 }
 
 func (r *Registry) Handler() http.Handler {
@@ -73,12 +104,7 @@ func (r *Registry) Handler() http.Handler {
 }
 
 func (r *Registry) RecordTaskRun(repoID, planID, taskType string, duration_secs float64, status string) {
-	if repoID == "" {
-		repoID = "_unassociated_"
-	}
-	if planID == "" {
-		planID = "_unassociated_"
-	}
+	repoID, planID = normalizeIDs(repoID, planID)
 	r.lastTaskStatus.DeletePartialMatch(prometheus.Labels{"repo_id": repoID, "plan_id": planID, "task_type": taskType})
 	if status == "success" {
 		r.lastTaskStatus.WithLabelValues(repoID, planID, taskType, status).Set(0)
@@ -89,6 +115,7 @@ func (r *Registry) RecordTaskRun(repoID, planID, taskType string, duration_secs 
 	}
 	r.tasksRun.WithLabelValues(repoID, planID, taskType, status).Inc()
 	r.tasksDuration.WithLabelValues(repoID, planID, taskType).Set(duration_secs)
+	r.lastTaskCompletion.WithLabelValues(repoID, planID, taskType, status).SetToCurrentTime()
 }
 
 func (r *Registry) RecordBackupSummary(repoID, planID string, bytesProcessed, bytesAdded int64, fileWarnings int64) {
