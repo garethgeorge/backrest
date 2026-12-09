@@ -108,6 +108,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `.Summary`         | Generates default event summary | <code v-pre>{{ .Summary }}</code>                    |
 | `.FormatTime`      | Formats timestamp               | <code v-pre>{{ .FormatTime .CurTime }}</code>        |
 | `.FormatDuration`  | Formats time duration           | <code v-pre>{{ .FormatDuration .Duration }}</code>   |
+| `.FormatDurationSeconds` | Formats a duration given in seconds as a compact human-readable string rounded to whole seconds (e.g. `3m21s`, `1h23m45s`) | <code v-pre>{{ .FormatDurationSeconds .SnapshotStats.TotalDuration }}</code> |
 | `.FormatSizeBytes` | Formats byte sizes              | <code v-pre>{{ .FormatSizeBytes 1048576 }}</code>    |
 | `.ShellEscape`     | Escapes strings for shell usage | <code v-pre>{{ .ShellEscape "my string" }}</code>    |
 | `.JsonMarshal`     | Converts value to JSON          | <code v-pre>{{ .JsonMarshal .SnapshotStats }}</code> |
@@ -151,7 +152,7 @@ Backup Statistics:
 - Dirs unmodified: {{ .SnapshotStats.DirsUnmodified }}
 - Data blobs: {{ .SnapshotStats.DataBlobs }}
 - Tree blobs: {{ .SnapshotStats.TreeBlobs }}
-- Total duration: {{ .SnapshotStats.TotalDuration }}s
+- Total duration: {{ .FormatDurationSeconds .SnapshotStats.TotalDuration }}
 {{ end }}
 {{ end }}
 ```

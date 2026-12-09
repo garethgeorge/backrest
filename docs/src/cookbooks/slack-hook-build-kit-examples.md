@@ -56,7 +56,7 @@ When using the Slack Hook you can provide a simple message or a [Slack Block Kit
         },
         {
           "type": "mrkdwn",
-          "text": "*Time:*\n`{{ .SnapshotStats.TotalDuration }}s`"
+          "text": "*Time:*\n`{{ .FormatDurationSeconds .SnapshotStats.TotalDuration }}`"
         }
       ]
     },

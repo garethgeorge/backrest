@@ -74,6 +74,31 @@ func (v HookVars) FormatDuration(d time.Duration) string {
 	return d.Truncate(time.Millisecond).String()
 }
 
+// FormatDurationSeconds formats a duration expressed in seconds (e.g.
+// SnapshotStats.TotalDuration) as a compact human-readable string rounded to
+// whole seconds, such as "45s", "3m21s", or "1h23m45s". It also accepts a
+// time.Duration. Values that are not a duration or a number render as an empty string.
+func (v HookVars) FormatDurationSeconds(val any) string {
+	var d time.Duration
+	switch n := val.(type) {
+	case time.Duration:
+		d = n
+	case float64:
+		d = time.Duration(n * float64(time.Second))
+	case float32:
+		d = time.Duration(float64(n) * float64(time.Second))
+	case int:
+		d = time.Duration(n) * time.Second
+	case int32:
+		d = time.Duration(n) * time.Second
+	case int64:
+		d = time.Duration(n) * time.Second
+	default:
+		return ""
+	}
+	return d.Round(time.Second).String()
+}
+
 func (v HookVars) number(n any) int {
 	switch n := n.(type) {
 	case int:
@@ -177,7 +202,7 @@ Backup Statistics:
 - Dirs unmodified: {{ .SnapshotStats.DirsUnmodified }}
 - Data blobs: {{ .SnapshotStats.DataBlobs }}
 - Tree blobs: {{ .SnapshotStats.TreeBlobs }}
-- Total duration: {{ .SnapshotStats.TotalDuration }}s
+- Total duration: {{ .FormatDurationSeconds .SnapshotStats.TotalDuration }}
 {{ end }}
 {{ end }}`
 
