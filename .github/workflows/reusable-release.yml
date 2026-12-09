@@ -518,5 +518,5 @@ jobs:
             exit 1
           fi
           for f in "${files[@]}"; do
-            gh release upload "${{ github.ref_name }}" "$f" --clobber
+            gh release upload "${{ github.ref_name }}" "$f" -R "${{ github.repository }}" --clobber
           done
