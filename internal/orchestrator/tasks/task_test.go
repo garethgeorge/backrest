@@ -280,7 +280,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule absolute",
-			task: NewCheckTask(repoAbsolute, "_system_", false),
+			task: NewCheckTask(repoAbsolute),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -298,7 +298,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule relative no backup yet",
-			task: NewCheckTask(repoRelative, "_system_", false),
+			task: NewCheckTask(repoRelative),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -316,7 +316,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule relative",
-			task: NewCheckTask(repoRelative, "_system_", false),
+			task: NewCheckTask(repoRelative),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -345,7 +345,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule absolute",
-			task: NewPruneTask(repoAbsolute, "_system_", false),
+			task: NewPruneTask(repoAbsolute),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -363,7 +363,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule relative no backup yet",
-			task: NewPruneTask(repoRelative, "_system_", false),
+			task: NewPruneTask(repoRelative),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -381,7 +381,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule relative",
-			task: NewPruneTask(repoRelative, "_system_", false),
+			task: NewPruneTask(repoRelative),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",

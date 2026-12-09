@@ -16,6 +16,8 @@ func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at 
 			TaskName:   fmt.Sprintf("forget snapshot %q for plan %q in repo %q", snapshotID, planID, repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: planID,
+			// Operates on an existing snapshot, so it doesn't need the plan.
+			TaskPlanOptional: true,
 		},
 		FlowID: flowID,
 		RunAt:  at,

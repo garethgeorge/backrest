@@ -439,9 +439,9 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 
 	runTask := func(task tasks.Task) {
 		t.Helper()
-		st, err := sut.orch.CreateUnscheduledTask(task, tasks.TaskPriorityDefault, now)
+		st, err := sut.orch.NewRun(task, now)
 		if err != nil {
-			t.Fatalf("CreateUnscheduledTask(%s) error = %v", task.Name(), err)
+			t.Fatalf("NewRun(%s) error = %v", task.Name(), err)
 		}
 		if err := sut.orch.RunTask(ctx, st); err != nil {
 			t.Fatalf("RunTask(%s) error = %v", task.Name(), err)

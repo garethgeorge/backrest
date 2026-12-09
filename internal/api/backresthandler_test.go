@@ -2270,10 +2270,6 @@ func TestBackupSurvivesConfigChangeAndClockJump(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("timed out waiting for orchestrator to apply SetConfig: %v", err)
 	}
-	if err := sut.orch.ScheduleDefaultTasks(sut.orch.Config()); err != nil {
-		t.Fatalf("ScheduleDefaultTasks: %v", err)
-	}
-
 	// Ensure the queued one-off backup op was not deleted.
 	if op, err := sut.oplog.Get(backupOpID); err != nil {
 		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
@@ -3315,9 +3311,9 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 
 	// Run CollectGarbageTask.
 	gcTask := tasks.NewCollectGarbageTask(sut.logStore)
-	st, err := sut.orch.CreateUnscheduledTask(gcTask, tasks.TaskPriorityDefault, now)
+	st, err := sut.orch.NewRun(gcTask, now)
 	if err != nil {
-		t.Fatalf("CreateUnscheduledTask(gc): %v", err)
+		t.Fatalf("NewRun(gc): %v", err)
 	}
 	if err := sut.orch.RunTask(context.Background(), st); err != nil {
 		t.Fatalf("RunTask(gc): %v", err)

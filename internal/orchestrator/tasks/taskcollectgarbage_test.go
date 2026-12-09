@@ -406,7 +406,7 @@ func TestScheduledForgetThenCollectGarbage(t *testing.T) {
 	}
 
 	// Run repo-level scheduled forget, then GC.
-	forgetTask := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
+	forgetTask := NewOneoffRepoForgetTask(repo, time.Now())
 	st := nextAndCreate(t, forgetTask, runner)
 	require.NoError(t, forgetTask.Run(context.Background(), st, runner))
 	require.NoError(t, NewCollectGarbageTask(nil).gcOperations(runner))

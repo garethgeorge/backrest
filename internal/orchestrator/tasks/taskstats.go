@@ -12,30 +12,33 @@ import (
 
 type StatsTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	oneoffAt time.Time // when set, a single run at this time rather than at most daily.
 }
 
-func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
-	return &StatsTask{
-		BaseTask: BaseTask{
-			TaskType:   TaskTypeStats,
-			TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
-		},
-		force: force,
+// NewStatsTask returns a stats task for repo that runs unless stats were
+// collected within the last day.
+func NewStatsTask(repo *v1.Repo) Task {
+	return &StatsTask{BaseTask: statsBase(repo)}
+}
+
+// NewOneoffStatsTask returns a stats task that runs once at `at`.
+func NewOneoffStatsTask(repo *v1.Repo, at time.Time) Task {
+	return &StatsTask{BaseTask: statsBase(repo), oneoffAt: oneoffTime(at)}
+}
+
+func statsBase(repo *v1.Repo) BaseTask {
+	return BaseTask{
+		TaskType:   TaskTypeStats,
+		TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
+		TaskRepo:   repo,
+		TaskPlanID: PlanForSystemTasks,
 	}
 }
 
 func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
+	if !t.oneoffAt.IsZero() {
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: t.oneoffAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationStats{},
 			},

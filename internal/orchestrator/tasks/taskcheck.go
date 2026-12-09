@@ -13,30 +13,32 @@ import (
 
 type CheckTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	oneoffAt time.Time // when set, a single run at this time rather than the repo's policy.
 }
 
-func NewCheckTask(repo *v1.Repo, planID string, force bool) Task {
-	return &CheckTask{
-		BaseTask: BaseTask{
-			TaskType:   TaskTypeCheck,
-			TaskName:   fmt.Sprintf("check for repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
-		},
-		force: force,
+// NewCheckTask returns the recurring CheckTask for repo, scheduled by the repo's policy.
+func NewCheckTask(repo *v1.Repo) Task {
+	return &CheckTask{BaseTask: checkTaskBase(repo)}
+}
+
+// NewOneoffCheckTask returns a CheckTask that runs once at `at`, regardless of the repo's policy.
+func NewOneoffCheckTask(repo *v1.Repo, at time.Time) Task {
+	return &CheckTask{BaseTask: checkTaskBase(repo), oneoffAt: oneoffTime(at)}
+}
+
+func checkTaskBase(repo *v1.Repo) BaseTask {
+	return BaseTask{
+		TaskType:   TaskTypeCheck,
+		TaskName:   fmt.Sprintf("check for repo %q", repo.Id),
+		TaskRepo:   repo,
+		TaskPlanID: PlanForSystemTasks,
 	}
 }
 
 func (t *CheckTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
+	if !t.oneoffAt.IsZero() {
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: t.oneoffAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationCheck{},
 			},

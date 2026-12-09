@@ -26,57 +26,10 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
-	"github.com/garethgeorge/backrest/internal/testutil"
-	"github.com/garethgeorge/backrest/pkg/restic"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
+	"github.com/garethgeorge/backrest/test/helpers"
 	"google.golang.org/protobuf/proto"
 )
-
-func TestAutoInitializeRepos(t *testing.T) {
-	t.Parallel()
-
-	configMgr := &config.ConfigManager{
-		Store: &config.MemoryStore{
-			Config: &v1.Config{
-				Version:  4,
-				Instance: "test-instance",
-				Repos: []*v1.Repo{
-					{
-						Id:  "test",
-						Uri: t.TempDir(),
-						Flags: []string{
-							"--no-cache",
-							"--insecure-no-password",
-						},
-						AutoInitialize: true,
-					},
-				},
-			},
-		},
-	}
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	_, err = NewOrchestrator(resticBin, configMgr, nil, nil)
-	if err != nil {
-		t.Fatalf("failed to create orchestrator: %v", err)
-	}
-
-	if err != nil {
-		t.Fatalf("failed to construct orchestrator: %v", err)
-	}
-
-	newConfig, _ := configMgr.Get()
-
-	if newConfig.Repos[0].Guid == "" {
-		t.Fatalf("expected repo guid to be set")
-	}
-	if !newConfig.Repos[0].AutoInitialize {
-		t.Fatalf("expected repo auto-initialize flag to stay true as a stateless setting")
-	}
-}
 
 func TestRefreshConfigInvalidatesCachedRepoOrchestrator(t *testing.T) {
 	t.Parallel()
@@ -108,7 +61,7 @@ func TestRefreshConfigInvalidatesCachedRepoOrchestrator(t *testing.T) {
 		t.Fatalf("failed to find or install restic binary: %v", err)
 	}
 
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	orch, err := NewOrchestrator(resticBin, configMgr, newTestOpLog(t), nil)
 	if err != nil {
 		t.Fatalf("failed to create orchestrator: %v", err)
 	}
@@ -145,623 +98,13 @@ func TestRefreshConfigInvalidatesCachedRepoOrchestrator(t *testing.T) {
 	}
 }
 
-func TestAutoInitializeReposPartialFailurePersistsSuccess(t *testing.T) {
-	t.Parallel()
-
-	configMgr := &config.ConfigManager{
-		Store: &config.MemoryStore{
-			Config: &v1.Config{
-				Version:  migrations.CurrentVersion,
-				Instance: "test-instance",
-				Repos: []*v1.Repo{
-					{
-						Id:             "repo-ok",
-						Uri:            t.TempDir(),
-						Flags:          []string{"--no-cache", "--insecure-no-password"},
-						AutoInitialize: true,
-					},
-					{
-						Id:             "repo-bad",
-						Uri:            t.TempDir(),
-						Flags:          []string{`--broken "unclosed`},
-						AutoInitialize: true,
-					},
-				},
-			},
-		},
-	}
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
-	if err != nil {
-		t.Fatalf("expected NewOrchestrator to succeed despite second repo failing to auto-initialize, got: %v", err)
-	}
-
-	applied := orch.Config()
-	if config.FindRepo(applied, "repo-ok") == nil {
-		t.Fatalf("expected repo-ok to be active in orchestrator config")
-	}
-	if config.FindRepo(applied, "repo-bad") != nil {
-		t.Fatalf("expected pending repo-bad to be omitted from orchestrator config")
-	}
-
-	updated, err := configMgr.Get()
-	if err != nil {
-		t.Fatalf("configMgr.Get(): %v", err)
-	}
-	repoOK := config.FindRepo(updated, "repo-ok")
-	if repoOK == nil || repoOK.Guid == "" {
-		t.Fatalf("expected repo-ok GUID to be persisted despite repo-bad failure")
-	}
-	if !repoOK.AutoInitialize {
-		t.Fatalf("expected repo-ok AutoInitialize=true to be preserved")
-	}
-	repoBad := config.FindRepo(updated, "repo-bad")
-	if repoBad == nil || !repoBad.AutoInitialize {
-		t.Fatalf("expected failed repo-bad AutoInitialize to remain true")
-	}
-}
-
-func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
-	t.Parallel()
-
-	repo1 := makeTestRepo(t, "repo1")
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "inst1",
-		Repos:    []*v1.Repo{repo1},
-	}
-	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
-
-	initialRunAt := time.Unix(1_000, 0)
-	op := &v1.Operation{
-		InstanceId:      cfg.Instance,
-		RepoId:          repo1.Id,
-		RepoGuid:        repo1.Guid,
-		PlanId:          tasks.PlanForSystemTasks,
-		Status:          v1.OperationStatus_STATUS_PENDING,
-		UnixTimeStartMs: initialRunAt.UnixMilli(),
-		Op:              &v1.Operation_OperationCheck{OperationCheck: &v1.OperationCheck{}},
-	}
-	if err := opLog.Add(op); err != nil {
-		t.Fatalf("opLog.Add: %v", err)
-	}
-	originalOp := proto.Clone(op).(*v1.Operation)
-
-	stc := stContainer{
-		ScheduledTask: tasks.ScheduledTask{
-			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
-			RunAt: initialRunAt,
-			Op:    op,
-		},
-		priority: tasks.TaskPriorityCheck,
-	}
-
-	delay := 30 * time.Second
-	before := time.Now()
-	orch.scheduleMu.Lock()
-	orch.retryTaskLocked(&stc, &tasks.TaskRetryError{
-		Err:     errors.New("transient"),
-		Backoff: func(int) time.Duration { return delay },
-	}, originalOp)
-	orch.scheduleMu.Unlock()
-
-	stored, err := opLog.Get(op.Id)
-	if err != nil {
-		t.Fatalf("opLog.Get: %v", err)
-	}
-	if stored.UnixTimeStartMs != stc.RunAt.UnixMilli() {
-		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, stc.RunAt.UnixMilli())
-	}
-	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
-		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)
-	}
-}
-
-func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
-	t.Parallel()
-
-	var hitOld, hitNew atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		switch r.URL.Path {
-		case "/old/start":
-			hitOld.Add(1)
-		case "/new/start":
-			hitNew.Add(1)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	guid := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "inst1",
-		Repos: []*v1.Repo{
-			{
-				Id:   "repo1",
-				Guid: guid,
-				Uri:  t.TempDir(),
-				Hooks: []*v1.Hook{
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/old"},
-						},
-					},
-				},
-			},
-		},
-	}
-	orch, cfgMgr, _ := newTestOrchestratorWithOpLog(t, cfg)
-
-	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
-	runner := newTaskRunnerImpl(orch, task, nil)
-
-	// Update orchestrator config AFTER runner was created.
-	newCfg := proto.Clone(cfg).(*v1.Config)
-	newCfg.Repos[0].Hooks[0].GetActionHealthchecks().WebhookUrl = srv.URL + "/new"
-	newCfg.Modno++
-	if err := cfgMgr.Update(newCfg); err != nil {
-		t.Fatalf("cfgMgr.Update: %v", err)
-	}
-	if err := orch.RefreshConfig(); err != nil {
-		t.Fatalf("RefreshConfig: %v", err)
-	}
-
-	if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START}, tasks.HookVars{}); err != nil {
-		t.Fatalf("ExecuteHooks: %v", err)
-	}
-	if hitOld.Load() != 0 || hitNew.Load() != 1 {
-		t.Fatalf("expected live config hook (/new) to run once and /old 0 times; got old=%d new=%d", hitOld.Load(), hitNew.Load())
-	}
-}
-
-func TestRescheduleOnClockJumpWithNilConfigIsNoop(t *testing.T) {
-	t.Parallel()
-
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatalf("NewOpLog: %v", err)
-	}
-	orch := &Orchestrator{OpLog: opLog}
-	if err := orch.rescheduleOnClockJump(); err != nil {
-		t.Fatalf("rescheduleOnClockJump with nil config returned error: %v", err)
-	}
-}
-
-func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping POSIX fake restic script test on windows")
-	}
-
-	fakeRestic := filepath.Join(t.TempDir(), "restic")
-	script := "#!/bin/sh\nexit 0\n"
-	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	repo1 := makeTestRepo(t, "repo1")
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "inst1",
-		Repos:    []*v1.Repo{repo1},
-	}
-	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
-	orch.engines.Register(repo.EngineRestic, repo.EngineConfig{BinPath: fakeRestic})
-
-	st, err := orch.CreateUnscheduledTask(
-		tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"),
-		tasks.TaskPriorityInteractive,
-		time.Now(),
-	)
-	if err != nil {
-		t.Fatalf("CreateUnscheduledTask: %v", err)
-	}
-	if err := orch.RunTask(context.Background(), st); err != nil {
-		t.Fatalf("RunTask: %v", err)
-	}
-	if _, err := opLog.Get(st.Op.Id); !errors.Is(err, oplog.ErrNotExist) {
-		t.Fatalf("expected forget_snapshot op %d to be deleted from oplog, got err=%v", st.Op.Id, err)
-	}
-}
-
-func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
-	t.Parallel()
-
-	flags := []string{"--no-cache", "--insecure-no-password"}
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "test-instance",
-		Repos: []*v1.Repo{
-			// Stands in for a backend that is down: restic init fails on it.
-			{Id: "broken", Uri: "nosuchbackend:repo", Flags: flags, AutoInitialize: true},
-			{Id: "ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
-		},
-		Plans: []*v1.Plan{
-			{Id: "plan-broken", Repo: "broken", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
-			{Id: "plan-ok", Repo: "ok", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
-		},
-	}
-	configMgr := &config.ConfigManager{
-		Store: &config.MemoryStore{Config: cfg},
-	}
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatalf("NewOpLog: %v", err)
-	}
-
-	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil)
-	if err != nil {
-		t.Fatalf("expected orchestrator to start despite a failing repo, got: %v", err)
-	}
-
-	newConfig, _ := configMgr.Get()
-	broken, ok := newConfig.Repos[0], newConfig.Repos[1]
-	if ok.Guid == "" || !ok.AutoInitialize {
-		t.Fatalf("expected repo %q to be initialized with AutoInitialize preserved, got guid=%q autoInitialize=%v", ok.Id, ok.Guid, ok.AutoInitialize)
-	}
-	if broken.Guid != "" || !broken.AutoInitialize {
-		t.Fatalf("expected repo %q to stay pending, got guid=%q autoInitialize=%v", broken.Id, broken.Guid, broken.AutoInitialize)
-	}
-
-	applied := orch.Config()
-	if config.FindRepo(applied, "ok") == nil || config.FindPlan(applied, "plan-ok") == nil {
-		t.Fatalf("expected initialized repo/plan to be present in applied config")
-	}
-	if config.FindRepo(applied, "broken") != nil || config.FindPlan(applied, "plan-broken") != nil {
-		t.Fatalf("expected pending repo/plan to be excluded from applied config")
-	}
-
-	// Only plan-ok should have a scheduled backup task initially.
-	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.taskQueue.GetAll() {
-			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasQueuedBackup(orch, "plan-ok") || hasQueuedBackup(orch, "plan-broken") {
-		t.Fatalf("expected only plan-ok backup queued initially (ok=%v broken=%v)",
-			hasQueuedBackup(orch, "plan-ok"), hasQueuedBackup(orch, "plan-broken"))
-	}
-
-	// Unrelated RefreshConfig while broken is still pending must succeed as a no-op.
-	if err := orch.RefreshConfig(); err != nil {
-		t.Fatalf("RefreshConfig while repo pending failed: %v", err)
-	}
-
-	// Simulate the pending repo becoming reachable on a subsequent startup.
-	reachableDir := t.TempDir()
-	if err := configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
-		c.Repos[0].Uri = reachableDir
-		c.Modno++
-		return c, nil
-	}); err != nil {
-		t.Fatalf("configMgr.Transform: %v", err)
-	}
-
-	restartedOpLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatalf("NewOpLog(restarted): %v", err)
-	}
-	restarted, err := NewOrchestrator(resticBin, configMgr, restartedOpLog, nil)
-	if err != nil {
-		t.Fatalf("NewOrchestrator on recovery startup failed: %v", err)
-	}
-	recoveredConfig, _ := configMgr.Get()
-	recoveredBroken := config.FindRepo(recoveredConfig, "broken")
-	if recoveredBroken == nil || recoveredBroken.Guid == "" || !recoveredBroken.AutoInitialize {
-		t.Fatalf("expected pending repo to initialize once reachable, got %+v", recoveredBroken)
-	}
-	if config.FindRepo(restarted.Config(), "broken") == nil || config.FindPlan(restarted.Config(), "plan-broken") == nil {
-		t.Fatalf("expected recovered repo and plan in restarted orchestrator config")
-	}
-
-	// Verify RefreshConfig on the original orchestrator picks up the newly initialized repo and schedules its plan.
-	if err := orch.RefreshConfig(); err != nil {
-		t.Fatalf("RefreshConfig after pending repo initialized failed: %v", err)
-	}
-	if got := config.FindRepo(orch.Config(), "broken"); got == nil || got.Guid != recoveredBroken.Guid {
-		t.Fatalf("expected RefreshConfig to pick up initialized repo with guid %q, got %+v", recoveredBroken.Guid, got)
-	}
-	if config.FindPlan(orch.Config(), "plan-broken") == nil {
-		t.Fatalf("expected RefreshConfig to pick up plan-broken once repo was initialized")
-	}
-	if !hasQueuedBackup(orch, "plan-broken") {
-		t.Fatalf("expected RefreshConfig to schedule backup task for newly initialized plan-broken")
-	}
-}
-
-func TestPendingRepoWithoutAutoInitializeDoesNotInit(t *testing.T) {
-	t.Parallel()
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	repoDir := t.TempDir()
-	flags := []string{"--no-cache", "--insecure-no-password"}
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "test-instance",
-		Repos: []*v1.Repo{
-			{Id: "uninitialized", Uri: repoDir, Flags: flags, AutoInitialize: false},
-		},
-		Plans: []*v1.Plan{
-			{Id: "plan1", Repo: "uninitialized", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
-		},
-	}
-	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
-	if err != nil {
-		t.Fatalf("expected NewOrchestrator to keep uninitialized repo pending without error, got: %v", err)
-	}
-	if config.FindRepo(orch.Config(), "uninitialized") != nil || config.FindPlan(orch.Config(), "plan1") != nil {
-		t.Fatal("expected uninitialized repo and its plan to be excluded while pending")
-	}
-
-	// Verify restic init was NOT run against repoDir.
-	r := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
-	if err := r.Exists(context.Background()); !errors.Is(err, restic.ErrRepoNotFound) {
-		t.Fatalf("expected repoDir to remain uninitialized (ErrRepoNotFound), got: %v", err)
-	}
-}
-
-func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
-	t.Parallel()
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	repoDir := t.TempDir()
-	flags := []string{"--no-cache", "--insecure-no-password"}
-	preRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
-	if err := preRepo.Init(context.Background()); err != nil {
-		t.Fatalf("preRepo.Init: %v", err)
-	}
-	wantCfg, err := preRepo.Config(context.Background())
-	if err != nil {
-		t.Fatalf("preRepo.Config: %v", err)
-	}
-	wantGUID := cryptoutil.TruncateID(wantCfg.Id, cryptoutil.DefaultIDBits)
-
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "test-instance",
-		Repos: []*v1.Repo{
-			{Id: "existing", Uri: repoDir, Flags: flags, AutoInitialize: false},
-		},
-	}
-	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
-	if err != nil {
-		t.Fatalf("NewOrchestrator: %v", err)
-	}
-
-	got := config.FindRepo(orch.Config(), "existing")
-	if got == nil || got.Guid != wantGUID || got.AutoInitialize {
-		t.Fatalf("expected discovered repo guid=%q with AutoInitialize=false, got %+v", wantGUID, got)
-	}
-}
-
-func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
-	t.Parallel()
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	repoDir := t.TempDir()
-	flags := []string{"--no-cache", "--insecure-no-password"}
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "test-instance",
-		Repos: []*v1.Repo{
-			{Id: "pending", Uri: repoDir, Flags: flags, AutoInitialize: false},
-		},
-		Plans: []*v1.Plan{
-			{
-				Id:       "plan-pending",
-				Repo:     "pending",
-				Paths:    []string{t.TempDir()},
-				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
-			},
-		},
-	}
-	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatalf("NewOpLog: %v", err)
-	}
-	ls, err := logstore.NewLogStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewLogStore: %v", err)
-	}
-	t.Cleanup(func() { _ = ls.Close() })
-
-	orch, err := NewOrchestrator(resticBin, configMgr, opLog, ls)
-	if err != nil {
-		t.Fatalf("NewOrchestrator: %v", err)
-	}
-	orch.reconcileInitialBackoff = 50 * time.Millisecond
-
-	if config.FindRepo(orch.Config(), "pending") != nil {
-		t.Fatal("expected pending repo to initially be excluded")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		orch.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		wg.Wait()
-	}()
-
-	// Externally initialize the repository while orchestrator is running.
-	extRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
-	if err := extRepo.Init(context.Background()); err != nil {
-		t.Fatalf("extRepo.Init: %v", err)
-	}
-
-	testutil.Try(t, context.Background(), func() error {
-		if config.FindRepo(orch.Config(), "pending") == nil {
-			return errors.New("pending repo not active yet")
-		}
-		if config.FindPlan(orch.Config(), "plan-pending") == nil {
-			return errors.New("plan-pending not active yet")
-		}
-		for _, c := range orch.taskQueue.GetAll() {
-			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
-				return nil
-			}
-		}
-		return errors.New("backup task for plan-pending not scheduled yet")
-	})
-}
-
-func TestExternalConfigInitialDiscoveryAndFailFastURIChange(t *testing.T) {
-	t.Parallel()
-
-	resticBin, err := resticinstaller.FindOrInstallResticBinary()
-	if err != nil {
-		t.Fatalf("failed to find or install restic binary: %v", err)
-	}
-
-	dir := t.TempDir()
-	repoDir1 := filepath.Join(dir, "repo1")
-	repoDir2 := filepath.Join(dir, "repo2")
-	if err := os.MkdirAll(repoDir1, 0755); err != nil {
-		t.Fatal(err)
-	}
-	r := restic.NewRepo(resticBin, repoDir1, restic.WithFlags("--no-cache", "--insecure-no-password"))
-	if err := r.Init(context.Background()); err != nil {
-		t.Fatalf("Init(%s): %v", repoDir1, err)
-	}
-	// Copy repoDir1 to repoDir2 so it has the exact same restic repository GUID.
-	if err := copyDirForTest(repoDir1, repoDir2); err != nil {
-		t.Fatalf("copyDirForTest: %v", err)
-	}
-
-	extPath := filepath.Join(dir, "external.json")
-	cfgPath := filepath.Join(dir, "config.json")
-	writeExt := func(uri, guid string) {
-		t.Helper()
-		guidField := ""
-		if guid != "" {
-			guidField = fmt.Sprintf(`, "guid": %q`, guid)
-		}
-		content := fmt.Sprintf(`{
-			"instance": "inst",
-			"repos": [{"id": "r1", "uri": %q%s, "flags": ["--no-cache", "--insecure-no-password"], "autoInitialize": true}]
-		}`, uri, guidField)
-		if err := os.WriteFile(extPath, []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	writeExt(repoDir1, "")
-	cfgMgr := &config.ConfigManager{
-		Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
-	}
-	if _, err := cfgMgr.Reload(); err != nil {
-		t.Fatalf("Reload(dir1): %v", err)
-	}
-
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ls, err := logstore.NewLogStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ls.Close() })
-
-	orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
-	if err != nil {
-		t.Fatalf("NewOrchestrator: %v", err)
-	}
-	guid1 := config.FindRepo(orch.Config(), "r1").Guid
-	if guid1 == "" {
-		t.Fatal("expected discovered GUID")
-	}
-
-	// Verify sparse runtime config on disk keeps discovered GUID and URI hash without writing declarative URI.
-	diskCfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
-	if err != nil {
-		t.Fatalf("read disk config.json: %v", err)
-	}
-	if got := config.FindRepo(diskCfg, "r1"); got == nil || got.Guid != guid1 || got.Uri != "" {
-		t.Fatalf("expected sparse repo with guid and empty uri on disk, got %+v", got)
-	}
-
-	// Changing URI without pinning guid must fail fast on reload and preserve active config.
-	writeExt(repoDir2, "")
-	if _, err := cfgMgr.Reload(); err == nil || !strings.Contains(err.Error(), guid1) {
-		t.Fatalf("expected fail-fast URI change error referencing %q, got %v", guid1, err)
-	}
-	persisted, err := cfgMgr.Get()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if persisted.Repos[0].Uri != repoDir1 || persisted.Repos[0].Guid != guid1 {
-		t.Fatalf("expected repoDir1/guid1 retained on failed reload, got %+v", persisted.Repos[0])
-	}
-
-	// Pinning the discovered guid allows migrating the repository URI cleanly.
-	writeExt(repoDir2, guid1)
-	changed, err := cfgMgr.Reload()
-	if err != nil || !changed {
-		t.Fatalf("Reload(dir2 pinned): changed=%v err=%v", changed, err)
-	}
-	if err := orch.RefreshConfig(); err != nil {
-		t.Fatal(err)
-	}
-	got := config.FindRepo(orch.Config(), "r1")
-	if got == nil || got.Uri != repoDir2 || got.Guid != guid1 {
-		t.Fatalf("expected URI updated to %q with pinned guid %q, got %+v", repoDir2, guid1, got)
-	}
-}
-
-func TestOrchestratorPausePlan(t *testing.T) {
+func TestPausePlan(t *testing.T) {
 	t.Parallel()
 
 	guid := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
 	baseTime := time.Date(2025, 1, 1, 10, 15, 0, 0, time.UTC)
-	var clockMu sync.Mutex
-	curTime := baseTime
-	getNow := func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return curTime
-	}
-	setNow := func(ts time.Time) {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		curTime = ts
-	}
+	clock := newFakeClock(baseTime)
+	getNow, setNow := clock.Now, clock.Set
 
 	makeCfg := func(includeRemoved bool) *v1.Config {
 		plans := []*v1.Plan{
@@ -845,13 +188,9 @@ func TestOrchestratorPausePlan(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ls.Close() })
 
-	orch, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls)
+	orch, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls, WithClock(getNow))
 	if err != nil {
 		t.Fatalf("NewOrchestratorWithEngines: %v", err)
-	}
-	orch.now = getNow
-	if err := orch.ScheduleDefaultTasks(cfg); err != nil {
-		t.Fatalf("ScheduleDefaultTasks: %v", err)
 	}
 
 	pendingBackupRunAt := func(planID string) []time.Time {
@@ -975,31 +314,1587 @@ func TestOrchestratorPausePlan(t *testing.T) {
 	if got := orch.RuntimeState().PausedPlansUntilMs; len(got) != 0 {
 		t.Fatalf("expected all pauses expired and empty, got %v", got)
 	}
-	if err := orch.ScheduleDefaultTasks(makeCfg(false)); err != nil {
-		t.Fatalf("ScheduleDefaultTasks after expiry: %v", err)
+	if err := orch.applyConfig(makeCfg(false)); err != nil {
+		t.Fatalf("applyConfig after expiry: %v", err)
 	}
 	if got := pendingBackupRunAt("cron-plan"); len(got) != 1 || !got[0].Equal(time.Date(2025, 1, 1, 14, 0, 0, 0, time.UTC)) {
 		t.Fatalf("expected cron run at 14:00Z after clock advance, got %v", got)
 	}
 }
 
-func copyDirForTest(src, dst string) error {
-	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+type runningBackupFixture struct {
+	orch    *Orchestrator
+	cfg     *v1.Config
+	log     *oplog.OpLog
+	running run
+	now     time.Time
+}
+
+func newRunningBackupFixture(t *testing.T) runningBackupFixture {
+	t.Helper()
+	now := time.Now().Truncate(time.Millisecond)
+	repo := &v1.Repo{Id: "repo1", Guid: strings.Repeat("a", 64), Uri: "/tmp/repo"}
+	plan := &v1.Plan{
+		Id:    "plan1",
+		Repo:  repo.Id,
+		Paths: []string{"/tmp/backup"},
+		Schedule: &v1.Schedule{
+			Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 12},
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+		},
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Instance = "instance1"
+	cfg.Repos = []*v1.Repo{repo}
+	cfg.Plans = []*v1.Plan{plan}
+
+	log, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousEnd := now.Add(-13 * time.Hour)
+	if err := log.Add(&v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo.Id,
+		RepoGuid:        repo.Guid,
+		PlanId:          plan.Id,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: previousEnd.Add(-time.Minute).UnixMilli(),
+		UnixTimeEndMs:   previousEnd.UnixMilli(),
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator("", mgr, log, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running run
+	for _, queued := range queuedBackups(orch, plan.Id) {
+		running = queued
+		break
+	}
+	if running.Task == nil {
+		t.Fatal("overdue backup was not scheduled")
+	}
+	if !running.RunAt.Before(now) {
+		t.Fatalf("backup was not overdue: %v >= %v", running.RunAt, now)
+	}
+	orch.sched.queue.Remove(running) // The task has left the queue and is running.
+	return runningBackupFixture{orch: orch, cfg: cfg, log: log, running: running, now: now}
+}
+
+func queuedBackups(orch *Orchestrator, planID string) []run {
+	var backups []run
+	for _, queued := range orch.sched.queue.GetAll() {
+		if queued.Task.Type() == tasks.TaskTypeBackup && queued.Task.PlanID() == planID {
+			backups = append(backups, queued)
+		}
+	}
+	return backups
+}
+
+func TestResetNextBackupUsesNewSchedule(t *testing.T) {
+	t.Parallel()
+	f := newRunningBackupFixture(t)
+	updated := proto.Clone(f.cfg).(*v1.Config)
+	updated.Plans[0].Schedule.Schedule = &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}
+	if err := f.orch.applyConfig(updated); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(queuedBackups(f.orch, "plan1")); got != 0 {
+		t.Fatalf("changed plan scheduled while old backup is active: %d queued", got)
+	}
+	finished := f.now.Add(5 * time.Minute)
+	f.running.Op.Status = v1.OperationStatus_STATUS_SUCCESS
+	f.running.Op.UnixTimeEndMs = finished.UnixMilli()
+	if err := f.log.Update(f.running.Op); err != nil {
+		t.Fatal(err)
+	}
+	f.orch.sched.done(&f.running, nil)
+	backups := queuedBackups(f.orch, "plan1")
+	if len(backups) != 1 || !backups[0].RunAt.Equal(finished.Add(24*time.Hour)) {
+		t.Fatalf("expected one backup under updated 24h plan, got %v", backups)
+	}
+}
+
+func TestRunLoopDoesNotDuplicateBackupOnReset(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	tmpDir := t.TempDir()
+	fakeRestic := filepath.Join(tmpDir, "restic")
+	counterFile := filepath.Join(tmpDir, "backup_calls")
+	var hookCalls atomic.Int32
+	script := `#!/bin/sh
+case "$1" in
+  snapshots)
+    echo '[]'
+    exit 0
+    ;;
+  backup)
+    echo 1 >> "` + counterFile + `"
+    echo '{"message_type":"summary","files_new":1,"total_files_processed":1,"total_bytes_processed":10,"data_added":10,"snapshot_id":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	hookStarted := make(chan struct{})
+	hookRelease := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	releaseHook := func() { releaseOnce.Do(func() { close(hookRelease) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/hook/start" {
+			hookCalls.Add(1)
+			startOnce.Do(func() { close(hookStarted) })
+			<-hookRelease
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Now().Truncate(time.Millisecond)
+	repo := &v1.Repo{
+		Id:       "repo1",
+		Guid:     strings.Repeat("a", 64),
+		Uri:      t.TempDir(),
+		Password: "test",
+	}
+	plan := &v1.Plan{
+		Id:    "plan1",
+		Repo:  repo.Id,
+		Paths: []string{t.TempDir()},
+		Schedule: &v1.Schedule{
+			Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 12},
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+		},
+		Hooks: []*v1.Hook{
+			{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action: &v1.Hook_ActionHealthchecks{
+					ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/hook"},
+				},
+			},
+		},
+	}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "instance1",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{plan},
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousEnd := now.Add(-13 * time.Hour)
+	if err := opLog.Add(&v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo.Id,
+		RepoGuid:        repo.Guid,
+		PlanId:          plan.Id,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: previousEnd.Add(-time.Minute).UnixMilli(),
+		UnixTimeEndMs:   previousEnd.UnixMilli(),
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		releaseHook()
+		cancel()
+		<-done
+	})
+
+	select {
+	case <-hookStarted:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for scheduled backup to start")
+	}
+
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
+	}
+	if backups := queuedBackups(orch, plan.Id); len(backups) != 0 {
+		t.Fatalf("expected 0 queued backups while active backup runs, got %d", len(backups))
+	}
+
+	releaseHook()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		backups := queuedBackups(orch, plan.Id)
+		if len(backups) == 1 && backups[0].RunAt.After(now.Add(11*time.Hour)) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	backups := queuedBackups(orch, plan.Id)
+	if len(backups) != 1 || !backups[0].RunAt.After(now.Add(11*time.Hour)) {
+		t.Fatalf("expected 1 future backup rescheduled after completion, got %v", backups)
+	}
+	if got := hookCalls.Load(); got != 1 {
+		t.Fatalf("expected backup start hook to fire exactly once, got %d", got)
+	}
+	if got := backupCalls(counterFile); got != 1 {
+		t.Fatalf("expected restic backup to run exactly once, got %d calls", got)
+	}
+}
+
+func backupCalls(counterFile string) int {
+	rawCount, err := os.ReadFile(counterFile)
+	if err != nil {
+		return 0
+	}
+	trimmed := strings.TrimSpace(string(rawCount))
+	if trimmed == "" {
+		return 0
+	}
+	return len(strings.Split(trimmed, "\n"))
+}
+
+func TestRetryAfterRepoRenameSchedulesOnRenamedRepo(t *testing.T) {
+	t.Parallel()
+
+	f := newRunningBackupFixture(t)
+
+	// Rename the repo while preserving its GUID and update the plan to point at it.
+	updated := proto.Clone(f.cfg).(*v1.Config)
+	updated.Repos[0].Id = "repo1-renamed"
+	updated.Plans[0].Repo = "repo1-renamed"
+	if err := f.orch.applyConfig(updated); err != nil {
+		t.Fatal(err)
+	}
+	if backups := queuedBackups(f.orch, "plan1"); len(backups) != 0 {
+		t.Fatalf("expected 0 queued backups while active backup runs, got %d", len(backups))
+	}
+
+	// Simulate RunTask recording STATUS_PENDING for TaskRetryError before handleTaskCompletion.
+	f.running.Op.Status = v1.OperationStatus_STATUS_PENDING
+	f.running.Op.UnixTimeEndMs = f.now.Add(time.Minute).UnixMilli()
+	if err := f.log.Update(f.running.Op); err != nil {
+		t.Fatal(err)
+	}
+	retryErr := &tasks.TaskRetryError{
+		Err:     errors.New("temporary failure"),
+		Backoff: func(int) time.Duration { return time.Hour },
+	}
+	if retried := f.orch.sched.done(&f.running, retryErr); retried {
+		t.Fatal("expected stale-repo task not to retry directly")
+	}
+
+	backups := queuedBackups(f.orch, "plan1")
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 rescheduled backup for updated repo, got %d", len(backups))
+	}
+	if j := backups[0].job; j == nil || j.current != backups[0].seq || f.orch.sched.jobs[j.def.key] != j {
+		t.Fatalf("plan1 job's in-flight run is not the rescheduled backup")
+	}
+	if got := backups[0].Task.RepoID(); got != "repo1-renamed" {
+		t.Fatalf("expected rescheduled backup on %q, got %q", "repo1-renamed", got)
+	}
+	if got := backups[0].Op.GetRepoId(); got != "repo1-renamed" {
+		t.Fatalf("expected rescheduled op RepoId %q, got %q", "repo1-renamed", got)
+	}
+}
+
+func TestResetWithReposSharingGUIDSchedulesPlansRepo(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().Truncate(time.Millisecond)
+	sharedGUID := strings.Repeat("b", 64)
+	repo1 := &v1.Repo{Id: "repo1", Guid: sharedGUID, Uri: "/tmp/repo1"}
+	repo2 := &v1.Repo{Id: "repo2", Guid: sharedGUID, Uri: "/tmp/repo2"}
+	plan := &v1.Plan{
+		Id:    "plan1",
+		Repo:  repo2.Id,
+		Paths: []string{"/tmp/backup"},
+		Schedule: &v1.Schedule{
+			Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 12},
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+		},
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Instance = "instance1"
+	cfg.Repos = []*v1.Repo{repo1, repo2}
+	cfg.Plans = []*v1.Plan{plan}
+
+	log, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousEnd := now.Add(-13 * time.Hour)
+	if err := log.Add(&v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo2.Id,
+		RepoGuid:        sharedGUID,
+		PlanId:          plan.Id,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: previousEnd.Add(-time.Minute).UnixMilli(),
+		UnixTimeEndMs:   previousEnd.UnixMilli(),
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator("", mgr, log, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedBackups(orch, plan.Id)
+	if len(queued) != 1 {
+		t.Fatalf("expected 1 queued backup, got %d", len(queued))
+	}
+	running := queued[0]
+	orch.sched.queue.Remove(running)
+
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(queuedBackups(orch, plan.Id)); got != 0 {
+		t.Fatalf("expected 0 queued backups while active, got %d", got)
+	}
+
+	finished := now.Add(5 * time.Minute)
+	running.Op.Status = v1.OperationStatus_STATUS_SUCCESS
+	running.Op.UnixTimeEndMs = finished.UnixMilli()
+	if err := log.Update(running.Op); err != nil {
+		t.Fatal(err)
+	}
+	orch.sched.done(&running, nil)
+
+	backups := queuedBackups(orch, plan.Id)
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 rescheduled backup, got %d", len(backups))
+	}
+	if got := backups[0].Task.RepoID(); got != repo2.Id {
+		t.Fatalf("expected rescheduled backup on %q, got %q", repo2.Id, got)
+	}
+	if !backups[0].RunAt.Equal(finished.Add(12 * time.Hour)) {
+		t.Fatalf("next run = %v, want %v", backups[0].RunAt, finished.Add(12*time.Hour))
+	}
+}
+
+func makeTestRepo(t *testing.T, id string) *v1.Repo {
+	t.Helper()
+	return &v1.Repo{
+		Id:       id,
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		CheckPolicy: &v1.CheckPolicy{
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24},
+			},
+		},
+		PrunePolicy: &v1.PrunePolicy{
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24},
+			},
+		},
+		ForgetPolicy: &v1.ForgetPolicy{
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24},
+			},
+			Retention: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+			},
+		},
+	}
+}
+
+func makeTestPlan(id, repoID string) *v1.Plan {
+	return &v1.Plan{
+		Id:    id,
+		Repo:  repoID,
+		Paths: []string{"/tmp/dummy"},
+		Schedule: &v1.Schedule{
+			Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24},
+		},
+	}
+}
+
+func scheduleBlockingTask(t *testing.T, orch *Orchestrator, repo *v1.Repo) (started <-chan struct{}, release chan<- struct{}) {
+	t.Helper()
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+
+	blocker := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   "blocker",
+			TaskName:   "blocking test task",
+			TaskRepo:   repo,
+			TaskPlanID: tasks.PlanForSystemTasks,
+		},
+		RunAt: time.Now().Add(-time.Second),
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			close(startedCh)
+			select {
+			case <-releaseCh:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	if _, err := orch.ScheduleTask(blocker, tasks.TaskPriorityInteractive+100); err != nil {
+		t.Fatalf("ScheduleTask(blocker): %v", err)
+	}
+	return startedCh, releaseCh
+}
+
+func TestQueuedOneoffTasksSurviveReset(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	plan2 := makeTestPlan("plan2", repo1.Id)
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1, plan2},
+	}
+
+	orch, opLog, cfgMgr := newTestOrch(t, cfg, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	started, release := scheduleBlockingTask(t, orch, repo1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	var ranBackup, ranForget, ranIndex, ranRestore atomic.Bool
+	backupCb := make(chan error, 1)
+	forgetCb := make(chan error, 1)
+	indexCb := make(chan error, 1)
+	restoreCb := make(chan error, 1)
+
+	backupTask := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "oneoff backup plan1",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			ranBackup.Store(true)
+			return nil
+		},
+	}
+	backupOpID, err := orch.ScheduleTask(backupTask, tasks.TaskPriorityInteractive, func(err error) { backupCb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(backup): %v", err)
+	}
+
+	// Non-interactive follow-up forget task (mirrors BackupTask scheduling forget).
+	forgetTask := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeForget,
+			TaskName:   "followup forget plan1",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			ranForget.Store(true)
+			return nil
+		},
+	}
+	forgetOpID, err := orch.ScheduleTask(forgetTask, tasks.TaskPriorityForget, func(err error) { forgetCb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(forget): %v", err)
+	}
+
+	// Non-interactive follow-up index_snapshots task with Op == nil.
+	indexTask := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType: tasks.TaskTypeIndexSnapshots,
+			TaskName: "followup index snapshots",
+			TaskRepo: repo1,
+		},
+		RunAt: time.Now(),
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			ranIndex.Store(true)
+			return nil
+		},
+	}
+	if _, err := orch.ScheduleTask(indexTask, tasks.TaskPriorityIndexSnapshots, func(err error) { indexCb <- err }); err != nil {
+		t.Fatalf("ScheduleTask(index): %v", err)
+	}
+
+	// Restore targeting an unassociated/historical plan while repo1 still exists.
+	restoreTask := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeRestore,
+			TaskName:   "oneoff restore",
+			TaskRepo:   repo1,
+			TaskPlanID: tasks.PlanForUnassociatedOperations,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			ranRestore.Store(true)
+			return nil
+		},
+	}
+	if _, err := orch.ScheduleTask(restoreTask, tasks.TaskPriorityInteractive, func(err error) { restoreCb <- err }); err != nil {
+		t.Fatalf("ScheduleTask(restore): %v", err)
+	}
+
+	// Trigger a clock jump reschedule while all 4 one-off tasks are queued.
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
+	}
+
+	// Also apply a config change that keeps repo1 and plan1 (removes plan2).
+	newCfg := proto.Clone(cfg).(*v1.Config)
+	newCfg.Plans = []*v1.Plan{plan1}
+	newCfg.Modno++
+	if err := cfgMgr.Update(newCfg); err != nil {
+		t.Fatalf("cfgMgr.Update: %v", err)
+	}
+	if err := orch.applyConfig(newCfg); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+
+	// Verify no duplicate default tasks exist in the queue and one-off ops remain pending.
+	queued := orch.sched.queue.GetAll()
+	defaultCount := 0
+	for _, c := range queued {
+		if c.job != nil {
+			defaultCount++
+		}
+	}
+	// Expect: collect_garbage + 1 backup (plan1) + prune + check + scheduled_forget = 5 default tasks.
+	if defaultCount != 5 {
+		t.Fatalf("expected 5 default tasks after reset, got %d", defaultCount)
+	}
+	for _, id := range []int64{backupOpID, forgetOpID} {
+		op, err := opLog.Get(id)
 		if err != nil {
-			return err
+			t.Fatalf("opLog.Get(%d): %v", id, err)
 		}
-		rel, err := filepath.Rel(src, p)
+		if op.Status != v1.OperationStatus_STATUS_PENDING {
+			t.Fatalf("expected op %d to remain STATUS_PENDING, got %v", id, op.Status)
+		}
+	}
+
+	// Release blocker and ensure all 4 one-off tasks execute and fire callbacks.
+	close(release)
+
+	for name, ch := range map[string]chan error{
+		"backup":  backupCb,
+		"forget":  forgetCb,
+		"index":   indexCb,
+		"restore": restoreCb,
+	} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("%s callback returned unexpected error: %v", name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s callback", name)
+		}
+	}
+
+	if !ranBackup.Load() || !ranForget.Load() || !ranIndex.Load() || !ranRestore.Load() {
+		t.Fatalf("expected all oneoff tasks to run: backup=%v forget=%v index=%v restore=%v",
+			ranBackup.Load(), ranForget.Load(), ranIndex.Load(), ranRestore.Load())
+	}
+}
+
+func TestQueuedOneoffTaskCancelledWhenTargetRemoved(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	repo2 := makeTestRepo(t, "repo2")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	plan2 := makeTestPlan("plan2", repo1.Id)
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1, repo2},
+		Plans:    []*v1.Plan{plan1, plan2},
+	}
+
+	orch, opLog, _ := newTestOrch(t, cfg, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	started, release := scheduleBlockingTask(t, orch, repo1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		close(release)
+		cancel()
+		<-done
+	})
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupPlan1Cb := make(chan error, 1)
+	backupPlan2Cb := make(chan error, 1)
+	restoreRepo1Cb := make(chan error, 1)
+	forgetSnapRepo1Cb := make(chan error, 1)
+
+	backupPlan1OpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "backup plan1",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) {
+		// Verify invoking orchestrator methods inside the callback cannot deadlock.
+		_ = orch.Config()
+		backupPlan1Cb <- err
+	})
+	if err != nil {
+		t.Fatalf("ScheduleTask(backup plan1): %v", err)
+	}
+
+	backupPlan2OpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "backup plan2",
+			TaskRepo:   repo1,
+			TaskPlanID: plan2.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) { backupPlan2Cb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(backup plan2): %v", err)
+	}
+
+	// Restore and forget_snapshot for plan1 should survive plan1 removal (snapshot lives in repo1)
+	// and only be cancelled when repo1 itself is removed.
+	restoreOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeRestore,
+			TaskName:   "restore from plan1",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+			// Like the real restore/forget-snapshot tasks, needs only the snapshot.
+			TaskPlanOptional: true,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) { restoreRepo1Cb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(restore): %v", err)
+	}
+
+	forgetSnapOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeForgetSnapshot,
+			TaskName:   "forget snapshot from plan1",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+			// Like the real restore/forget-snapshot tasks, needs only the snapshot.
+			TaskPlanOptional: true,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) { forgetSnapRepo1Cb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(forget_snapshot): %v", err)
+	}
+
+	// Step 1: Delete plan1 and retarget plan2 to repo2.
+	retargetedPlan2 := proto.Clone(plan2).(*v1.Plan)
+	retargetedPlan2.Repo = repo2.Id
+	cfgNoPlan1 := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1, repo2},
+		Plans:    []*v1.Plan{retargetedPlan2},
+	}
+	if err := orch.applyConfig(cfgNoPlan1); err != nil {
+		t.Fatalf("applyConfig(cfgNoPlan1): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ch   chan error
+		opID int64
+	}{
+		{"deleted plan1 backup", backupPlan1Cb, backupPlan1OpID},
+		{"retargeted plan2 backup", backupPlan2Cb, backupPlan2OpID},
+	} {
+		select {
+		case err := <-tc.ch:
+			if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, ErrPlanNotFound) {
+				t.Fatalf("%s: expected TaskCancelledError wrapping ErrPlanNotFound, got %v", tc.name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s callback", tc.name)
+		}
+		op, err := opLog.Get(tc.opID)
 		if err != nil {
-			return err
+			t.Fatalf("opLog.Get(%d): %v", tc.opID, err)
 		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, info.Mode())
+		if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+			t.Fatalf("%s: expected STATUS_SYSTEM_CANCELLED, got %v", tc.name, op.Status)
 		}
-		data, err := os.ReadFile(p)
+	}
+
+	// Restore and forget_snapshot for repo1 should still be queued and pending.
+	select {
+	case err := <-restoreRepo1Cb:
+		t.Fatalf("expected restore to survive plan1 deletion, got callback %v", err)
+	case err := <-forgetSnapRepo1Cb:
+		t.Fatalf("expected forget_snapshot to survive plan1 deletion, got callback %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Step 2: Replace repo1 with a different GUID -> restore & forget_snapshot must be cancelled.
+	repo1NewGUID := makeTestRepo(t, "repo1")
+	cfgReplacedRepo := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1NewGUID, repo2},
+		Plans:    []*v1.Plan{retargetedPlan2},
+	}
+	if err := orch.applyConfig(cfgReplacedRepo); err != nil {
+		t.Fatalf("applyConfig(cfgReplacedRepo): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ch   chan error
+		opID int64
+	}{
+		{"restore", restoreRepo1Cb, restoreOpID},
+		{"forget_snapshot", forgetSnapRepo1Cb, forgetSnapOpID},
+	} {
+		select {
+		case err := <-tc.ch:
+			if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, ErrRepoNotFound) {
+				t.Fatalf("%s: expected TaskCancelledError wrapping ErrRepoNotFound, got %v", tc.name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s callback", tc.name)
+		}
+		op, err := opLog.Get(tc.opID)
 		if err != nil {
-			return err
+			t.Fatalf("opLog.Get(%d): %v", tc.opID, err)
 		}
-		return os.WriteFile(target, data, info.Mode())
+		if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+			t.Fatalf("%s: expected STATUS_SYSTEM_CANCELLED, got %v", tc.name, op.Status)
+		}
+	}
+}
+
+func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1},
+	}
+
+	orch, opLog, _ := newTestOrch(t, cfg, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	started, release := scheduleBlockingTask(t, orch, repo1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orch.Run(ctx)
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	cancelCb := make(chan error, 1)
+	shutdownCb := make(chan error, 1)
+
+	cancelOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "cancelled queued backup",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) { cancelCb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(cancel target): %v", err)
+	}
+
+	shutdownOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "shutdown queued backup",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive, func(err error) { shutdownCb <- err })
+	if err != nil {
+		t.Fatalf("ScheduleTask(shutdown target): %v", err)
+	}
+
+	// User-cancel the first queued backup while it is still queued.
+	if err := orch.CancelOperation(cancelOpID, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+		t.Fatalf("CancelOperation: %v", err)
+	}
+
+	select {
+	case err := <-cancelCb:
+		if !errors.Is(err, tasks.TaskCancelledError{}) {
+			t.Fatalf("expected TaskCancelledError, got %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for user-cancelled queued task callback")
+	}
+
+	op, err := opLog.Get(cancelOpID)
+	if err != nil {
+		t.Fatalf("opLog.Get(%d): %v", cancelOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+		t.Fatalf("expected STATUS_USER_CANCELLED, got %v", op.Status)
+	}
+
+	// Also verify cancelling a queued default scheduled task preserves its default flag across resets.
+	var defaultBackupOpID int64
+	for _, c := range orch.sched.queue.GetAll() {
+		if c.job != nil && c.Task.Type() == tasks.TaskTypeBackup && c.Op != nil {
+			defaultBackupOpID = c.Op.GetId()
+			break
+		}
+	}
+	if defaultBackupOpID == 0 {
+		t.Fatalf("expected a queued default backup task")
+	}
+	if err := orch.CancelOperation(defaultBackupOpID, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+		t.Fatalf("CancelOperation(default): %v", err)
+	}
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
+	}
+	defaultBackups := 0
+	for _, c := range orch.sched.queue.GetAll() {
+		if c.Task.Type() == tasks.TaskTypeBackup && c.job != nil {
+			defaultBackups++
+		}
+	}
+	if defaultBackups != 1 {
+		t.Fatalf("expected 1 default backup after cancel+reset, got %d", defaultBackups)
+	}
+
+	// Shut down orchestrator while shutdownOpID is still queued behind blocker.
+	cancel()
+	close(release)
+	<-done
+
+	select {
+	case err := <-shutdownCb:
+		if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, ErrOrchestratorStopped) {
+			t.Fatalf("expected TaskCancelledError wrapping ErrOrchestratorStopped, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for shutdown callback")
+	}
+
+	shutdownOp, err := opLog.Get(shutdownOpID)
+	if err != nil {
+		t.Fatalf("opLog.Get(%d): %v", shutdownOpID, err)
+	}
+	if shutdownOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected STATUS_SYSTEM_CANCELLED, got %v", shutdownOp.Status)
+	}
+
+	// Scheduling after shutdown must fail immediately rather than enqueueing an orphaned task.
+	if _, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "post-shutdown", TaskRepo: repo1, TaskPlanID: plan1.Id},
+		RunAt:    time.Now(),
+		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive); !errors.Is(err, ErrOrchestratorStopped) {
+		t.Fatalf("expected ErrOrchestratorStopped after shutdown, got %v", err)
+	}
+}
+
+func TestRetriedOneoffTaskSurvivesReset(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1},
+	}
+
+	orch, _, _ := newTestOrch(t, cfg, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	var attempts atomic.Int32
+	firstAttemptWaiting := make(chan struct{})
+	cb := make(chan error, 1)
+
+	task := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "retried oneoff backup",
+			TaskRepo:   repo1,
+			TaskPlanID: plan1.Id,
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			n := attempts.Add(1)
+			if n == 1 {
+				close(firstAttemptWaiting)
+				return &tasks.TaskRetryError{
+					Err:     fmt.Errorf("transient error"),
+					Backoff: func(int) time.Duration { return 80 * time.Millisecond },
+				}
+			}
+			return nil
+		},
+	}
+
+	if _, err := orch.ScheduleTask(task, tasks.TaskPriorityInteractive, func(err error) { cb <- err }); err != nil {
+		t.Fatalf("ScheduleTask: %v", err)
+	}
+
+	select {
+	case <-firstAttemptWaiting:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for first attempt")
+	}
+
+	// Trigger a clock jump right around retry enqueueing/backoff.
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
+	}
+
+	select {
+	case err := <-cb:
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for retried task callback")
+	}
+
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts, got %d", got)
+	}
+}
+
+func TestBuiltinOneoffTasksSurviveReset(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1},
+	}
+
+	orch, _, _ := newTestOrch(t, cfg, "")
+	now := time.Now().Add(time.Hour) // Keep in future so nothing runs without Run().
+	snapID := strings.Repeat("a", 64)
+
+	// Schedule one instance of every one-off/interactive/follow-up task type.
+	tasksToPreserve := []struct {
+		name     string
+		task     tasks.Task
+		priority int
+	}{
+		{"oneoff_backup", tasks.NewOneoffBackupTask(repo1, plan1, now, false), tasks.TaskPriorityInteractive},
+		{"oneoff_forget", tasks.NewOneoffForgetTask(repo1, plan1.Id, 0, now), tasks.TaskPriorityInteractive + tasks.TaskPriorityForget},
+		{"oneoff_forget_snapshot", tasks.NewOneoffForgetSnapshotTask(repo1, tasks.PlanForUnassociatedOperations, 0, now, snapID), tasks.TaskPriorityInteractive + tasks.TaskPriorityForget},
+		{"oneoff_restore", tasks.NewOneoffRestoreTask(repo1, tasks.PlanForUnassociatedOperations, 0, now, snapID, "/", "/tmp/restore"), tasks.TaskPriorityInteractive},
+		{"oneoff_index", tasks.NewOneoffIndexSnapshotsTask(repo1, now), tasks.TaskPriorityIndexSnapshots},
+		{"force_check", tasks.NewOneoffCheckTask(repo1, time.Now()), tasks.TaskPriorityInteractive},
+		{"force_prune", tasks.NewOneoffPruneTask(repo1, time.Now()), tasks.TaskPriorityInteractive | tasks.TaskPriorityPrune},
+		{"force_forget", tasks.NewOneoffRepoForgetTask(repo1, time.Now()), tasks.TaskPriorityInteractive | tasks.TaskPriorityForget},
+		{"force_stats", tasks.NewOneoffStatsTask(repo1, time.Now()), tasks.TaskPriorityInteractive | tasks.TaskPriorityStats},
+		{"followup_stats", tasks.NewStatsTask(repo1), tasks.TaskPriorityStats},
+	}
+
+	var cbCount atomic.Int32
+	for _, tc := range tasksToPreserve {
+		if _, err := orch.ScheduleTask(tc.task, tc.priority, func(error) {
+			cbCount.Add(1)
+		}); err != nil {
+			t.Fatalf("ScheduleTask(%s): %v", tc.name, err)
+		}
+	}
+
+	// Reset with same config (clock jump / unrelated config change): all must remain queued.
+	if err := orch.resetSchedule(); err != nil {
+		t.Fatalf("resetSchedule: %v", err)
+	}
+	if cbCount.Load() != 0 {
+		t.Fatalf("expected 0 callbacks fired when repo/plan still exist, got %d", cbCount.Load())
+	}
+
+	// Verify all preserved non-default tasks are still present in taskQueue.
+	nonDefault := 0
+	for _, c := range orch.sched.queue.GetAll() {
+		if c.job == nil {
+			nonDefault++
+		}
+	}
+	if nonDefault != len(tasksToPreserve) {
+		t.Fatalf("expected %d preserved non-default tasks, got %d", len(tasksToPreserve), nonDefault)
+	}
+
+	// Delete plan1: oneoff_backup and oneoff_forget must be cancelled (2 callbacks);
+	// repo-level tasks, restore, and forget_snapshot remain.
+	cfgNoPlan := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+	}
+	if err := orch.applyConfig(cfgNoPlan); err != nil {
+		t.Fatalf("applyConfig(cfgNoPlan): %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for cbCount.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if cbCount.Load() != 2 {
+		t.Fatalf("expected 2 callbacks fired after removing plan1, got %d", cbCount.Load())
+	}
+
+	// Delete repo1: remaining 8 tasks must all be cancelled.
+	cfgNoRepo := &v1.Config{
+		Instance: "inst1",
+	}
+	if err := orch.applyConfig(cfgNoRepo); err != nil {
+		t.Fatalf("applyConfig(cfgNoRepo): %v", err)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for int(cbCount.Load()) < len(tasksToPreserve) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if int(cbCount.Load()) != len(tasksToPreserve) {
+		t.Fatalf("expected all %d callbacks fired after removing repo1, got %d", len(tasksToPreserve), cbCount.Load())
+	}
+}
+
+func TestRunExecutesScheduledTask(t *testing.T) {
+	t.Parallel()
+
+	// Arrange
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	orch, _, _ := newTestOrch(t, nil, "")
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	task := newFakeFuncTask(
+		func() error {
+			wg.Done()
+			cancel()
+			return nil
+		},
+		func(t time.Time) *time.Time {
+			t = t.Add(10 * time.Millisecond)
+			return &t
+		},
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orch.Run(ctx)
+	}()
+
+	// Act
+	orch.ScheduleTask(task, tasks.TaskPriorityDefault)
+
+	// Assert passes if all tasks run and the orchestrator exists when cancelled.
+	wg.Wait()
+}
+
+func TestRunRetriesTask(t *testing.T) {
+	t.Parallel()
+
+	// Arrange
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	orch, _, _ := newTestOrch(t, nil, "")
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+		orch.Run(ctx)
+	}()
+
+	// Act
+	count := 0
+	ranTimes := 0
+
+	orch.ScheduleTask(newFakeFuncTask(
+		func() error {
+			ranTimes += 1
+			if ranTimes == 10 {
+				cancel()
+			}
+			return &tasks.TaskRetryError{
+				Err:     errors.New("retry please"),
+				Backoff: func(attempt int) time.Duration { return 0 },
+			}
+		},
+		func(t time.Time) *time.Time {
+			count += 1
+			return &t
+		},
+	), tasks.TaskPriorityDefault)
+
+	wg.Wait()
+
+	if count != 1 {
+		t.Errorf("expected 1 Next calls because this test covers retries, got %d", count)
+	}
+
+	if ranTimes != 10 {
+		t.Errorf("expected 10 Run calls, got %d", ranTimes)
+	}
+}
+
+func TestRunStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
+
+	// Arrange
+	orch, _, _ := newTestOrch(t, nil, "")
+	ctx, cancel := context.WithCancel(context.Background())
+
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+
+	// Act
+	orch.Run(ctx)
+}
+
+func TestRunWaitsUntilRunIsDue(t *testing.T) {
+	t.Parallel()
+
+	// Arrange
+	orch, _, _ := newTestOrch(t, nil, "")
+	orch.sched.queue.Reset()
+
+	ran := make(chan struct{})
+	didRun := false
+	orch.ScheduleTask(newFakeFuncTask(
+		func() error {
+			close(ran)
+			return nil
+		},
+		func(t time.Time) *time.Time {
+			if didRun {
+				return nil
+			}
+			t = t.Add(100 * time.Millisecond)
+			didRun = true
+			return &t
+		},
+	), tasks.TaskPriorityDefault)
+
+	// Act
+	go orch.Run(context.Background())
+
+	// Assert
+	select {
+	case <-time.NewTimer(20 * time.Millisecond).C:
+	case <-ran:
+		t.Errorf("expected task to not run yet")
+	}
+
+	// Schedule another task just to trigger a queue refresh
+	orch.ScheduleTask(newFakeFuncTask(
+		func() error {
+			t.Errorf("should never run")
+			return nil
+		},
+		func(now time.Time) *time.Time {
+			at := now.Add(1000 * time.Second)
+			return &at
+		},
+	), tasks.TaskPriorityDefault)
+
+	select {
+	case <-time.NewTimer(200 * time.Millisecond).C:
+		t.Errorf("expected task to run")
+	case <-ran:
+	}
+}
+
+func TestPauseWhileBackupRunningSchedulesOnceOnCompletion(t *testing.T) {
+	t.Parallel()
+	f := newRunningBackupFixture(t)
+
+	for _, d := range []time.Duration{time.Hour, 0} { // pause, then unpause.
+		if _, err := f.orch.PausePlan("plan1", d); err != nil {
+			t.Fatalf("PausePlan(%v): %v", d, err)
+		}
+		if got := len(queuedBackups(f.orch, "plan1")); got != 0 {
+			t.Fatalf("PausePlan(%v) queued a backup while one runs: %d", d, got)
+		}
+	}
+
+	finished := f.now.Add(5 * time.Minute)
+	f.running.Op.Status = v1.OperationStatus_STATUS_SUCCESS
+	f.running.Op.UnixTimeEndMs = finished.UnixMilli()
+	if err := f.log.Update(f.running.Op); err != nil {
+		t.Fatal(err)
+	}
+	f.orch.sched.done(&f.running, nil)
+	backups := queuedBackups(f.orch, "plan1")
+	if len(backups) != 1 || !backups[0].RunAt.Equal(finished.Add(12*time.Hour)) {
+		t.Fatalf("want one next backup at %v, got %v", finished.Add(12*time.Hour), backups)
+	}
+}
+
+func TestMixedResticAndRusticRepos(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("find restic binary: %v", err)
+	}
+	rusticBin := helpers.RusticBinary(t)
+
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "data.txt"), []byte("orchestrator test\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "mixed-inst",
+		Repos: []*v1.Repo{
+			{
+				Id:             "restic-repo",
+				Engine:         v1.Repo_ENGINE_RESTIC,
+				Uri:            filepath.Join(tmp, "restic-repo"),
+				Password:       "pw1",
+				Flags:          []string{"--no-cache"},
+				AutoInitialize: true,
+			},
+			{
+				Id:             "rustic-repo",
+				Engine:         v1.Repo_ENGINE_RUSTIC,
+				Uri:            filepath.Join(tmp, "rustic-repo"),
+				Password:       "pw2",
+				Flags:          []string{"--no-cache"},
+				AutoInitialize: true,
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:    "rustic-plan",
+				Repo:  "rustic-repo",
+				Paths: []string{srcDir},
+			},
+		},
+	}
+
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	engines := repo.NewEngineRegistry().
+		Register(repo.EngineRestic, repo.EngineConfig{
+			BinPath:      resticBin,
+			VersionProbe: resticinstaller.GetResticVersion,
+		}).
+		Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticBin,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	orch, err := NewOrchestratorWithEngines(engines, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestratorWithEngines() error = %v", err)
+	}
+
+	caps := orch.Capabilities()
+	if len(caps.Engines) != 2 {
+		t.Fatalf("expected 2 engines in Capabilities, got %+v", caps.Engines)
+	}
+	for _, ei := range caps.Engines {
+		if !ei.Available || ei.Version == "" {
+			t.Fatalf("expected engine %v available with version, got %+v", ei.Engine, ei)
+		}
+	}
+
+	updatedCfg, err := cfgMgr.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range updatedCfg.Repos {
+		if r.Guid == "" || !r.AutoInitialize {
+			t.Fatalf("expected repo %q initialized with guid and AutoInitialize=true preserved, got %+v", r.Id, r)
+		}
+	}
+
+	rusticRepo := config.FindRepo(updatedCfg, "rustic-repo")
+	rusticPlan := config.FindPlan(updatedCfg, "rustic-plan")
+	ctx := context.Background()
+
+	// Run a one-off backup task and a stats task through Orchestrator.RunTask.
+	st, err := orch.NewRun(tasks.NewOneoffBackupTask(rusticRepo, rusticPlan, time.Now(), false), time.Now())
+	if err != nil {
+		t.Fatalf("NewRun(backup) error = %v", err)
+	}
+	if err := orch.RunTask(ctx, st); err != nil {
+		t.Fatalf("RunTask(backup) error = %v", err)
+	}
+
+	statsTask, err := orch.NewRun(tasks.NewOneoffStatsTask(rusticRepo, time.Now()), time.Now())
+	if err != nil {
+		t.Fatalf("NewRun(stats) error = %v", err)
+	}
+	if err := orch.RunTask(ctx, statsTask); err != nil {
+		t.Fatalf("RunTask(stats) error = %v", err)
+	}
+}
+
+func TestRusticDisabledReturnsClearError(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("find restic binary: %v", err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "disabled-inst",
+		Repos: []*v1.Repo{
+			{
+				Id:       "rustic-repo",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Engine:   v1.Repo_ENGINE_RUSTIC,
+				Uri:      t.TempDir(),
+				Password: "pw",
+			},
+		},
+	}
+
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticBin,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	orch, err := NewOrchestratorWithEngines(engines, cfgMgr, newTestOpLog(t), nil)
+	if err != nil {
+		t.Fatalf("NewOrchestratorWithEngines() error = %v", err)
+	}
+
+	caps := orch.Capabilities()
+	var sawRustic bool
+	for _, ei := range caps.Engines {
+		if ei.Engine == v1.Repo_ENGINE_RUSTIC {
+			sawRustic = true
+			if ei.Available {
+				t.Fatalf("expected rustic capability Available=false when rusticBin empty")
+			}
+		}
+	}
+	if !sawRustic {
+		t.Fatalf("expected ENGINE_RUSTIC entry in Capabilities()")
+	}
+
+	_, err = orch.GetRepoOrchestrator("rustic-repo")
+	if err == nil || !strings.Contains(err.Error(), "--enable-rustic") {
+		t.Fatalf("expected clear --enable-rustic error, got %v", err)
+	}
+}
+
+func TestValidateTaskForConfig(t *testing.T) {
+	repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+	cfg := &v1.Config{
+		Repos: []*v1.Repo{repo},
+		Plans: []*v1.Plan{{Id: "plan1", Repo: "repo1"}},
+	}
+	task := func(repo *v1.Repo, planID string, planOptional bool) tasks.Task {
+		return &tasks.GenericOneoffTask{BaseTask: tasks.BaseTask{TaskType: "t", TaskRepo: repo, TaskPlanID: planID, TaskPlanOptional: planOptional}}
+	}
+	for _, tc := range []struct {
+		name string
+		task tasks.Task
+		want error
+	}{
+		{"plan task", task(repo, "plan1", false), nil},
+		{"system task", task(repo, tasks.PlanForSystemTasks, false), nil},
+		{"unassociated task", task(repo, tasks.PlanForUnassociatedOperations, false), nil},
+		{"no repo or plan", task(nil, "", false), nil},
+		{"repo removed", task(&v1.Repo{Id: "gone"}, "", false), ErrRepoNotFound},
+		{"repo replaced (guid changed)", task(&v1.Repo{Id: "repo1", Guid: "other"}, "", false), ErrRepoNotFound},
+		{"plan removed", task(repo, "gone", false), ErrPlanNotFound},
+		{"plan removed, plan optional", task(repo, "gone", true), nil},
+		{"plan moved to another repo", task(&v1.Repo{Id: "repo2"}, "plan1", false), ErrRepoNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateTaskForConfig(tc.task, cfg); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("validateTaskForConfig = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if err := validateTaskForConfig(task(repo, "plan1", false), nil); err == nil {
+		t.Fatal("no config: want an error")
+	}
+}
+
+// FuzzJobsForConfig checks, for random configs, that every job is keyed
+// uniquely, that remote repos get no repo jobs, and that every job's task
+// passes the target check against the config it came from.
+func FuzzJobsForConfig(f *testing.F) {
+	f.Add([]byte{3, 1, 0, 2, 1, 0, 0})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) == 0 {
+			return
+		}
+		cfg := &v1.Config{Instance: "instance1"}
+		nRepos := int(b[0])%3 + 1
+		for i := 0; i < nRepos; i++ {
+			r := &v1.Repo{Id: fmt.Sprintf("repo%d", i), Guid: fmt.Sprintf("guid%d", i)}
+			if i+1 < len(b) && b[i+1]%2 == 1 {
+				r.OriginInstanceId = "remote"
+			}
+			cfg.Repos = append(cfg.Repos, r)
+		}
+		for i, x := range b[min(len(b), nRepos+1):] {
+			cfg.Plans = append(cfg.Plans, &v1.Plan{Id: fmt.Sprintf("plan%d", i), Repo: fmt.Sprintf("repo%d", int(x)%nRepos)})
+		}
+
+		o := &Orchestrator{}
+		defs, err := o.jobsForConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[jobKey]bool{}
+		for _, d := range defs {
+			if seen[d.key] {
+				t.Fatalf("duplicate job key %v", d.key)
+			}
+			seen[d.key] = true
+			if d.key.taskType != d.task.Type() {
+				t.Fatalf("job %v has a %s task", d.key, d.task.Type())
+			}
+			if r := config.FindRepo(cfg, d.key.repoID); r != nil && r.OriginInstanceId != "" {
+				t.Fatalf("remote repo %q got job %v", r.Id, d.key)
+			}
+			if err := validateTaskForConfig(d.task, cfg); err != nil {
+				t.Fatalf("job %v fails the target check for its own config: %v", d.key, err)
+			}
+		}
+		if want := 1 + len(cfg.Plans); len(defs) < want {
+			t.Fatalf("got %d jobs, want at least %d (gc + one backup per plan)", len(defs), want)
+		}
 	})
 }

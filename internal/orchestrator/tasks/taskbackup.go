@@ -19,12 +19,11 @@ import (
 
 var maxBackupErrorHistoryLength = 20 // arbitrary limit on the number of file read errors recorded in a backup operation to prevent it from growing too large.
 
-// BackupTask is a scheduled backup operation.
+// BackupTask backs up a plan's paths.
 type BackupTask struct {
 	BaseTask
-	force  bool
-	dryRun bool
-	didRun bool
+	oneoffAt time.Time // when set, a single run at this time rather than the plan's schedule.
+	dryRun   bool
 }
 
 var _ Task = &BackupTask{}
@@ -48,19 +47,15 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
 		},
-		force:  true,
-		dryRun: dryRun,
+		oneoffAt: oneoffTime(at),
+		dryRun:   dryRun,
 	}
 }
 
 func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
+	if !t.oneoffAt.IsZero() {
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: t.oneoffAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationBackup{
 					OperationBackup: &v1.OperationBackup{

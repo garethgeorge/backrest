@@ -18,6 +18,8 @@ func NewOneoffRestoreTask(repo *v1.Repo, planID string, flowID int64, at time.Ti
 			TaskName:   fmt.Sprintf("restore snapshot %q in repo %q", snapshotID, repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: planID,
+			// Operates on an existing snapshot, so it doesn't need the plan.
+			TaskPlanOptional: true,
 		},
 		FlowID: flowID,
 		RunAt:  at,

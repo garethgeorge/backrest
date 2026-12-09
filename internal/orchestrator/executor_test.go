@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,40 +19,50 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
-	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
-	"github.com/garethgeorge/backrest/internal/oplog/memstore"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
+
+func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	fakeRestic := filepath.Join(t.TempDir(), "restic")
+	script := "#!/bin/sh\nexit 0\n"
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	repo1 := makeTestRepo(t, "repo1")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+	}
+	orch, opLog, _ := newTestOrch(t, cfg, "")
+	orch.engines.Register(repo.EngineRestic, repo.EngineConfig{BinPath: fakeRestic})
+
+	st, err := orch.NewRun(tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"), time.Now())
+	if err != nil {
+		t.Fatalf("NewRun: %v", err)
+	}
+	if err := orch.RunTask(context.Background(), st); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if _, err := opLog.Get(st.Op.Id); !errors.Is(err, oplog.ErrNotExist) {
+		t.Fatalf("expected forget_snapshot op %d to be deleted from oplog, got err=%v", st.Op.Id, err)
+	}
+}
 
 type recordedHookPing struct {
 	Path string
 	Body string
-}
-
-func newTestOrchestratorWithRestic(t *testing.T, resticBin string, cfg *v1.Config) (*Orchestrator, *oplog.OpLog) {
-	t.Helper()
-
-	cfg.Version = migrations.CurrentVersion
-	cfgMgr := &config.ConfigManager{
-		Store: &config.MemoryStore{
-			Config: cfg,
-		},
-	}
-
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	require.NoError(t, err)
-	ls, err := logstore.NewLogStore(t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ls.Close() })
-
-	orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
-	require.NoError(t, err)
-	return orch, opLog
 }
 
 func newHookCaptureServer(t *testing.T) (*httptest.Server, *[]recordedHookPing, *sync.Mutex) {
@@ -96,7 +107,7 @@ func countByPath(pings []recordedHookPing, p string) int {
 	return n
 }
 
-func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
+func TestRunTaskInaccessibleRepoErrorHooks(t *testing.T) {
 	t.Parallel()
 
 	resticBin, err := resticinstaller.FindOrInstallResticBinary()
@@ -201,12 +212,12 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		},
 	}
 
-	orch, opLog := newTestOrchestratorWithRestic(t, resticBin, cfg)
+	orch, opLog, _ := newTestOrch(t, cfg, resticBin)
 	repoProto := cfg.Repos[0]
 	planProto := cfg.Plans[0]
 
 	runTask := func(task tasks.Task) (*v1.Operation, error) {
-		st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.NewRun(task, time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		return st.Op, err
@@ -255,7 +266,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("check fails on auto unlock and triggers repo check error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewCheckTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffCheckTask(repoProto, time.Now()))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -272,7 +283,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("prune fails on auto unlock and triggers repo prune error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewPruneTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffPruneTask(repoProto, time.Now()))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -289,7 +300,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("scheduled forget fails on auto unlock and triggers repo forget error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewScheduledForgetTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffRepoForgetTask(repoProto, time.Now()))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -320,7 +331,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("stats and index snapshots trigger repo any error hook on inaccessible repo", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewStatsTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffStatsTask(repoProto, time.Now()))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -339,7 +350,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 	})
 }
 
-func TestOrchestratorSimulatedRclone403PlanOnlyHook(t *testing.T) {
+func TestRunTaskSimulatedRclone403PlanOnlyHook(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping POSIX fake restic script test on windows")
@@ -392,7 +403,7 @@ exit 1
 		},
 	}
 
-	orch, opLog := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
+	orch, opLog, _ := newTestOrch(t, cfg, fakeRestic)
 
 	// Seed a stale completed backup so ScheduledBackupTask.Next() schedules immediately.
 	oldEnd := time.Now().Add(-2 * time.Hour).UnixMilli()
@@ -407,7 +418,7 @@ exit 1
 		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
 	}))
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), tasks.TaskPriorityDefault, time.Now())
+	st, err := orch.NewRun(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, st.Op)
 
@@ -427,7 +438,7 @@ exit 1
 	assert.Contains(t, got[0].Body, "Repo: infomaniak-kdrive")
 }
 
-func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
+func TestRunTaskInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	t.Parallel()
 
 	srv, pings, mu := newHookCaptureServer(t)
@@ -486,8 +497,8 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 		},
 	}
 
-	orch, _ := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	orch, _, _ := newTestOrch(t, cfg, filepath.Join(t.TempDir(), "restic"))
+	st, err := orch.NewRun(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	err = orch.RunTask(context.Background(), st)
@@ -500,7 +511,7 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	assert.Equal(t, 0, countByPath(got, "/plan-snap-end/log"))
 }
 
-func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
+func TestRunTaskStartHookOnErrorCancelVsFatal(t *testing.T) {
 	t.Parallel()
 
 	var mu sync.Mutex
@@ -581,11 +592,11 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		},
 	}
 
-	orch, opLog := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
+	orch, opLog, _ := newTestOrch(t, cfg, filepath.Join(t.TempDir(), "restic"))
 
 	t.Run("ON_ERROR_CANCEL does not trigger error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.NewRun(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -601,7 +612,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 
 	t.Run("ON_ERROR_FATAL triggers error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.NewRun(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -616,7 +627,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 	})
 }
 
-func TestOrchestratorUserCancelSuppressesErrorHooksAndFiresSnapshotEnd(t *testing.T) {
+func TestRunTaskUserCancelSuppressesErrorHooksAndFiresSnapshotEnd(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping POSIX fake restic script test on windows")
@@ -689,8 +700,8 @@ esac
 		},
 	}
 
-	orch, opLog := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	orch, opLog, _ := newTestOrch(t, cfg, fakeRestic)
+	st, err := orch.NewRun(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	runDone := make(chan error, 1)
@@ -719,7 +730,7 @@ esac
 	assert.Equal(t, 0, countByPath(got, "/any-err/fail"))
 }
 
-func TestOrchestratorPostCompletionRetryHookDoesNotRerunBackup(t *testing.T) {
+func TestRunTaskPostCompletionRetryHookDoesNotRerunBackup(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping POSIX fake restic script test on windows")
@@ -782,25 +793,22 @@ esac
 		},
 	}
 
-	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
+	orch, _, _ := newTestOrch(t, cfg, fakeRestic)
 	// Clear default scheduled tasks so queue assertions check only our task.
-	orch.taskQueue.Reset()
+	orch.sched.queue.Reset()
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.NewRun(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
-	originalOp := proto.Clone(st.Op).(*v1.Operation)
-
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
 
-	stc := stContainer{
+	stc := run{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		resetGen:      orch.queueResetGen,
 	}
-	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	retried := orch.sched.done(&stc, err)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
-	for _, queued := range orch.taskQueue.GetAll() {
+	for _, queued := range orch.sched.queue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
 	}
 
@@ -808,4 +816,49 @@ esac
 	require.NoError(t, readErr)
 	backupCalls.Store(int32(len(strings.Split(strings.TrimSpace(string(rawCount)), "\n"))))
 	assert.Equal(t, int32(1), backupCalls.Load())
+}
+
+// A retried run starts clean: the previous attempt's hook executions are
+// deleted and the operation says it is a retry.
+func TestExecutorRetryClearsPreviousAttempt(t *testing.T) {
+	repo := makeTestRepo(t, "repo1")
+	cfg := config.NewDefaultConfig()
+	cfg.Instance = "instance1"
+	cfg.Repos = []*v1.Repo{repo}
+	orch, log, _ := newTestOrch(t, cfg, "")
+	task := newFakeTask(tasks.TaskTypeBackup, "repo1", tasks.PlanForSystemTasks, time.Hour)
+	task.TaskRepo = repo
+	st, err := orch.NewRun(task, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hook run recorded by the previous attempt, and an unrelated one.
+	hook := func(parent int64) *v1.Operation {
+		return &v1.Operation{
+			InstanceId: "instance1", RepoId: "repo1", RepoGuid: repo.Guid, PlanId: tasks.PlanForSystemTasks,
+			FlowId: st.Op.FlowId, UnixTimeStartMs: 1, Status: v1.OperationStatus_STATUS_SUCCESS,
+			Op: &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: parent}},
+		}
+	}
+	prev, other := hook(st.Op.Id), hook(st.Op.Id+1000)
+	if err := log.Add(prev, other); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := orch.exec.run(context.Background(), st, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Get(prev.Id); !errors.Is(err, oplog.ErrNotExist) {
+		t.Fatalf("previous attempt's hook op: want deleted, got %v", err)
+	}
+	if _, err := log.Get(other.Id); err != nil {
+		t.Fatalf("another run's hook op was deleted: %v", err)
+	}
+	op, err := log.Get(st.Op.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SUCCESS || !strings.Contains(op.DisplayMessage, "running after 1 retries") {
+		t.Fatalf("retried op: status %v, message %q", op.Status, op.DisplayMessage)
+	}
 }

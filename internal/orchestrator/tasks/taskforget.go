@@ -69,30 +69,34 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 // It applies the repo's forget policy retention to all snapshots, grouped by tags.
 type ScheduledForgetTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	oneoffAt time.Time // when set, a single run at this time rather than the repo's policy.
 }
 
-func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
-	return &ScheduledForgetTask{
-		BaseTask: BaseTask{
-			TaskType:   TaskTypeScheduledForget,
-			TaskName:   fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
-			TaskRepo:   repoProto,
-			TaskPlanID: planID,
-		},
-		force: force,
+// NewScheduledForgetTask returns the recurring forget for repo, which applies
+// the repo's forget policy on the policy's schedule.
+func NewScheduledForgetTask(repo *v1.Repo) Task {
+	return &ScheduledForgetTask{BaseTask: scheduledForgetBase(repo)}
+}
+
+// NewOneoffRepoForgetTask returns a forget that applies the repo's forget
+// policy once at `at`, regardless of the policy's schedule.
+func NewOneoffRepoForgetTask(repo *v1.Repo, at time.Time) Task {
+	return &ScheduledForgetTask{BaseTask: scheduledForgetBase(repo), oneoffAt: oneoffTime(at)}
+}
+
+func scheduledForgetBase(repo *v1.Repo) BaseTask {
+	return BaseTask{
+		TaskType:   TaskTypeScheduledForget,
+		TaskName:   fmt.Sprintf("scheduled forget for repo %q", repo.Id),
+		TaskRepo:   repo,
+		TaskPlanID: PlanForSystemTasks,
 	}
 }
 
 func (t *ScheduledForgetTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
+	if !t.oneoffAt.IsZero() {
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: t.oneoffAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationForget{},
 			},
@@ -163,7 +167,7 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 	}
 
 	// Schedule a stats task after successful forget
-	if e := runner.ScheduleTask(NewStatsTask(t.Repo(), PlanForSystemTasks, false), TaskPriorityStats); e != nil {
+	if e := runner.ScheduleTask(NewStatsTask(t.Repo()), TaskPriorityStats); e != nil {
 		zap.L().Error("schedule stats task", zap.Error(e))
 	}
 

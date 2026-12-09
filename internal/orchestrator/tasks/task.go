@@ -141,6 +141,23 @@ type Task interface {
 	PlanID() string                                                     // the ID of the plan this task is associated with.
 	RepoID() string                                                     // the ID of the repo this task is associated with.
 	Repo() *v1.Repo                                                     // the repo this task is associated with.
+	PlanOptional() bool                                                 // whether the task can run after its plan is removed.
+}
+
+// oneoffTime returns when a one-off requested for at should run: at, or now
+// if at is zero (a zero oneoffAt would make the task a scheduled job).
+func oneoffTime(at time.Time) time.Time {
+	if at.IsZero() {
+		return time.Now()
+	}
+	return at
+}
+
+// IsUserPlan reports whether planID names a configured plan, rather than being
+// empty or one of the placeholder plans for system tasks and unassociated
+// operations.
+func IsUserPlan(planID string) bool {
+	return planID != "" && planID != PlanForSystemTasks && planID != PlanForUnassociatedOperations
 }
 
 type BaseTask struct {
@@ -148,6 +165,9 @@ type BaseTask struct {
 	TaskName   string
 	TaskPlanID string
 	TaskRepo   *v1.Repo
+	// TaskPlanOptional is set for tasks that only operate on existing snapshots
+	// and so remain valid after their plan is removed from the config.
+	TaskPlanOptional bool
 }
 
 func (b BaseTask) Type() string {
@@ -173,21 +193,19 @@ func (b BaseTask) Repo() *v1.Repo {
 	return b.TaskRepo
 }
 
+func (b BaseTask) PlanOptional() bool {
+	return b.TaskPlanOptional
+}
+
 type GenericOneoffTask struct {
 	BaseTask
-	RunAt       time.Time
-	FlowID      int64 // the ID of the flow this task is associated with.
-	DidSchedule bool
-	ProtoOp     *v1.Operation // the prototype operation for this class of task.
-	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
+	RunAt   time.Time
+	FlowID  int64         // the ID of the flow this task is associated with.
+	ProtoOp *v1.Operation // the prototype operation for this class of task.
+	Do      func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
 }
 
 func (o *GenericOneoffTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if o.DidSchedule {
-		return NeverScheduledTask, nil
-	}
-	o.DidSchedule = true
-
 	var op *v1.Operation
 	if o.ProtoOp != nil {
 		op = proto.Clone(o.ProtoOp).(*v1.Operation)
