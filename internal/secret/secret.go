@@ -5,15 +5,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 )
 
 const maxSecretFileBytes = 1 << 20 // 1 MiB
 
+var validVarNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // Expand resolves ${VAR} environment variable references and ${file:/path}
 // file references in s. Escape literal "${" sequences with "$${".
 // Within ${file:...}, one level of ${VAR} expansion is supported in the path
 // (e.g. "${file:${CREDENTIALS_DIRECTORY}/secret}").
+//
+// Variable names must match [A-Za-z_][A-Za-z0-9_]* and must be set in the
+// environment (set-but-empty variables are allowed; unset variables return an
+// error).
 func Expand(s string) (string, error) {
 	return expandString(s, true)
 }
@@ -76,11 +83,20 @@ func evalExpr(expr string, allowFile bool) (string, error) {
 		return readSecretFile(resolvedPath)
 	}
 
-	if strings.ContainsAny(expr, "${}") {
+	if !IsValidVarName(expr) {
 		return "", fmt.Errorf("invalid secret variable reference %q", expr)
 	}
-	val, _ := os.LookupEnv(expr)
+	val, ok := os.LookupEnv(expr)
+	if !ok {
+		return "", fmt.Errorf("environment variable %q is not set", expr)
+	}
 	return val, nil
+}
+
+// IsValidVarName reports whether name is a valid environment variable
+// identifier matching [A-Za-z_][A-Za-z0-9_]*.
+func IsValidVarName(name string) bool {
+	return validVarNameRe.MatchString(name)
 }
 
 func readSecretFile(path string) (string, error) {
@@ -173,7 +189,7 @@ func validateSyntax(s string, allowFile bool, checkFiles bool) error {
 						return err
 					}
 				}
-			} else if strings.ContainsAny(expr, "${}") {
+			} else if !IsValidVarName(expr) {
 				return fmt.Errorf("invalid secret variable reference %q", expr)
 			}
 			i = closeIdx + 1

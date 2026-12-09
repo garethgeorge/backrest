@@ -25,6 +25,7 @@ func TestExpand(t *testing.T) {
 	}
 
 	t.Setenv("BACKREST_TEST_VAR", "hello")
+	t.Setenv("BACKREST_TEST_EMPTY", "")
 	t.Setenv("BACKREST_TEST_CREDS", credsDir)
 
 	tests := []struct {
@@ -49,9 +50,29 @@ func TestExpand(t *testing.T) {
 			want:  "prefix-hello-suffix",
 		},
 		{
-			name:  "unset env var expands to empty",
-			input: "val=${BACKREST_DEFINITELY_UNSET_XYZ}",
+			name:  "set but empty env var expands to empty",
+			input: "val=${BACKREST_TEST_EMPTY}",
 			want:  "val=",
+		},
+		{
+			name:    "unset env var returns error",
+			input:   "val=${BACKREST_DEFINITELY_UNSET_XYZ}",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name with space returns error",
+			input:   "p7#x${a b}9kL!",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name with punctuation returns error",
+			input:   "p7#x${#!}9kL!",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name starting with digit returns error",
+			input:   "${1ABC}",
+			wantErr: true,
 		},
 		{
 			name:  "file expansion trims trailing CRLF",
@@ -144,6 +165,14 @@ func TestValidateSyntax(t *testing.T) {
 	}
 	if err := ValidateSyntax("$${file:"+missing+"}", true); err != nil {
 		t.Fatalf("escaped $${file:...} should not fail checkFiles=true, got: %v", err)
+	}
+	for _, invalid := range []string{"${a b}", "${#!}", "${1ABC}", "${bad-var}"} {
+		if err := ValidateSyntax(invalid, false); err == nil {
+			t.Fatalf("ValidateSyntax(%q) expected error for invalid variable name", invalid)
+		}
+	}
+	if err := ValidateSyntax("${_valid_Var_123}", false); err != nil {
+		t.Fatalf("ValidateSyntax(${_valid_Var_123}) unexpected error: %v", err)
 	}
 }
 

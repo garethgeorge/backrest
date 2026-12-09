@@ -84,7 +84,7 @@ export const PasswordInput = React.forwardRef<
   return (
     <Box width="full" {...rootProps}>
       {inputGroup}
-      <SecretRefHint value={value} testId={secretRefTestId} />
+      <SecretRefHint value={value} testId={secretRefTestId} warnOnReference />
     </Box>
   );
 });

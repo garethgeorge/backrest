@@ -1645,7 +1645,9 @@ describe("AddRepoModal SFTP behavior", () => {
     ).toHaveTextContent("Env: BUCKET_NAME");
     expect(
       screen.getByTestId("add-repo-password-secret-hint"),
-    ).toHaveTextContent("File: /run/secrets/repo-password");
+    ).toHaveTextContent(
+      "Will be read as a file reference (/run/secrets/repo-password); type $${ for a literal ${",
+    );
     expect(
       screen.getByTestId("add-repo-env-secret-hint-0"),
     ).toHaveTextContent("File: /run/secrets/b2-key");

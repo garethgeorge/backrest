@@ -22,6 +22,8 @@ export interface ParsedSecretRefs {
   error?: SecretSyntaxErrorCode;
 }
 
+const VALID_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 function findClosingBrace(s: string, openBraceIdx: number): number {
   let depth = 1;
   for (let j = openBraceIdx + 1; j < s.length; ) {
@@ -93,7 +95,7 @@ function parseSegment(
           raw,
         });
       } else {
-        if (expr.includes("$") || expr.includes("{") || expr.includes("}")) {
+        if (!VALID_VAR_NAME_RE.test(expr)) {
           return { refs, hasEscapes, unescaped, error: "invalid_var" };
         }
         refs.push({ kind: "env", name: expr, raw });
