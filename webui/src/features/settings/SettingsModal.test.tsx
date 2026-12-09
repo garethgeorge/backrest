@@ -1221,6 +1221,8 @@ describe("SettingsModal (multihost permissions)", () => {
 
     expect(
       await screen.findByTestId("settings-user-password-secret-hint-0"),
-    ).toHaveTextContent("File: /run/secrets/admin-bcrypt");
+    ).toHaveTextContent(
+      "Will be read as a file reference (/run/secrets/admin-bcrypt); type $${ for a literal ${",
+    );
   });
 });

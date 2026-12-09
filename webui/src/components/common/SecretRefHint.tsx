@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Flex } from "@chakra-ui/react";
-import { FiAlertCircle, FiFileText, FiTerminal } from "react-icons/fi";
+import { FiAlertCircle, FiAlertTriangle, FiFileText, FiTerminal } from "react-icons/fi";
 import {
   parseSecretRefs,
   type SecretRef,
@@ -12,6 +12,7 @@ import { StatusPill } from "./StatusPill";
 export interface SecretRefHintProps {
   value: unknown;
   testId?: string;
+  warnOnReference?: boolean;
 }
 
 const errorMessage = (code: SecretSyntaxErrorCode): string => {
@@ -32,6 +33,7 @@ const errorMessage = (code: SecretSyntaxErrorCode): string => {
 export const SecretRefHint: React.FC<SecretRefHintProps> = ({
   value,
   testId,
+  warnOnReference = false,
 }) => {
   const parsed = parseSecretRefs(value);
   if (parsed.refs.length === 0 && !parsed.error) {
@@ -48,33 +50,49 @@ export const SecretRefHint: React.FC<SecretRefHintProps> = ({
     }
   }
 
+  const showSingleWarning = warnOnReference && deduped.length === 1;
+
   return (
     <Flex gap={1.5} wrap="wrap" align="center" mt={1.5} data-testid={testId}>
-      {deduped.map((ref) =>
-        ref.kind === "env" ? (
-          <StatusPill
-            key={`env:${ref.name}`}
-            tone="info"
-            size="xs"
-            icon={<FiTerminal size={11} />}
-          >
+      {warnOnReference && deduped.length > 0 && (
+        <Box as="span" role="status">
+          <StatusPill tone="warn" size="xs" icon={<FiAlertTriangle size={11} />}>
             <Box as="span" wordBreak="break-all">
-              {m.secret_ref_from_env({ name: ref.name })}
+              {deduped.length === 1
+                ? deduped[0].kind === "env"
+                  ? m.secret_ref_password_env_warning({ name: deduped[0].name })
+                  : m.secret_ref_password_file_warning({ path: deduped[0].path })
+                : m.secret_ref_password_multi_warning()}
             </Box>
           </StatusPill>
-        ) : (
-          <StatusPill
-            key={`file:${ref.path}`}
-            tone="info"
-            size="xs"
-            icon={<FiFileText size={11} />}
-          >
-            <Box as="span" wordBreak="break-all" title={ref.path}>
-              {m.secret_ref_from_file({ path: ref.path })}
-            </Box>
-          </StatusPill>
-        ),
+        </Box>
       )}
+      {!showSingleWarning &&
+        deduped.map((ref) =>
+          ref.kind === "env" ? (
+            <StatusPill
+              key={`env:${ref.name}`}
+              tone="info"
+              size="xs"
+              icon={<FiTerminal size={11} />}
+            >
+              <Box as="span" wordBreak="break-all">
+                {m.secret_ref_from_env({ name: ref.name })}
+              </Box>
+            </StatusPill>
+          ) : (
+            <StatusPill
+              key={`file:${ref.path}`}
+              tone="info"
+              size="xs"
+              icon={<FiFileText size={11} />}
+            >
+              <Box as="span" wordBreak="break-all" title={ref.path}>
+                {m.secret_ref_from_file({ path: ref.path })}
+              </Box>
+            </StatusPill>
+          ),
+        )}
       {parsed.error && (
         <Box as="span" role="alert">
           <StatusPill tone="error" size="xs" icon={<FiAlertCircle size={11} />}>

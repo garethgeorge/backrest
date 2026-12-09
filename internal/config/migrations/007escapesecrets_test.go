@@ -44,6 +44,7 @@ func TestMigration007EscapeSecrets(t *testing.T) {
 				Flags: []string{
 					"--tag=${TAG_VAL}",
 					"--weird=${file:/var/secret}",
+					"--space=${a b}",
 				},
 				Hooks: []*v1.Hook{
 					{
@@ -253,6 +254,11 @@ func TestMigration007EscapeSecrets(t *testing.T) {
 			name: "repo flags[1] escapes ${file:...}",
 			got:  cfg.Repos[0].Flags[1],
 			want: "--weird=${file:/var/secret}",
+		},
+		{
+			name: "repo flags[2] escapes non-identifier ${a b}",
+			got:  cfg.Repos[0].Flags[2],
+			want: "--space=${a b}",
 		},
 	}
 

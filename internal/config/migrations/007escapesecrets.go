@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -107,7 +108,7 @@ func escapeLegacySecretField(s string) string {
 			}
 			closeIdx := i + 2 + relClose
 			expr := s[i+2 : closeIdx]
-			if expr != "" && !strings.HasPrefix(expr, "file:") && !strings.ContainsAny(expr, "${}") {
+			if secret.IsValidVarName(expr) {
 				out.WriteString(s[i : closeIdx+1])
 				i = closeIdx + 1
 				continue

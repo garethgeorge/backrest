@@ -281,20 +281,15 @@ func TestEnvVarPropagation(t *testing.T) {
 		Env:   []string{"RESTIC_PASSWORD=${MY_FOO}"},
 	}
 
-	orchestrator, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
-	if err != nil {
-		t.Fatalf("failed to create repo orchestrator: %v", err)
-	}
-
-	err = orchestrator.Init(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "password") {
-		t.Fatalf("expected error about RESTIC_PASSWORD, got: %v", err)
+	_, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+	if err == nil || !strings.Contains(err.Error(), "MY_FOO") {
+		t.Fatalf("expected error about unset MY_FOO, got: %v", err)
 	}
 
 	// set the env var
 	os.Setenv("MY_FOO", "bar")
 	defer os.Unsetenv("MY_FOO")
-	orchestrator, err = NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
+	orchestrator, err := NewRepoOrchestrator(configForTest, r, helpers.ResticBinary(t))
 	if err != nil {
 		t.Fatalf("failed to create repo orchestrator: %v", err)
 	}
@@ -629,10 +624,9 @@ func TestValidateRepoPassword(t *testing.T) {
 			wantErr:    false,
 		},
 		{
-			name:        "RESTIC_PASSWORD expanded from unset process env var fails",
-			repo:        &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW}"}},
-			wantErr:     true,
-			wantMissing: true,
+			name:    "RESTIC_PASSWORD expanded from unset process env var fails",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW}"}},
+			wantErr: true,
 		},
 		{
 			name:        "empty RESTIC_PASSWORD in repo env overrides process env",

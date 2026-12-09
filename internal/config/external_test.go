@@ -708,6 +708,14 @@ func TestExpandSecrets(t *testing.T) {
 	if nilRepo, err := ExpandSecrets((*v1.Repo)(nil)); err != nil || nilRepo != nil {
 		t.Fatalf("ExpandSecrets(nil) = (%v, %v), want (nil, nil)", nilRepo, err)
 	}
+
+	// Unset env vars fail in any secret-expanded field.
+	if _, err := ExpandSecrets(&v1.Repo{Password: "p7#x${BACKREST_UNSET_SECRET_VAR}9kL!"}); err == nil {
+		t.Fatal("ExpandSecrets expected error for unset env var in Password")
+	}
+	if _, err := ExpandSecrets(&v1.Repo{Uri: "s3:host/${BACKREST_UNSET_SECRET_VAR}"}); err == nil {
+		t.Fatal("ExpandSecrets expected error for unset env var in Uri")
+	}
 }
 
 func TestExternalConfigStoreWriteGates(t *testing.T) {
