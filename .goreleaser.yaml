@@ -23,6 +23,9 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+    hooks:
+      post:
+        - sh -c 'if [ -n "${MACOS_PREBUILT_CLI_DIR:-}" ]; then cp "${MACOS_PREBUILT_CLI_DIR}/backrest_{{ .Os }}_{{ .Arch }}" "{{ .Path }}" && chmod +x "{{ .Path }}"; fi'
   - id: freebsd
     main: ./cmd/backrest
     binary: backrest
@@ -244,21 +247,6 @@ changelog:
     exclude:
       - "^docs:"
       - "^test:"
-
-notarize:
-  macos:
-    - enabled: '{{ if index .Env "MACOS_CERT_P12_BASE64" }}true{{ else }}false{{ end }}'
-      ids:
-        - darwin
-      sign:
-        certificate: "{{ .Env.MACOS_CERT_P12_BASE64 }}"
-        password: "{{ .Env.MACOS_CERT_PASSWORD }}"
-      notarize:
-        issuer_id: "{{ .Env.APPLE_API_ISSUER_ID }}"
-        key_id: "{{ .Env.APPLE_API_KEY_ID }}"
-        key: "{{ .Env.APPLE_API_KEY_P8_BASE64 }}"
-        wait: true
-        timeout: 20m
 
 release:
   github:
