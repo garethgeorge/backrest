@@ -22,7 +22,7 @@ type indexedSnapshotOp struct {
 func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   "index_snapshots",
+			TaskType:   TaskTypeIndexSnapshots,
 			TaskName:   fmt.Sprintf("index snapshots for repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,

@@ -217,7 +217,7 @@ func TestQueueResetPreservesBackupRetry(t *testing.T) {
 func queuedBackups(orch *Orchestrator, planID string) []stContainer {
 	var backups []stContainer
 	for _, queued := range orch.taskQueue.GetAll() {
-		if queued.Task.Type() == "backup" && queued.Task.PlanID() == planID {
+		if queued.Task.Type() == tasks.TaskTypeBackup && queued.Task.PlanID() == planID {
 			backups = append(backups, queued)
 		}
 	}
@@ -771,7 +771,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 	f := newClockJumpBackupFixture(t)
 	var gcTask stContainer
 	for _, queued := range f.orch.taskQueue.GetAll() {
-		if queued.isDefault && queued.Task.Type() == "collect_garbage" {
+		if queued.isDefault && queued.Task.Type() == tasks.TaskTypeCollectGarbage {
 			gcTask = queued
 			break
 		}
@@ -789,7 +789,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 	countGC := func() int {
 		n := 0
 		for _, queued := range f.orch.taskQueue.GetAll() {
-			if queued.Task.Type() == "collect_garbage" {
+			if queued.Task.Type() == tasks.TaskTypeCollectGarbage {
 				n++
 			}
 		}

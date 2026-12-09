@@ -78,7 +78,7 @@ type CollectGarbageTask struct {
 func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 	return &CollectGarbageTask{
 		BaseTask: BaseTask{
-			TaskType: "collect_garbage",
+			TaskType: TaskTypeCollectGarbage,
 			TaskName: "collect garbage",
 		},
 		logstore: logstore,

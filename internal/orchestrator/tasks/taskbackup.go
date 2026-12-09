@@ -32,7 +32,7 @@ var _ Task = &BackupTask{}
 func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
 	return &BackupTask{
 		BaseTask: BaseTask{
-			TaskType:   "backup",
+			TaskType:   TaskTypeBackup,
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
@@ -43,7 +43,7 @@ func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
 func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool) *BackupTask {
 	return &BackupTask{
 		BaseTask: BaseTask{
-			TaskType:   "backup",
+			TaskType:   TaskTypeBackup,
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,

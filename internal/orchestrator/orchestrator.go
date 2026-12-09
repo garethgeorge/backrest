@@ -648,11 +648,6 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
 		}
 
-		// Pre-register task counters at zero so the first run after startup is
-		// observable by rate/increase queries (see #1341).
-		metric.GetRegistry().InitTaskSeries(repo.GetId(), plan.GetId(), "backup")
-		metric.GetRegistry().InitTaskSeries(repo.GetId(), plan.GetId(), "forget")
-
 		key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
 		if activeID := activeScheduledBackups[key]; activeID != 0 {
 			// The queue reset cannot remove a task that has already been dequeued.
@@ -674,10 +669,6 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			continue
 		}
 
-		for _, taskType := range []string{"prune", "check", "scheduled_forget"} {
-			metric.GetRegistry().InitTaskSeries(repo.GetId(), tasks.PlanForSystemTasks, taskType)
-		}
-
 		// Schedule a prune task for the repo
 		t := tasks.NewPruneTask(repo, tasks.PlanForSystemTasks, false)
 		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityPrune, true); err != nil {
@@ -697,7 +688,33 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		}
 	}
 
+	syncMetricSeries(config)
+
 	return discarded, nil
+}
+
+// syncMetricSeries pre-registers metric series at zero for the tasks backrest
+// schedules automatically, so the first run after startup is observable by
+// rate()/increase() queries (#1341), and drops series for removed repos/plans.
+func syncMetricSeries(config *v1.Config) {
+	var repoIDs, planIDs []string
+	var expected []metric.TaskSeries
+	for _, plan := range config.GetPlans() {
+		planIDs = append(planIDs, plan.GetId())
+		for _, taskType := range []string{tasks.TaskTypeBackup, tasks.TaskTypeForget} {
+			expected = append(expected, metric.TaskSeries{RepoID: plan.GetRepo(), PlanID: plan.GetId(), TaskType: taskType})
+		}
+	}
+	for _, repo := range config.GetRepos() {
+		repoIDs = append(repoIDs, repo.GetId())
+		if repo.GetOriginInstanceId() != "" {
+			continue // prune/check/forget are scheduled by the origin instance.
+		}
+		for _, taskType := range []string{tasks.TaskTypePrune, tasks.TaskTypeCheck, tasks.TaskTypeScheduledForget} {
+			expected = append(expected, metric.TaskSeries{RepoID: repo.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: taskType})
+		}
+	}
+	metric.GetRegistry().SyncTaskSeries(repoIDs, planIDs, []string{tasks.PlanForSystemTasks}, expected)
 }
 
 func (o *Orchestrator) notifyDiscardedTasks(discarded []discardedTask) {
@@ -765,7 +782,7 @@ func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 		// restore and forget_snapshot only operate on an existing snapshot in the repo;
 		// they do not require the snapshot's historical plan to remain in config.
 		switch t.Type() {
-		case "restore", "forget_snapshot":
+		case tasks.TaskTypeRestore, tasks.TaskTypeForgetSnapshot:
 		default:
 			plan := config.FindPlan(cfg, planID)
 			if plan == nil {
@@ -883,7 +900,7 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 				isDefault:     t.isDefault,
 				resetGen:      o.queueResetGen,
 			})
-			if t.isDefault && t.Task != nil && t.Task.Type() == "backup" {
+			if t.isDefault && t.Task != nil && t.Task.Type() == tasks.TaskTypeBackup {
 				o.trackScheduledBackupLocked(st.Op)
 			}
 		}
@@ -1195,7 +1212,7 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 
 	// If a queue reset deferred rescheduling this active scheduled backup,
 	// reschedule from the current config (unless stopped or plan/repo removed).
-	if t.isDefault && t.Task != nil && t.Task.Type() == "backup" && o.clearPendingBackupAfterResetLocked(t.Op) {
+	if t.isDefault && t.Task != nil && t.Task.Type() == tasks.TaskTypeBackup && o.clearPendingBackupAfterResetLocked(t.Op) {
 		if !stopped && cfg != nil {
 			key := backupKeyForOp(t.Op)
 			if plan := config.FindPlan(cfg, key.planID); plan != nil {
@@ -1330,16 +1347,30 @@ func (o *Orchestrator) executeTask(ctx context.Context, st tasks.ScheduledTask) 
 	runner := newTaskRunnerImpl(o, st.Task, st.Op)
 	err := st.Task.Run(ctx, st, runner)
 
-	// Record metrics based on task result
 	if err != nil {
 		runner.Logger(ctx).Error("task failed", zap.Error(err), zap.Duration("duration", time.Since(start)))
-		metric.GetRegistry().RecordTaskRun(st.Task.RepoID(), st.Task.PlanID(), st.Task.Type(), time.Since(start).Seconds(), "failed")
 	} else {
 		runner.Logger(ctx).Info("task finished", zap.Duration("duration", time.Since(start)))
-		metric.GetRegistry().RecordTaskRun(st.Task.RepoID(), st.Task.PlanID(), st.Task.Type(), time.Since(start).Seconds(), "success")
 	}
+	metric.GetRegistry().RecordTaskRun(st.Task.RepoID(), st.Task.PlanID(), st.Task.Type(), time.Since(start).Seconds(), taskMetricStatus(ctx, err))
 
 	return err
+}
+
+// taskMetricStatus classifies a task result for metrics. Cancellations (by the
+// user or by shutdown) and attempts that will be retried are not failures.
+func taskMetricStatus(ctx context.Context, err error) metric.TaskStatus {
+	var retryErr *tasks.TaskRetryError
+	switch {
+	case err == nil:
+		return metric.TaskStatusSuccess
+	case errors.Is(err, tasks.TaskCancelledError{}) || ctx.Err() != nil:
+		return metric.TaskStatusCancelled
+	case errors.As(err, &retryErr):
+		return metric.TaskStatusRetrying
+	default:
+		return metric.TaskStatusFailed
+	}
 }
 
 // getCancelRequestedStatus returns the terminal status requested by an explicit
@@ -1436,7 +1467,7 @@ func (o *Orchestrator) scheduleTaskLocked(t tasks.Task, priority int, isDefault 
 	}
 
 	o.taskQueue.Enqueue(nextRun.RunAt, priority, stc)
-	if isDefault && t.Type() == "backup" {
+	if isDefault && t.Type() == tasks.TaskTypeBackup {
 		o.trackScheduledBackupLocked(nextRun.Op)
 	}
 	zap.L().Info("scheduled task", zap.String("task", t.Name()), zap.String("runAt", nextRun.RunAt.Format(time.RFC3339)))
@@ -1586,7 +1617,7 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 	var scheduleErr error
 	if o.OpLog != nil && repoProto != nil && !stopped {
 		o.taskQueue.Filter(func(c *stContainer) bool {
-			if c.isDefault && c.Task != nil && c.Task.Type() == "backup" && c.Task.PlanID() == plan.GetId() {
+			if c.isDefault && c.Task != nil && c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == plan.GetId() {
 				discarded = append(discarded, discardedTask{
 					container: *c,
 					err:       fmt.Errorf("%w: plan pause updated", tasks.TaskCancelledError{}),

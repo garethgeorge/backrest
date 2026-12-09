@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
 )
 
@@ -18,7 +19,7 @@ type StatsTask struct {
 func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 	return &StatsTask{
 		BaseTask: BaseTask{
-			TaskType:   "stats",
+			TaskType:   TaskTypeStats,
 			TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: planID,
@@ -91,6 +92,8 @@ func statsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) e
 	if err != nil {
 		return fmt.Errorf("get stats: %w", err)
 	}
+
+	metric.GetRegistry().RecordRepoStats(t.RepoID(), stats.GetTotalSize(), stats.GetTotalUncompressedSize(), stats.GetSnapshotCount())
 
 	op := st.Op
 	op.Op = &v1.Operation_OperationStats{
