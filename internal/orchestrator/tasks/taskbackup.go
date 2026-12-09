@@ -53,6 +53,23 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 	}
 }
 
+// triggerSource reports whether this backup was started manually (a one-off
+// "Backup Now" run) or by the plan's schedule.
+func (t *BackupTask) triggerSource() string {
+	if t.force {
+		return TriggerManual
+	}
+	return TriggerScheduled
+}
+
+// baseHookVars returns the HookVars shared by every hook fired from this backup task.
+func (t *BackupTask) baseHookVars() HookVars {
+	return HookVars{
+		Task:    t.Name(),
+		Trigger: t.triggerSource(),
+	}
+}
+
 func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
 	if t.force {
 		if t.didRun {
@@ -149,6 +166,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	started := false
 	notifyError := func(err error, vars HookVars) error {
 		vars.Task = t.Name()
+		vars.Trigger = t.triggerSource()
 		if started {
 			if vars.SnapshotStats == nil {
 				vars.SnapshotStats = &restic.BackupProgressEntry{}
@@ -170,8 +188,8 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_SNAPSHOT_START,
-	}, HookVars{}); err != nil {
-		return notifyError(fmt.Errorf("snapshot start hook: %w", err), HookVars{})
+	}, t.baseHookVars()); err != nil {
+		return notifyError(fmt.Errorf("snapshot start hook: %w", err), t.baseHookVars())
 	}
 	started = true
 
@@ -237,11 +255,9 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		summary = &restic.BackupProgressEntry{}
 	}
 
-	vars := HookVars{
-		Task:          t.Name(),
-		SnapshotStats: summary,
-		SnapshotId:    summary.SnapshotId,
-	}
+	vars := t.baseHookVars()
+	vars.SnapshotStats = summary
+	vars.SnapshotId = summary.SnapshotId
 
 	var conditions []v1.Hook_Condition
 
