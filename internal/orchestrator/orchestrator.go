@@ -648,6 +648,11 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
 		}
 
+		// Pre-register task counters at zero so the first run after startup is
+		// observable by rate/increase queries (see #1341).
+		metric.GetRegistry().InitTaskSeries(repo.GetId(), plan.GetId(), "backup")
+		metric.GetRegistry().InitTaskSeries(repo.GetId(), plan.GetId(), "forget")
+
 		key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
 		if activeID := activeScheduledBackups[key]; activeID != 0 {
 			// The queue reset cannot remove a task that has already been dequeued.
@@ -667,6 +672,10 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		// orchestrator owns prune/check scheduling for those.
 		if repo.GetOriginInstanceId() != "" {
 			continue
+		}
+
+		for _, taskType := range []string{"prune", "check", "scheduled_forget"} {
+			metric.GetRegistry().InitTaskSeries(repo.GetId(), tasks.PlanForSystemTasks, taskType)
 		}
 
 		// Schedule a prune task for the repo
