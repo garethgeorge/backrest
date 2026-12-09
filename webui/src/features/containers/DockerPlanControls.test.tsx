@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
+import { DockerContainerBanner } from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -714,5 +715,207 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const savedTarget = savedPlan.docker!.containers[0];
     expect(savedTarget.mountDestinations).toEqual(["/data"]);
     expect(savedTarget.excludedMountDestinations).toEqual(["/scratch"]);
+  });
+
+  it("toggles container picker checkboxes when clicking visible checkmark controls or container labels", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pgContainer = makePgContainer();
+    const redisContainer = create(DockerContainerSchema, {
+      id: "cid-redis",
+      name: "redis",
+      image: "redis:7",
+      state: "running",
+      mounts: [
+        {
+          type: "bind",
+          source: "/srv/redis/data",
+          destination: "/data",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+          resolvedPath: "/userdata/redis/data",
+          recommended: true,
+        },
+      ],
+    });
+    const workerContainer = create(DockerContainerSchema, {
+      id: "cid-worker",
+      name: "worker",
+      image: "worker:1",
+      state: "running",
+      mounts: [
+        {
+          type: "bind",
+          source: "/srv/worker/data",
+          destination: "/work",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+          resolvedPath: "/userdata/worker/data",
+          recommended: true,
+        },
+      ],
+    });
+
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [pgContainer, redisContainer, workerContainer],
+      }),
+    );
+
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [],
+    });
+
+    renderWithProviders(
+      <CreateModalHarness initialContainers={[pgContainer]} />,
+      { config },
+    );
+
+    const filterInput = await screen.findByTestId("docker-picker-filter");
+    const redisRow = await screen.findByTestId("docker-picker-row-redis");
+    const workerRow = await screen.findByTestId("docker-picker-row-worker");
+    const pgRow = screen.getByTestId("docker-picker-row-pg-main");
+
+    // Ensure FieldContext does not bind checkboxes to the filter input or share one id.
+    const checkboxInputs = [pgRow, redisRow, workerRow].map((row) =>
+      within(row).getByRole("checkbox"),
+    );
+    const checkboxLabels = [pgRow, redisRow, workerRow].map(
+      (row) => row.querySelector("label")!,
+    );
+    const ids = checkboxInputs.map((input) => input.id);
+    expect(new Set(ids).size).toBe(3);
+    for (let i = 0; i < checkboxInputs.length; i++) {
+      expect(checkboxInputs[i].id).toBeTruthy();
+      expect(checkboxInputs[i].id).not.toBe(filterInput.id);
+      expect(checkboxLabels[i]).toHaveAttribute("for", checkboxInputs[i].id);
+    }
+
+    // Click the visible checkmark control (not the hidden input) to select redis.
+    const redisControl = redisRow.querySelector('[data-part="control"]')!;
+    expect(redisControl).toBeTruthy();
+    await user.click(redisControl);
+    expect(
+      await screen.findByTestId("docker-selected-container-redis"),
+    ).toBeInTheDocument();
+    expect(within(redisRow).getByRole("checkbox")).toBeChecked();
+
+    // Click the visible container label text to select worker.
+    await user.click(within(workerRow).getByText("worker"));
+    expect(
+      await screen.findByTestId("docker-selected-container-worker"),
+    ).toBeInTheDocument();
+    expect(within(workerRow).getByRole("checkbox")).toBeChecked();
+
+    // Clicking the visible checkmark control again unselects redis.
+    await user.click(redisControl);
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("docker-selected-container-redis"),
+      ).not.toBeInTheDocument();
+    });
+    expect(within(redisRow).getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("toggles individual manual-mode mount checkboxes via visible controls without id collision", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pgContainer = makePgContainer();
+
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [pgContainer],
+      }),
+    );
+
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [],
+    });
+
+    renderWithProviders(
+      <CreateModalHarness initialContainers={[pgContainer]} />,
+      { config },
+    );
+
+    const autoSyncToggle = await screen.findByTestId(
+      "docker-auto-sync-toggle-pg-main",
+    );
+    await user.click(autoSyncToggle);
+
+    const dataRow = await screen.findByTestId(
+      "docker-mount-row-pg-main-/var/lib/postgresql/data",
+    );
+    const extraRow = screen.getByTestId(
+      "docker-mount-row-pg-main-/var/lib/postgresql/extra",
+    );
+
+    const dataInput = within(dataRow).getByRole("checkbox");
+    const extraInput = within(extraRow).getByRole("checkbox");
+    expect(dataInput.id).toBeTruthy();
+    expect(extraInput.id).toBeTruthy();
+    expect(dataInput.id).not.toBe(extraInput.id);
+    expect(dataRow.querySelector("label")).toHaveAttribute("for", dataInput.id);
+    expect(extraRow.querySelector("label")).toHaveAttribute(
+      "for",
+      extraInput.id,
+    );
+    expect(dataInput).toBeChecked();
+    expect(extraInput).toBeChecked();
+
+    const extraControl = extraRow.querySelector('[data-part="control"]')!;
+    await user.click(extraControl);
+
+    expect(extraInput).not.toBeChecked();
+    expect(dataInput).toBeChecked();
+  });
+
+  it("truncates long Docker image names gracefully while preserving full text and tooltip", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const longImage =
+      "ghcr.io/organization/very-long-service-name/subpath:v1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const container = create(DockerContainerSchema, {
+      id: "cid-long-img",
+      name: "app-long-img",
+      image: longImage,
+      state: "running",
+      mounts: [],
+    });
+
+    renderWithProviders(
+      <DockerContainerBanner
+        dockerCfg={{ containers: [{ containerName: "app-long-img" }] }}
+        containersByName={{ "app-long-img": container }}
+      />,
+    );
+
+    const imageCode = screen.getByTestId("docker-banner-image-app-long-img");
+    expect(imageCode).toHaveTextContent(longImage);
+
+    const codeStyle = getComputedStyle(imageCode);
+    expect(codeStyle.overflow).toBe("hidden");
+    expect(codeStyle.maxWidth).toBe("100%");
+    expect(codeStyle.minWidth === "0" || codeStyle.minWidth === "0px").toBe(
+      true,
+    );
+
+    const innerSpan = imageCode.querySelector("span");
+    expect(innerSpan).not.toBeNull();
+    const spanStyle = getComputedStyle(innerSpan!);
+    expect(spanStyle.display).toBe("block");
+    expect(spanStyle.overflow).toBe("hidden");
+    expect(spanStyle.textOverflow).toBe("ellipsis");
+    expect(spanStyle.whiteSpace).toBe("nowrap");
+
+    // Hovering reveals the full image name in the tooltip.
+    await user.hover(imageCode);
+    await waitFor(() => {
+      const matches = screen.getAllByText(longImage);
+      expect(matches.length).toBeGreaterThanOrEqual(2);
+    });
   });
 });

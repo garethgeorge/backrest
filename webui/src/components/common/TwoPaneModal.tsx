@@ -280,6 +280,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                 ref={scrollRef}
                 position="relative"
                 flex={1}
+                minW={0}
                 overflowY="auto"
                 bg="bg.subtle"
                 p={5}
