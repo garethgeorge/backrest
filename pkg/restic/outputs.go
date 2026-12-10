@@ -290,9 +290,13 @@ func (e *LsEntry) ToProto() *v1.LsEntry {
 
 func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
 	scanner := bufio.NewScanner(output)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 	scanner.Split(bufio.ScanLines)
 
 	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return nil, nil, fmt.Errorf("failed to read first line, expected snapshot info: %w", err)
+		}
 		return nil, nil, fmt.Errorf("failed to read first line, expected snapshot info")
 	}
 
@@ -308,6 +312,9 @@ func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
 			return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 		}
 		entries = append(entries, entry)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, nil, fmt.Errorf("failed to read ls output: %w", err)
 	}
 	return snapshot, entries, nil
 }

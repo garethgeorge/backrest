@@ -2,6 +2,7 @@ package restic
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,5 +88,35 @@ func TestReadLs(t *testing.T) {
 	}
 	if len(entries) != 3 {
 		t.Errorf("wanted 3 entries, got: %d", len(entries))
+	}
+}
+
+func TestReadLsLargeSnapshotLine(t *testing.T) {
+	t.Parallel()
+	var paths strings.Builder
+	for i := 0; i < 7000; i++ {
+		if i > 0 {
+			paths.WriteString(",")
+		}
+		fmt.Fprintf(&paths, `"/tmp/many/file-%d.txt"`, i)
+	}
+	testInput := fmt.Sprintf(`{"time":"2023-11-10T19:14:17.053824063-08:00","tree":"3e2918b261948e69602ee9504b8f475bcc7cdc4dcec0b3f34ecdb014287d07b2","paths":[%s],"hostname":"pop-os","username":"dontpanic","id":"db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52"}`, paths.String())
+	testInput += "\n" + `{"name":"file-0.txt","type":"file","path":"/tmp/many/file-0.txt","size":2}`
+	if len(testInput) <= 64*1024 {
+		t.Fatalf("test input is %d bytes, want over 64 KiB", len(testInput))
+	}
+
+	snapshot, entries, err := readLs(strings.NewReader(testInput))
+	if err != nil {
+		t.Fatalf("failed to read ls output: %v", err)
+	}
+	if snapshot == nil {
+		t.Fatalf("wanted snapshot, got: nil")
+	}
+	if len(snapshot.Paths) != 7000 {
+		t.Errorf("wanted 7000 paths, got: %d", len(snapshot.Paths))
+	}
+	if len(entries) != 1 {
+		t.Errorf("wanted 1 entry, got: %d", len(entries))
 	}
 }
