@@ -66,6 +66,37 @@ func TestScheduling(t *testing.T) {
 					},
 				},
 			},
+			{
+				Id:   "repo-relative-cron",
+				Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				CheckPolicy: &v1.CheckPolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_Cron{
+							Cron: "0 0 1 * *",
+						},
+						Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+					},
+				},
+				PrunePolicy: &v1.PrunePolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_Cron{
+							Cron: "0 0 1 * *",
+						},
+						Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+					},
+				},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_Cron{
+							Cron: "0 0 1 * *",
+						},
+						Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+					},
+					Retention: &v1.RetentionPolicy{
+						Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+					},
+				},
+			},
 		},
 		Plans: []*v1.Plan{
 			{
@@ -136,7 +167,8 @@ func TestScheduling(t *testing.T) {
 	repo1 := config.FindRepo(cfg, "repo1")
 	repoAbsolute := config.FindRepo(cfg, "repo-absolute")
 	repoRelative := config.FindRepo(cfg, "repo-relative")
-	if repoAbsolute == nil || repoRelative == nil || repo1 == nil {
+	repoRelativeCron := config.FindRepo(cfg, "repo-relative-cron")
+	if repoAbsolute == nil || repoRelative == nil || repoRelativeCron == nil || repo1 == nil {
 		t.Fatalf("test config declaration error")
 	}
 
@@ -407,6 +439,84 @@ func TestScheduling(t *testing.T) {
 				},
 			},
 			wantTime: farFuture.Add(time.Hour),
+		},
+		{
+			name: "prune schedule relative cron with backup and no prior prune",
+			task: NewPruneTask(repoRelativeCron, "_system_", false),
+			ops: []*v1.Operation{
+				{
+					InstanceId: "instance1",
+					RepoId:     "repo-relative-cron",
+					RepoGuid:   repoRelativeCron.Guid,
+					PlanId:     "_system_",
+					Op: &v1.Operation_OperationBackup{
+						OperationBackup: &v1.OperationBackup{},
+					},
+					UnixTimeStartMs: 1000,
+					UnixTimeEndMs:   farFuture.UnixMilli(),
+				},
+			},
+			wantTime: now,
+		},
+		{
+			name: "check schedule relative cron with backup and no prior check",
+			task: NewCheckTask(repoRelativeCron, "_system_", false),
+			ops: []*v1.Operation{
+				{
+					InstanceId: "instance1",
+					RepoId:     "repo-relative-cron",
+					RepoGuid:   repoRelativeCron.Guid,
+					PlanId:     "_system_",
+					Op: &v1.Operation_OperationBackup{
+						OperationBackup: &v1.OperationBackup{},
+					},
+					UnixTimeStartMs: 1000,
+					UnixTimeEndMs:   farFuture.UnixMilli(),
+				},
+			},
+			wantTime: now,
+		},
+		{
+			name: "forget schedule relative cron with backup and no prior forget",
+			task: NewScheduledForgetTask(repoRelativeCron, "_system_", false),
+			ops: []*v1.Operation{
+				{
+					InstanceId: "instance1",
+					RepoId:     "repo-relative-cron",
+					RepoGuid:   repoRelativeCron.Guid,
+					PlanId:     "_system_",
+					Op: &v1.Operation_OperationBackup{
+						OperationBackup: &v1.OperationBackup{},
+					},
+					UnixTimeStartMs: 1000,
+					UnixTimeEndMs:   farFuture.UnixMilli(),
+				},
+			},
+			wantTime: now,
+		},
+		{
+			name:     "prune schedule relative cron no backup yet",
+			task:     NewPruneTask(repoRelativeCron, "_system_", false),
+			ops:      nil,
+			wantTime: mustParseTime(t, "1970-02-01T00:00:00-08:00"),
+		},
+		{
+			name: "prune schedule relative interval with backup and no prior prune",
+			task: NewPruneTask(repoRelative, "_system_", false),
+			ops: []*v1.Operation{
+				{
+					InstanceId: "instance1",
+					RepoId:     "repo-relative",
+					RepoGuid:   repoRelative.Guid,
+					PlanId:     "_system_",
+					Op: &v1.Operation_OperationBackup{
+						OperationBackup: &v1.OperationBackup{},
+					},
+					UnixTimeStartMs: 1000,
+					UnixTimeEndMs:   farFuture.UnixMilli(),
+				},
+			},
+			wantTime: now,
 		},
 	}
 

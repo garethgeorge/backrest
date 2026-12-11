@@ -32,6 +32,7 @@ func ScheduleEnabled(sched *v1.Schedule) bool {
 // note that this is different from backup behavior which is always relative to the current time.
 func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (time.Time, error) {
 	var t time.Time
+	neverRan := false
 	switch sched.GetClock() {
 	case v1.Schedule_CLOCK_DEFAULT, v1.Schedule_CLOCK_LOCAL:
 		t = curTime.Local()
@@ -39,6 +40,7 @@ func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (
 		t = curTime.UTC()
 	case v1.Schedule_CLOCK_LAST_RUN_TIME:
 		t = lastRan
+		neverRan = lastRan.IsZero()
 	default:
 		return time.Time{}, fmt.Errorf("unknown clock type: %v", sched.GetClock().String())
 	}
@@ -47,13 +49,28 @@ func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (
 	case *v1.Schedule_Disabled, nil:
 		return time.Time{}, ErrScheduleDisabled
 	case *v1.Schedule_MaxFrequencyDays:
+		if neverRan && !curTime.IsZero() {
+			return curTime, nil
+		}
 		return t.Add(time.Duration(s.MaxFrequencyDays) * 24 * time.Hour), nil
 	case *v1.Schedule_MaxFrequencyHours:
+		if neverRan && !curTime.IsZero() {
+			return curTime, nil
+		}
 		return t.Add(time.Duration(s.MaxFrequencyHours) * time.Hour), nil
 	case *v1.Schedule_Cron:
 		cron, err := cronexpr.Parse(s.Cron)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("parse cron %q: %w", s.Cron, err)
+		}
+		if neverRan {
+			// When no prior run exists, the task is immediately due; still validate
+			// against curTime so impossible or expired expressions fail as usual.
+			ref := curTime.Local()
+			if next := cron.Next(ref); next.IsZero() || next.Before(ref) {
+				return time.Time{}, fmt.Errorf("cron %q may be malformed, next scheduled time is in the past %v", s.Cron, ref)
+			}
+			return curTime, nil
 		}
 		// Next evaluates the expression against t's own location, so the clock
 		// selection above (local / UTC / last run time) determines the zone the

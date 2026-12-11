@@ -983,6 +983,101 @@ func TestOrchestratorPausePlan(t *testing.T) {
 	}
 }
 
+func TestNewOrchestratorCronLastRunTimeWithoutPriorPruneOrCheck(t *testing.T) {
+	t.Parallel()
+
+	guid := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	cronSched := func() *v1.Schedule {
+		return &v1.Schedule{
+			Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+		}
+	}
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "test-instance",
+		Repos: []*v1.Repo{
+			{
+				Id:       "repo1",
+				Guid:     guid,
+				Uri:      t.TempDir(),
+				Password: "test",
+				PrunePolicy: &v1.PrunePolicy{
+					Schedule:         cronSched(),
+					MaxUnusedPercent: 10,
+				},
+				CheckPolicy: &v1.CheckPolicy{
+					Schedule: cronSched(),
+				},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: cronSched(),
+					Retention: &v1.RetentionPolicy{
+						Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+					},
+				},
+			},
+		},
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupAt := time.Now().Add(-24 * time.Hour)
+	if err := opLog.Add(&v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          "repo1",
+		RepoGuid:        guid,
+		PlanId:          "plan1",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: backupAt.UnixMilli(),
+		UnixTimeEndMs:   backupAt.Add(time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	before := time.Now()
+	if _, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls); err != nil {
+		t.Fatalf("NewOrchestratorWithEngines failed: %v", err)
+	}
+	after := time.Now()
+
+	var pendingPrune, pendingCheck, pendingForget int
+	if err := opLog.Query(oplog.Query{}.SetRepoGUID(guid), func(op *v1.Operation) error {
+		if op.Status != v1.OperationStatus_STATUS_PENDING {
+			return nil
+		}
+		if op.UnixTimeStartMs < before.Add(-time.Second).UnixMilli() || op.UnixTimeStartMs > after.Add(time.Second).UnixMilli() {
+			t.Errorf("pending op %T has unexpected UnixTimeStartMs %d (expected around [%d, %d])",
+				op.Op, op.UnixTimeStartMs, before.UnixMilli(), after.UnixMilli())
+		}
+		switch op.Op.(type) {
+		case *v1.Operation_OperationPrune:
+			pendingPrune++
+		case *v1.Operation_OperationCheck:
+			pendingCheck++
+		case *v1.Operation_OperationForget:
+			pendingForget++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if pendingPrune != 1 || pendingCheck != 1 || pendingForget != 1 {
+		t.Fatalf("expected 1 pending prune/check/forget each, got prune=%d check=%d forget=%d",
+			pendingPrune, pendingCheck, pendingForget)
+	}
+}
+
 func copyDirForTest(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
