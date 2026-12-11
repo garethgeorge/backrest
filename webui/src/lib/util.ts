@@ -83,6 +83,23 @@ export function keyBy<T>(
   return result;
 }
 
+const naturalCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+/**
+ * Compares two names in "natural" order, i.e. runs of digits are compared by
+ * numeric value ("file2" sorts before "file10"). Names that only differ in
+ * case or accents fall back to a plain code unit comparison so the order is
+ * deterministic.
+ */
+export function naturalCompare(a: string, b: string): number {
+  const c = naturalCollator.compare(a, b);
+  if (c !== 0) return c;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 // regex allows alphanumeric, underscore, dash, and dot
 // this should be kept in sync with values permitted by SanitizeID on the backend
 export const namePattern = /^[a-zA-Z0-9_\-\.]+$/;
