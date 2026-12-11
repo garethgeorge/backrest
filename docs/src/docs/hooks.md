@@ -107,7 +107,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | ------------------ | ------------------------------- | ----------------------------------- |
 | `.Summary`         | Generates default event summary | <code v-pre>{{ .Summary }}</code>                    |
 | `.FormatTime`      | Formats timestamp               | <code v-pre>{{ .FormatTime .CurTime }}</code>        |
-| `.FormatDuration`  | Formats time duration           | <code v-pre>{{ .FormatDuration .Duration }}</code>   |
+| `.FormatDuration`  | Formats a `time.Duration` or a number of seconds as a compact human-readable string (e.g. `1.235s`, `3m30s`, `1h23m45s`). Rounded to the nearest millisecond below 10s and to the nearest second from 10s up. | <code v-pre>{{ .FormatDuration .SnapshotStats.TotalDuration }}</code> |
 | `.FormatSizeBytes` | Formats byte sizes              | <code v-pre>{{ .FormatSizeBytes 1048576 }}</code>    |
 | `.ShellEscape`     | Escapes strings for shell usage | <code v-pre>{{ .ShellEscape "my string" }}</code>    |
 | `.JsonMarshal`     | Converts value to JSON          | <code v-pre>{{ .JsonMarshal .SnapshotStats }}</code> |
@@ -151,7 +151,7 @@ Backup Statistics:
 - Dirs unmodified: {{ .SnapshotStats.DirsUnmodified }}
 - Data blobs: {{ .SnapshotStats.DataBlobs }}
 - Tree blobs: {{ .SnapshotStats.TreeBlobs }}
-- Total duration: {{ .SnapshotStats.TotalDuration }}s
+- Total duration: {{ .FormatDuration .SnapshotStats.TotalDuration }}
 {{ end }}
 {{ end }}
 ```
