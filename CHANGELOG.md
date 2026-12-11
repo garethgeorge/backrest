@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.1](https://github.com/garethgeorge/backrest/compare/v1.15.0...v1.15.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **schedule:** handle zero lastRan with CLOCK_LAST_RUN_TIME and cron ([#1493](https://github.com/garethgeorge/backrest/issues/1493)) ([d3c6171](https://github.com/garethgeorge/backrest/commit/d3c61715f6ad8c5a42bda10e2458b84babe14f41))
+
 ## [1.15.0](https://github.com/garethgeorge/backrest/compare/v1.14.1...v1.15.0) (2026-12-09)
 
 
