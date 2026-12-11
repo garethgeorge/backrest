@@ -46,6 +46,7 @@ import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
 import { SecretRefHint } from "./SecretRefHint";
 import { backrestService } from "../../api/client";
+import { canMutateConfig, useCapabilities } from "../../app/provider";
 import { alerts } from "./Alerts";
 import { fromJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
@@ -401,6 +402,8 @@ const HookItem = ({
 }) => {
   const typeName = findHookTypeName(hook);
   const [testing, setTesting] = React.useState(false);
+  // The server refuses TestHook when the config is read-only (external config mode).
+  const canTest = canMutateConfig(useCapabilities());
 
   const handleTest = async () => {
     setTesting(true);
@@ -430,17 +433,19 @@ const HookItem = ({
           <Text fontWeight="bold">
             {m.hooks_form_list_hook()} {index + 1}: {typeName}
           </Text>
-          <IconButton
-            size="xs"
-            variant="ghost"
-            colorPalette="blue"
-            onClick={handleTest}
-            aria-label="Test hook"
-            loading={testing}
-            data-testid="hook-test"
-          >
-            <FiPlay />
-          </IconButton>
+          {canTest && (
+            <IconButton
+              size="xs"
+              variant="ghost"
+              colorPalette="blue"
+              onClick={handleTest}
+              aria-label="Test hook"
+              loading={testing}
+              data-testid="hook-test"
+            >
+              <FiPlay />
+            </IconButton>
+          )}
           <IconButton
             size="xs"
             variant="ghost"

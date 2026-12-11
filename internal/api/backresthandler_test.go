@@ -4508,6 +4508,17 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
 		}
+		// TestHook executes a caller-supplied hook (e.g. an arbitrary command), so it is gated too.
+		testHookMarker := filepath.Join(dir, "testhook-ran")
+		if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+			Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "touch " + testHookMarker}},
+		})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("TestHook: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := os.Stat(testHookMarker); err == nil {
+			t.Fatal("TestHook ran the command in external config mode")
+		}
 
 		// Operational RPCs (e.g. Backup, DoRepoTask, PausePlan) still work in external config mode.
 		if _, err := sut.handler.Backup(orchCtx, connect.NewRequest(&v1.BackupRequest{Value: "p1"})); err != nil {
@@ -4661,5 +4672,33 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	rs := resumedSummary.Msg.PlanSummaries[0]
 	if rs.NextBackupTimeMs >= pausedUntilMs {
 		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
+	}
+}
+
+func TestTestHook(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell command")
+	}
+
+	ctx := context.Background()
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	marker := filepath.Join(t.TempDir(), "testhook-ran")
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+		Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "touch " + marker}},
+	})); err != nil {
+		t.Fatalf("TestHook: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected TestHook to run the command: %v", err)
+	}
+
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("TestHook without action: got code %v (err=%v), want CodeInvalidArgument", connect.CodeOf(err), err)
 	}
 }
