@@ -25,7 +25,14 @@ type HookVars struct {
 	CurTime       time.Time                   // the current time as time.Time
 	Duration      time.Duration               // the duration of the operation that triggered the hook.
 	Error         string                      // the error that caused the hook to run as a string.
+	Trigger       string                      // how a backup was triggered: TriggerManual or TriggerScheduled (empty for non-backup tasks).
 }
+
+// Trigger values exposed to hook templates via HookVars.Trigger.
+const (
+	TriggerManual    = "manual"    // the backup was started by the user (e.g. "Backup Now").
+	TriggerScheduled = "scheduled" // the backup was started by the plan's schedule.
+)
 
 func (v HookVars) EventName(cond v1.Hook_Condition) string {
 	switch cond {
