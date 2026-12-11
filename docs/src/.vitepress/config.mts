@@ -27,6 +27,7 @@ export default defineConfig({
         text: 'Documentation',
         items: [
           { text: 'Operations', link: '/docs/operations' },
+          { text: 'Docker Backups', link: '/docs/docker-backups' },
           { text: 'Hooks', link: '/docs/hooks' },
           { text: 'Multihost Sync', link: '/docs/multihost' },
           { text: 'API', link: '/docs/api' }
@@ -35,8 +36,10 @@ export default defineConfig({
       {
         text: 'Cookbooks',
         items: [
+          { text: 'Declarative Config', link: '/cookbooks/declarative-config' },
           { text: 'Command Hook Examples', link: '/cookbooks/command-hook-examples' },
           { text: 'Reverse Proxy Examples', link: '/cookbooks/reverse-proxy-examples' },
+          { text: 'Node-RED', link: '/cookbooks/node-red' },
           { text: 'Slack Hook (Build Kit)', link: '/cookbooks/slack-hook-build-kit-examples' },
           { text: 'SSH Remote', link: '/cookbooks/ssh-remote' }
         ]

@@ -1,20 +1,21 @@
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import * as m from "../../paraglide/messages";
 import { FormModal } from "./FormModal";
 import { renderWithProviders } from "../../test/render";
 
-// NOTE: FormModal hardcodes closeOnInteractOutside={false} on the underlying
-// Chakra/Zag DialogRoot. This was verified manually (temporarily flipping the
-// prop to true in a throwaway copy and confirming the difference), but it is
-// NOT covered by an automated test here: Zag's dismissable-layer wires
-// outside-click detection through a raf-deferred effect plus a
-// document-level capture-phase pointerdown listener that is itself attached
-// on a setTimeout(0), and in this jsdom/vitest setup the dismiss path never
-// fires regardless of the prop value (confirmed by flipping the flag and
-// seeing onClose stay uncalled either way) - i.e. a test built around it
-// would pass vacuously and provide false confidence rather than a real
-// regression guard. Flagged as untestable in this environment rather than
-// shipped as a misleading assertion.
+// Zag's dismissable-layer wires outside-click detection through two deferred
+// requestAnimationFrame ticks plus a setTimeout(0) capture-phase pointerdown
+// listener on document; wait for registration before dispatching pointerDown.
+const waitForInteractOutsideReady = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => setTimeout(resolve, 20)),
+        ),
+      ),
+  );
 
 describe("FormModal", () => {
   it("renders title, children, and footer in a portal dialog when open", async () => {
@@ -53,16 +54,81 @@ describe("FormModal", () => {
       </FormModal>,
     );
 
-    await screen.findByText("Closable");
-    // DialogCloseTrigger (Chakra's Zag-based dialog close button, rendered
-    // via asChild) doesn't surface an accessible name/icon in this jsdom
-    // render, so target it by the part attribute Zag stamps onto the node.
-    const closeButton = document.querySelector(
-      "[data-part='close-trigger']",
-    ) as HTMLElement;
-    expect(closeButton).toBeTruthy();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Closable");
+    const closeButton = within(dialog).getByRole("button", {
+      name: m.button_close(),
+    });
     await user.click(closeButton);
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the close trigger and ignores Escape when closable is false", async () => {
+    const onClose = vi.fn();
+    const { user } = renderWithProviders(
+      <FormModal
+        isOpen={true}
+        onClose={onClose}
+        title="Locked Modal"
+        closable={false}
+      >
+        <div>body</div>
+      </FormModal>,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).queryByRole("button", { name: m.button_close() }),
+    ).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("defaults closeOnInteractOutside to false so outside clicks do not dismiss editing modals", async () => {
+    const onClose = vi.fn();
+    renderWithProviders(
+      <FormModal isOpen={true} onClose={onClose} title="Default Modal">
+        <div>body</div>
+      </FormModal>,
+    );
+
+    await screen.findByRole("dialog");
+    await waitForInteractOutsideReady();
+
+    const backdrop = document.querySelector(
+      '[data-part="backdrop"]',
+    ) as HTMLElement;
+    expect(backdrop).toBeInTheDocument();
+    fireEvent.pointerDown(backdrop);
+
+    await waitForInteractOutsideReady();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes on outside click when closeOnInteractOutside is true", async () => {
+    const onClose = vi.fn();
+    renderWithProviders(
+      <FormModal
+        isOpen={true}
+        onClose={onClose}
+        title="Read-Only Modal"
+        closeOnInteractOutside={true}
+      >
+        <div>body</div>
+      </FormModal>,
+    );
+
+    await screen.findByRole("dialog");
+    await waitForInteractOutsideReady();
+
+    const backdrop = document.querySelector(
+      '[data-part="backdrop"]',
+    ) as HTMLElement;
+    expect(backdrop).toBeInTheDocument();
+    fireEvent.pointerDown(backdrop);
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });

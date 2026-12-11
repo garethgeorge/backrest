@@ -6,13 +6,20 @@ import React, { useCallback, useMemo, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { vi, type Mock } from "vitest";
 import { Config } from "../../gen/ts/v1/config_pb";
-import { Toaster } from "../components/ui/toaster";
+import { CapabilitiesResponse } from "../../gen/ts/v1/service_pb";
+import { Toaster, toaster } from "../components/ui/toaster";
 import { ModalContextProvider } from "../components/common/ModalManager";
-import { ConfigContext } from "../app/provider";
+import { CapabilitiesContext, ConfigContext } from "../app/provider";
+import { makeCapabilities } from "./proto";
+import { registerToasterCleanup } from "./setup";
+
+registerToasterCleanup(() => toaster.dismiss());
 
 export interface RenderOptions {
   /** Value injected into ConfigContext (null = not yet loaded). */
   config?: Config | null;
+  /** Value injected into CapabilitiesContext (defaults to restic-only capabilities). */
+  capabilities?: CapabilitiesResponse | null;
   /** Initial route for the MemoryRouter, default "/". */
   route?: string;
   /** Optional route pattern to mount the UI under (e.g. "/plan/:planId"). */
@@ -58,6 +65,17 @@ const Providers = (props: {
     () => [configValue, setConfig],
     [configValue, setConfig],
   );
+  const defaultCaps = useMemo(() => makeCapabilities(), []);
+  const capsInitial =
+    options.capabilities === undefined ? defaultCaps : options.capabilities;
+  const [capsState, setCapsState] = useState<CapabilitiesResponse | null>(
+    capsInitial,
+  );
+  const capsValue =
+    options.capabilities === undefined ? capsState : options.capabilities;
+  const capsCtxValue = useMemo<
+    [CapabilitiesResponse | null, (c: CapabilitiesResponse | null) => void]
+  >(() => [capsValue, setCapsState], [capsValue]);
   const content = options.path ? (
     <Routes>
       <Route path={options.path} element={props.children} />
@@ -69,12 +87,14 @@ const Providers = (props: {
     <ChakraProvider value={defaultSystem}>
       <ThemeProvider attribute="class" disableTransitionOnChange>
         <ConfigContext.Provider value={ctxValue}>
-          <Toaster />
-          <ModalContextProvider>
-            <MemoryRouter initialEntries={[options.route ?? "/"]}>
-              {content}
-            </MemoryRouter>
-          </ModalContextProvider>
+          <CapabilitiesContext.Provider value={capsCtxValue}>
+            <Toaster />
+            <ModalContextProvider>
+              <MemoryRouter initialEntries={[options.route ?? "/"]}>
+                {content}
+              </MemoryRouter>
+            </ModalContextProvider>
+          </CapabilitiesContext.Provider>
         </ConfigContext.Provider>
       </ThemeProvider>
     </ChakraProvider>

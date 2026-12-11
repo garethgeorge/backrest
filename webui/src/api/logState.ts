@@ -139,26 +139,18 @@ export class OplogState {
     const flowIDsRemoved = new Set<bigint>();
     const flowIDs = new Set<bigint>();
     for (let op of ops) {
+      const prev = this.byID.get(op.id);
       if (!this.filter(op)) {
         idsRemoved.push(op.id);
         flowIDsRemoved.add(op.flowId);
+        if (prev && prev.flowId !== op.flowId) {
+          flowIDsRemoved.add(prev.flowId);
+        }
         this.removeHelper(op);
       } else {
-        const flow = this.byFlowID.get(op.flowId);
-        if (
-          op.op.case === "operationIndexSnapshot" &&
-          flow &&
-          flow.find(
-            (o) =>
-              o.id !== op.id &&
-              o.op.case === "operationIndexSnapshot" &&
-              o.snapshotId === op.snapshotId,
-          )
-        ) {
-          // don't add a second index snapshot for the same flow, this can happen in multihost mode
-          continue;
+        if (prev && prev.flowId !== op.flowId) {
+          flowIDs.add(prev.flowId);
         }
-
         ids.push(op.id);
         flowIDs.add(op.flowId);
         this.addHelper(op);
@@ -200,6 +192,7 @@ export class OplogState {
       flowIDs.add(op.flowId);
       this.removeHelper(op);
     }
+    if (ids.length === 0) return;
 
     for (let subscriber of this.subscribers) {
       subscriber(ids, Array.from(flowIDs), OperationEventType.EVENT_DELETED);
@@ -207,6 +200,10 @@ export class OplogState {
   }
 
   private addHelper(op: Operation) {
+    const prev = this.byID.get(op.id);
+    if (prev && prev.flowId !== op.flowId) {
+      this.removeFromFlow(prev);
+    }
     this.byID.set(op.id, op);
     let ops = this.byFlowID.get(op.flowId);
     if (!ops) {
@@ -221,14 +218,26 @@ export class OplogState {
     }
   }
 
-  private removeHelper(op: Operation) {
-    this.byID.delete(op.id);
+  private removeFromFlow(op: Operation) {
     let ops = this.byFlowID.get(op.flowId);
     if (ops) {
-      let index = ops.indexOf(op);
+      let index = ops.findIndex((o) => o.id === op.id);
       if (index !== -1) {
         ops.splice(index, 1);
       }
+      if (ops.length === 0) {
+        this.byFlowID.delete(op.flowId);
+      }
+    }
+  }
+
+  private removeHelper(op: Operation) {
+    const existing = this.byID.get(op.id);
+    this.byID.delete(op.id);
+    if (existing) {
+      this.removeFromFlow(existing);
+    } else {
+      this.removeFromFlow(op);
     }
   }
 }

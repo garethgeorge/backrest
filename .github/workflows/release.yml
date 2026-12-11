@@ -3,6 +3,7 @@ name: Tagged Release
 on:
   push:
     tags:
+      # Matches both stable (vX.Y.Z) and prerelease (vX.Y.Z-beta.N) semver tags.
       - "v*.*.*"
   workflow_dispatch:
 

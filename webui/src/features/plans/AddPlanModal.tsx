@@ -1,5 +1,4 @@
 import {
-  Flex,
   Stack,
   Input,
   createListCollection,
@@ -17,7 +16,7 @@ import {
   AccordionItemTrigger,
   AccordionRoot,
 } from "../../components/ui/accordion";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
   ConfigSchema,
@@ -26,6 +25,7 @@ import {
   Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/service_pb";
 import {
   FiFileText,
   FiFolder,
@@ -34,13 +34,16 @@ import {
   FiSliders,
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { namePattern } from "../../lib/util";
+import { getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { ConfirmButton } from "../../components/common/SpinButton";
-import { useConfig } from "../../app/provider";
+import {
+  canMutateConfig,
+  useCapabilities,
+  useConfig,
+} from "../../app/provider";
 import { backrestService } from "../../api/client";
 import { clone, create, equals, fromJson, toJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
-import { Button } from "../../components/ui/button";
 import { Field } from "../../components/ui/field";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
@@ -53,11 +56,29 @@ import {
 } from "../../components/common/HooksFormList";
 import { DynamicList } from "../../components/common/DynamicList";
 import {
+  ReadOnlyFieldset,
   TwoPaneModal,
   TwoPaneSection,
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
+import { StatusBanner } from "../../components/common/StatusBanner";
+import {
+  DockerContainerBanner,
+  DockerHookPresets,
+  DockerMountScopeSection,
+} from "../containers/DockerPlanControls";
+import {
+  defaultDockerPlanId,
+  normalizeContainerName,
+  recomputeTargetDirectPaths,
+  targetFromContainer,
+  type DockerPlanJson,
+} from "../containers/dockerPlanUtils";
+import {
+  refreshDockerContainers,
+  useDockerContainers,
+} from "../containers/useDockerContainers";
 
 // Default Plan
 const planDefaults = create(PlanSchema, {
@@ -80,22 +101,110 @@ const planDefaults = create(PlanSchema, {
   },
 });
 
+const buildInitialPlanFormData = (
+  template: Plan | null,
+  dockerMode: boolean | undefined,
+  initialContainers: DockerContainer[] | undefined,
+  existingPlanIds: string[],
+) => {
+  if (template) {
+    return toJson(PlanSchema, template, { alwaysEmitImplicit: true }) as any;
+  }
+  const base = toJson(PlanSchema, planDefaults, {
+    alwaysEmitImplicit: true,
+  }) as any;
+  const seeded = initialContainers ?? [];
+  if (dockerMode || seeded.length > 0) {
+    const dockerCfg: DockerPlanJson = {
+      containers: seeded.map(targetFromContainer),
+    };
+    base.id = defaultDockerPlanId(seeded, existingPlanIds);
+    base.docker = dockerCfg;
+  }
+  return base;
+};
+
 export const AddPlanModal = ({
   template,
+  dockerMode,
+  initialContainers,
   onSaveOverride,
 }: {
   template: Plan | null;
+  dockerMode?: boolean;
+  initialContainers?: DockerContainer[];
   onSaveOverride?: (plan: Plan) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
+  const capabilities = useCapabilities();
+  const isExternalReadOnly = !onSaveOverride && !canMutateConfig(capabilities);
 
-  const [formData, setFormData] = useState<any>(
-    template
-      ? toJson(PlanSchema, template, { alwaysEmitImplicit: true })
-      : toJson(PlanSchema, planDefaults, { alwaysEmitImplicit: true }),
+  const [formData, setFormData] = useState<any>(() =>
+    buildInitialPlanFormData(
+      template,
+      dockerMode,
+      initialContainers,
+      (config?.plans ?? []).map((p) => p.id),
+    ),
   );
+
+  const isRemoteEdit = Boolean(onSaveOverride);
+  const isDockerPlan = Boolean(
+    dockerMode ||
+      (initialContainers && initialContainers.length > 0) ||
+      template?.docker ||
+      formData?.docker,
+  );
+
+  const { containers: discoveredContainers } = useDockerContainers(
+    isDockerPlan && !isRemoteEdit,
+  );
+
+  const { availableContainers, containersByName } = useMemo(() => {
+    if (isRemoteEdit) {
+      return {
+        availableContainers: [] as DockerContainer[],
+        containersByName: {} as Record<string, DockerContainer>,
+      };
+    }
+    const byName: Record<string, DockerContainer> = {};
+    for (const c of initialContainers ?? []) {
+      byName[normalizeContainerName(c.name)] = c;
+    }
+    for (const c of discoveredContainers) {
+      byName[normalizeContainerName(c.name)] = c;
+    }
+    const list = Object.values(byName).sort((a, b) =>
+      normalizeContainerName(a.name).localeCompare(
+        normalizeContainerName(b.name),
+      ),
+    );
+    return { availableContainers: list, containersByName: byName };
+  }, [discoveredContainers, initialContainers, isRemoteEdit]);
+
+  const otherPlansByContainer = useMemo(() => {
+    if (isRemoteEdit) {
+      return {} as Record<string, string[]>;
+    }
+    const map: Record<string, string[]> = {};
+    for (const p of config?.plans ?? []) {
+      if (template && p.id === template.id) continue;
+      for (const t of p.docker?.containers ?? []) {
+        const name = normalizeContainerName(t.containerName);
+        if (!name) continue;
+        if (!map[name]) map[name] = [];
+        if (!map[name].includes(p.id)) {
+          map[name].push(p.id);
+        }
+      }
+    }
+    for (const name of Object.keys(map)) {
+      map[name].sort();
+    }
+    return map;
+  }, [config?.plans, template, isRemoteEdit]);
 
   const selectedRepo = config?.repos.find(
     (r) => r.id === (template?.repo || formData?.repo),
@@ -107,33 +216,21 @@ export const AddPlanModal = ({
 
   useEffect(() => {
     setFormData(
-      template
-        ? toJson(PlanSchema, template, { alwaysEmitImplicit: true })
-        : toJson(PlanSchema, planDefaults, { alwaysEmitImplicit: true }),
+      buildInitialPlanFormData(
+        template,
+        dockerMode,
+        initialContainers,
+        (config?.plans ?? []).map((p) => p.id),
+      ),
     );
-  }, [template]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [template, dockerMode, initialContainers]);
 
-  const updateField = (path: string[], value: any) => {
-    setFormData((prev: any) => {
-      const next = { ...prev };
-      let curr = next;
-      for (let i = 0; i < path.length - 1; i++) {
-        curr[path[i]] = curr[path[i]] ? { ...curr[path[i]] } : {};
-        curr = curr[path[i]];
-      }
-      curr[path[path.length - 1]] = value;
-      return next;
-    });
+  const updateField = (path: string[], value: unknown) => {
+    setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
-  const getField = (path: string[]) => {
-    let curr = formData;
-    for (const p of path) {
-      if (curr === undefined) return undefined;
-      curr = curr[p];
-    }
-    return curr;
-  };
+  const getField = (path: string[]) => getAtPath(formData, path);
 
   if (!config) return null;
 
@@ -150,6 +247,9 @@ export const AddPlanModal = ({
 
       configCopy.plans.splice(idx, 1);
       setConfig(await backrestService.setConfig(configCopy));
+      if (isDockerPlan) {
+        void refreshDockerContainers(true);
+      }
       showModal(null);
       alerts.success(m.add_plan_modal_success_plan_deleted());
     } catch (e: any) {
@@ -183,10 +283,16 @@ export const AddPlanModal = ({
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
 
-      const scheduleValue = formData.schedule?.schedule?.value;
-      const isCron = formData.schedule?.schedule?.case === "cron";
+      const cronExpr =
+        typeof formData.schedule?.cron === "string"
+          ? formData.schedule.cron
+          : formData.schedule?.schedule?.case === "cron"
+            ? formData.schedule.schedule.value
+            : undefined;
       const isSubHourly =
-        isCron && scheduleValue && !/^\d+ /.test(scheduleValue);
+        typeof cronExpr === "string" &&
+        cronExpr.length > 0 &&
+        !/^\d+ /.test(cronExpr);
 
       if (
         isSubHourly &&
@@ -198,7 +304,45 @@ export const AddPlanModal = ({
         );
       }
 
-      const plan = fromJson(PlanSchema, formData, {
+      let submissionData = formData;
+      if (isDockerPlan) {
+        const dockerCfg = (formData.docker ?? {}) as DockerPlanJson;
+        const targets = dockerCfg.containers ?? [];
+        if (targets.length === 0) {
+          throw new Error(m.containers_validation_container_required());
+        }
+        for (const target of targets) {
+          if (
+            !target.autoSyncMounts &&
+            (!target.mountDestinations ||
+              target.mountDestinations.length === 0)
+          ) {
+            throw new Error(
+              m.containers_validation_mount_required({
+                name: target.containerName,
+              }),
+            );
+          }
+        }
+        if (!isRemoteEdit) {
+          const syncedTargets = targets.map((t) =>
+            recomputeTargetDirectPaths(
+              t,
+              containersByName[normalizeContainerName(t.containerName)],
+            ),
+          );
+          const syncedDocker: DockerPlanJson = {
+            ...dockerCfg,
+            containers: syncedTargets,
+          };
+          submissionData = {
+            ...formData,
+            docker: syncedDocker,
+          };
+        }
+      }
+
+      const plan = fromJson(PlanSchema, submissionData, {
         ignoreUnknownFields: true,
       });
 
@@ -230,6 +374,9 @@ export const AddPlanModal = ({
       }
 
       setConfig(await backrestService.setConfig(configCopy));
+      if (isDockerPlan) {
+        void refreshDockerContainers(true);
+      }
       showModal(null);
     } catch (e: any) {
       alerts.error(
@@ -261,48 +408,53 @@ export const AddPlanModal = ({
     { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
 
-  const footer = (
-    <Flex gap={2} justify="flex-end" width="full">
-      <Button
-        variant="outline"
-        disabled={confirmLoading}
-        onClick={() => showModal(null)}
-      >
-        {m.button_cancel()}
-      </Button>
-      {template && (
-        <ConfirmButton
-          danger
-          onClickAsync={handleDestroy}
-          confirmTitle={m.add_plan_modal_button_confirm_delete()}
-        >
-          {m.add_plan_modal_button_delete()}
-        </ConfirmButton>
-      )}
-      <Button
-        loading={confirmLoading}
-        onClick={handleOk}
-        data-testid="add-plan-submit"
-      >
-        {m.add_plan_modal_button_submit()}
-      </Button>
-    </Flex>
-  );
-
   return (
     <TwoPaneModal
       isOpen={true}
       onClose={() => showModal(null)}
       title={
         template
-          ? m.add_plan_modal_title_update()
-          : m.app_menu_add_plan()
+          ? isExternalReadOnly
+            ? m.add_plan_modal_title_view()
+            : isDockerPlan
+              ? m.containers_modal_title_edit()
+              : m.add_plan_modal_title_update()
+          : isDockerPlan
+            ? m.containers_modal_title_create()
+            : m.app_menu_add_plan()
       }
       headerIcon={<FiFileText size={14} />}
       sections={sections}
-      footer={footer}
+      footerMode="submit"
+      leftActions={
+        template && !isExternalReadOnly ? (
+          <ConfirmButton
+            danger
+            variant="outline"
+            size="sm"
+            onClickAsync={handleDestroy}
+            confirmTitle={m.add_plan_modal_button_confirm_delete()}
+          >
+            {m.add_plan_modal_button_delete()}
+          </ConfirmButton>
+        ) : undefined
+      }
+      onSubmit={handleOk}
+      submitLabel={m.add_plan_modal_button_submit()}
+      submitting={confirmLoading}
+      readOnly={isExternalReadOnly}
+      readOnlyBanner={
+        <StatusBanner
+          status="info"
+          data-testid="external-config-modal-banner"
+        >
+          <CText>{m.external_config_modal_notice()}</CText>
+        </StatusBanner>
+      }
+      submitTestId="add-plan-submit"
     >
-      {/* Details Section */}
+      <ReadOnlyFieldset disabled={isExternalReadOnly}>
+        {/* Details Section */}
       <TwoPaneSection id="details">
         <SectionCard
           icon={<FiFileText size={16} />}
@@ -310,6 +462,14 @@ export const AddPlanModal = ({
           description={m.add_plan_modal_plan_name_and_target_repository()}
         >
           <Stack gap={4}>
+            {isDockerPlan && (
+              <DockerContainerBanner
+                dockerCfg={getField(["docker"]) as DockerPlanJson | undefined}
+                containersByName={containersByName}
+                paths={getField(["paths"]) as string[] | undefined}
+                showDbHint
+              />
+            )}
             <Field
               label={m.add_plan_modal_field_plan_name()}
               helperText={m.add_plan_modal_field_plan_name_tooltip()}
@@ -327,6 +487,7 @@ export const AddPlanModal = ({
               }
             >
               <Input
+                size="sm"
                 data-testid="add-plan-name"
                 value={getField(["id"])}
                 onChange={(e) => updateField(["id"], e.target.value)}
@@ -412,21 +573,40 @@ export const AddPlanModal = ({
           description={m.add_plan_modal_directories_and_exclusion_patterns()}
         >
           <Stack gap={4}>
-            <DynamicList
-              label={m.add_plan_modal_field_paths()}
-              tooltip={m.add_plan_modal_field_paths_tooltip()}
-              items={getField(["paths"]) || []}
-              onUpdate={(items: string[]) => updateField(["paths"], items)}
-              required
-              autocompleteType="uri"
-              placeholder={m.add_plan_modal_field_paths()}
-              testId="add-plan-path"
-            />
+            {isDockerPlan ? (
+              <DockerMountScopeSection
+                dockerCfg={
+                  (getField(["docker"]) || { containers: [] }) as DockerPlanJson
+                }
+                availableContainers={availableContainers}
+                containersByName={containersByName}
+                otherPlansByContainer={otherPlansByContainer}
+                hidePicker={isRemoteEdit}
+                onChange={(nextDocker) => {
+                  setFormData((prev: any) => ({
+                    ...prev,
+                    docker: nextDocker,
+                  }));
+                }}
+              />
+            ) : (
+              <DynamicList
+                label={m.add_plan_modal_field_paths()}
+                tooltip={m.add_plan_modal_field_paths_tooltip()}
+                items={getField(["paths"]) || []}
+                onUpdate={(items: string[]) => updateField(["paths"], items)}
+                required
+                autocompleteType="uri"
+                placeholder={m.add_plan_modal_field_paths()}
+                testId="add-plan-path"
+              />
+            )}
 
             <DynamicList
               label={m.add_plan_modal_field_excludes()}
               items={getField(["excludes"]) || []}
               onUpdate={(items: string[]) => updateField(["excludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_excludes_tooltip_prefix()}{" "}
@@ -447,6 +627,7 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_iexcludes()}
               items={getField(["iexcludes"]) || []}
               onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
+              autocompleteType="uri"
               tooltip={
                 <>
                   {m.add_plan_modal_field_iexcludes_tooltip_prefix()}{" "}
@@ -521,25 +702,43 @@ export const AddPlanModal = ({
               autocompleteType="flag"
             />
 
-            <Field
-              label={m.add_repo_modal_hooks()}
-              helperText={hooksListTooltipText}
-            >
+            {isDockerPlan && (
+              <DockerHookPresets
+                containerNames={(
+                  (getField(["docker", "containers"]) ?? []) as {
+                    containerName: string;
+                  }[]
+                )
+                  .map((t) => normalizeContainerName(t.containerName))
+                  .filter(Boolean)}
+                hooks={getField(["hooks"]) || []}
+                onChange={(v) => updateField(["hooks"], v)}
+              />
+            )}
+
+            <Stack gap={1.5} width="full">
+              <CText fontSize="sm" fontWeight="medium">
+                {m.add_repo_modal_hooks()}
+              </CText>
+              <CText fontSize="xs" color="fg.muted">
+                {hooksListTooltipText}
+              </CText>
               <HooksFormList
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />
-            </Field>
-          </Stack>
-        </SectionCard>
-      </TwoPaneSection>
+            </Stack>
+            </Stack>
+          </SectionCard>
+        </TwoPaneSection>
+      </ReadOnlyFieldset>
 
       {/* JSON Preview */}
       <AccordionRoot collapsible variant="plain">
         <AccordionItem value="json-preview">
           <AccordionItemTrigger>
             <CText fontSize="sm" color="fg.muted">
-              {m.add_repo_modal_preview_json()}
+              {m.add_plan_modal_preview_json()}
             </CText>
           </AccordionItemTrigger>
           <AccordionItemContent>

@@ -23,16 +23,20 @@ func NewTimeQueue[T equals[T]]() *TimeQueue[T] {
 	}
 }
 
-func (t *TimeQueue[T]) Enqueue(at time.Time, v T) {
-	t.mu.Lock()
-	heap.Push(&t.heap, timeQueueEntry[T]{at, v})
-	t.mu.Unlock()
+func (t *TimeQueue[T]) signalNotify() {
 	if n := t.notify.Load(); n != nil {
 		select {
 		case *n <- struct{}{}:
 		default:
 		}
 	}
+}
+
+func (t *TimeQueue[T]) Enqueue(at time.Time, v T) {
+	t.mu.Lock()
+	heap.Push(&t.heap, timeQueueEntry[T]{at, v})
+	t.mu.Unlock()
+	t.signalNotify()
 }
 
 func (t *TimeQueue[T]) Len() int {
@@ -94,51 +98,51 @@ func (t *TimeQueue[T]) Dequeue(ctx context.Context) T {
 	t.notify.Store(&notify)
 	defer t.notify.Store(nil)
 
+	t.mu.Lock()
 	for {
-		t.mu.Lock()
+		if ctx.Err() != nil {
+			t.mu.Unlock()
+			var zero T
+			return zero
+		}
+
 		var wait time.Duration
 		if t.heap.Len() > 0 {
 			val := t.heap.Peek()
 			wait = time.Until(val.at)
 			if wait <= 0 {
-				defer t.mu.Unlock()
-				return heap.Pop(&t.heap).(timeQueueEntry[T]).v
+				item := heap.Pop(&t.heap).(timeQueueEntry[T]).v
+				t.mu.Unlock()
+				return item
 			}
-		}
-		if wait == 0 || wait > 3*time.Minute {
-			wait = 3 * time.Minute
 		}
 		t.mu.Unlock()
 
-		timer := time.NewTimer(wait)
-
-		select {
-		case <-timer.C:
-			t.mu.Lock()
-			if len(t.heap) == 0 {
-				t.mu.Unlock()
-				continue
-			}
-			val := t.heap.Peek()
-			if val.at.After(time.Now()) {
-				t.mu.Unlock()
-				continue
-			}
-			heap.Pop(&t.heap)
-			t.mu.Unlock()
-			return val.v
-		case <-notify: // new task was added, loop again to ensure we have the earliest task.
-			if !timer.Stop() {
-				<-timer.C
-			}
-			continue
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+		if !t.wait(ctx, notify, wait) {
 			var zero T
 			return zero
 		}
+
+		t.mu.Lock()
+	}
+}
+
+// wait blocks until wait elapses (capped at 3m), notify fires, or ctx is cancelled.
+// It returns false if ctx was cancelled.
+func (t *TimeQueue[T]) wait(ctx context.Context, notify <-chan struct{}, wait time.Duration) bool {
+	if wait <= 0 || wait > 3*time.Minute {
+		wait = 3 * time.Minute
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return true
+	case <-notify: // new task was added or queue changed; re-evaluate earliest task.
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

@@ -5,6 +5,7 @@ name: Test
 
 on:
   push:
+    branches: ["main"]
     paths-ignore:
       - "docs/**"
       - "*.md"
@@ -18,12 +19,13 @@ jobs:
   test-nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: "1.27"
+          check-latest: true
 
       - name: Install gotestsum
         run: go install gotest.tools/gotestsum@latest
@@ -45,17 +47,17 @@ jobs:
     env:
       TZ: UTC
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 9
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: webui/pnpm-lock.yaml
 
@@ -70,32 +72,42 @@ jobs:
         run: cd webui && pnpm run check
 
   test-e2e-web:
-    runs-on: ubuntu-latest
+    name: test-e2e-web (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
     env:
       # Not RCLONE_*: rclone reads RCLONE_VERSION as its --version flag.
       E2E_RCLONE_VERSION: v1.69.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: "1.27"
+          check-latest: true
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 9
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: webui/pnpm-lock.yaml
 
       - name: Install dependencies
         run: cd webui && pnpm install --frozen-lockfile
+
+      - name: Resolve Playwright version
+        id: pw-version
+        run: echo "version=$(node -p "require('./webui/node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Build WebUI
         run: cd webui && pnpm run build
@@ -108,30 +120,44 @@ jobs:
       # Keyed on the file that pins RequiredResticVersion; global-setup
       # provisions restic into this directory on a cache miss.
       - name: Cache restic
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: webui/e2e/.cache/restic-data
           key: restic-e2e-${{ hashFiles('internal/resticinstaller/resticinstaller.go') }}
 
-      - name: Cache playwright browsers
-        uses: actions/cache@v4
+      - name: Cache playwright browser
+        id: cache-playwright
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ hashFiles('webui/pnpm-lock.yaml') }}
+          key: playwright-${{ matrix.project }}-ubuntu-24.04-${{ steps.pw-version.outputs.version }}
 
-      - name: Install playwright chromium
-        run: cd webui && pnpm exec playwright install --with-deps chromium
+      - name: Install playwright browser
+        if: steps.cache-playwright.outputs.cache-hit != 'true'
+        run: |
+          cd webui
+          if [ "${{ matrix.project }}" = "chromium" ]; then
+            pnpm exec playwright install --only-shell chromium
+          else
+            pnpm exec playwright install webkit
+          fi
+
+      - name: Install webkit system dependencies
+        if: matrix.project == 'webkit'
+        run: cd webui && pnpm exec playwright install-deps webkit
 
       # restic's rclone backend spawns the `rclone` binary; the rclone-repo
       # e2e spec skips itself if rclone is absent, so provision it for coverage.
       - name: Cache rclone
         id: cache-rclone
-        uses: actions/cache@v4
+        if: matrix.project == 'chromium'
+        uses: actions/cache@v6
         with:
           path: webui/e2e/.cache/rclone-bin
           key: rclone-${{ env.E2E_RCLONE_VERSION }}
 
       - name: Install rclone
+        if: matrix.project == 'chromium'
         run: |
           dest="$PWD/webui/e2e/.cache/rclone-bin"
           if [ ! -x "$dest/rclone" ]; then
@@ -146,13 +172,13 @@ jobs:
       - name: Run e2e tests
         run: |
           cd webui
-          E2E_SKIP_WEBUI_BUILD=1 E2E_BACKREST_BIN=$PWD/e2e/.cache/backrest pnpm run e2e
+          E2E_SKIP_WEBUI_BUILD=1 E2E_BACKREST_BIN=$PWD/e2e/.cache/backrest pnpm exec playwright test --project=${{ matrix.project }}
 
       - name: Upload playwright report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.project }}
           path: |
             webui/playwright-report/
             webui/test-results/
@@ -160,12 +186,13 @@ jobs:
   test-win:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: "1.27"
+          check-latest: true
 
       - name: Create Fake WebUI Sources
         run: |
@@ -184,7 +211,7 @@ jobs:
 
       - name: Cache restic
         id: cache-restic
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: restic-bin
           key: restic-windows-${{ env.RESTIC_VERSION }}

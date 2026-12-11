@@ -132,10 +132,32 @@ function summaryText(cells: DayCell[]): string {
   const issues = active.filter(
     (c) => c.kind === "warn" || c.kind === "err",
   ).length;
-  if (missed === 0 && issues === 0) return m.dashboard_history_all_backed_up();
+  const hasBackups = active.some((c) =>
+    (c.bucket?.statusCounts ?? []).some(
+      (sc) => STATUS_CAT[sc.status] !== null,
+    ),
+  );
+  if (missed === 0 && issues === 0) {
+    if (!hasBackups) {
+      return active.length >= HISTORY_DAYS
+        ? m.dashboard_history_no_backups_30d()
+        : m.dashboard_history_no_data();
+    }
+    return m.dashboard_history_all_backed_up();
+  }
   const parts: string[] = [];
-  if (missed) parts.push(m.dashboard_history_missed({ count: missed }));
-  if (issues) parts.push(m.dashboard_history_issues({ count: issues }));
+  if (missed)
+    parts.push(
+      missed === 1
+        ? m.dashboard_history_missed_one()
+        : m.dashboard_history_missed({ count: missed }),
+    );
+  if (issues)
+    parts.push(
+      issues === 1
+        ? m.dashboard_history_issue_one()
+        : m.dashboard_history_issues_days({ count: issues }),
+    );
   return m.dashboard_history_summary({ details: parts.join(" · ") });
 }
 
@@ -237,6 +259,24 @@ const DayTooltip = ({ cell }: { cell: DayCell }) => {
   );
 };
 
+function cellAriaLabel(cell: DayCell): string {
+  switch (cell.kind) {
+    case "beforeStart":
+      return `${cell.label}: ${m.dashboard_history_tooltip_before_start()}`;
+    case "overdue":
+      return `${cell.label}: ${m.dashboard_history_tooltip_overdue()}`;
+    case "ok":
+      return `${cell.label}: ${m.dashboard_state_label_ok()}`;
+    case "warn":
+    case "err":
+      return `${cell.label}: ${m.dashboard_history_legend_issue()}`;
+    case "inprogress":
+      return `${cell.label}: ${m.dashboard_history_legend_inprogress()}`;
+    default:
+      return `${cell.label}: ${m.dashboard_history_tooltip_on_schedule()}`;
+  }
+}
+
 export const HistoryStrip = ({
   buckets,
 }: {
@@ -252,6 +292,8 @@ export const HistoryStrip = ({
       <Flex gap="3px" w="full">
         {cells.map((c, i) => {
           const style = CELL_STYLE[c.kind];
+          const needsBorder =
+            c.kind === "beforeStart" || c.kind === "idle" || c.kind === "other";
           return (
             <Tooltip
               key={i}
@@ -263,27 +305,34 @@ export const HistoryStrip = ({
               closeDelay={60}
             >
               <Box
+                tabIndex={0}
+                aria-label={cellAriaLabel(c)}
                 flexGrow={1}
                 flexShrink={1}
                 flexBasis={0}
                 minW={0}
                 h="22px"
                 borderRadius="3px"
+                borderWidth="1px"
+                borderColor={needsBorder ? "border.subtle" : "transparent"}
                 bg={style.bg}
                 opacity={style.dim ? 0.35 : 1}
+                _dark={style.dim ? { opacity: 0.65 } : undefined}
                 cursor="default"
-                boxShadow={
-                  c.isToday
-                    ? "0 0 0 2px var(--chakra-colors-bg-canvas), 0 0 0 3.5px var(--chakra-colors-fg-muted)"
-                    : undefined
-                }
+                outline={c.isToday ? "2px solid" : undefined}
+                outlineColor={c.isToday ? "fg" : undefined}
+                outlineOffset={c.isToday ? "0px" : undefined}
               />
             </Tooltip>
           );
         })}
       </Flex>
+      <Flex justify="space-between" mt={1} fontSize="10px" color="fg.muted">
+        <Text>{m.dashboard_history_today()}</Text>
+        <Text>{m.dashboard_history_days_ago({ count: HISTORY_DAYS })}</Text>
+      </Flex>
       {/* Legend */}
-      <Flex gap="14px" mt={2} flexWrap="wrap">
+      <Flex gap="6px 12px" mt={2} flexWrap="wrap">
         {[
           { label: m.dashboard_state_label_ok(), color: "green.500" },
           { label: m.dashboard_history_legend_issue(), color: "orange.400" },

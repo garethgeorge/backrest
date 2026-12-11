@@ -111,7 +111,56 @@ func (x Multihost_Permission_Type) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Multihost_Permission_Type.Descriptor instead.
 func (Multihost_Permission_Type) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{1, 2, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{2, 2, 0}
+}
+
+type Repo_Engine int32
+
+const (
+	Repo_ENGINE_UNSPECIFIED Repo_Engine = 0 // defaults to restic for backwards compatibility
+	Repo_ENGINE_RESTIC      Repo_Engine = 1
+	Repo_ENGINE_RUSTIC      Repo_Engine = 2
+)
+
+// Enum value maps for Repo_Engine.
+var (
+	Repo_Engine_name = map[int32]string{
+		0: "ENGINE_UNSPECIFIED",
+		1: "ENGINE_RESTIC",
+		2: "ENGINE_RUSTIC",
+	}
+	Repo_Engine_value = map[string]int32{
+		"ENGINE_UNSPECIFIED": 0,
+		"ENGINE_RESTIC":      1,
+		"ENGINE_RUSTIC":      2,
+	}
+)
+
+func (x Repo_Engine) Enum() *Repo_Engine {
+	p := new(Repo_Engine)
+	*p = x
+	return p
+}
+
+func (x Repo_Engine) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Repo_Engine) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[1].Descriptor()
+}
+
+func (Repo_Engine) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[1]
+}
+
+func (x Repo_Engine) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Repo_Engine.Descriptor instead.
+func (Repo_Engine) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{3, 0}
 }
 
 type CommandPrefix_IONiceLevel int32
@@ -150,11 +199,11 @@ func (x CommandPrefix_IONiceLevel) String() string {
 }
 
 func (CommandPrefix_IONiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[1].Descriptor()
+	return file_v1_config_proto_enumTypes[2].Descriptor()
 }
 
 func (CommandPrefix_IONiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[1]
+	return &file_v1_config_proto_enumTypes[2]
 }
 
 func (x CommandPrefix_IONiceLevel) Number() protoreflect.EnumNumber {
@@ -163,7 +212,7 @@ func (x CommandPrefix_IONiceLevel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandPrefix_IONiceLevel.Descriptor instead.
 func (CommandPrefix_IONiceLevel) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{4, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{7, 0}
 }
 
 type CommandPrefix_CPUNiceLevel int32
@@ -199,11 +248,11 @@ func (x CommandPrefix_CPUNiceLevel) String() string {
 }
 
 func (CommandPrefix_CPUNiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[2].Descriptor()
+	return file_v1_config_proto_enumTypes[3].Descriptor()
 }
 
 func (CommandPrefix_CPUNiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[2]
+	return &file_v1_config_proto_enumTypes[3]
 }
 
 func (x CommandPrefix_CPUNiceLevel) Number() protoreflect.EnumNumber {
@@ -212,7 +261,7 @@ func (x CommandPrefix_CPUNiceLevel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandPrefix_CPUNiceLevel.Descriptor instead.
 func (CommandPrefix_CPUNiceLevel) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{4, 1}
+	return file_v1_config_proto_rawDescGZIP(), []int{7, 1}
 }
 
 type Schedule_Clock int32
@@ -251,11 +300,11 @@ func (x Schedule_Clock) String() string {
 }
 
 func (Schedule_Clock) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[3].Descriptor()
+	return file_v1_config_proto_enumTypes[4].Descriptor()
 }
 
 func (Schedule_Clock) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[3]
+	return &file_v1_config_proto_enumTypes[4]
 }
 
 func (x Schedule_Clock) Number() protoreflect.EnumNumber {
@@ -264,7 +313,7 @@ func (x Schedule_Clock) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Schedule_Clock.Descriptor instead.
 func (Schedule_Clock) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{9, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{12, 0}
 }
 
 type Hook_Condition int32
@@ -345,11 +394,11 @@ func (x Hook_Condition) String() string {
 }
 
 func (Hook_Condition) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[4].Descriptor()
+	return file_v1_config_proto_enumTypes[5].Descriptor()
 }
 
 func (Hook_Condition) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[4]
+	return &file_v1_config_proto_enumTypes[5]
 }
 
 func (x Hook_Condition) Number() protoreflect.EnumNumber {
@@ -358,7 +407,7 @@ func (x Hook_Condition) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Hook_Condition.Descriptor instead.
 func (Hook_Condition) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 0}
 }
 
 type Hook_OnError int32
@@ -403,11 +452,11 @@ func (x Hook_OnError) String() string {
 }
 
 func (Hook_OnError) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[5].Descriptor()
+	return file_v1_config_proto_enumTypes[6].Descriptor()
 }
 
 func (Hook_OnError) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[5]
+	return &file_v1_config_proto_enumTypes[6]
 }
 
 func (x Hook_OnError) Number() protoreflect.EnumNumber {
@@ -416,7 +465,7 @@ func (x Hook_OnError) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Hook_OnError.Descriptor instead.
 func (Hook_OnError) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 1}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 1}
 }
 
 type Hook_Webhook_Method int32
@@ -452,11 +501,11 @@ func (x Hook_Webhook_Method) String() string {
 }
 
 func (Hook_Webhook_Method) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[6].Descriptor()
+	return file_v1_config_proto_enumTypes[7].Descriptor()
 }
 
 func (Hook_Webhook_Method) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[6]
+	return &file_v1_config_proto_enumTypes[7]
 }
 
 func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
@@ -465,7 +514,62 @@ func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Hook_Webhook_Method.Descriptor instead.
 func (Hook_Webhook_Method) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 1, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 1, 0}
+}
+
+type Hook_Docker_Action int32
+
+const (
+	Hook_Docker_ACTION_UNKNOWN Hook_Docker_Action = 0
+	Hook_Docker_ACTION_STOP    Hook_Docker_Action = 1
+	Hook_Docker_ACTION_START   Hook_Docker_Action = 2
+	Hook_Docker_ACTION_PAUSE   Hook_Docker_Action = 3
+	Hook_Docker_ACTION_UNPAUSE Hook_Docker_Action = 4
+)
+
+// Enum value maps for Hook_Docker_Action.
+var (
+	Hook_Docker_Action_name = map[int32]string{
+		0: "ACTION_UNKNOWN",
+		1: "ACTION_STOP",
+		2: "ACTION_START",
+		3: "ACTION_PAUSE",
+		4: "ACTION_UNPAUSE",
+	}
+	Hook_Docker_Action_value = map[string]int32{
+		"ACTION_UNKNOWN": 0,
+		"ACTION_STOP":    1,
+		"ACTION_START":   2,
+		"ACTION_PAUSE":   3,
+		"ACTION_UNPAUSE": 4,
+	}
+)
+
+func (x Hook_Docker_Action) Enum() *Hook_Docker_Action {
+	p := new(Hook_Docker_Action)
+	*p = x
+	return p
+}
+
+func (x Hook_Docker_Action) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Hook_Docker_Action) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[8].Descriptor()
+}
+
+func (Hook_Docker_Action) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[8]
+}
+
+func (x Hook_Docker_Action) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Hook_Docker_Action.Descriptor instead.
+func (Hook_Docker_Action) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 8, 0}
 }
 
 // Config is the top level config object for restic UI.
@@ -476,13 +580,14 @@ type Config struct {
 	Version int32 `protobuf:"varint,6,opt,name=version,proto3" json:"version,omitempty"` // version of the config file format. Used to determine when to run migrations.
 	// The instance name for the Backrest installation.
 	// This identifies backups created by this instance and is displayed in the UI.
-	Instance      string     `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
-	Repos         []*Repo    `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
-	Plans         []*Plan    `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
-	Auth          *Auth      `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
-	Multihost     *Multihost `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Instance            string               `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
+	Repos               []*Repo              `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
+	Plans               []*Plan              `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
+	Auth                *Auth                `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
+	Multihost           *Multihost           `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
+	ExternalConfigState *ExternalConfigState `protobuf:"bytes,8,opt,name=external_config_state,json=externalConfigState,proto3" json:"external_config_state,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Config) Reset() {
@@ -564,6 +669,57 @@ func (x *Config) GetMultihost() *Multihost {
 	return nil
 }
 
+func (x *Config) GetExternalConfigState() *ExternalConfigState {
+	if x != nil {
+		return x.ExternalConfigState
+	}
+	return nil
+}
+
+type ExternalConfigState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RepoUriHashes map[string]string      `protobuf:"bytes,1,rep,name=repo_uri_hashes,json=repoUriHashes,proto3" json:"repo_uri_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalConfigState) Reset() {
+	*x = ExternalConfigState{}
+	mi := &file_v1_config_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalConfigState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalConfigState) ProtoMessage() {}
+
+func (x *ExternalConfigState) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalConfigState.ProtoReflect.Descriptor instead.
+func (*ExternalConfigState) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ExternalConfigState) GetRepoUriHashes() map[string]string {
+	if x != nil {
+		return x.RepoUriHashes
+	}
+	return nil
+}
+
 type Multihost struct {
 	state             protoimpl.MessageState    `protogen:"open.v1"`
 	Identity          *PrivateKey               `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
@@ -576,7 +732,7 @@ type Multihost struct {
 
 func (x *Multihost) Reset() {
 	*x = Multihost{}
-	mi := &file_v1_config_proto_msgTypes[1]
+	mi := &file_v1_config_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -588,7 +744,7 @@ func (x *Multihost) String() string {
 func (*Multihost) ProtoMessage() {}
 
 func (x *Multihost) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[1]
+	mi := &file_v1_config_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -601,7 +757,7 @@ func (x *Multihost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Multihost.ProtoReflect.Descriptor instead.
 func (*Multihost) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{1}
+	return file_v1_config_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Multihost) GetIdentity() *PrivateKey {
@@ -649,13 +805,14 @@ type Repo struct {
 	Shared           bool                   `protobuf:"varint,13,opt,name=shared,proto3" json:"shared,omitempty"`                                              // if true, this repo is pushed to all authorized clients with read-config permission
 	OriginInstanceId string                 `protobuf:"bytes,14,opt,name=origin_instance_id,json=originInstanceId,proto3" json:"origin_instance_id,omitempty"` // set when this repo was pushed from a remote instance; marks it as non-editable
 	ForgetPolicy     *ForgetPolicy          `protobuf:"bytes,15,opt,name=forget_policy,json=forgetPolicy,proto3" json:"forget_policy,omitempty"`               // optional repo-level forget policy. If set, overrides per-plan retention policies.
+	Engine           Repo_Engine            `protobuf:"varint,16,opt,name=engine,proto3,enum=v1.Repo_Engine" json:"engine,omitempty"`                          // backup engine used for this repo (defaults to restic if unspecified).
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Repo) Reset() {
 	*x = Repo{}
-	mi := &file_v1_config_proto_msgTypes[2]
+	mi := &file_v1_config_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -667,7 +824,7 @@ func (x *Repo) String() string {
 func (*Repo) ProtoMessage() {}
 
 func (x *Repo) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[2]
+	mi := &file_v1_config_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -680,7 +837,7 @@ func (x *Repo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Repo.ProtoReflect.Descriptor instead.
 func (*Repo) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{2}
+	return file_v1_config_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Repo) GetId() string {
@@ -788,6 +945,13 @@ func (x *Repo) GetForgetPolicy() *ForgetPolicy {
 	return nil
 }
 
+func (x *Repo) GetEngine() Repo_Engine {
+	if x != nil {
+		return x.Engine
+	}
+	return Repo_ENGINE_UNSPECIFIED
+}
+
 type Plan struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                      // unique but human readable ID for this plan.
@@ -800,13 +964,14 @@ type Plan struct {
 	Hooks           []*Hook                `protobuf:"bytes,8,rep,name=hooks,proto3" json:"hooks,omitempty"`                                                // hooks to run on events for this plan.
 	BackupFlags     []string               `protobuf:"bytes,10,rep,name=backup_flags,proto3" json:"backup_flags,omitempty"`                                 // extra flags to set when running a backup command.
 	SkipIfUnchanged bool                   `protobuf:"varint,13,opt,name=skip_if_unchanged,json=skipIfUnchanged,proto3" json:"skip_if_unchanged,omitempty"` // skip the backup if no changes are detected.
+	Docker          *DockerPlanConfig      `protobuf:"bytes,14,opt,name=docker,proto3" json:"docker,omitempty"`                                             // optional: marks this plan as a Docker container backup plan.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Plan) Reset() {
 	*x = Plan{}
-	mi := &file_v1_config_proto_msgTypes[3]
+	mi := &file_v1_config_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -818,7 +983,7 @@ func (x *Plan) String() string {
 func (*Plan) ProtoMessage() {}
 
 func (x *Plan) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[3]
+	mi := &file_v1_config_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -831,7 +996,7 @@ func (x *Plan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Plan.ProtoReflect.Descriptor instead.
 func (*Plan) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{3}
+	return file_v1_config_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Plan) GetId() string {
@@ -904,6 +1069,149 @@ func (x *Plan) GetSkipIfUnchanged() bool {
 	return false
 }
 
+func (x *Plan) GetDocker() *DockerPlanConfig {
+	if x != nil {
+		return x.Docker
+	}
+	return nil
+}
+
+type DockerPlanConfig struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Containers    []*DockerContainerTarget `protobuf:"bytes,1,rep,name=containers,proto3" json:"containers,omitempty"` // Containers included in this backup plan.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DockerPlanConfig) Reset() {
+	*x = DockerPlanConfig{}
+	mi := &file_v1_config_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DockerPlanConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DockerPlanConfig) ProtoMessage() {}
+
+func (x *DockerPlanConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DockerPlanConfig.ProtoReflect.Descriptor instead.
+func (*DockerPlanConfig) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DockerPlanConfig) GetContainers() []*DockerContainerTarget {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+type DockerContainerTarget struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	ContainerName             string                 `protobuf:"bytes,1,opt,name=container_name,json=containerName,proto3" json:"container_name,omitempty"`                                       // Docker container name (without leading '/').
+	ComposeProject            string                 `protobuf:"bytes,2,opt,name=compose_project,json=composeProject,proto3" json:"compose_project,omitempty"`                                    // Optional Docker Compose project label.
+	ComposeService            string                 `protobuf:"bytes,3,opt,name=compose_service,json=composeService,proto3" json:"compose_service,omitempty"`                                    // Optional Docker Compose service label.
+	MountDestinations         []string               `protobuf:"bytes,4,rep,name=mount_destinations,json=mountDestinations,proto3" json:"mount_destinations,omitempty"`                           // Explicit container mount destinations selected for backup (when auto_sync_mounts is false, or extra opt-in mounts when true).
+	ExcludedMountDestinations []string               `protobuf:"bytes,5,rep,name=excluded_mount_destinations,json=excludedMountDestinations,proto3" json:"excluded_mount_destinations,omitempty"` // Container mount destinations explicitly excluded when auto_sync_mounts is true.
+	AutoSyncMounts            bool                   `protobuf:"varint,6,opt,name=auto_sync_mounts,json=autoSyncMounts,proto3" json:"auto_sync_mounts,omitempty"`                                 // When true, automatically include newly added eligible persistent mounts.
+	CachedDirectPaths         []string               `protobuf:"bytes,7,rep,name=cached_direct_paths,json=cachedDirectPaths,proto3" json:"cached_direct_paths,omitempty"`                         // Cached directly readable host paths for this container target.
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *DockerContainerTarget) Reset() {
+	*x = DockerContainerTarget{}
+	mi := &file_v1_config_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DockerContainerTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DockerContainerTarget) ProtoMessage() {}
+
+func (x *DockerContainerTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DockerContainerTarget.ProtoReflect.Descriptor instead.
+func (*DockerContainerTarget) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *DockerContainerTarget) GetContainerName() string {
+	if x != nil {
+		return x.ContainerName
+	}
+	return ""
+}
+
+func (x *DockerContainerTarget) GetComposeProject() string {
+	if x != nil {
+		return x.ComposeProject
+	}
+	return ""
+}
+
+func (x *DockerContainerTarget) GetComposeService() string {
+	if x != nil {
+		return x.ComposeService
+	}
+	return ""
+}
+
+func (x *DockerContainerTarget) GetMountDestinations() []string {
+	if x != nil {
+		return x.MountDestinations
+	}
+	return nil
+}
+
+func (x *DockerContainerTarget) GetExcludedMountDestinations() []string {
+	if x != nil {
+		return x.ExcludedMountDestinations
+	}
+	return nil
+}
+
+func (x *DockerContainerTarget) GetAutoSyncMounts() bool {
+	if x != nil {
+		return x.AutoSyncMounts
+	}
+	return false
+}
+
+func (x *DockerContainerTarget) GetCachedDirectPaths() []string {
+	if x != nil {
+		return x.CachedDirectPaths
+	}
+	return nil
+}
+
 type CommandPrefix struct {
 	state         protoimpl.MessageState     `protogen:"open.v1"`
 	IoNice        CommandPrefix_IONiceLevel  `protobuf:"varint,1,opt,name=io_nice,json=ioNice,proto3,enum=v1.CommandPrefix_IONiceLevel" json:"io_nice,omitempty"`     // ionice level to set.
@@ -914,7 +1222,7 @@ type CommandPrefix struct {
 
 func (x *CommandPrefix) Reset() {
 	*x = CommandPrefix{}
-	mi := &file_v1_config_proto_msgTypes[4]
+	mi := &file_v1_config_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -926,7 +1234,7 @@ func (x *CommandPrefix) String() string {
 func (*CommandPrefix) ProtoMessage() {}
 
 func (x *CommandPrefix) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[4]
+	mi := &file_v1_config_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -939,7 +1247,7 @@ func (x *CommandPrefix) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandPrefix.ProtoReflect.Descriptor instead.
 func (*CommandPrefix) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{4}
+	return file_v1_config_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CommandPrefix) GetIoNice() CommandPrefix_IONiceLevel {
@@ -970,7 +1278,7 @@ type RetentionPolicy struct {
 
 func (x *RetentionPolicy) Reset() {
 	*x = RetentionPolicy{}
-	mi := &file_v1_config_proto_msgTypes[5]
+	mi := &file_v1_config_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -982,7 +1290,7 @@ func (x *RetentionPolicy) String() string {
 func (*RetentionPolicy) ProtoMessage() {}
 
 func (x *RetentionPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[5]
+	mi := &file_v1_config_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -995,7 +1303,7 @@ func (x *RetentionPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetentionPolicy.ProtoReflect.Descriptor instead.
 func (*RetentionPolicy) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{5}
+	return file_v1_config_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RetentionPolicy) GetPolicy() isRetentionPolicy_Policy {
@@ -1064,7 +1372,7 @@ type ForgetPolicy struct {
 
 func (x *ForgetPolicy) Reset() {
 	*x = ForgetPolicy{}
-	mi := &file_v1_config_proto_msgTypes[6]
+	mi := &file_v1_config_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +1384,7 @@ func (x *ForgetPolicy) String() string {
 func (*ForgetPolicy) ProtoMessage() {}
 
 func (x *ForgetPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[6]
+	mi := &file_v1_config_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +1397,7 @@ func (x *ForgetPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgetPolicy.ProtoReflect.Descriptor instead.
 func (*ForgetPolicy) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{6}
+	return file_v1_config_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ForgetPolicy) GetSchedule() *Schedule {
@@ -1117,7 +1425,7 @@ type PrunePolicy struct {
 
 func (x *PrunePolicy) Reset() {
 	*x = PrunePolicy{}
-	mi := &file_v1_config_proto_msgTypes[7]
+	mi := &file_v1_config_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1129,7 +1437,7 @@ func (x *PrunePolicy) String() string {
 func (*PrunePolicy) ProtoMessage() {}
 
 func (x *PrunePolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[7]
+	mi := &file_v1_config_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1142,7 +1450,7 @@ func (x *PrunePolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrunePolicy.ProtoReflect.Descriptor instead.
 func (*PrunePolicy) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{7}
+	return file_v1_config_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PrunePolicy) GetSchedule() *Schedule {
@@ -1180,7 +1488,7 @@ type CheckPolicy struct {
 
 func (x *CheckPolicy) Reset() {
 	*x = CheckPolicy{}
-	mi := &file_v1_config_proto_msgTypes[8]
+	mi := &file_v1_config_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1192,7 +1500,7 @@ func (x *CheckPolicy) String() string {
 func (*CheckPolicy) ProtoMessage() {}
 
 func (x *CheckPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[8]
+	mi := &file_v1_config_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1205,7 +1513,7 @@ func (x *CheckPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckPolicy.ProtoReflect.Descriptor instead.
 func (*CheckPolicy) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{8}
+	return file_v1_config_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CheckPolicy) GetSchedule() *Schedule {
@@ -1272,7 +1580,7 @@ type Schedule struct {
 
 func (x *Schedule) Reset() {
 	*x = Schedule{}
-	mi := &file_v1_config_proto_msgTypes[9]
+	mi := &file_v1_config_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1284,7 +1592,7 @@ func (x *Schedule) String() string {
 func (*Schedule) ProtoMessage() {}
 
 func (x *Schedule) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[9]
+	mi := &file_v1_config_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1297,7 +1605,7 @@ func (x *Schedule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Schedule.ProtoReflect.Descriptor instead.
 func (*Schedule) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{9}
+	return file_v1_config_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Schedule) GetSchedule() isSchedule_Schedule {
@@ -1392,6 +1700,7 @@ type Hook struct {
 	//	*Hook_ActionShoutrrr
 	//	*Hook_ActionHealthchecks
 	//	*Hook_ActionTelegram
+	//	*Hook_ActionDocker
 	Action        isHook_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1399,7 +1708,7 @@ type Hook struct {
 
 func (x *Hook) Reset() {
 	*x = Hook{}
-	mi := &file_v1_config_proto_msgTypes[10]
+	mi := &file_v1_config_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1411,7 +1720,7 @@ func (x *Hook) String() string {
 func (*Hook) ProtoMessage() {}
 
 func (x *Hook) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[10]
+	mi := &file_v1_config_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1424,7 +1733,7 @@ func (x *Hook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook.ProtoReflect.Descriptor instead.
 func (*Hook) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10}
+	return file_v1_config_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Hook) GetConditions() []Hook_Condition {
@@ -1520,6 +1829,15 @@ func (x *Hook) GetActionTelegram() *Hook_Telegram {
 	return nil
 }
 
+func (x *Hook) GetActionDocker() *Hook_Docker {
+	if x != nil {
+		if x, ok := x.Action.(*Hook_ActionDocker); ok {
+			return x.ActionDocker
+		}
+	}
+	return nil
+}
+
 type isHook_Action interface {
 	isHook_Action()
 }
@@ -1556,6 +1874,10 @@ type Hook_ActionTelegram struct {
 	ActionTelegram *Hook_Telegram `protobuf:"bytes,107,opt,name=action_telegram,json=actionTelegram,proto3,oneof"`
 }
 
+type Hook_ActionDocker struct {
+	ActionDocker *Hook_Docker `protobuf:"bytes,108,opt,name=action_docker,json=actionDocker,proto3,oneof"`
+}
+
 func (*Hook_ActionCommand) isHook_Action() {}
 
 func (*Hook_ActionWebhook) isHook_Action() {}
@@ -1572,6 +1894,8 @@ func (*Hook_ActionHealthchecks) isHook_Action() {}
 
 func (*Hook_ActionTelegram) isHook_Action() {}
 
+func (*Hook_ActionDocker) isHook_Action() {}
+
 type Auth struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Disabled      bool                   `protobuf:"varint,1,opt,name=disabled,proto3" json:"disabled,omitempty"` // disable authentication.
@@ -1582,7 +1906,7 @@ type Auth struct {
 
 func (x *Auth) Reset() {
 	*x = Auth{}
-	mi := &file_v1_config_proto_msgTypes[11]
+	mi := &file_v1_config_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1594,7 +1918,7 @@ func (x *Auth) String() string {
 func (*Auth) ProtoMessage() {}
 
 func (x *Auth) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[11]
+	mi := &file_v1_config_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1607,7 +1931,7 @@ func (x *Auth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Auth.ProtoReflect.Descriptor instead.
 func (*Auth) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{11}
+	return file_v1_config_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Auth) GetDisabled() bool {
@@ -1637,7 +1961,7 @@ type User struct {
 
 func (x *User) Reset() {
 	*x = User{}
-	mi := &file_v1_config_proto_msgTypes[12]
+	mi := &file_v1_config_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1649,7 +1973,7 @@ func (x *User) String() string {
 func (*User) ProtoMessage() {}
 
 func (x *User) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[12]
+	mi := &file_v1_config_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1662,7 +1986,7 @@ func (x *User) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use User.ProtoReflect.Descriptor instead.
 func (*User) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{12}
+	return file_v1_config_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *User) GetName() string {
@@ -1712,7 +2036,7 @@ type Multihost_Peer struct {
 
 func (x *Multihost_Peer) Reset() {
 	*x = Multihost_Peer{}
-	mi := &file_v1_config_proto_msgTypes[13]
+	mi := &file_v1_config_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1724,7 +2048,7 @@ func (x *Multihost_Peer) String() string {
 func (*Multihost_Peer) ProtoMessage() {}
 
 func (x *Multihost_Peer) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[13]
+	mi := &file_v1_config_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1737,7 +2061,7 @@ func (x *Multihost_Peer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Multihost_Peer.ProtoReflect.Descriptor instead.
 func (*Multihost_Peer) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{1, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{2, 0}
 }
 
 func (x *Multihost_Peer) GetInstanceId() string {
@@ -1790,7 +2114,7 @@ type Multihost_PairingToken struct {
 
 func (x *Multihost_PairingToken) Reset() {
 	*x = Multihost_PairingToken{}
-	mi := &file_v1_config_proto_msgTypes[14]
+	mi := &file_v1_config_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1802,7 +2126,7 @@ func (x *Multihost_PairingToken) String() string {
 func (*Multihost_PairingToken) ProtoMessage() {}
 
 func (x *Multihost_PairingToken) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[14]
+	mi := &file_v1_config_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1815,7 +2139,7 @@ func (x *Multihost_PairingToken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Multihost_PairingToken.ProtoReflect.Descriptor instead.
 func (*Multihost_PairingToken) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{1, 1}
+	return file_v1_config_proto_rawDescGZIP(), []int{2, 1}
 }
 
 func (x *Multihost_PairingToken) GetSecret() string {
@@ -1880,7 +2204,7 @@ type Multihost_Permission struct {
 
 func (x *Multihost_Permission) Reset() {
 	*x = Multihost_Permission{}
-	mi := &file_v1_config_proto_msgTypes[15]
+	mi := &file_v1_config_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1892,7 +2216,7 @@ func (x *Multihost_Permission) String() string {
 func (*Multihost_Permission) ProtoMessage() {}
 
 func (x *Multihost_Permission) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[15]
+	mi := &file_v1_config_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1905,7 +2229,7 @@ func (x *Multihost_Permission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Multihost_Permission.ProtoReflect.Descriptor instead.
 func (*Multihost_Permission) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{1, 2}
+	return file_v1_config_proto_rawDescGZIP(), []int{2, 2}
 }
 
 func (x *Multihost_Permission) GetType() Multihost_Permission_Type {
@@ -1936,7 +2260,7 @@ type RetentionPolicy_TimeBucketedCounts struct {
 
 func (x *RetentionPolicy_TimeBucketedCounts) Reset() {
 	*x = RetentionPolicy_TimeBucketedCounts{}
-	mi := &file_v1_config_proto_msgTypes[16]
+	mi := &file_v1_config_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1948,7 +2272,7 @@ func (x *RetentionPolicy_TimeBucketedCounts) String() string {
 func (*RetentionPolicy_TimeBucketedCounts) ProtoMessage() {}
 
 func (x *RetentionPolicy_TimeBucketedCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[16]
+	mi := &file_v1_config_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1961,7 +2285,7 @@ func (x *RetentionPolicy_TimeBucketedCounts) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use RetentionPolicy_TimeBucketedCounts.ProtoReflect.Descriptor instead.
 func (*RetentionPolicy_TimeBucketedCounts) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{5, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{8, 0}
 }
 
 func (x *RetentionPolicy_TimeBucketedCounts) GetHourly() int32 {
@@ -2015,7 +2339,7 @@ type Hook_Command struct {
 
 func (x *Hook_Command) Reset() {
 	*x = Hook_Command{}
-	mi := &file_v1_config_proto_msgTypes[17]
+	mi := &file_v1_config_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2027,7 +2351,7 @@ func (x *Hook_Command) String() string {
 func (*Hook_Command) ProtoMessage() {}
 
 func (x *Hook_Command) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[17]
+	mi := &file_v1_config_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2040,7 +2364,7 @@ func (x *Hook_Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Command.ProtoReflect.Descriptor instead.
 func (*Hook_Command) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 0}
 }
 
 func (x *Hook_Command) GetCommand() string {
@@ -2061,7 +2385,7 @@ type Hook_Webhook struct {
 
 func (x *Hook_Webhook) Reset() {
 	*x = Hook_Webhook{}
-	mi := &file_v1_config_proto_msgTypes[18]
+	mi := &file_v1_config_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2073,7 +2397,7 @@ func (x *Hook_Webhook) String() string {
 func (*Hook_Webhook) ProtoMessage() {}
 
 func (x *Hook_Webhook) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[18]
+	mi := &file_v1_config_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2086,7 +2410,7 @@ func (x *Hook_Webhook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Webhook.ProtoReflect.Descriptor instead.
 func (*Hook_Webhook) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 1}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 1}
 }
 
 func (x *Hook_Webhook) GetWebhookUrl() string {
@@ -2120,7 +2444,7 @@ type Hook_Discord struct {
 
 func (x *Hook_Discord) Reset() {
 	*x = Hook_Discord{}
-	mi := &file_v1_config_proto_msgTypes[19]
+	mi := &file_v1_config_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2132,7 +2456,7 @@ func (x *Hook_Discord) String() string {
 func (*Hook_Discord) ProtoMessage() {}
 
 func (x *Hook_Discord) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[19]
+	mi := &file_v1_config_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2145,7 +2469,7 @@ func (x *Hook_Discord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Discord.ProtoReflect.Descriptor instead.
 func (*Hook_Discord) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 2}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 2}
 }
 
 func (x *Hook_Discord) GetWebhookUrl() string {
@@ -2175,7 +2499,7 @@ type Hook_Gotify struct {
 
 func (x *Hook_Gotify) Reset() {
 	*x = Hook_Gotify{}
-	mi := &file_v1_config_proto_msgTypes[20]
+	mi := &file_v1_config_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2187,7 +2511,7 @@ func (x *Hook_Gotify) String() string {
 func (*Hook_Gotify) ProtoMessage() {}
 
 func (x *Hook_Gotify) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[20]
+	mi := &file_v1_config_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2200,7 +2524,7 @@ func (x *Hook_Gotify) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Gotify.ProtoReflect.Descriptor instead.
 func (*Hook_Gotify) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 3}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 3}
 }
 
 func (x *Hook_Gotify) GetBaseUrl() string {
@@ -2248,7 +2572,7 @@ type Hook_Slack struct {
 
 func (x *Hook_Slack) Reset() {
 	*x = Hook_Slack{}
-	mi := &file_v1_config_proto_msgTypes[21]
+	mi := &file_v1_config_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2260,7 +2584,7 @@ func (x *Hook_Slack) String() string {
 func (*Hook_Slack) ProtoMessage() {}
 
 func (x *Hook_Slack) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[21]
+	mi := &file_v1_config_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2273,7 +2597,7 @@ func (x *Hook_Slack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Slack.ProtoReflect.Descriptor instead.
 func (*Hook_Slack) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 4}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 4}
 }
 
 func (x *Hook_Slack) GetWebhookUrl() string {
@@ -2300,7 +2624,7 @@ type Hook_Shoutrrr struct {
 
 func (x *Hook_Shoutrrr) Reset() {
 	*x = Hook_Shoutrrr{}
-	mi := &file_v1_config_proto_msgTypes[22]
+	mi := &file_v1_config_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2312,7 +2636,7 @@ func (x *Hook_Shoutrrr) String() string {
 func (*Hook_Shoutrrr) ProtoMessage() {}
 
 func (x *Hook_Shoutrrr) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[22]
+	mi := &file_v1_config_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2325,7 +2649,7 @@ func (x *Hook_Shoutrrr) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Shoutrrr.ProtoReflect.Descriptor instead.
 func (*Hook_Shoutrrr) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 5}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 5}
 }
 
 func (x *Hook_Shoutrrr) GetShoutrrrUrl() string {
@@ -2352,7 +2676,7 @@ type Hook_Healthchecks struct {
 
 func (x *Hook_Healthchecks) Reset() {
 	*x = Hook_Healthchecks{}
-	mi := &file_v1_config_proto_msgTypes[23]
+	mi := &file_v1_config_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2364,7 +2688,7 @@ func (x *Hook_Healthchecks) String() string {
 func (*Hook_Healthchecks) ProtoMessage() {}
 
 func (x *Hook_Healthchecks) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[23]
+	mi := &file_v1_config_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2377,7 +2701,7 @@ func (x *Hook_Healthchecks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Healthchecks.ProtoReflect.Descriptor instead.
 func (*Hook_Healthchecks) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 6}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 6}
 }
 
 func (x *Hook_Healthchecks) GetWebhookUrl() string {
@@ -2405,7 +2729,7 @@ type Hook_Telegram struct {
 
 func (x *Hook_Telegram) Reset() {
 	*x = Hook_Telegram{}
-	mi := &file_v1_config_proto_msgTypes[24]
+	mi := &file_v1_config_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2417,7 +2741,7 @@ func (x *Hook_Telegram) String() string {
 func (*Hook_Telegram) ProtoMessage() {}
 
 func (x *Hook_Telegram) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[24]
+	mi := &file_v1_config_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2430,7 +2754,7 @@ func (x *Hook_Telegram) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Telegram.ProtoReflect.Descriptor instead.
 func (*Hook_Telegram) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{10, 7}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 7}
 }
 
 func (x *Hook_Telegram) GetBotToken() string {
@@ -2454,32 +2778,106 @@ func (x *Hook_Telegram) GetTemplate() string {
 	return ""
 }
 
+type Hook_Docker struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Action              Hook_Docker_Action     `protobuf:"varint,1,opt,name=action,proto3,enum=v1.Hook_Docker_Action" json:"action,omitempty"`
+	Containers          []string               `protobuf:"bytes,2,rep,name=containers,proto3" json:"containers,omitempty"`                                                 // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
+	StopTimeoutSeconds  int32                  `protobuf:"varint,3,opt,name=stop_timeout_seconds,json=stopTimeoutSeconds,proto3" json:"stop_timeout_seconds,omitempty"`    // Graceful stop timeout for ACTION_STOP (default 10s).
+	OnlyRestoreAffected bool                   `protobuf:"varint,4,opt,name=only_restore_affected,json=onlyRestoreAffected,proto3" json:"only_restore_affected,omitempty"` // When true, START/UNPAUSE only restores containers stopped/paused earlier in the same backup flow.
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *Hook_Docker) Reset() {
+	*x = Hook_Docker{}
+	mi := &file_v1_config_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Hook_Docker) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Hook_Docker) ProtoMessage() {}
+
+func (x *Hook_Docker) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Hook_Docker.ProtoReflect.Descriptor instead.
+func (*Hook_Docker) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 8}
+}
+
+func (x *Hook_Docker) GetAction() Hook_Docker_Action {
+	if x != nil {
+		return x.Action
+	}
+	return Hook_Docker_ACTION_UNKNOWN
+}
+
+func (x *Hook_Docker) GetContainers() []string {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *Hook_Docker) GetStopTimeoutSeconds() int32 {
+	if x != nil {
+		return x.StopTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *Hook_Docker) GetOnlyRestoreAffected() bool {
+	if x != nil {
+		return x.OnlyRestoreAffected
+	}
+	return false
+}
+
 var File_v1_config_proto protoreflect.FileDescriptor
 
 const file_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x0fv1/crypto.proto\"\xda\x01\n" +
-	"\x06Config\x12\x14\n" +
-	"\x05modno\x18\x01 \x01(\x05R\x05modno\x12\x18\n" +
-	"\aversion\x18\x06 \x01(\x05R\aversion\x12\x1a\n" +
+	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x14v1/annotations.proto\x1a\x0fv1/crypto.proto\"\xc1\x02\n" +
+	"\x06Config\x12\x1c\n" +
+	"\x05modno\x18\x01 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\x05modno\x12 \n" +
+	"\aversion\x18\x06 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\aversion\x12\x1a\n" +
 	"\binstance\x18\x02 \x01(\tR\binstance\x12\x1e\n" +
 	"\x05repos\x18\x03 \x03(\v2\b.v1.RepoR\x05repos\x12\x1e\n" +
 	"\x05plans\x18\x04 \x03(\v2\b.v1.PlanR\x05plans\x12\x1c\n" +
 	"\x04auth\x18\x05 \x01(\v2\b.v1.AuthR\x04auth\x12&\n" +
-	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\"\xc5\a\n" +
-	"\tMultihost\x12*\n" +
-	"\bidentity\x18\x01 \x01(\v2\x0e.v1.PrivateKeyR\bidentity\x123\n" +
+	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\x12U\n" +
+	"\x15external_config_state\x18\b \x01(\v2\x17.v1.ExternalConfigStateB\b\x8a\xb5\x18\x04\b\x01\x10\x01R\x13externalConfigState\"\xab\x01\n" +
+	"\x13ExternalConfigState\x12R\n" +
+	"\x0frepo_uri_hashes\x18\x01 \x03(\v2*.v1.ExternalConfigState.RepoUriHashesEntryR\rrepoUriHashes\x1a@\n" +
+	"\x12RepoUriHashesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe5\a\n" +
+	"\tMultihost\x122\n" +
+	"\bidentity\x18\x01 \x01(\v2\x0e.v1.PrivateKeyB\x06\x8a\xb5\x18\x02\b\x02R\bidentity\x123\n" +
 	"\vknown_hosts\x18\x02 \x03(\v2\x12.v1.Multihost.PeerR\n" +
 	"knownHosts\x12A\n" +
-	"\x12authorized_clients\x18\x03 \x03(\v2\x12.v1.Multihost.PeerR\x11authorizedClients\x12A\n" +
-	"\x0epairing_tokens\x18\x04 \x03(\v2\x1a.v1.Multihost.PairingTokenR\rpairingTokens\x1a\xd8\x01\n" +
+	"\x12authorized_clients\x18\x03 \x03(\v2\x12.v1.Multihost.PeerR\x11authorizedClients\x12I\n" +
+	"\x0epairing_tokens\x18\x04 \x03(\v2\x1a.v1.Multihost.PairingTokenB\x06\x8a\xb5\x18\x02\b\x03R\rpairingTokens\x1a\xe8\x01\n" +
 	"\x04Peer\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
-	"instanceId\x12\x14\n" +
-	"\x05keyid\x18\x02 \x01(\tR\x05keyId\x12:\n" +
+	"instanceId\x12\x1c\n" +
+	"\x05keyid\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x05keyId\x12:\n" +
 	"\vpermissions\x18\x05 \x03(\v2\x18.v1.Multihost.PermissionR\vpermissions\x12!\n" +
-	"\finstance_url\x18\x04 \x01(\tR\vinstanceUrl\x124\n" +
-	"\x16initial_pairing_secret\x18\x06 \x01(\tR\x14initialPairingSecretJ\x04\b\x03\x10\x04\x1a\xf7\x01\n" +
+	"\finstance_url\x18\x04 \x01(\tR\vinstanceUrl\x12<\n" +
+	"\x16initial_pairing_secret\x18\x06 \x01(\tB\x06\x8a\xb5\x18\x02\b\x03R\x14initialPairingSecretJ\x04\b\x03\x10\x04\x1a\xf7\x01\n" +
 	"\fPairingToken\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\tR\x06secret\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12&\n" +
@@ -2497,14 +2895,14 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x1aPERMISSION_READ_OPERATIONS\x10\x01\x12\x1a\n" +
 	"\x16PERMISSION_READ_CONFIG\x10\x02\x12 \n" +
 	"\x1cPERMISSION_READ_WRITE_CONFIG\x10\x03\x12#\n" +
-	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\x89\x04\n" +
-	"\x04Repo\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
-	"\x03uri\x18\x02 \x01(\tR\x03uri\x12\x12\n" +
-	"\x04guid\x18\v \x01(\tR\x04guid\x12\x1a\n" +
-	"\bpassword\x18\x03 \x01(\tR\bpassword\x12\x10\n" +
-	"\x03env\x18\x04 \x03(\tR\x03env\x12\x14\n" +
-	"\x05flags\x18\x05 \x03(\tR\x05flags\x122\n" +
+	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xb2\x05\n" +
+	"\x04Repo\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x18\n" +
+	"\x03uri\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x03uri\x12\x1a\n" +
+	"\x04guid\x18\v \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x04guid\x12\"\n" +
+	"\bpassword\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bpassword\x12\x18\n" +
+	"\x03env\x18\x04 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x03env\x12\x1c\n" +
+	"\x05flags\x18\x05 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x05flags\x122\n" +
 	"\fprune_policy\x18\x06 \x01(\v2\x0f.v1.PrunePolicyR\vprunePolicy\x122\n" +
 	"\fcheck_policy\x18\t \x01(\v2\x0f.v1.CheckPolicyR\vcheckPolicy\x12\x1e\n" +
 	"\x05hooks\x18\a \x03(\v2\b.v1.HookR\x05hooks\x12\x1f\n" +
@@ -2513,11 +2911,16 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x0fauto_initialize\x18\f \x01(\bR\x0eautoInitialize\x128\n" +
 	"\x0ecommand_prefix\x18\n" +
 	" \x01(\v2\x11.v1.CommandPrefixR\rcommandPrefix\x12\x16\n" +
-	"\x06shared\x18\r \x01(\bR\x06shared\x12,\n" +
-	"\x12origin_instance_id\x18\x0e \x01(\tR\x10originInstanceId\x125\n" +
-	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\"\xd9\x02\n" +
-	"\x04Plan\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x06shared\x18\r \x01(\bR\x06shared\x124\n" +
+	"\x12origin_instance_id\x18\x0e \x01(\tB\x06\x8a\xb5\x18\x02\b\x03R\x10originInstanceId\x125\n" +
+	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\x12'\n" +
+	"\x06engine\x18\x10 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\"F\n" +
+	"\x06Engine\x12\x16\n" +
+	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rENGINE_RESTIC\x10\x01\x12\x11\n" +
+	"\rENGINE_RUSTIC\x10\x02\"\x8f\x03\n" +
+	"\x04Plan\x12\x16\n" +
+	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x14\n" +
 	"\x05paths\x18\x04 \x03(\tR\x05paths\x12\x1a\n" +
 	"\bexcludes\x18\x05 \x03(\tR\bexcludes\x12\x1c\n" +
@@ -2527,7 +2930,20 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x05hooks\x18\b \x03(\v2\b.v1.HookR\x05hooks\x12\"\n" +
 	"\fbackup_flags\x18\n" +
 	" \x03(\tR\fbackup_flags\x12*\n" +
-	"\x11skip_if_unchanged\x18\r \x01(\bR\x0fskipIfUnchangedJ\x04\b\x03\x10\x04J\x04\b\x06\x10\aJ\x04\b\v\x10\f\"\x9b\x02\n" +
+	"\x11skip_if_unchanged\x18\r \x01(\bR\x0fskipIfUnchanged\x12,\n" +
+	"\x06docker\x18\x0e \x01(\v2\x14.v1.DockerPlanConfigR\x06dockerJ\x04\b\x03\x10\x04J\x04\b\x06\x10\aJ\x04\b\v\x10\f\"M\n" +
+	"\x10DockerPlanConfig\x129\n" +
+	"\n" +
+	"containers\x18\x01 \x03(\v2\x19.v1.DockerContainerTargetR\n" +
+	"containers\"\xf9\x02\n" +
+	"\x15DockerContainerTarget\x12-\n" +
+	"\x0econtainer_name\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\rcontainerName\x12/\n" +
+	"\x0fcompose_project\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x0ecomposeProject\x12/\n" +
+	"\x0fcompose_service\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x0ecomposeService\x12-\n" +
+	"\x12mount_destinations\x18\x04 \x03(\tR\x11mountDestinations\x12>\n" +
+	"\x1bexcluded_mount_destinations\x18\x05 \x03(\tR\x19excludedMountDestinations\x12(\n" +
+	"\x10auto_sync_mounts\x18\x06 \x01(\bR\x0eautoSyncMounts\x126\n" +
+	"\x13cached_direct_paths\x18\a \x03(\tB\x06\x8a\xb5\x18\x02\b\x02R\x11cachedDirectPaths\"\x9b\x02\n" +
 	"\rCommandPrefix\x126\n" +
 	"\aio_nice\x18\x01 \x01(\x0e2\x1d.v1.CommandPrefix.IONiceLevelR\x06ioNice\x129\n" +
 	"\bcpu_nice\x18\x02 \x01(\x0e2\x1e.v1.CommandPrefix.CPUNiceLevelR\acpuNice\"[\n" +
@@ -2578,7 +2994,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xe1\x0f\n" +
+	"\bschedule\"\xf9\x12\n" +
 	"\x04Hook\x122\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionR\n" +
@@ -2591,43 +3007,57 @@ const file_v1_config_proto_rawDesc = "" +
 	"\faction_slack\x18h \x01(\v2\x0e.v1.Hook.SlackH\x00R\vactionSlack\x12<\n" +
 	"\x0faction_shoutrrr\x18i \x01(\v2\x11.v1.Hook.ShoutrrrH\x00R\x0eactionShoutrrr\x12H\n" +
 	"\x13action_healthchecks\x18j \x01(\v2\x15.v1.Hook.HealthchecksH\x00R\x12actionHealthchecks\x12<\n" +
-	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x1a#\n" +
+	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x126\n" +
+	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerH\x00R\factionDocker\x1a#\n" +
 	"\aCommand\x12\x18\n" +
-	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa1\x01\n" +
-	"\aWebhook\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa9\x01\n" +
+	"\aWebhook\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12/\n" +
 	"\x06method\x18\x02 \x01(\x0e2\x17.v1.Hook.Webhook.MethodR\x06method\x12\x1a\n" +
 	"\btemplate\x18d \x01(\tR\btemplate\"(\n" +
 	"\x06Method\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\a\n" +
 	"\x03GET\x10\x01\x12\b\n" +
-	"\x04POST\x10\x02\x1aF\n" +
-	"\aDiscord\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\x04POST\x10\x02\x1aN\n" +
+	"\aDiscord\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\x98\x01\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\xa0\x01\n" +
 	"\x06Gotify\x12\x19\n" +
-	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12\x14\n" +
-	"\x05token\x18\x03 \x01(\tR\x05token\x12\x1a\n" +
+	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12\x1c\n" +
+	"\x05token\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x05token\x12\x1a\n" +
 	"\btemplate\x18d \x01(\tR\btemplate\x12%\n" +
 	"\x0etitle_template\x18e \x01(\tR\rtitleTemplate\x12\x1a\n" +
-	"\bpriority\x18f \x01(\x05R\bpriority\x1aD\n" +
-	"\x05Slack\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\bpriority\x18f \x01(\x05R\bpriority\x1aL\n" +
+	"\x05Slack\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aI\n" +
-	"\bShoutrrr\x12!\n" +
-	"\fshoutrrr_url\x18\x01 \x01(\tR\vshoutrrrUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aK\n" +
-	"\fHealthchecks\x12\x1f\n" +
-	"\vwebhook_url\x18\x01 \x01(\tR\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aQ\n" +
+	"\bShoutrrr\x12)\n" +
+	"\fshoutrrr_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\vshoutrrrUrl\x12\x1a\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1aS\n" +
+	"\fHealthchecks\x12'\n" +
+	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\\\n" +
-	"\bTelegram\x12\x1b\n" +
-	"\tbot_token\x18\x01 \x01(\tR\bbotToken\x12\x17\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1ad\n" +
+	"\bTelegram\x12#\n" +
+	"\tbot_token\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bbotToken\x12\x17\n" +
 	"\achat_id\x18\x02 \x01(\tR\x06chatId\x12\x1a\n" +
-	"\btemplate\x18\x03 \x01(\tR\btemplate\"\xf5\x03\n" +
+	"\btemplate\x18\x03 \x01(\tR\btemplate\x1a\xa5\x02\n" +
+	"\x06Docker\x12.\n" +
+	"\x06action\x18\x01 \x01(\x0e2\x16.v1.Hook.Docker.ActionR\x06action\x12\x1e\n" +
+	"\n" +
+	"containers\x18\x02 \x03(\tR\n" +
+	"containers\x120\n" +
+	"\x14stop_timeout_seconds\x18\x03 \x01(\x05R\x12stopTimeoutSeconds\x122\n" +
+	"\x15only_restore_affected\x18\x04 \x01(\bR\x13onlyRestoreAffected\"e\n" +
+	"\x06Action\x12\x12\n" +
+	"\x0eACTION_UNKNOWN\x10\x00\x12\x0f\n" +
+	"\vACTION_STOP\x10\x01\x12\x10\n" +
+	"\fACTION_START\x10\x02\x12\x10\n" +
+	"\fACTION_PAUSE\x10\x03\x12\x12\n" +
+	"\x0eACTION_UNPAUSE\x10\x04\"\xf5\x03\n" +
 	"\tCondition\x12\x15\n" +
 	"\x11CONDITION_UNKNOWN\x10\x00\x12\x17\n" +
 	"\x13CONDITION_ANY_ERROR\x10\x01\x12\x1c\n" +
@@ -2656,10 +3086,10 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x06action\"B\n" +
 	"\x04Auth\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x1e\n" +
-	"\x05users\x18\x02 \x03(\v2\b.v1.UserR\x05users\"Q\n" +
-	"\x04User\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12)\n" +
-	"\x0fpassword_bcrypt\x18\x02 \x01(\tH\x00R\x0epasswordBcryptB\n" +
+	"\x05users\x18\x02 \x03(\v2\b.v1.UserR\x05users\"c\n" +
+	"\x04User\x12\x1a\n" +
+	"\x04name\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x04name\x123\n" +
+	"\x0fpassword_bcrypt\x18\x02 \x01(\tB\b\x8a\xb5\x18\x04\x10\x02 \x01H\x00R\x0epasswordBcryptB\n" +
 	"\n" +
 	"\bpasswordB,Z*github.com/garethgeorge/backrest/gen/go/v1b\x06proto3"
 
@@ -2675,88 +3105,102 @@ func file_v1_config_proto_rawDescGZIP() []byte {
 	return file_v1_config_proto_rawDescData
 }
 
-var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_v1_config_proto_goTypes = []any{
 	(Multihost_Permission_Type)(0),             // 0: v1.Multihost.Permission.Type
-	(CommandPrefix_IONiceLevel)(0),             // 1: v1.CommandPrefix.IONiceLevel
-	(CommandPrefix_CPUNiceLevel)(0),            // 2: v1.CommandPrefix.CPUNiceLevel
-	(Schedule_Clock)(0),                        // 3: v1.Schedule.Clock
-	(Hook_Condition)(0),                        // 4: v1.Hook.Condition
-	(Hook_OnError)(0),                          // 5: v1.Hook.OnError
-	(Hook_Webhook_Method)(0),                   // 6: v1.Hook.Webhook.Method
-	(*Config)(nil),                             // 7: v1.Config
-	(*Multihost)(nil),                          // 8: v1.Multihost
-	(*Repo)(nil),                               // 9: v1.Repo
-	(*Plan)(nil),                               // 10: v1.Plan
-	(*CommandPrefix)(nil),                      // 11: v1.CommandPrefix
-	(*RetentionPolicy)(nil),                    // 12: v1.RetentionPolicy
-	(*ForgetPolicy)(nil),                       // 13: v1.ForgetPolicy
-	(*PrunePolicy)(nil),                        // 14: v1.PrunePolicy
-	(*CheckPolicy)(nil),                        // 15: v1.CheckPolicy
-	(*Schedule)(nil),                           // 16: v1.Schedule
-	(*Hook)(nil),                               // 17: v1.Hook
-	(*Auth)(nil),                               // 18: v1.Auth
-	(*User)(nil),                               // 19: v1.User
-	(*Multihost_Peer)(nil),                     // 20: v1.Multihost.Peer
-	(*Multihost_PairingToken)(nil),             // 21: v1.Multihost.PairingToken
-	(*Multihost_Permission)(nil),               // 22: v1.Multihost.Permission
-	(*RetentionPolicy_TimeBucketedCounts)(nil), // 23: v1.RetentionPolicy.TimeBucketedCounts
-	(*Hook_Command)(nil),                       // 24: v1.Hook.Command
-	(*Hook_Webhook)(nil),                       // 25: v1.Hook.Webhook
-	(*Hook_Discord)(nil),                       // 26: v1.Hook.Discord
-	(*Hook_Gotify)(nil),                        // 27: v1.Hook.Gotify
-	(*Hook_Slack)(nil),                         // 28: v1.Hook.Slack
-	(*Hook_Shoutrrr)(nil),                      // 29: v1.Hook.Shoutrrr
-	(*Hook_Healthchecks)(nil),                  // 30: v1.Hook.Healthchecks
-	(*Hook_Telegram)(nil),                      // 31: v1.Hook.Telegram
-	(*PrivateKey)(nil),                         // 32: v1.PrivateKey
+	(Repo_Engine)(0),                           // 1: v1.Repo.Engine
+	(CommandPrefix_IONiceLevel)(0),             // 2: v1.CommandPrefix.IONiceLevel
+	(CommandPrefix_CPUNiceLevel)(0),            // 3: v1.CommandPrefix.CPUNiceLevel
+	(Schedule_Clock)(0),                        // 4: v1.Schedule.Clock
+	(Hook_Condition)(0),                        // 5: v1.Hook.Condition
+	(Hook_OnError)(0),                          // 6: v1.Hook.OnError
+	(Hook_Webhook_Method)(0),                   // 7: v1.Hook.Webhook.Method
+	(Hook_Docker_Action)(0),                    // 8: v1.Hook.Docker.Action
+	(*Config)(nil),                             // 9: v1.Config
+	(*ExternalConfigState)(nil),                // 10: v1.ExternalConfigState
+	(*Multihost)(nil),                          // 11: v1.Multihost
+	(*Repo)(nil),                               // 12: v1.Repo
+	(*Plan)(nil),                               // 13: v1.Plan
+	(*DockerPlanConfig)(nil),                   // 14: v1.DockerPlanConfig
+	(*DockerContainerTarget)(nil),              // 15: v1.DockerContainerTarget
+	(*CommandPrefix)(nil),                      // 16: v1.CommandPrefix
+	(*RetentionPolicy)(nil),                    // 17: v1.RetentionPolicy
+	(*ForgetPolicy)(nil),                       // 18: v1.ForgetPolicy
+	(*PrunePolicy)(nil),                        // 19: v1.PrunePolicy
+	(*CheckPolicy)(nil),                        // 20: v1.CheckPolicy
+	(*Schedule)(nil),                           // 21: v1.Schedule
+	(*Hook)(nil),                               // 22: v1.Hook
+	(*Auth)(nil),                               // 23: v1.Auth
+	(*User)(nil),                               // 24: v1.User
+	nil,                                        // 25: v1.ExternalConfigState.RepoUriHashesEntry
+	(*Multihost_Peer)(nil),                     // 26: v1.Multihost.Peer
+	(*Multihost_PairingToken)(nil),             // 27: v1.Multihost.PairingToken
+	(*Multihost_Permission)(nil),               // 28: v1.Multihost.Permission
+	(*RetentionPolicy_TimeBucketedCounts)(nil), // 29: v1.RetentionPolicy.TimeBucketedCounts
+	(*Hook_Command)(nil),                       // 30: v1.Hook.Command
+	(*Hook_Webhook)(nil),                       // 31: v1.Hook.Webhook
+	(*Hook_Discord)(nil),                       // 32: v1.Hook.Discord
+	(*Hook_Gotify)(nil),                        // 33: v1.Hook.Gotify
+	(*Hook_Slack)(nil),                         // 34: v1.Hook.Slack
+	(*Hook_Shoutrrr)(nil),                      // 35: v1.Hook.Shoutrrr
+	(*Hook_Healthchecks)(nil),                  // 36: v1.Hook.Healthchecks
+	(*Hook_Telegram)(nil),                      // 37: v1.Hook.Telegram
+	(*Hook_Docker)(nil),                        // 38: v1.Hook.Docker
+	(*PrivateKey)(nil),                         // 39: v1.PrivateKey
 }
 var file_v1_config_proto_depIdxs = []int32{
-	9,  // 0: v1.Config.repos:type_name -> v1.Repo
-	10, // 1: v1.Config.plans:type_name -> v1.Plan
-	18, // 2: v1.Config.auth:type_name -> v1.Auth
-	8,  // 3: v1.Config.multihost:type_name -> v1.Multihost
-	32, // 4: v1.Multihost.identity:type_name -> v1.PrivateKey
-	20, // 5: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
-	20, // 6: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
-	21, // 7: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
-	14, // 8: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
-	15, // 9: v1.Repo.check_policy:type_name -> v1.CheckPolicy
-	17, // 10: v1.Repo.hooks:type_name -> v1.Hook
-	11, // 11: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
-	13, // 12: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
-	16, // 13: v1.Plan.schedule:type_name -> v1.Schedule
-	12, // 14: v1.Plan.retention:type_name -> v1.RetentionPolicy
-	17, // 15: v1.Plan.hooks:type_name -> v1.Hook
-	1,  // 16: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
-	2,  // 17: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
-	23, // 18: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
-	16, // 19: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
-	12, // 20: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
-	16, // 21: v1.PrunePolicy.schedule:type_name -> v1.Schedule
-	16, // 22: v1.CheckPolicy.schedule:type_name -> v1.Schedule
-	3,  // 23: v1.Schedule.clock:type_name -> v1.Schedule.Clock
-	4,  // 24: v1.Hook.conditions:type_name -> v1.Hook.Condition
-	5,  // 25: v1.Hook.on_error:type_name -> v1.Hook.OnError
-	24, // 26: v1.Hook.action_command:type_name -> v1.Hook.Command
-	25, // 27: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
-	26, // 28: v1.Hook.action_discord:type_name -> v1.Hook.Discord
-	27, // 29: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
-	28, // 30: v1.Hook.action_slack:type_name -> v1.Hook.Slack
-	29, // 31: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
-	30, // 32: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
-	31, // 33: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
-	19, // 34: v1.Auth.users:type_name -> v1.User
-	22, // 35: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
-	22, // 36: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
-	0,  // 37: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
-	6,  // 38: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
-	39, // [39:39] is the sub-list for method output_type
-	39, // [39:39] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	12, // 0: v1.Config.repos:type_name -> v1.Repo
+	13, // 1: v1.Config.plans:type_name -> v1.Plan
+	23, // 2: v1.Config.auth:type_name -> v1.Auth
+	11, // 3: v1.Config.multihost:type_name -> v1.Multihost
+	10, // 4: v1.Config.external_config_state:type_name -> v1.ExternalConfigState
+	25, // 5: v1.ExternalConfigState.repo_uri_hashes:type_name -> v1.ExternalConfigState.RepoUriHashesEntry
+	39, // 6: v1.Multihost.identity:type_name -> v1.PrivateKey
+	26, // 7: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
+	26, // 8: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
+	27, // 9: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
+	19, // 10: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
+	20, // 11: v1.Repo.check_policy:type_name -> v1.CheckPolicy
+	22, // 12: v1.Repo.hooks:type_name -> v1.Hook
+	16, // 13: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
+	18, // 14: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
+	1,  // 15: v1.Repo.engine:type_name -> v1.Repo.Engine
+	21, // 16: v1.Plan.schedule:type_name -> v1.Schedule
+	17, // 17: v1.Plan.retention:type_name -> v1.RetentionPolicy
+	22, // 18: v1.Plan.hooks:type_name -> v1.Hook
+	14, // 19: v1.Plan.docker:type_name -> v1.DockerPlanConfig
+	15, // 20: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
+	2,  // 21: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
+	3,  // 22: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
+	29, // 23: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
+	21, // 24: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
+	17, // 25: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
+	21, // 26: v1.PrunePolicy.schedule:type_name -> v1.Schedule
+	21, // 27: v1.CheckPolicy.schedule:type_name -> v1.Schedule
+	4,  // 28: v1.Schedule.clock:type_name -> v1.Schedule.Clock
+	5,  // 29: v1.Hook.conditions:type_name -> v1.Hook.Condition
+	6,  // 30: v1.Hook.on_error:type_name -> v1.Hook.OnError
+	30, // 31: v1.Hook.action_command:type_name -> v1.Hook.Command
+	31, // 32: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
+	32, // 33: v1.Hook.action_discord:type_name -> v1.Hook.Discord
+	33, // 34: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
+	34, // 35: v1.Hook.action_slack:type_name -> v1.Hook.Slack
+	35, // 36: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
+	36, // 37: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
+	37, // 38: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
+	38, // 39: v1.Hook.action_docker:type_name -> v1.Hook.Docker
+	24, // 40: v1.Auth.users:type_name -> v1.User
+	28, // 41: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
+	28, // 42: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
+	0,  // 43: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
+	7,  // 44: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
+	8,  // 45: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
+	46, // [46:46] is the sub-list for method output_type
+	46, // [46:46] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_v1_config_proto_init() }
@@ -2764,23 +3208,24 @@ func file_v1_config_proto_init() {
 	if File_v1_config_proto != nil {
 		return
 	}
+	file_v1_annotations_proto_init()
 	file_v1_crypto_proto_init()
-	file_v1_config_proto_msgTypes[5].OneofWrappers = []any{
+	file_v1_config_proto_msgTypes[8].OneofWrappers = []any{
 		(*RetentionPolicy_PolicyKeepLastN)(nil),
 		(*RetentionPolicy_PolicyTimeBucketed)(nil),
 		(*RetentionPolicy_PolicyKeepAll)(nil),
 	}
-	file_v1_config_proto_msgTypes[8].OneofWrappers = []any{
+	file_v1_config_proto_msgTypes[11].OneofWrappers = []any{
 		(*CheckPolicy_StructureOnly)(nil),
 		(*CheckPolicy_ReadDataSubsetPercent)(nil),
 	}
-	file_v1_config_proto_msgTypes[9].OneofWrappers = []any{
+	file_v1_config_proto_msgTypes[12].OneofWrappers = []any{
 		(*Schedule_Disabled)(nil),
 		(*Schedule_Cron)(nil),
 		(*Schedule_MaxFrequencyDays)(nil),
 		(*Schedule_MaxFrequencyHours)(nil),
 	}
-	file_v1_config_proto_msgTypes[10].OneofWrappers = []any{
+	file_v1_config_proto_msgTypes[13].OneofWrappers = []any{
 		(*Hook_ActionCommand)(nil),
 		(*Hook_ActionWebhook)(nil),
 		(*Hook_ActionDiscord)(nil),
@@ -2789,8 +3234,9 @@ func file_v1_config_proto_init() {
 		(*Hook_ActionShoutrrr)(nil),
 		(*Hook_ActionHealthchecks)(nil),
 		(*Hook_ActionTelegram)(nil),
+		(*Hook_ActionDocker)(nil),
 	}
-	file_v1_config_proto_msgTypes[12].OneofWrappers = []any{
+	file_v1_config_proto_msgTypes[15].OneofWrappers = []any{
 		(*User_PasswordBcrypt)(nil),
 	}
 	type x struct{}
@@ -2798,8 +3244,8 @@ func file_v1_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_config_proto_rawDesc), len(file_v1_config_proto_rawDesc)),
-			NumEnums:      7,
-			NumMessages:   25,
+			NumEnums:      9,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

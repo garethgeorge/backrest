@@ -1,7 +1,15 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { OperationListSchema } from "../../../gen/ts/v1/operations_pb";
-import type { OperationEvent } from "../../../gen/ts/v1/operations_pb";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
+import {
+  OperationListSchema,
+  type OperationEvent,
+} from "../../../gen/ts/v1/operations_pb";
+import {
+  CapabilitiesResponseSchema,
+  ListDockerContainersResponseSchema,
+  RuntimeStateSchema,
+} from "../../../gen/ts/v1/service_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
 // via vi.mock("@/api/client", ...). It must mirror the real module's exports.
@@ -46,14 +54,26 @@ export const makeEventStream = <T = OperationEvent>() => {
   };
 };
 
+const defaultCapabilities = () =>
+  create(CapabilitiesResponseSchema, {
+    engines: [
+      { engine: Repo_Engine.RESTIC, available: true, version: "" },
+      { engine: Repo_Engine.RUSTIC, available: false, version: "" },
+    ],
+  });
+
 export const backrestService = {
   getConfig: vi.fn(),
+  getCapabilities: vi.fn(async () => defaultCapabilities()),
+  pausePlan: vi.fn(async () => create(RuntimeStateSchema, {})),
+  getRuntimeState: vi.fn(async () => create(RuntimeStateSchema, {})),
   setConfig: vi.fn(),
   setupSftp: vi.fn(),
   checkRepoExists: vi.fn(),
   addRepo: vi.fn(),
   removeRepo: vi.fn(),
   getOperationEvents: vi.fn(neverStream),
+  getStateEvents: vi.fn(neverStream),
   getOperations: vi.fn(async () => create(OperationListSchema, {})),
   listSnapshots: vi.fn(),
   listSnapshotFiles: vi.fn(),
@@ -69,6 +89,9 @@ export const backrestService = {
   pathAutocomplete: vi.fn(),
   getSummaryDashboard: vi.fn(),
   generatePairingToken: vi.fn(),
+  listDockerContainers: vi.fn(async () =>
+    create(ListDockerContainersResponseSchema, { available: false }),
+  ),
 };
 
 export const authenticationService = {
@@ -76,8 +99,11 @@ export const authenticationService = {
   hashPassword: vi.fn(),
 };
 
+const defaultPeerSyncStatesStream = (req?: { subscribe?: boolean }) =>
+  req?.subscribe ? neverStream() : (async function* () {})();
+
 export const syncStateService = {
-  getPeerSyncStatesStream: vi.fn(neverStream),
+  getPeerSyncStatesStream: vi.fn(defaultPeerSyncStatesStream),
   setRemoteClientConfig: vi.fn(),
 };
 
@@ -88,15 +114,39 @@ export const setAuthToken = (token: string) => {
 
 /**
  * Reinstalls the default implementations. Called from setup.tsx afterEach —
- * after vi.clearAllMocks() this restores the parked streams and the empty
- * getOperations default. Suites must never call vi.resetAllMocks(), which
- * would strip these implementations mid-file.
+ * after vi.clearAllMocks() this resets all mock functions and restores the
+ * parked streams and the empty getOperations default. Suites must never call
+ * vi.resetAllMocks(), which would strip these implementations mid-file.
  */
 export const resetClientMocks = () => {
+  for (const service of [
+    backrestService,
+    authenticationService,
+    syncStateService,
+  ]) {
+    for (const fn of Object.values(service)) {
+      fn.mockReset();
+    }
+  }
   backrestService.getOperationEvents.mockImplementation(neverStream);
+  backrestService.getStateEvents.mockImplementation(neverStream);
   backrestService.getLogs.mockImplementation(neverStream);
+  backrestService.getCapabilities.mockImplementation(async () =>
+    defaultCapabilities(),
+  );
+  backrestService.pausePlan.mockImplementation(async () =>
+    create(RuntimeStateSchema, {}),
+  );
+  backrestService.getRuntimeState.mockImplementation(async () =>
+    create(RuntimeStateSchema, {}),
+  );
   backrestService.getOperations.mockImplementation(async () =>
     create(OperationListSchema, {}),
   );
-  syncStateService.getPeerSyncStatesStream.mockImplementation(neverStream);
+  backrestService.listDockerContainers.mockImplementation(async () =>
+    create(ListDockerContainersResponseSchema, { available: false }),
+  );
+  syncStateService.getPeerSyncStatesStream.mockImplementation(
+    defaultPeerSyncStatesStream,
+  );
 };

@@ -11,6 +11,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -75,6 +76,10 @@ func ValidateConfig(c *v1.Config) error {
 		err = multierror.Append(err, fmt.Errorf("multihost: %w", e))
 	}
 
+	if e := ValidateSecretExpressions(c, false); e != nil {
+		err = multierror.Append(err, e)
+	}
+
 	return err
 }
 
@@ -85,20 +90,16 @@ func validateRepo(repo *v1.Repo) error {
 		err = multierror.Append(err, fmt.Errorf("id %q invalid: %w", repo.Id, e))
 	}
 
-	// GUID or AutoInitialize must be set, but not both.
-	if repo.Guid != "" {
-		if repo.AutoInitialize {
-			err = multierror.Append(err, fmt.Errorf("auto_initialize set with guid but guid implies that repo is already initialized"))
-		}
-		if len(repo.Guid) != 64 { // 64 bits in hex
-			err = multierror.Append(err, fmt.Errorf("guid %q invalid: must be 64 characters", repo.Guid))
-		}
-	} else if !repo.AutoInitialize {
-		err = multierror.Append(err, fmt.Errorf("guid is required unless using auto_initialize to implicitly initialize repos"))
+	if repo.Guid != "" && len(repo.Guid) != 64 { // 64 bits in hex
+		err = multierror.Append(err, fmt.Errorf("guid %q invalid: must be 64 characters", repo.Guid))
 	}
 
 	if repo.Uri == "" {
 		err = multierror.Append(err, errors.New("uri is required"))
+	}
+
+	if _, ok := v1.Repo_Engine_name[int32(repo.Engine)]; !ok {
+		err = multierror.Append(err, fmt.Errorf("unknown engine %v", repo.Engine))
 	}
 
 	if repo.PrunePolicy.GetSchedule() != nil {
@@ -136,8 +137,76 @@ func validateRepo(repo *v1.Repo) error {
 		}
 	}
 
+	if e := validateHooks(repo.Hooks); e != nil {
+		err = multierror.Append(err, fmt.Errorf("hooks: %w", e))
+	}
+
 	slices.Sort(repo.Env)
 
+	return err
+}
+
+func normalizeDockerContainerName(raw string) (string, error) {
+	name := strings.TrimLeft(strings.TrimSpace(raw), "/")
+	if name == "" {
+		return "", errors.New("container_name is required")
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, "/\\ \t\r\n") {
+		return "", fmt.Errorf("invalid docker container name %q", raw)
+	}
+	return name, nil
+}
+
+func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for i, s := range items {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%s[%d] must not be empty", field, i)
+		}
+		if _, dup := seen[trimmed]; !dup {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func validateHooks(hooks []*v1.Hook) error {
+	var err error
+	for i, h := range hooks {
+		d := h.GetActionDocker()
+		if d == nil {
+			continue
+		}
+		if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action is required", i))
+		}
+		if d.StopTimeoutSeconds < 0 {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.stop_timeout_seconds must be >= 0", i))
+		}
+		if len(d.Containers) > 0 {
+			seen := make(map[string]struct{}, len(d.Containers))
+			normalized := make([]string, 0, len(d.Containers))
+			for j, raw := range d.Containers {
+				name, nameErr := normalizeDockerContainerName(raw)
+				if nameErr != nil {
+					err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.containers[%d]: %w", i, j, nameErr))
+					continue
+				}
+				if _, dup := seen[name]; !dup {
+					seen[name] = struct{}{}
+					normalized = append(normalized, name)
+				}
+			}
+			d.Containers = normalized
+		}
+	}
 	return err
 }
 
@@ -145,6 +214,8 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 	var err error
 	if e := validationutil.ValidateID(plan.Id, 0); e != nil {
 		err = multierror.Append(err, fmt.Errorf("id %q invalid: %w", plan.Id, e))
+	} else if plan.Id == "." || plan.Id == ".." || strings.ContainsAny(plan.Id, "/\\") {
+		err = multierror.Append(err, fmt.Errorf("id %q invalid: must not contain path separators or traversal segments", plan.Id))
 	}
 
 	if plan.Schedule != nil {
@@ -153,13 +224,65 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 		}
 	}
 
-	if len(plan.Paths) == 0 && len(plan.BackupFlags) == 0 {
+	if len(plan.Paths) == 0 && len(plan.BackupFlags) == 0 && plan.GetDocker() == nil {
 		err = multierror.Append(err, fmt.Errorf("at least one path is required (unless backup_flags supplies paths, e.g. --files-from or --stdin-from-command)"))
 	}
 	for idx, p := range plan.Paths {
 		if p == "" {
 			err = multierror.Append(err, fmt.Errorf("path[%d] cannot be empty", idx))
 		}
+	}
+
+	if d := plan.GetDocker(); d != nil {
+		if len(d.Containers) == 0 {
+			err = multierror.Append(err, errors.New("docker.containers must not be empty"))
+		}
+		seenContainers := make(map[string]struct{}, len(d.Containers))
+		for i, target := range d.Containers {
+			if target == nil {
+				err = multierror.Append(err, fmt.Errorf("docker.containers[%d] must not be null", i))
+				continue
+			}
+			name, nameErr := normalizeDockerContainerName(target.ContainerName)
+			if nameErr != nil {
+				err = multierror.Append(err, fmt.Errorf("docker.containers[%d]: %w", i, nameErr))
+			} else {
+				target.ContainerName = name
+				if _, dup := seenContainers[name]; dup {
+					err = multierror.Append(err, fmt.Errorf("duplicate docker container %q", name))
+				}
+				seenContainers[name] = struct{}{}
+			}
+			if !target.AutoSyncMounts && len(target.MountDestinations) == 0 {
+				err = multierror.Append(err, fmt.Errorf("docker.containers[%s]: at least one mount destination is required when auto_sync_mounts is disabled", name))
+			}
+			var listErr error
+			if target.MountDestinations, listErr = cleanNonEmptySortedStrings(target.MountDestinations, fmt.Sprintf("docker.containers[%s].mount_destinations", name)); listErr != nil {
+				err = multierror.Append(err, listErr)
+			}
+			if target.ExcludedMountDestinations, listErr = cleanNonEmptySortedStrings(target.ExcludedMountDestinations, fmt.Sprintf("docker.containers[%s].excluded_mount_destinations", name)); listErr != nil {
+				err = multierror.Append(err, listErr)
+			}
+			if target.CachedDirectPaths, listErr = cleanNonEmptySortedStrings(target.CachedDirectPaths, fmt.Sprintf("docker.containers[%s].cached_direct_paths", name)); listErr != nil {
+				err = multierror.Append(err, listErr)
+			}
+		}
+		slices.SortFunc(d.Containers, func(a, b *v1.DockerContainerTarget) int {
+			if a == nil && b == nil {
+				return 0
+			}
+			if a == nil {
+				return -1
+			}
+			if b == nil {
+				return 1
+			}
+			return strings.Compare(a.ContainerName, b.ContainerName)
+		})
+	}
+
+	if e := validateHooks(plan.Hooks); e != nil {
+		err = multierror.Append(err, fmt.Errorf("hooks: %w", e))
 	}
 
 	if plan.Repo == "" {
@@ -208,12 +331,37 @@ func validateMultihost(config *v1.Config) (err error) {
 		return
 	}
 
-	if multihost.GetIdentity().GetKeyid() == "" {
-		return errors.New("identity keyid is required")
+	identity := multihost.GetIdentity()
+	if identity == nil || strings.TrimSpace(identity.GetEd25519Priv()) == "" {
+		return errors.New("identity ed25519priv is required")
+	}
+	if e := secret.ValidateSyntax(identity.GetEd25519Priv(), false); e != nil {
+		return fmt.Errorf("identity ed25519priv: %w", e)
 	}
 
-	if _, err := cryptoutil.NewPrivateKey(multihost.GetIdentity()); err != nil {
-		return fmt.Errorf("verify private key: %w", err)
+	var localKeyID string
+	if secret.HasReferences(identity.GetEd25519Priv()) {
+		if identity.GetEd25519Pub() != "" {
+			derivedKeyID, e := cryptoutil.DeriveKeyID(identity.GetEd25519Pub())
+			if e != nil {
+				return fmt.Errorf("verify public key: %w", e)
+			}
+			if identity.GetKeyid() != "" && identity.GetKeyid() != derivedKeyID {
+				return fmt.Errorf("public key_id provided does not match the derived key: %s != %s", derivedKeyID, identity.GetKeyid())
+			}
+			localKeyID = derivedKeyID
+		} else if identity.GetKeyid() != "" {
+			if !strings.HasPrefix(identity.GetKeyid(), "ed25519.") || len(identity.GetKeyid()) <= len("ed25519.") {
+				return fmt.Errorf("identity keyId %q must have format ed25519.<base64url>", identity.GetKeyid())
+			}
+			localKeyID = identity.GetKeyid()
+		}
+	} else {
+		pk, e := ResolvePrivateKey(identity)
+		if e != nil {
+			return fmt.Errorf("verify private key: %w", e)
+		}
+		localKeyID = pk.KeyID()
 	}
 
 	seenInstanceIDs := make(map[string]struct{})
@@ -227,8 +375,8 @@ func validateMultihost(config *v1.Config) (err error) {
 	}
 
 	seenKeyIDs := make(map[string]struct{})
-	if keyid := multihost.GetIdentity().GetKeyid(); keyid != "" {
-		seenKeyIDs[keyid] = struct{}{}
+	if localKeyID != "" {
+		seenKeyIDs[localKeyID] = struct{}{}
 	}
 	assertKeyIDNew := func(keyid string) error {
 		if _, ok := seenKeyIDs[keyid]; ok {
@@ -259,6 +407,12 @@ func validateMultihost(config *v1.Config) (err error) {
 		}
 		if e := assertKeyIDNew(peer.GetKeyid()); e != nil {
 			err = multierror.Append(err, fmt.Errorf("known host %q: %w", peer.GetInstanceId(), e))
+		}
+	}
+
+	for i, token := range multihost.GetPairingTokens() {
+		if _, e := permissions.NewPermissionSet(token.GetPermissions()); e != nil {
+			err = multierror.Append(err, fmt.Errorf("pairing token %d (%q) permissions: %w", i, token.GetLabel(), e))
 		}
 	}
 

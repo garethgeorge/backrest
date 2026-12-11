@@ -1,10 +1,12 @@
-import { screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { PlanView } from "./PlanView";
 import { renderWithProviders } from "../../test/render";
 import {
   makeConfig,
+  makeCapabilities,
   makeRepo,
   makePlan,
   connectError,
@@ -12,7 +14,17 @@ import {
 } from "../../test/proto";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
-import { DoRepoTaskRequest_Task } from "../../../gen/ts/v1/service_pb";
+import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  DoRepoTaskRequest_Task,
+  ListDockerContainersResponseSchema,
+  RuntimeStateSchema,
+} from "../../../gen/ts/v1/service_pb";
+import { formatTime } from "../../lib/formatting";
+import { resetDockerContainersStore } from "../containers/useDockerContainers";
+import { resetRuntimeStateStore } from "../../state/runtimeState";
 
 // The tree/list views pull in Chakra TreeView/Splitter machinery that isn't
 // relevant to the action-button behavior under test here, and jsdom lacks
@@ -40,13 +52,69 @@ const openMenu = async (
 };
 
 describe("PlanView", () => {
-  it("renders the plan heading and backup button", async () => {
+  beforeEach(() => {
+    resetDockerContainersStore();
+    resetRuntimeStateStore();
+  });
+
+  afterEach(() => {
+    resetDockerContainersStore();
+    resetRuntimeStateStore();
+  });
+
+  it("renders the plan heading, Edit Plan button, and backup button", async () => {
     renderWithProviders(<PlanView plan={plan} />, { config });
 
     expect(await screen.findByText("test-plan")).toBeInTheDocument();
     expect(
+      screen.getByRole("button", { name: m.app_menu_edit_plan() }),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: m.plan_button_backup() }),
     ).toBeInTheDocument();
+  });
+
+  it("opens AddPlanModal in edit mode when Edit Plan is clicked", async () => {
+    const { user } = renderWithProviders(<PlanView plan={plan} />, { config });
+
+    const editButton = await screen.findByRole("button", {
+      name: m.app_menu_edit_plan(),
+    });
+    await user.click(editButton);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(m.add_plan_modal_title_update()),
+    ).toBeInTheDocument();
+    const nameInput = within(dialog).getByTestId("add-plan-name");
+    expect(nameInput).toHaveValue("test-plan");
+    expect(nameInput).toBeDisabled();
+  });
+
+  it("allows editing the plan even if its target repo is missing", async () => {
+    const orphanPlan = makePlan({ id: "orphan-plan", repo: "deleted-repo" });
+    const { user } = renderWithProviders(<PlanView plan={orphanPlan} />, {
+      config,
+    });
+
+    expect(
+      await screen.findByText(
+        m.plan_repo_not_found({ repo: "deleted-repo", planId: "orphan-plan" }),
+      ),
+    ).toBeInTheDocument();
+
+    const editButton = screen.getByRole("button", {
+      name: m.app_menu_edit_plan(),
+    });
+    await user.click(editButton);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(m.add_plan_modal_title_update()),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByTestId("add-plan-name")).toHaveValue(
+      "orphan-plan",
+    );
   });
 
   it("triggers a backup and shows a success toast when Backup Now is clicked", async () => {
@@ -149,5 +217,244 @@ describe("PlanView", () => {
       );
     });
     expect(successSpy).toHaveBeenCalledWith(m.plan_history_cleared());
+  });
+
+  it("renders DockerContainerBanner with container details and mounts when viewing a Docker plan", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-pg",
+            name: "pg",
+            image: "postgres:16",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/srv/pg",
+                destination: "/var/lib/postgresql/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/srv/pg",
+                recommended: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-pg",
+      repo: "test-repo",
+      paths: ["/srv/pg"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [{ containerName: "pg", autoSyncMounts: true }],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const banner = await screen.findByTestId("docker-container-banner");
+    expect(within(banner).getByTestId("docker-banner-container-pg")).toBeInTheDocument();
+    expect(
+      await within(banner).findByText("/var/lib/postgresql/data"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders skipped ACCESS_NEEDS_MOUNT mounts in DockerContainerBanner while omitting read-only system paths", async () => {
+    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [
+          create(DockerContainerSchema, {
+            id: "cid-web",
+            name: "demo-web",
+            image: "nginx:alpine",
+            state: "running",
+            mounts: [
+              {
+                type: "bind",
+                source: "/tmp/backrest-demo/web-data",
+                destination: "/var/www/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+                resolvedPath: "/tmp/backrest-demo/web-data",
+                recommended: true,
+              },
+              {
+                type: "volume",
+                name: "backrest-demo-vol",
+                source: "/var/lib/docker/volumes/backrest-demo-vol/_data",
+                destination: "/var/lib/demo",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+              },
+              {
+                type: "bind",
+                source: "/etc/localtime",
+                destination: "/etc/localtime",
+                rw: false,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                skipReason: "system path",
+                mountHint: "Path /etc/localtime is not readable",
+              },
+            ],
+          }),
+          create(DockerContainerSchema, {
+            id: "cid-vol",
+            name: "demo-vol-only",
+            image: "alpine:latest",
+            state: "running",
+            mounts: [
+              {
+                type: "volume",
+                name: "backrest-demo-vol-only",
+                source:
+                  "/var/lib/docker/volumes/backrest-demo-vol-only/_data",
+                destination: "/data",
+                rw: true,
+                accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT,
+                mountHint:
+                  "Path /var/lib/docker/volumes/backrest-demo-vol-only/_data is not readable",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const dockerPlan = makePlan({
+      id: "docker-demo-stack",
+      repo: "test-repo",
+      paths: ["/tmp/backrest-demo/web-data"],
+      docker: create(DockerPlanConfigSchema, {
+        containers: [
+          { containerName: "demo-web", autoSyncMounts: true },
+          { containerName: "demo-vol-only", autoSyncMounts: true },
+        ],
+      }),
+    });
+
+    renderWithProviders(<PlanView plan={dockerPlan} />, {
+      config: makeConfig({
+        repos: config.repos,
+        plans: [dockerPlan],
+      }),
+    });
+
+    const skippedWebVol = await screen.findByTestId(
+      "docker-banner-skipped-mount-demo-web-/var/lib/demo",
+    );
+    expect(skippedWebVol).toHaveTextContent("backrest-demo-vol");
+    expect(skippedWebVol).toHaveTextContent(m.containers_banner_mount_skipped());
+    expect(skippedWebVol).toHaveTextContent(
+      "Path /var/lib/docker/volumes/backrest-demo-vol/_data is not readable",
+    );
+
+    const skippedVolOnly = screen.getByTestId(
+      "docker-banner-skipped-mount-demo-vol-only-/data",
+    );
+    expect(skippedVolOnly).toHaveTextContent("backrest-demo-vol-only");
+    expect(skippedVolOnly).toHaveTextContent(m.containers_banner_mount_skipped());
+
+    expect(
+      screen.queryByTestId(
+        "docker-banner-skipped-mount-demo-web-/etc/localtime",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides Pause menu items when a plan has no active schedule", async () => {
+    const { user } = renderWithProviders(<PlanView plan={plan} />, { config });
+
+    await openMenu(user);
+    expect(
+      screen.queryByRole("menuitem", { name: m.plan_action_pause_1h() }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: m.plan_action_resume() }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("allows pausing and resuming a scheduled plan in read-only external config mode", async () => {
+    const scheduledPlan = makePlan({
+      id: "scheduled-plan",
+      repo: "test-repo",
+      schedule: {
+        schedule: { case: "cron", value: "0 * * * *" },
+      },
+    });
+    const scheduledConfig = makeConfig({
+      repos: config.repos,
+      plans: [scheduledPlan],
+    });
+    const pausedUntilMs = Date.now() + 3600 * 1000;
+    vi.mocked(backrestService.pausePlan)
+      .mockResolvedValueOnce(
+        create(RuntimeStateSchema, {
+          pausedPlansUntilMs: { "scheduled-plan": BigInt(pausedUntilMs) },
+          serverTimeMs: BigInt(Date.now()),
+          serverTimezone: "UTC",
+          serverTimezoneOffsetSeconds: 0,
+        }),
+      )
+      .mockResolvedValueOnce(create(RuntimeStateSchema, {}));
+
+    const { user } = renderWithProviders(<PlanView plan={scheduledPlan} />, {
+      config: scheduledConfig,
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByRole("button", { name: m.app_menu_view_plan() }),
+    ).toBeInTheDocument();
+
+    await openMenu(user);
+    const pauseItem = await screen.findByRole("menuitem", {
+      name: m.plan_action_pause_1h(),
+    });
+    await user.click(pauseItem);
+
+    await waitFor(() => {
+      expect(backrestService.pausePlan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          planId: "scheduled-plan",
+          durationSeconds: 3600n,
+        }),
+      );
+    });
+
+    const expectedLabel = m.plan_paused_until({
+      time: formatTime(pausedUntilMs),
+    });
+    expect(await screen.findByText(expectedLabel)).toBeInTheDocument();
+    const resumeButton = screen.getByTestId("plan-resume");
+    expect(resumeButton).toHaveTextContent(m.plan_action_resume());
+
+    await user.click(resumeButton);
+
+    await waitFor(() => {
+      expect(backrestService.pausePlan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          planId: "scheduled-plan",
+          durationSeconds: 0n,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(expectedLabel)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("plan-resume")).not.toBeInTheDocument();
+    });
   });
 });

@@ -15,19 +15,27 @@ import (
 
 var (
 	EnvVarConfigPath                 = "BACKREST_CONFIG"                       // path to config file
+	EnvVarExternalConfigPath         = "BACKREST_EXTERNAL_CONFIG"              // path to authoritative external config file
 	EnvVarDataDir                    = "BACKREST_DATA"                         // path to data directory
 	EnvVarBindAddress                = "BACKREST_PORT"                         // port to bind to (default 9898)
 	EnvVarBinPath                    = "BACKREST_RESTIC_COMMAND"               // path to restic binary (default restic)
+	EnvVarRusticBinPath              = "BACKREST_RUSTIC_COMMAND"               // path to rustic binary (default rustic)
+	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL" // interval for multihost heartbeat messages
 	EnvVarStatusEndpoint             = "BACKREST_STATUS_ENDPOINT"              // enables the unauthenticated /statusz endpoint (default false)
+	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                // timeout for the /readyz readiness check
 )
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
 var flagConfigPath = flag.String("config-file", "", "path to config file, defaults to XDG_CONFIG_HOME/backrest/config.json. Overrides BACKREST_CONFIG environment variable.")
+var flagExternalConfigPath = flag.String("external-config", "", "path to an authoritative external configuration JSON file (disables UI/API config mutations). Overrides BACKREST_EXTERNAL_CONFIG environment variable.")
 var flagBindAddress = flag.String("bind-address", "", "address to bind to, defaults to 127.0.0.1:9898. Use :9898 to listen on all interfaces. Overrides BACKREST_PORT environment variable.")
 var flagResticBinPath = flag.String("restic-cmd", "", "path to restic binary, defaults to a backrest managed version of restic. Overrides BACKREST_RESTIC_COMMAND environment variable.")
+var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, defaults to a backrest managed version of rustic. Overrides BACKREST_RUSTIC_COMMAND environment variable.")
+var flagEnableRustic = flag.Bool("enable-rustic", false, "experimental: enable rustic backup engine support and auto-install rustic if needed. Overrides BACKREST_ENABLE_RUSTIC environment variable.")
 var flagMultihostHeartbeatInterval = flag.Duration("multihost-heartbeat-interval", 600*time.Second, "interval in seconds to send heartbeat messages to other hosts in a multihost setup. Defaults to 600 seconds, but can be set lower to keep connections alive with reverse proxies that aggressively timeout idle connections.")
 var flagStatusEndpoint = flag.Bool("status-endpoint", false, "enable the unauthenticated /statusz endpoint, which reveals plan IDs and their backup status. Also enabled by BACKREST_STATUS_ENDPOINT=true.")
+var flagReadyTimeout = flag.Duration("ready-timeout", 0, "timeout for the /readyz readiness check to query the operation log. Defaults to 10 seconds. Overrides the BACKREST_READY_TIMEOUT environment variable.")
 
 // ConfigFilePath
 // - *nix systems use $XDG_CONFIG_HOME/backrest/config.json
@@ -40,6 +48,18 @@ func ConfigFilePath() string {
 		return val
 	}
 	return filepath.Join(getConfigDir(), "backrest", "config.json")
+}
+
+// ExternalConfigPath returns the path to an authoritative declarative config
+// file when BACKREST_EXTERNAL_CONFIG or --external-config is set, or "" otherwise.
+func ExternalConfigPath() string {
+	if *flagExternalConfigPath != "" {
+		return *flagExternalConfigPath
+	}
+	if val := os.Getenv(EnvVarExternalConfigPath); val != "" {
+		return val
+	}
+	return ""
 }
 
 // DataDir
@@ -62,14 +82,27 @@ func DataDir() string {
 	return filepath.Join(getHomeDir(), ".local", "share", "backrest")
 }
 
+const defaultBindAddress = "127.0.0.1:9898"
+
+// BindAddress returns the HTTP listen address configured via --bind-address or
+// BACKREST_PORT, falling back to 127.0.0.1:9898. URL-formatted BACKREST_PORT
+// values injected by Kubernetes service-link discovery (e.g. tcp://10.0.0.1:9898)
+// are ignored with a warning.
 func BindAddress() string {
 	if *flagBindAddress != "" {
 		return formatBindAddress(*flagBindAddress)
 	}
 	if val := os.Getenv(EnvVarBindAddress); val != "" {
+		if strings.Contains(val, "://") {
+			zap.S().Warnf(
+				"Ignoring %s=%q because it contains a URL scheme (commonly caused by Kubernetes service-link collision for a Service named \"backrest\"); falling back to default %s (use --bind-address or set %s to a host:port or port to override)",
+				EnvVarBindAddress, val, defaultBindAddress, EnvVarBindAddress,
+			)
+			return defaultBindAddress
+		}
 		return formatBindAddress(val)
 	}
-	return "127.0.0.1:9898"
+	return defaultBindAddress
 }
 
 func ResticBinPath() string {
@@ -80,6 +113,42 @@ func ResticBinPath() string {
 		return val
 	}
 	return ""
+}
+
+// RusticBinPath returns the configured rustic binary path override, if any.
+func RusticBinPath() string {
+	if *flagRusticBinPath != "" {
+		return *flagRusticBinPath
+	}
+	if val := os.Getenv(EnvVarRusticBinPath); val != "" {
+		return val
+	}
+	return ""
+}
+
+// EnableRustic reports whether Backrest is configured to enable rustic backup engine support.
+func EnableRustic() bool {
+	flagSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "enable-rustic" {
+			flagSet = true
+		}
+	})
+	if flagSet {
+		return *flagEnableRustic
+	}
+	if val := os.Getenv(EnvVarEnableRustic); val != "" {
+		parsed, err := strconv.ParseBool(val)
+		if err != nil {
+			zap.S().Warnf("Invalid boolean for %s: %q, defaulting to false", EnvVarEnableRustic, val)
+			return false
+		}
+		return parsed
+	}
+	if RusticBinPath() != "" {
+		return true
+	}
+	return false
 }
 
 func MultihostHeartbeatInterval() time.Duration {
@@ -108,6 +177,20 @@ func StatusEndpointEnabled() bool {
 		return enabled
 	}
 	return false
+}
+
+func ReadyTimeout() time.Duration {
+	if *flagReadyTimeout != 0 {
+		return *flagReadyTimeout
+	}
+	if val := os.Getenv(EnvVarReadyTimeout); val != "" {
+		if d, err := time.ParseDuration(val); err == nil {
+			return d
+		} else {
+			zap.S().Warnf("Invalid duration for %s: %s, using default 10 seconds", EnvVarReadyTimeout, val)
+		}
+	}
+	return 10 * time.Second // Default to 10 seconds.
 }
 
 func LogsPath() string {

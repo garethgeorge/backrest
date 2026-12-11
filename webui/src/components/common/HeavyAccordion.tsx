@@ -5,11 +5,12 @@ import {
   AccordionItemTrigger,
   AccordionRoot,
 } from "../ui/accordion";
-import { Text } from "@chakra-ui/react";
+import { Flex, Text } from "@chakra-ui/react";
 
 export interface HeavyAccordionItem {
   key: string;
   label: string;
+  badge?: React.ReactNode;
   children: React.ReactNode;
   /** Optional data-testid applied to this item's accordion trigger. */
   testId?: string;
@@ -75,9 +76,12 @@ export const HeavyAccordion = ({
       {items.map((item) => (
         <AccordionItem key={item.key} value={item.key} border="none">
           <AccordionItemTrigger py={2} data-testid={item.testId}>
-            <Text fontSize="sm" fontWeight="medium">
-              {item.label}
-            </Text>
+            <Flex align="center" gap={2} minW={0}>
+              <Text fontSize="sm" fontWeight="medium">
+                {item.label}
+              </Text>
+              {item.badge}
+            </Flex>
           </AccordionItemTrigger>
           <AccordionItemContent pb={4}>
             {visitedKeys.has(item.key) || defaultExpanded.includes(item.key)

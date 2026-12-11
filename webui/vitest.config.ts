@@ -18,6 +18,42 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     restoreMocks: true,
     unstubGlobals: true,
+    deps: {
+      optimizer: {
+        client: {
+          enabled: true,
+          include: [
+            '@chakra-ui/react',
+            '@emotion/react',
+            'framer-motion',
+            'next-themes',
+            'react',
+            'react-dom',
+            'react-dom/client',
+            'react-icons/fa',
+            'react-icons/fi',
+            'react-icons/hi',
+            'react-icons/lu',
+            'react-js-cron',
+            'react-router',
+            'recharts',
+            'cronstrue',
+            '@testing-library/react',
+            '@testing-library/user-event',
+            '@testing-library/jest-dom/vitest',
+            '@bufbuild/protobuf',
+            '@connectrpc/connect',
+          ],
+        },
+        ssr: {
+          enabled: true,
+          include: [
+            '@bufbuild/protobuf',
+            '@connectrpc/connect',
+          ],
+        },
+      },
+    },
     env: {
       UI_OS: 'unix',
       BACKREST_BUILD_VERSION: 'test-build',

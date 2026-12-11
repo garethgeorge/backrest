@@ -17,10 +17,16 @@ type testTaskRunner struct {
 	oplog  *oplog.OpLog
 
 	// Configurable for Run() testing
-	orchestrator   RepoOrchestrator
-	hookCalls      []hookCall
-	scheduledTasks []scheduledTaskCall
-	onExecuteHooks func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
+	orchestrator       RepoOrchestrator
+	backupPathResolver BackupPathResolver
+	hookCalls       []hookCall
+	scheduledTasks  []scheduledTaskCall
+	onExecuteHooks  func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
+	queryOpsErr     error
+	updateOpErr     error
+	scheduleTaskErr error
+	logrefWriterErr error
+	writerCloseErr  error
 }
 
 type hookCall struct {
@@ -61,6 +67,9 @@ func (t *testTaskRunner) CreateOperation(op ...*v1.Operation) error {
 }
 
 func (t *testTaskRunner) UpdateOperation(op ...*v1.Operation) error {
+	if t.updateOpErr != nil {
+		return t.updateOpErr
+	}
 	for _, o := range op {
 		if o.InstanceId != "" {
 			continue
@@ -83,8 +92,8 @@ func (t *testTaskRunner) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 }
 
 func (t *testTaskRunner) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
-	if q.InstanceID == nil {
-		q.SetInstanceID(t.InstanceID())
+	if t.queryOpsErr != nil {
+		return t.queryOpsErr
 	}
 	return t.oplog.Query(q, fn)
 }
@@ -112,7 +121,17 @@ func (t *testTaskRunner) GetRepoOrchestrator(repoID string) (RepoOrchestrator, e
 	return t.orchestrator, nil
 }
 
+func (t *testTaskRunner) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	if t.backupPathResolver == nil {
+		return plan.GetPaths(), nil, nil
+	}
+	return t.backupPathResolver.ResolveBackupPaths(ctx, plan)
+}
+
 func (t *testTaskRunner) ScheduleTask(task Task, priority int) error {
+	if t.scheduleTaskErr != nil {
+		return t.scheduleTaskErr
+	}
 	t.scheduledTasks = append(t.scheduledTasks, scheduledTaskCall{Task: task, Priority: priority})
 	return nil
 }
@@ -127,10 +146,14 @@ func (t *testTaskRunner) Logger(ctx context.Context) *zap.Logger {
 
 type nopWriteCloser struct {
 	io.Writer
+	closeErr error
 }
 
-func (nopWriteCloser) Close() error { return nil }
+func (n nopWriteCloser) Close() error { return n.closeErr }
 
 func (t *testTaskRunner) LogrefWriter() (id string, w io.WriteCloser, err error) {
-	return "test-logref", &nopWriteCloser{io.Discard}, nil
+	if t.logrefWriterErr != nil {
+		return "", nil, t.logrefWriterErr
+	}
+	return "test-logref", &nopWriteCloser{Writer: io.Discard, closeErr: t.writerCloseErr}, nil
 }

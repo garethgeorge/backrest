@@ -16,6 +16,14 @@ import (
 )
 
 func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, parentOp *v1.Operation, events []v1.Hook_Condition, vars interface{}) ([]tasks.Task, error) {
+	return TasksTriggeredByEventWithRegistry(nil, config, repoID, planID, parentOp, events, vars)
+}
+
+func TasksTriggeredByEventWithRegistry(registry *types.HandlerRegistry, config *v1.Config, repoID string, planID string, parentOp *v1.Operation, events []v1.Hook_Condition, vars interface{}) ([]tasks.Task, error) {
+	if registry == nil {
+		registry = types.DefaultRegistry()
+	}
+
 	var taskSet []tasks.Task
 
 	repo := cfg.FindRepo(config, repoID)
@@ -31,7 +39,7 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 		}
 
 		name := fmt.Sprintf("repo/%v/hook/%v", repo.Id, idx)
-		task, err := newOneoffRunHookTask(name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
+		task, err := newOneoffRunHookTask(registry, name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -45,7 +53,7 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 		}
 
 		name := fmt.Sprintf("plan/%v/hook/%v", plan.Id, idx)
-		task, err := newOneoffRunHookTask(name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
+		task, err := newOneoffRunHookTask(registry, name, config.Instance, repo, planID, parentOp, time.Now(), hook, event, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -55,17 +63,20 @@ func TasksTriggeredByEvent(config *v1.Config, repoID string, planID string, pare
 	return taskSet, nil
 }
 
-func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string, parentOp *v1.Operation, at time.Time, hook *v1.Hook, event v1.Hook_Condition, vars interface{}) (tasks.Task, error) {
-	h, err := types.DefaultRegistry().GetHandler(hook)
+func newOneoffRunHookTask(registry *types.HandlerRegistry, title, instanceID string, repo *v1.Repo, planID string, parentOp *v1.Operation, at time.Time, hook *v1.Hook, event v1.Hook_Condition, vars interface{}) (tasks.Task, error) {
+	h, err := registry.GetHandler(hook)
 	if err != nil {
 		return nil, fmt.Errorf("no handler for hook type %T", hook.Action)
 	}
 
 	title = h.Name() + " hook " + title
+	if planID == "" {
+		planID = tasks.PlanForSystemTasks
+	}
 
 	return &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "hook",
+			TaskType:   tasks.TaskTypeHook,
 			TaskName:   fmt.Sprintf("run hook %v", title),
 			TaskRepo:   repo,
 			TaskPlanID: planID,
@@ -83,21 +94,59 @@ func newOneoffRunHookTask(title, instanceID string, repo *v1.Repo, planID string
 			},
 		},
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
-			// TODO: this is a hack to get around the fact that vars is an interface{} .
-			v := reflect.ValueOf(&vars).Elem()
-			clone := reflect.New(v.Elem().Type()).Elem()
-			clone.Set(v.Elem()) // copy vars to clone
-			if field := v.Elem().FieldByName("Event"); field.IsValid() {
-				clone.FieldByName("Event").Set(reflect.ValueOf(event))
-			}
-
-			if err := h.Execute(ctx, hook, clone, taskRunner, event); err != nil {
+			ctx = types.ContextWithFlowID(ctx, st.Op.GetFlowId())
+			clonedVars := cloneVarsWithEvent(vars, event)
+			if err := h.Execute(ctx, hook, clonedVars, taskRunner, event); err != nil {
 				err = applyHookErrorPolicy(hook.OnError, err)
 				return err
 			}
 			return nil
 		},
 	}, nil
+}
+
+// cloneVarsWithEvent returns a shallow copy of vars with any exported Event field
+// set to event, avoiding caller mutation while safely handling nil, pointers, and non-structs.
+func cloneVarsWithEvent(vars interface{}, event v1.Hook_Condition) interface{} {
+	if vars == nil {
+		return nil
+	}
+	switch v := vars.(type) {
+	case tasks.HookVars:
+		v.Event = event
+		return v
+	case *tasks.HookVars:
+		if v == nil {
+			return v
+		}
+		cloned := *v
+		cloned.Event = event
+		return &cloned
+	}
+
+	rv := reflect.ValueOf(vars)
+	isPtr := rv.Kind() == reflect.Pointer
+	if isPtr {
+		if rv.IsNil() {
+			return vars
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return vars
+	}
+
+	clone := reflect.New(rv.Type()).Elem()
+	clone.Set(rv)
+	if field := clone.FieldByName("Event"); field.IsValid() && field.CanSet() && reflect.TypeOf(event).AssignableTo(field.Type()) {
+		field.Set(reflect.ValueOf(event))
+	}
+	if isPtr {
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(clone)
+		return ptr.Interface()
+	}
+	return clone.Interface()
 }
 
 func firstMatchingCondition(hook *v1.Hook, events []v1.Hook_Condition) v1.Hook_Condition {

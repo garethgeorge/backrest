@@ -21,18 +21,24 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api"
+	"github.com/garethgeorge/backrest/internal/api/health"
 	"github.com/garethgeorge/backrest/internal/api/status"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/auth"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/config/migrations"
+	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/env"
+	"github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/webui"
 	"github.com/mattn/go-colorable"
 	"go.uber.org/zap"
@@ -44,6 +50,7 @@ import (
 
 var installDepsOnly = flag.Bool("install-deps-only", false, "install dependencies and exit")
 var printVersion = flag.Bool("version", false, "print version and exit")
+var validateConfig = flag.Bool("validate-config", false, "validate config (or --external-config) offline and exit")
 
 var (
 	version = "unknown"
@@ -61,12 +68,28 @@ func runApp() {
 		fmt.Printf("backrest version: %s, commit: %s\n", version, commit)
 		os.Exit(0)
 	}
+	if *validateConfig {
+		if err := validateConfigOffline(); err != nil {
+			fmt.Fprintf(os.Stderr, "config validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("config is valid")
+		os.Exit(0)
+	}
 	installLoggers(version, commit)
 
 	// Install dependencies if requested
 	resticPath, err := resticinstaller.FindOrInstallResticBinary()
 	if err != nil {
 		zap.L().Fatal("error finding or installing restic", zap.Error(err))
+	}
+	var rusticPath string
+	if env.EnableRustic() {
+		rusticPath, err = rusticinstaller.FindOrInstallRusticBinary()
+		if err != nil {
+			zap.L().Fatal("error finding or installing rustic", zap.Error(err))
+		}
+		zap.L().Info("rustic engine enabled", zap.String("rustic_path", rusticPath))
 	}
 	if *installDepsOnly {
 		zap.L().Info("dependencies installed, exiting")
@@ -80,10 +103,27 @@ func runApp() {
 	go onterm(os.Interrupt, newForceKillHandler())
 
 	// Create dependency components
-	configMgr := &config.ConfigManager{Store: createConfigStore()}
+	configMgr, err := newAppConfigManager()
+	if err != nil {
+		zap.L().Fatal("error initializing config", zap.Error(err))
+	}
 	cfg, err := configMgr.Get()
 	if err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
+	}
+	if configMgr.IsReadOnly() {
+		zap.L().Info("external config mode active (API/UI config mutations disabled)",
+			zap.String("external_config", env.ExternalConfigPath()))
+	}
+	if _, ok := configMgr.Store.(config.ReloadableStore); ok {
+		go onReloadSignal(ctx, func() {
+			zap.L().Info("received reload signal, reloading config")
+			if _, err := configMgr.Reload(); err != nil {
+				zap.L().Error("failed to reload external config, keeping previous config active", zap.Error(err))
+				return
+			}
+			zap.L().Info("external config reloaded successfully")
+		})
 	}
 
 	opLog, opLogStore, err := newOpLog(cfg)
@@ -110,7 +150,29 @@ func runApp() {
 		}
 	}()
 
-	orch, err := orchestrator.NewOrchestrator(resticPath, configMgr, opLog, logStore)
+	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
+		BinPath:      resticPath,
+		VersionProbe: resticinstaller.GetResticVersion,
+	})
+	if rusticPath != "" {
+		engines.Register(repo.EngineRustic, repo.EngineConfig{
+			BinPath:      rusticPath,
+			VersionProbe: rusticinstaller.GetRusticVersion,
+		})
+	}
+	dockerClient := docker.NewClientFromEnv()
+	dockerMgr := docker.NewManager(dockerClient, configMgr)
+	hookRegistry := types.DefaultRegistry().Clone()
+	hookRegistry.RegisterHandler(types.NewDockerHandler(dockerClient))
+
+	orch, err := orchestrator.NewOrchestratorWithEngines(
+		engines,
+		configMgr,
+		opLog,
+		logStore,
+		orchestrator.WithBackupPathResolver(dockerMgr),
+		orchestrator.WithHookRegistry(hookRegistry),
+	)
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}
@@ -131,7 +193,7 @@ func runApp() {
 
 	// Start background services
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		orch.Run(ctx)
@@ -140,9 +202,13 @@ func runApp() {
 		defer wg.Done()
 		syncMgr.RunSync(ctx)
 	}()
+	go func() {
+		defer wg.Done()
+		dockerMgr.Run(ctx)
+	}()
 
 	// Setup and start HTTP server
-	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator)
+	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerMgr)
 	go func() {
 		<-ctx.Done()
 		server.Shutdown(context.Background())
@@ -158,26 +224,92 @@ func runApp() {
 }
 
 func createConfigStore() config.ConfigStore {
-	return &config.JsonFileStore{Path: env.ConfigFilePath()}
+	var store config.ConfigStore = &config.JsonFileStore{Path: env.ConfigFilePath()}
+	if extPath := env.ExternalConfigPath(); extPath != "" {
+		store = config.NewExternalConfigStore(store, extPath)
+	}
+	return store
+}
+
+func newAppConfigManager() (*config.ConfigManager, error) {
+	configMgr := &config.ConfigManager{
+		Store: createConfigStore(),
+	}
+	if _, err := configMgr.Get(); err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	return configMgr, nil
+}
+
+func validateConfigOffline() error {
+	if extPath := env.ExternalConfigPath(); extPath != "" {
+		ext, err := config.LoadExternalConfig(extPath)
+		if err != nil {
+			return err
+		}
+		if _, err := config.ReconcileExternalConfig(nil, ext); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	cfgPath := env.ConfigFilePath()
+	cfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	if err != nil {
+		if errors.Is(err, config.ErrConfigNotFound) {
+			return fmt.Errorf("config file not found at %q", cfgPath)
+		}
+		return err
+	}
+	if cfg.GetExternalConfigState() != nil {
+		return config.ErrExternalConfigRequired
+	}
+	if _, err := config.PopulateRequiredFields(cfg); err != nil {
+		return fmt.Errorf("populate required fields: %w", err)
+	}
+	if cfg.Version < migrations.CurrentVersion {
+		if err := migrations.ApplyMigrations(cfg); err != nil {
+			return fmt.Errorf("apply migrations: %w", err)
+		}
+		if _, err := config.PopulateRequiredFields(cfg); err != nil {
+			return fmt.Errorf("populate required fields after migration: %w", err)
+		}
+	}
+	return config.ValidateConfig(cfg)
 }
 
 func newOpLog(cfg *v1.Config) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
 	oplogFile := filepath.Join(env.DataDir(), "oplog.sqlite")
-	opstore, err := sqlitestore.NewSqliteStore(oplogFile)
+	opLog, opstore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
 	if errors.Is(err, sqlitestore.ErrLocked) {
 		zap.L().Fatal("oplog is locked by another instance of backrest", zap.String("data_dir", env.DataDir()))
-	} else if err != nil {
-		zap.L().Warn("operation log may be corrupted, if errors recur delete the file and restart. Your backups stored in your repos are safe.", zap.String("oplog_file", oplogFile))
+	}
+	return opLog, opstore, err
+}
+
+func openOpLog(oplogFile string, cfg *v1.Config, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+	opstore, err := sqlitestore.OpenSqliteStoreWithMigration(oplogFile, func(store *sqlitestore.SqliteStore) error {
+		if err := migratePopulateGuids(store, cfg); err != nil {
+			return fmt.Errorf("populate repo GUIDs: %w", err)
+		}
+		log, err := oplog.NewOpLog(store)
+		if err != nil {
+			return fmt.Errorf("create oplog: %w", err)
+		}
+		if applyMigrations != nil {
+			if err := applyMigrations(log); err != nil {
+				return fmt.Errorf("apply oplog migrations: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, nil, err
 	}
-	migratePopulateGuids(opstore, cfg)
 	log, err := oplog.NewOpLog(opstore)
 	if err != nil {
-		opstore.Close()
+		_ = opstore.Close()
 		return nil, nil, err
-	}
-	if err := oplog.ApplyMigrations(log); err != nil {
-		zap.S().Fatalf("error applying oplog migrations: %v", err)
 	}
 	return log, opstore, nil
 }
@@ -238,9 +370,10 @@ func newServer(
 	logStore *logstore.LogStore,
 	syncMgr *syncapi.SyncManager,
 	authenticator *auth.Authenticator,
+	dockerProvider api.DockerProvider,
 ) *http.Server {
 	// API Handlers
-	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore)
+	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)
@@ -248,7 +381,8 @@ func newServer(
 	statusHandler := status.NewHandler(env.StatusEndpointEnabled(), configMgr, opLog)
 
 	// Routing
-	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, statusHandler, authenticator)
+	readyHandler := health.ReadyHandler(opLog)
+	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, statusHandler, authenticator, readyHandler)
 
 	var handler http.Handler = rootMux
 	if version == "unknown" { // dev build, enable CORS for local development
@@ -269,6 +403,7 @@ func newRootMux(
 	downloadHandler http.Handler,
 	statusHandler http.Handler,
 	authenticator *auth.Authenticator,
+	readyHandler http.HandlerFunc,
 ) *http.ServeMux {
 	// Authenticated routes
 	authedMux := http.NewServeMux()
@@ -276,6 +411,7 @@ func newRootMux(
 	authedMux.Handle(backrestPath, backrestHandler)
 	syncStatePath, syncStateHandlerUnauthed := v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler)
 	authedMux.Handle(syncStatePath, syncStateHandlerUnauthed)
+	metric.GetRegistry().SetBuildInfo(version, commit)
 	authedMux.Handle("/metrics", metric.GetRegistry().Handler())
 
 	// Unauthenticated routes
@@ -284,6 +420,8 @@ func newRootMux(
 	unauthedMux.Handle(authPath, authHandler)
 	syncPath, syncHandlerUnauthed := v1syncconnect.NewBackrestSyncServiceHandler(syncHandler)
 	unauthedMux.Handle(syncPath, syncHandlerUnauthed)
+	unauthedMux.HandleFunc("/healthz", health.LivenessHandler)
+	unauthedMux.HandleFunc("/readyz", readyHandler)
 	unauthedMux.Handle("/download/", http.StripPrefix("/download", downloadHandler))
 	unauthedMux.Handle("/statusz", statusHandler) // answers 404 unless enabled
 
@@ -391,11 +529,13 @@ func installLoggers(version, commit string) {
 	zap.L().Info("backrest starting", zap.String("version", version), zap.String("commit", commit), zap.String("log_dir", logsDir))
 }
 
-func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) {
+func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) error {
 	repoToGUID := make(map[string]string)
-	for _, repo := range cfg.Repos {
-		if repo.Guid != "" {
-			repoToGUID[repo.Id] = repo.Guid
+	if cfg != nil {
+		for _, repo := range cfg.Repos {
+			if repo.Guid != "" {
+				repoToGUID[repo.Id] = repo.Guid
+			}
 		}
 	}
 	getGuid := func(id string) string {
@@ -420,8 +560,9 @@ func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) {
 		migratedOpCount++
 		return op, nil
 	}); err != nil {
-		zap.L().Fatal("error populating repo GUIDs for existing operations", zap.Error(err))
+		return fmt.Errorf("error populating repo GUIDs for existing operations: %w", err)
 	} else if migratedOpCount > 0 {
 		zap.L().Info("populated repo GUIDs for existing operations", zap.Int("count", migratedOpCount))
 	}
+	return nil
 }

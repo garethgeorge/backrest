@@ -7,16 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -27,12 +23,16 @@ import (
 
 	"github.com/gofrs/flock"
 	_ "github.com/ncruces/go-sqlite3/driver"
-	"github.com/ncruces/go-sqlite3/vfs"
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 	_ "github.com/ncruces/go-sqlite3/vfs/memdb"
 )
 
-var ErrLocked = errors.New("sqlite db is locked")
+var (
+	ErrLocked  = errors.New("sqlite db is locked")
+	ErrCorrupt = errors.New("sqlite db is corrupt")
+
+	backupSeq atomic.Uint64
+)
 
 const (
 	metadataKeyVersion = "version"
@@ -52,88 +52,47 @@ type SqliteStore struct {
 var _ oplog.OpStore = (*SqliteStore)(nil)
 
 func NewSqliteStore(db string) (*SqliteStore, error) {
-	if err := os.MkdirAll(filepath.Dir(db), 0700); err != nil {
-		return nil, fmt.Errorf("create sqlite db directory: %v", err)
-	}
-	if !vfs.SupportsFileLocking {
-		return nil, fmt.Errorf("file locking not supported")
-	}
-	dbpool, err := sql.Open("sqlite3", db)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite pool: %v", err)
-	}
-	if vfs.SupportsSharedMemory {
-		_, err = dbpool.ExecContext(context.Background(), `
-			PRAGMA journal_mode = WAL;
-			PRAGMA synchronous = NORMAL;
-		`)
-		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
-		}
-	}
-	if runtime.GOOS == "darwin" {
-		_, err = dbpool.ExecContext(context.Background(), "PRAGMA checkpoint_fullfsync = 1")
-		if err != nil {
-			return nil, fmt.Errorf("run multiline query: %v", err)
-		}
-	}
-
-	kvstore, err := kvstore.NewSqliteKVStore(dbpool, "oplog_metadata")
-	if err != nil {
-		return nil, fmt.Errorf("create kvstore: %v", err)
-	}
-
-	ogidCache, _ := lru.New2Q[opGroupInfo, int64](128)
-	store := &SqliteStore{
-		dbpool:    dbpool,
-		dblock:    flock.New(db + ".lock"),
-		ogidCache: ogidCache,
-		kvstore:   kvstore,
-	}
-	if locked, err := store.dblock.TryLock(); err != nil {
-		return nil, fmt.Errorf("lock sqlite db: %v", err)
-	} else if !locked {
-		return nil, ErrLocked
-	}
-	if err := store.backup(db, 3, false); err != nil {
-		return nil, fmt.Errorf("backup sqlite db: %v", err)
-	}
-	if err := store.init(); err != nil {
-		return nil, err
-	}
-	return store, nil
+	return OpenSqliteStoreWithMigration(db, nil)
 }
 
 func NewMemorySqliteStore(t testing.TB) (*SqliteStore, error) {
 	dbpool, err := sql.Open("sqlite3", memdb.TestDB(t))
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite pool: %v", err)
+		return nil, fmt.Errorf("open sqlite pool: %w", err)
 	}
 
-	kvstore, err := kvstore.NewSqliteKVStore(dbpool, "oplog_metadata")
+	kvs, err := kvstore.NewSqliteKVStore(dbpool, "oplog_metadata")
 	if err != nil {
-		return nil, fmt.Errorf("create kvstore: %v", err)
+		_ = dbpool.Close()
+		return nil, fmt.Errorf("create kvstore: %w", err)
 	}
 
 	ogidCache, _ := lru.New2Q[opGroupInfo, int64](128)
 	store := &SqliteStore{
 		dbpool:    dbpool,
 		ogidCache: ogidCache,
-		kvstore:   kvstore,
+		kvstore:   kvs,
 	}
 	if err := store.init(); err != nil {
+		_ = dbpool.Close()
 		return nil, err
 	}
 	return store, nil
 }
 
 func (m *SqliteStore) Close() error {
-	if m.dblock != nil {
-		if err := m.dblock.Unlock(); err != nil {
-			return fmt.Errorf("unlock sqlite db: %v", err)
+	var errs []error
+	if m.dbpool != nil {
+		if err := m.dbpool.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close sqlite db: %w", err))
 		}
 	}
-	return m.dbpool.Close()
+	if m.dblock != nil {
+		if err := m.dblock.Unlock(); err != nil {
+			errs = append(errs, fmt.Errorf("unlock sqlite db: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (m *SqliteStore) init() error {
@@ -154,20 +113,14 @@ func (m *SqliteStore) init() error {
 	return nil
 }
 
-// backup creates a backup of the database using VACUUM INTO.
-// keepCount specifies how many old backups to keep (older ones are deleted).
-// force skips the time check and creates a backup even if the latest is recent.
+// backup creates a database backup using VACUUM INTO and prunes old backups past keepCount.
 func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
-	dir := filepath.Dir(to)
-	base := filepath.Base(to)
-	pattern := fmt.Sprintf("%s-*.backup", base)
-	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	matches, err := listBackupFiles(to, false)
 	if err != nil {
-		return fmt.Errorf("glob for old backups: %v", err)
+		return fmt.Errorf("glob for old backups: %w", err)
 	}
-	sort.Strings(matches)
 
-	backupSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, migrations.CurrentVersion)
+	backupSuffix := fmt.Sprintf("s%02dm%02d.backup", sqlSchemaVersion, oplog.CurrentVersion)
 	if !force && len(matches) > 0 {
 		latestBackup := matches[len(matches)-1]
 		info, err := os.Stat(latestBackup)
@@ -175,28 +128,23 @@ func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
 			return fmt.Errorf("stat latest backup %q: %w", latestBackup, err)
 		}
 		if strings.HasSuffix(latestBackup, backupSuffix) && time.Since(info.ModTime()) < 7*24*time.Hour {
-			// Don't create a new backup more than once a week if the last one matches the schema.
 			return nil
 		}
 	}
 
-	// Create the backup using VACUUM INTO
-	backupPath := fmt.Sprintf("%s-%s-%s", to, time.Now().Format("20060102.150405.000"), backupSuffix)
-	_, err = m.dbpool.ExecContext(context.Background(), "VACUUM INTO ?", backupPath)
-	if err != nil {
-		return fmt.Errorf("backup sqlite db: %v", err)
+	backupPath := fmt.Sprintf("%s-%s.%04d-%s", to, time.Now().Format("20060102.150405.000"), backupSeq.Add(1)%10000, backupSuffix)
+	if _, err = m.dbpool.ExecContext(context.Background(), "VACUUM INTO ?", backupPath); err != nil {
+		_ = os.Remove(backupPath)
+		return fmt.Errorf("backup sqlite db: %w", err)
 	}
 
-	// Delete old backups, keeping only the specified number
-	if len(matches) > keepCount-1 {
-		toDelete := matches[:len(matches)-keepCount+1]
-		for _, f := range toDelete {
-			if err := os.Remove(f); err != nil {
-				return fmt.Errorf("delete old backup %q: %w", f, err)
+	if keepCount > 0 && len(matches) > keepCount-1 {
+		for _, oldBackup := range matches[:len(matches)-keepCount+1] {
+			if err := os.Remove(oldBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
+				zap.L().Warn("failed to delete old backup", zap.String("backup_file", oldBackup), zap.Error(err))
 			}
 		}
 	}
-
 	return nil
 }
 
@@ -314,19 +262,19 @@ func (m *SqliteStore) Query(q oplog.Query, f func(*v1.Operation) error) error {
 	where, args := m.buildQueryWhereClause(q, true)
 	rows, err := m.dbpool.QueryContext(context.Background(), "SELECT operations.operation FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+where, args...)
 	if err != nil {
-		return fmt.Errorf("query: %v", err)
+		return fmt.Errorf("query: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var opBytes []byte
 		if err := rows.Scan(&opBytes); err != nil {
-			return fmt.Errorf("query: scan: %v", err)
+			return fmt.Errorf("query: scan: %w", err)
 		}
 
 		var op v1.Operation
 		if err := proto.Unmarshal(opBytes, &op); err != nil {
-			return fmt.Errorf("unmarshal operation bytes: %v", err)
+			return fmt.Errorf("unmarshal operation bytes: %w", err)
 		}
 		if err := f(&op); err != nil {
 			if errors.Is(err, oplog.ErrStopIteration) {
@@ -341,17 +289,17 @@ func (m *SqliteStore) Query(q oplog.Query, f func(*v1.Operation) error) error {
 
 func (m *SqliteStore) QueryMetadata(q oplog.Query, f func(oplog.OpMetadata) error) error {
 	where, args := m.buildQueryWhereClause(q, false)
-	rows, err := m.dbpool.QueryContext(context.Background(), "SELECT operations.id, operations.modno, operations.original_id, operations.flow_id, operations.original_flow_id, operations.status, operations.ogid, operation_groups.repo_id, operation_groups.repo_guid, operation_groups.plan_id FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+where, args...)
+	rows, err := m.dbpool.QueryContext(context.Background(), "SELECT operations.id, operations.modno, operations.original_id, operations.flow_id, operations.original_flow_id, operations.status, operations.ogid, operation_groups.repo_id, operation_groups.repo_guid, operation_groups.plan_id, operation_groups.instance_id FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+where, args...)
 	if err != nil {
-		return fmt.Errorf("query metadata: %v", err)
+		return fmt.Errorf("query metadata: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var meta oplog.OpMetadata
 		var ogid int64
-		if err := rows.Scan(&meta.ID, &meta.Modno, &meta.OriginalID, &meta.FlowID, &meta.OriginalFlowID, &meta.Status, &ogid, &meta.RepoID, &meta.RepoGUID, &meta.PlanID); err != nil {
-			return fmt.Errorf("query metadata: scan: %v", err)
+		if err := rows.Scan(&meta.ID, &meta.Modno, &meta.OriginalID, &meta.FlowID, &meta.OriginalFlowID, &meta.Status, &ogid, &meta.RepoID, &meta.RepoGUID, &meta.PlanID, &meta.InstanceID); err != nil {
+			return fmt.Errorf("query metadata: scan: %w", err)
 		}
 		if err := f(meta); err != nil {
 			if errors.Is(err, oplog.ErrStopIteration) {
@@ -381,13 +329,13 @@ func (m *SqliteStore) findOrCreateGroup(tx *sql.Tx, op *v1.Operation) (ogid int6
 
 	err = tx.QueryRowContext(context.Background(), "SELECT ogid FROM operation_groups WHERE instance_id = ? AND original_instance_keyid = ? AND repo_id = ? AND plan_id = ? AND repo_guid = ? LIMIT 1", op.InstanceId, op.OriginalInstanceKeyid, op.RepoId, op.PlanId, op.RepoGuid).Scan(&ogid)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("find operation group: %v", err)
+		return 0, fmt.Errorf("find operation group: %w", err)
 	}
 
 	if errors.Is(err, sql.ErrNoRows) {
 		err = tx.QueryRowContext(context.Background(), "INSERT INTO operation_groups (instance_id, original_instance_keyid, repo_id, plan_id, repo_guid) VALUES (?, ?, ?, ?, ?) RETURNING ogid", op.InstanceId, op.OriginalInstanceKeyid, op.RepoId, op.PlanId, op.RepoGuid).Scan(&ogid)
 		if err != nil {
-			return 0, fmt.Errorf("insert operation group: %v", err)
+			return 0, fmt.Errorf("insert operation group: %w", err)
 		}
 	}
 
@@ -398,26 +346,26 @@ func (m *SqliteStore) findOrCreateGroup(tx *sql.Tx, op *v1.Operation) (ogid int6
 func (m *SqliteStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operation, error)) error {
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return fmt.Errorf("transform: begin tx: %v", err)
+		return fmt.Errorf("transform: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
 	where, args := m.buildQueryWhereClause(q, true)
 	rows, err := tx.QueryContext(context.Background(), "SELECT operations.operation FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+where, args...)
 	if err != nil {
-		return fmt.Errorf("transform: query: %v", err)
+		return fmt.Errorf("transform: query: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var opBytes []byte
 		if err := rows.Scan(&opBytes); err != nil {
-			return fmt.Errorf("transform: scan: %v", err)
+			return fmt.Errorf("transform: scan: %w", err)
 		}
 
 		var op v1.Operation
 		if err := proto.Unmarshal(opBytes, &op); err != nil {
-			return fmt.Errorf("unmarshal operation bytes: %v", err)
+			return fmt.Errorf("unmarshal operation bytes: %w", err)
 		}
 
 		newOp, err := f(&op)
@@ -432,7 +380,7 @@ func (m *SqliteStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operat
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("transform: rows err: %v", err)
+		return fmt.Errorf("transform: rows err: %w", err)
 	}
 
 	return tx.Commit()
@@ -442,7 +390,7 @@ func (m *SqliteStore) addInternal(tx *sql.Tx, op ...*v1.Operation) error {
 	for _, o := range op {
 		ogid, err := m.findOrCreateGroup(tx, o)
 		if err != nil {
-			return fmt.Errorf("find ogid: %v", err)
+			return fmt.Errorf("find ogid: %w", err)
 		}
 
 		query := `INSERT INTO operations 
@@ -450,7 +398,7 @@ func (m *SqliteStore) addInternal(tx *sql.Tx, op ...*v1.Operation) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		bytes, err := proto.Marshal(o)
 		if err != nil {
-			return fmt.Errorf("marshal operation: %v", err)
+			return fmt.Errorf("marshal operation: %w", err)
 		}
 
 		_, err = tx.ExecContext(context.Background(), query, o.Id, ogid, o.OriginalId, o.OriginalFlowId, o.Modno, o.FlowId, o.UnixTimeStartMs, int64(o.Status), o.SnapshotId, bytes)
@@ -459,7 +407,7 @@ func (m *SqliteStore) addInternal(tx *sql.Tx, op ...*v1.Operation) error {
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				return fmt.Errorf("operation already exists %v: %w", o.Id, oplog.ErrExist)
 			}
-			return fmt.Errorf("add operation: %v", err)
+			return fmt.Errorf("add operation: %w", err)
 		}
 	}
 	return nil
@@ -468,7 +416,7 @@ func (m *SqliteStore) addInternal(tx *sql.Tx, op ...*v1.Operation) error {
 func (m *SqliteStore) Add(op ...*v1.Operation) error {
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return fmt.Errorf("add operation: begin tx: %v", err)
+		return fmt.Errorf("add operation: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -493,7 +441,7 @@ func (m *SqliteStore) Add(op ...*v1.Operation) error {
 func (m *SqliteStore) Set(op ...*v1.Operation) error {
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return fmt.Errorf("set operation: begin tx: %v", err)
+		return fmt.Errorf("set operation: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -537,7 +485,7 @@ func (m *SqliteStore) Set(op ...*v1.Operation) error {
 func (m *SqliteStore) Update(op ...*v1.Operation) error {
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return fmt.Errorf("update operation: begin tx: %v", err)
+		return fmt.Errorf("update operation: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -558,21 +506,21 @@ func (m *SqliteStore) updateInternal(tx *sql.Tx, preserveModno bool, op ...*v1.O
 		}
 		bytes, err := proto.Marshal(o)
 		if err != nil {
-			return fmt.Errorf("marshal operation: %v", err)
+			return fmt.Errorf("marshal operation: %w", err)
 		}
 
 		ogid, err := m.findOrCreateGroup(tx, o)
 		if err != nil {
-			return fmt.Errorf("find ogid: %v", err)
+			return fmt.Errorf("find ogid: %w", err)
 		}
 
 		res, err := tx.ExecContext(context.Background(), "UPDATE operations SET operation = ?, ogid = ?, start_time_ms = ?, flow_id = ?, snapshot_id = ?, modno = ?, original_id = ?, original_flow_id = ?, status = ? WHERE id = ?", bytes, ogid, o.UnixTimeStartMs, o.FlowId, o.SnapshotId, o.Modno, o.OriginalId, o.OriginalFlowId, int64(o.Status), o.Id)
 		if err != nil {
-			return fmt.Errorf("update operation: %v", err)
+			return fmt.Errorf("update operation: %w", err)
 		}
 		rowsAffected, err := res.RowsAffected()
 		if err != nil {
-			return fmt.Errorf("update operation: get rows affected: %v", err)
+			return fmt.Errorf("update operation: get rows affected: %w", err)
 		}
 		if rowsAffected == 0 {
 			return fmt.Errorf("couldn't update %d: %w", o.Id, oplog.ErrNotExist)
@@ -588,12 +536,12 @@ func (m *SqliteStore) Get(opID int64) (*v1.Operation, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, oplog.ErrNotExist
 		}
-		return nil, fmt.Errorf("get operation: %v", err)
+		return nil, fmt.Errorf("get operation: %w", err)
 	}
 
 	var op v1.Operation
 	if err := proto.Unmarshal(opBytes, &op); err != nil {
-		return nil, fmt.Errorf("unmarshal operation bytes: %v", err)
+		return nil, fmt.Errorf("unmarshal operation bytes: %w", err)
 	}
 
 	return &op, nil
@@ -602,7 +550,7 @@ func (m *SqliteStore) Get(opID int64) (*v1.Operation, error) {
 func (m *SqliteStore) Delete(opID ...int64) ([]*v1.Operation, error) {
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return nil, fmt.Errorf("delete operation: begin tx: %v", err)
+		return nil, fmt.Errorf("delete operation: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -616,7 +564,7 @@ func (m *SqliteStore) Delete(opID ...int64) ([]*v1.Operation, error) {
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("delete operation: commit: %v", err)
+		return nil, fmt.Errorf("delete operation: commit: %w", err)
 	}
 	return ops, nil
 }
@@ -637,7 +585,7 @@ func (m *SqliteStore) deleteHelper(tx *sql.Tx, opID ...int64) ([]*v1.Operation, 
 
 	rows, err := tx.QueryContext(context.Background(), "SELECT operations.operation FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+predicateStr, args...)
 	if err != nil {
-		return nil, fmt.Errorf("load operations for delete: %v", err)
+		return nil, fmt.Errorf("load operations for delete: %w", err)
 	}
 	defer rows.Close()
 
@@ -645,17 +593,17 @@ func (m *SqliteStore) deleteHelper(tx *sql.Tx, opID ...int64) ([]*v1.Operation, 
 	for rows.Next() {
 		var opBytes []byte
 		if err := rows.Scan(&opBytes); err != nil {
-			return nil, fmt.Errorf("load operations for delete: scan: %v", err)
+			return nil, fmt.Errorf("load operations for delete: scan: %w", err)
 		}
 
 		var op v1.Operation
 		if err := proto.Unmarshal(opBytes, &op); err != nil {
-			return nil, fmt.Errorf("unmarshal operation bytes: %v", err)
+			return nil, fmt.Errorf("unmarshal operation bytes: %w", err)
 		}
 		ops = append(ops, &op)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load operations for delete: rows err: %v", err)
+		return nil, fmt.Errorf("load operations for delete: rows err: %w", err)
 	}
 
 	if len(ops) != len(opID) {
@@ -665,11 +613,11 @@ func (m *SqliteStore) deleteHelper(tx *sql.Tx, opID ...int64) ([]*v1.Operation, 
 	// Delete the operations
 	res, err := tx.ExecContext(context.Background(), "DELETE FROM operations WHERE "+predicateStr, args...)
 	if err != nil {
-		return nil, fmt.Errorf("delete operations: %v", err)
+		return nil, fmt.Errorf("delete operations: %w", err)
 	}
 	rowsAffected, err := res.RowsAffected()
 	if err != nil {
-		return nil, fmt.Errorf("delete operations: get rows affected: %v", err)
+		return nil, fmt.Errorf("delete operations: get rows affected: %w", err)
 	}
 	if int(rowsAffected) != len(opID) {
 		return nil, fmt.Errorf("expected to delete %d operations, but deleted %d", len(opID), rowsAffected)

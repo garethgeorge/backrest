@@ -87,6 +87,90 @@ func TestResolveSchedule(t *testing.T) {
 			curTime:  now,
 			expected: time.Date(2023, 10, 31, 0, 0, 0, 0, time.Local),
 		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 1 * *",
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan still rejects impossible cron",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 30 2 *",
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan still rejects invalid cron",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "not a cron",
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with non-zero lastRan",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 1 * *",
+				},
+			},
+			lastRan:  time.Date(2023, 9, 15, 0, 0, 0, 0, time.Local),
+			curTime:  now,
+			expected: time.Date(2023, 10, 1, 0, 0, 0, 0, time.Local),
+		},
+		{
+			name: "MaxFrequencyDays - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_MaxFrequencyDays{
+					MaxFrequencyDays: 7,
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "MaxFrequencyHours - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_MaxFrequencyHours{
+					MaxFrequencyHours: 1,
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "Disabled - CLOCK_LAST_RUN_TIME with zero lastRan returns error",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Disabled{
+					Disabled: true,
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -328,11 +412,206 @@ func FuzzValidateSchedule(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, cron string) {
 		sched := &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: cron}}
+		now := time.Now()
 		if err := protoutil.ValidateSchedule(sched); err != nil {
 			return
 		}
-		// Anything that validates must also resolve and report a period without panicking.
-		_, _ = protoutil.ResolveSchedule(sched, time.Now(), time.Now())
-		_, _ = protoutil.NominalPeriod(sched, time.Now())
+		// Anything that validates must resolve without error or zero-time for standard
+		// clocks and for CLOCK_LAST_RUN_TIME with both zero and non-zero lastRan.
+		for _, tc := range []struct {
+			clock   v1.Schedule_Clock
+			lastRan time.Time
+		}{
+			{clock: v1.Schedule_CLOCK_DEFAULT, lastRan: now},
+			{clock: v1.Schedule_CLOCK_LOCAL, lastRan: now},
+			{clock: v1.Schedule_CLOCK_LAST_RUN_TIME, lastRan: now},
+			{clock: v1.Schedule_CLOCK_LAST_RUN_TIME, lastRan: time.Time{}},
+		} {
+			next, err := protoutil.ResolveSchedule(&v1.Schedule{
+				Clock:    tc.clock,
+				Schedule: &v1.Schedule_Cron{Cron: cron},
+			}, tc.lastRan, now)
+			require.NoError(t, err, "cron %q clock %v lastRan=%v", cron, tc.clock, tc.lastRan)
+			assert.False(t, next.IsZero(), "cron %q clock %v resolved to zero", cron, tc.clock)
+		}
+		// Exercise CLOCK_UTC and NominalPeriod to guard against panics; year-pinned or
+		// zone-boundary crons may validly cross 2099 in UTC or have <8 occurrences.
+		_, _ = protoutil.ResolveSchedule(&v1.Schedule{
+			Clock:    v1.Schedule_CLOCK_UTC,
+			Schedule: &v1.Schedule_Cron{Cron: cron},
+		}, now, now)
+		_, _ = protoutil.NominalPeriod(sched, now)
+	})
+}
+
+func TestValidateResolveScheduleContractAndBoundaries(t *testing.T) {
+	t.Run("validator_resolver_nominal_period_matrix", func(t *testing.T) {
+		now := time.Date(2025, 6, 15, 10, 0, 0, 0, time.Local)
+		lastRuns := []struct {
+			name    string
+			lastRan time.Time
+		}{
+			{name: "zero_last_ran", lastRan: time.Time{}},
+			{name: "prior_last_ran", lastRan: now.Add(-2 * time.Hour)},
+		}
+		clocks := []v1.Schedule_Clock{
+			v1.Schedule_CLOCK_DEFAULT,
+			v1.Schedule_CLOCK_LOCAL,
+			v1.Schedule_CLOCK_UTC,
+			v1.Schedule_CLOCK_LAST_RUN_TIME,
+		}
+		schedules := []struct {
+			name  string
+			sched *v1.Schedule
+		}{
+			{name: "MaxFrequencyHours_1", sched: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1}}},
+			{name: "MaxFrequencyHours_24", sched: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}},
+			{name: "MaxFrequencyDays_1", sched: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}}},
+			{name: "MaxFrequencyDays_30", sched: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 30}}},
+			{name: "Cron_every_minute", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "* * * * *"}}},
+			{name: "Cron_daily", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 * * *"}}},
+			{name: "Cron_monthly", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"}}},
+			{name: "Cron_dow_0", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 * * 0"}}},
+			{name: "Cron_dow_7", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 * * 7"}}},
+			{name: "Cron_dow_range_1_7", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 * * 1-7"}}},
+			{name: "Cron_nth_weekday", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 * * 1#1"}}},
+			{name: "Cron_last_dom", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 L * *"}}},
+			{name: "Cron_nearest_weekday", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 0 15W * *"}}},
+			{name: "Cron_alias_daily", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "@daily"}}},
+			{name: "Cron_alias_monthly", sched: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "@monthly"}}},
+		}
+
+		for _, s := range schedules {
+			for _, clock := range clocks {
+				for _, lr := range lastRuns {
+					sched := &v1.Schedule{
+						Clock:    clock,
+						Schedule: s.sched.Schedule,
+					}
+					require.NoError(t, protoutil.ValidateSchedule(sched), "%s/%v/%s", s.name, clock, lr.name)
+
+					next, err := protoutil.ResolveSchedule(sched, lr.lastRan, now)
+					require.NoError(t, err, "%s/%v/%s", s.name, clock, lr.name)
+					assert.False(t, next.IsZero(), "%s/%v/%s resolved to zero", s.name, clock, lr.name)
+					assert.NotZero(t, next.UnixMilli(), "%s/%v/%s resolved to Unix epoch 0", s.name, clock, lr.name)
+
+					period, err := protoutil.NominalPeriod(sched, now)
+					require.NoError(t, err, "%s/%v/%s nominal period", s.name, clock, lr.name)
+					assert.Greater(t, period, time.Duration(0), "%s/%v/%s period", s.name, clock, lr.name)
+				}
+			}
+		}
+	})
+
+	t.Run("boundary_inputs", func(t *testing.T) {
+		for _, clock := range []v1.Schedule_Clock{
+			v1.Schedule_CLOCK_LOCAL,
+			v1.Schedule_CLOCK_UTC,
+			v1.Schedule_CLOCK_LAST_RUN_TIME,
+		} {
+			_, err := protoutil.ResolveSchedule(&v1.Schedule{
+				Clock:    clock,
+				Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+			}, time.Time{}, time.Time{})
+			assert.Error(t, err, "zero curTime should fail under %v", clock)
+		}
+
+		laLoc, err := time.LoadLocation("America/Los_Angeles")
+		if err != nil {
+			t.Skipf("America/Los_Angeles timezone unavailable: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name        string
+			clock       v1.Schedule_Clock
+			cron        string
+			lastRan     time.Time
+			curTime     time.Time
+			wantNonZero bool
+		}{
+			{
+				name:        "unix_epoch_utc_monthly",
+				clock:       v1.Schedule_CLOCK_UTC,
+				cron:        "0 0 1 * *",
+				lastRan:     time.Unix(0, 0).UTC(),
+				curTime:     time.Unix(0, 0).UTC(),
+				wantNonZero: true,
+			},
+			{
+				name:        "unix_epoch_utc_every_minute",
+				clock:       v1.Schedule_CLOCK_UTC,
+				cron:        "* * * * *",
+				lastRan:     time.Unix(0, 0).UTC(),
+				curTime:     time.Unix(0, 0).UTC(),
+				wantNonZero: true,
+			},
+			{
+				name:        "unix_epoch_la_last_run_monthly",
+				clock:       v1.Schedule_CLOCK_LAST_RUN_TIME,
+				cron:        "0 0 1 * *",
+				lastRan:     time.Unix(0, 0).In(laLoc),
+				curTime:     time.Unix(0, 0).In(laLoc),
+				wantNonZero: true,
+			},
+			{
+				name:        "unix_epoch_la_last_run_every_minute",
+				clock:       v1.Schedule_CLOCK_LAST_RUN_TIME,
+				cron:        "* * * * *",
+				lastRan:     time.Unix(0, 0).In(laLoc),
+				curTime:     time.Unix(0, 0).In(laLoc),
+				wantNonZero: true,
+			},
+			{
+				name:    "pre_1970_last_run_time",
+				clock:   v1.Schedule_CLOCK_LAST_RUN_TIME,
+				cron:    "0 0 1 * *",
+				lastRan: time.Date(1960, 6, 15, 12, 0, 0, 0, time.UTC),
+				curTime: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			},
+		} {
+			next, err := protoutil.ResolveSchedule(&v1.Schedule{
+				Clock:    tc.clock,
+				Schedule: &v1.Schedule_Cron{Cron: tc.cron},
+			}, tc.lastRan, tc.curTime)
+			require.NoError(t, err, tc.name)
+			assert.False(t, next.IsZero(), tc.name)
+			if tc.wantNonZero {
+				assert.NotZero(t, next.UnixMilli(), tc.name)
+			}
+		}
+
+		// Leap day: Feb 29, 2024 and skipping to Feb 29, 2028.
+		nextLeap, err := protoutil.ResolveSchedule(&v1.Schedule{
+			Clock:    v1.Schedule_CLOCK_UTC,
+			Schedule: &v1.Schedule_Cron{Cron: "0 0 29 2 *"},
+		}, time.Time{}, time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC), nextLeap)
+
+		nextLeap2, err := protoutil.ResolveSchedule(&v1.Schedule{
+			Clock:    v1.Schedule_CLOCK_UTC,
+			Schedule: &v1.Schedule_Cron{Cron: "0 0 29 2 *"},
+		}, time.Time{}, time.Date(2024, 2, 29, 1, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC), nextLeap2)
+
+		// DST transitions in America/Los_Angeles (2024-03-10 spring forward, 2024-11-03 fall back).
+		springFrom := time.Date(2024, 3, 10, 1, 0, 0, 0, laLoc)
+		for _, cron := range []string{"30 2 * * *", "0 3 * * *"} {
+			next, err := protoutil.ResolveSchedule(&v1.Schedule{
+				Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{Cron: cron},
+			}, springFrom, springFrom)
+			require.NoError(t, err, "spring forward %s", cron)
+			assert.True(t, next.After(springFrom), "spring forward %s: %v <= %v", cron, next, springFrom)
+		}
+
+		fallFrom := time.Date(2024, 11, 3, 0, 30, 0, 0, laLoc)
+		fallNext, err := protoutil.ResolveSchedule(&v1.Schedule{
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+			Schedule: &v1.Schedule_Cron{Cron: "30 1 * * *"},
+		}, fallFrom, fallFrom)
+		require.NoError(t, err)
+		assert.True(t, fallNext.After(fallFrom), "fall back: %v <= %v", fallNext, fallFrom)
 	})
 }

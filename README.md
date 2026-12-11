@@ -82,9 +82,29 @@ Flags go after `--`:
 # Bind to all interfaces (default: 127.0.0.1:9898)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --allow-remote-access
 
-# Uninstall (removes service, autostart entry, and /usr/local/bin/backrest)
+# Install the binary into a custom directory (or set BACKREST_BIN_DIR)
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --bin-dir "$HOME/.local/bin"
+
+# Install a specific release or beta prerelease tag (or set BACKREST_VERSION)
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --version v1.15.0-beta.1
+
+# Uninstall (removes service, autostart entry, and installed binary)
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
+
+### SteamOS / Read-Only `/usr`
+
+On systems where `/usr/local/bin` is read-only (such as SteamOS), pass `--bin-dir "$HOME/.local/bin"` (or set `BACKREST_BIN_DIR="$HOME/.local/bin"`) so the binary installs to your home directory:
+
+```sh
+# Rootless tray install (no sudo required):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --experimental-linux-tray --bin-dir "$HOME/.local/bin"
+
+# Or system service install (uses sudo only for systemd unit):
+curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --no-tray --bin-dir "$HOME/.local/bin"
+```
+
+If `~/.local/bin` is not already in your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile (e.g. `~/.bashrc`).
 
 The service runs as your user by default (so config and data live under your `$HOME`). To install as `root` instead, pass `--root`. After install, access Backrest at `http://localhost:9898`.
 
@@ -97,12 +117,13 @@ The service runs as your user by default (so config and data live under your `$H
 
 ```sh
 brew tap garethgeorge/homebrew-backrest-tap
+brew trust garethgeorge/backrest-tap
 brew install backrest
 brew services start backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest`.
+> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
 
 ### Arch Linux (AUR)
 
@@ -118,11 +139,11 @@ sudo systemctl enable --now backrest@$USER.service
 Image: `ghcr.io/garethgeorge/backrest` (also on [Docker Hub](https://hub.docker.com/r/garethgeorge/backrest)).
 - Includes rclone and common Unix utilities
 - For a minimal image, use `ghcr.io/garethgeorge/backrest:scratch`
+- For prerelease/beta testing, use `:beta`, `:beta-scratch`, `:beta-flock`, or a pinned prerelease tag (e.g. `:v1.15.0-beta.1`)
 
 ### Docker Compose
 
 ```yaml
-version: "3.8"
 services:
   backrest:
     image: ghcr.io/garethgeorge/backrest:latest
@@ -160,25 +181,31 @@ Download the Windows installer for your architecture from the [releases page](ht
 
 ## Environment Variables (Unix)
 
-| Variable                   | Description                 | Default                                                                                                             |
-| -------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `BACKREST_PORT`            | Port to bind to             | 127.0.0.1:9898 (or 0.0.0.0:9898 for the docker images)                                                              |
-| `BACKREST_CONFIG`          | Path to config file         | `$HOME/.config/backrest/config.json`<br>(or, if `$XDG_CONFIG_HOME` is set, `$XDG_CONFIG_HOME/backrest/config.json`) |
-| `BACKREST_DATA`            | Path to the data directory  | `$HOME/.local/share/backrest`<br>(or, if `$XDG_DATA_HOME` is set, `$XDG_DATA_HOME/backrest`)                        |
-| `BACKREST_RESTIC_COMMAND`  | Path to restic binary       | Defaults to a Backrest managed version of restic at `$XDG_DATA_HOME/backrest/restic-x.x.x`                          |
-| `BACKREST_STATUS_ENDPOINT` | Enable `/statusz` endpoint  | `false`                                                                                                             |
-| `XDG_CACHE_HOME`           | Path to the cache directory |                                                                                                                     |
+| Variable                  | Description                 | Default                                                                                                             |
+| ------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `BACKREST_PORT`           | Port to bind to             | 127.0.0.1:9898 (or 0.0.0.0:9898 for the docker images)                                                              |
+| `BACKREST_CONFIG`         | Path to config file         | `$HOME/.config/backrest/config.json`<br>(or, if `$XDG_CONFIG_HOME` is set, `$XDG_CONFIG_HOME/backrest/config.json`) |
+| `BACKREST_DATA`           | Path to the data directory  | `$HOME/.local/share/backrest`<br>(or, if `$XDG_DATA_HOME` is set, `$XDG_DATA_HOME/backrest`)                        |
+| `BACKREST_RESTIC_COMMAND` | Path to restic binary       | Defaults to a Backrest managed version of restic at `$XDG_DATA_HOME/backrest/restic-x.x.x`                          |
+| `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                                                                      |
+| `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic at `$XDG_DATA_HOME/backrest/rustic` when enabled            |
+| `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                                               |
+| `BACKREST_STATUS_ENDPOINT` | Enable the unauthenticated `/statusz` endpoint | `false`                                                                                        |
+| `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                                                     |
 
 ## Environment Variables (Windows)
 
-| Variable                   | Description                 | Default                                                                                    |
-| -------------------------- | --------------------------- | ------------------------------------------------------------------------------------------ |
-| `BACKREST_PORT`            | Port to bind to             | 127.0.0.1:9898                                                                             |
-| `BACKREST_CONFIG`          | Path to config file         | `%appdata%\backrest\config.json`                                                           |
-| `BACKREST_DATA`            | Path to the data directory  | `%appdata%\backrest\data`                                                                  |
-| `BACKREST_RESTIC_COMMAND`  | Path to restic binary       | Defaults to a Backrest managed version of restic in `C:\Program Files\restic\restic-x.x.x` |
-| `BACKREST_STATUS_ENDPOINT` | Enable `/statusz` endpoint  | `false`                                                                                    |
-| `XDG_CACHE_HOME`           | Path to the cache directory |                                                                                            |
+| Variable                  | Description                 | Default                                                                                    |
+| ------------------------- | --------------------------- | ------------------------------------------------------------------------------------------ |
+| `BACKREST_PORT`           | Port to bind to             | 127.0.0.1:9898                                                                             |
+| `BACKREST_CONFIG`         | Path to config file         | `%appdata%\backrest\config.json`                                                           |
+| `BACKREST_DATA`           | Path to the data directory  | `%appdata%\backrest\data`                                                                  |
+| `BACKREST_RESTIC_COMMAND` | Path to restic binary       | Defaults to a Backrest managed version of restic in `C:\Program Files\restic\restic-x.x.x` |
+| `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                            |
+| `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic in `$BACKREST_DATA\rustic.exe` when enabled |
+| `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                  |
+| `BACKREST_STATUS_ENDPOINT` | Enable the unauthenticated `/statusz` endpoint | `false`                                                           |
+| `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                            |
 
 
 # Development
@@ -202,7 +229,7 @@ All build dependencies are defined in `shell.nix` and can be activated automatic
 
 If you prefer not to use Nix, install the following manually:
 
-- [Go](https://go.dev/) 1.24 or greater
+- [Go](https://go.dev/) 1.26 or greater
 - [Node.js](https://nodejs.org/en) 20.x and [pnpm](https://pnpm.io/) 9
 - [goreleaser](https://github.com/goreleaser/goreleaser) `go install github.com/goreleaser/goreleaser/v2@latest`
 

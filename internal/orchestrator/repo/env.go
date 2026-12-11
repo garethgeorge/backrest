@@ -1,18 +1,13 @@
 package repo
 
-import (
-	"os"
-	"regexp"
-)
+import "github.com/garethgeorge/backrest/internal/secret"
 
-var (
-	envVarSubstRegex = regexp.MustCompile(`\${[^}]*}`)
-)
-
-// ExpandEnv expands environment variables of the form ${VAR} in a string.
+// ExpandEnv expands ${VAR} and ${file:/path} secret references in s, returning
+// s unchanged if expansion fails. Prefer secret.Expand when errors should be surfaced.
 func ExpandEnv(s string) string {
-	return envVarSubstRegex.ReplaceAllStringFunc(s, func(match string) string {
-		e, _ := os.LookupEnv(match[2 : len(match)-1])
-		return e
-	})
+	expanded, err := secret.Expand(s)
+	if err != nil {
+		return s
+	}
+	return expanded
 }

@@ -222,4 +222,5 @@ type OpMetadata struct {
 	RepoID         string
 	RepoGUID       string
 	PlanID         string
+	InstanceID     string
 }

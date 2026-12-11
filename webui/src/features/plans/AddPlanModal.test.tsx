@@ -1,16 +1,17 @@
 import React, { useEffect } from "react";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "./AddPlanModal";
 import { renderWithProviders } from "../../test/render";
-import { makeConfig, makePlan, makeRepo } from "../../test/proto";
+import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
+import type { CapabilitiesResponse } from "../../../gen/ts/v1/service_pb";
 import type { Config, Plan } from "../../../gen/ts/v1/config_pb";
 
 // --- Harness -----------------------------------------------------------------
@@ -40,13 +41,14 @@ const renderModal = (opts: {
   config: Config;
   template?: Plan | null;
   onSaveOverride?: (plan: Plan) => Promise<void>;
+  capabilities?: CapabilitiesResponse | null;
 }) =>
   renderWithProviders(
     <ModalHarness
       template={opts.template ?? null}
       onSaveOverride={opts.onSaveOverride}
     />,
-    { config: opts.config },
+    { config: opts.config, capabilities: opts.capabilities },
   );
 
 // --- Field helpers -----------------------------------------------------------
@@ -332,5 +334,124 @@ describe("AddPlanModal", () => {
     expect(setConfig).not.toHaveBeenCalled();
     // ...and the modal remains open.
     expect(screen.getByText(m.app_menu_add_plan())).toBeInTheDocument();
+  });
+
+  it("enables path autocompletion on Excludes and Case-insensitive Excludes inputs", async () => {
+    vi.mocked(backrestService.pathAutocomplete).mockImplementation(
+      async (req: any) => {
+        if (req?.value === "/var/") {
+          return create(StringListSchema, { values: ["log", "cache"] });
+        }
+        if (req?.value === "/tmp/") {
+          return create(StringListSchema, { values: ["scratch"] });
+        }
+        return create(StringListSchema, { values: [] });
+      },
+    );
+    vi.mocked(backrestService.setConfig).mockImplementation(async (c: any) => c);
+
+    const config = configWithRepo();
+    renderModal({ config });
+    const user = newUser();
+
+    await screen.findByText(m.app_menu_add_plan());
+    await typeName(user, config, "excl-plan");
+    await selectRepo(user, "r1");
+    await addPath(user, "/home");
+
+    const excludesGroup = screen.getByRole("group", {
+      name: m.add_plan_modal_field_excludes(),
+    });
+    await user.click(
+      within(excludesGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const excludesInput = within(excludesGroup).getByRole("combobox");
+    excludesInput.focus();
+    await user.paste("/var");
+    await waitFor(() => expect(excludesInput).toHaveValue("/var"));
+    await user.paste("/");
+    await waitFor(() =>
+      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+        value: "/var/",
+      }),
+    );
+    await user.click(await screen.findByRole("option", { name: "/var/log" }));
+    expect(excludesInput).toHaveValue("/var/log");
+
+    const iexcludesGroup = screen.getByRole("group", {
+      name: m.add_plan_modal_field_iexcludes(),
+    });
+    await user.click(
+      within(iexcludesGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
+    iexcludesInput.focus();
+    await user.paste("/tmp");
+    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp"));
+    await user.paste("/");
+    await waitFor(() =>
+      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+        value: "/tmp/",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "/tmp/scratch" }),
+    );
+    expect(iexcludesInput).toHaveValue("/tmp/scratch");
+
+    await submit(user);
+    await waitFor(() =>
+      expect(backrestService.setConfig).toHaveBeenCalledTimes(1),
+    );
+    const savedConfig = vi.mocked(backrestService.setConfig).mock
+      .calls[0][0] as Config;
+    expect(savedConfig.plans[0].excludes).toEqual(["/var/log"]);
+    expect(savedConfig.plans[0].iexcludes).toEqual(["/tmp/scratch"]);
+  });
+
+  it("renders read-only view mode when configReadOnly is true while preserving JSON preview and close", async () => {
+    const plan = makePlan({ id: "daily-plan", repo: "r1", paths: ["/data"] });
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [plan],
+    });
+    renderModal({
+      config,
+      template: plan,
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+    const user = newUser();
+
+    expect(
+      await screen.findByText(m.add_plan_modal_title_view()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("external-config-modal-banner"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("add-plan-submit")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: m.add_plan_modal_button_delete() }),
+    ).not.toBeInTheDocument();
+
+    const nameEl = screen.getByTestId("add-plan-name");
+    expect(nameEl.closest("fieldset")).toBeDisabled();
+
+    await user.click(screen.getByText(m.add_plan_modal_preview_json()));
+    expect(screen.getByText(/"id": "daily-plan"/)).toBeInTheDocument();
+
+    const closeButtons = screen.getAllByRole("button", {
+      name: m.button_close(),
+    });
+    expect(closeButtons.length).toBeGreaterThanOrEqual(1);
+    await user.click(closeButtons[closeButtons.length - 1]);
+    await waitFor(() =>
+      expect(
+        screen.queryByText(m.add_plan_modal_title_view()),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

@@ -11,7 +11,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Backrest</string>
 	<key>CFBundleVersion</key>
-	<string>__VERSION__</string>
+	<string>__BUNDLE_VERSION__</string>
 	<key>CFBundleShortVersionString</key>
 	<string>__VERSION__</string>
 	<key>CFBundlePackageType</key>

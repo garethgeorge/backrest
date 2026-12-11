@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import {
   getLocale,
+  isLocale,
   setLocale,
   locales,
   // @ts-ignore
@@ -30,8 +31,8 @@ export const useUserPreferences = () => {
       return next;
     });
 
-    if (key === "language") {
-      setLocale(value as string, { reload: false });
+    if (key === "language" && isLocale(value)) {
+      setLocale(value, { reload: false });
     }
   };
 
@@ -39,7 +40,7 @@ export const useUserPreferences = () => {
   useEffect(() => {
     if (
       preferences.language &&
-      locales.includes(preferences.language) &&
+      isLocale(preferences.language) &&
       preferences.language !== getLocale()
     ) {
       setLocale(preferences.language, { reload: false });

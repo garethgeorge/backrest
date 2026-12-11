@@ -36,7 +36,13 @@ cp "$BINARY" "$APP_DIR/Contents/MacOS/backrest"
 chmod +x "$APP_DIR/Contents/MacOS/backrest"
 
 # Generate Info.plist with version
-sed "s|__VERSION__|$VERSION|g" "$SCRIPT_DIR/Info.plist" > "$APP_DIR/Contents/Info.plist"
+# CFBundleVersion must be strictly numeric (X.Y.Z), while CFBundleShortVersionString can carry -beta.N.
+BUNDLE_VERSION="${VERSION%%[-+]*}"
+if [[ ! "$BUNDLE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    BUNDLE_VERSION="0.0.0"
+fi
+sed -e "s|__VERSION__|$VERSION|g" -e "s|__BUNDLE_VERSION__|$BUNDLE_VERSION|g" \
+    "$SCRIPT_DIR/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
 # Generate .icns from the PNG icon
 ICON_PNG="$SCRIPT_DIR/icon.png"
@@ -62,8 +68,20 @@ else
     echo "Warning: icon.png not found at $ICON_PNG, bundling without icon"
 fi
 
-# Ad-hoc sign so macOS shows "unverified developer" instead of "damaged"
-codesign --force --deep -s - "$APP_DIR"
+if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+    echo "Signing $APP_DIR with Developer ID identity: $MACOS_SIGNING_IDENTITY"
+    # Sign inside-out (binary first, then outer .app bundle) with Hardened Runtime + secure timestamp
+    codesign --force --options runtime --timestamp \
+        --sign "$MACOS_SIGNING_IDENTITY" \
+        "$APP_DIR/Contents/MacOS/backrest"
+    codesign --force --options runtime --timestamp \
+        --sign "$MACOS_SIGNING_IDENTITY" \
+        "$APP_DIR"
+    codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+else
+    # Ad-hoc sign so macOS shows "unverified developer" instead of "damaged"
+    codesign --force --deep -s - "$APP_DIR"
+fi
 
 echo "Created $APP_DIR (version: $VERSION)"
 echo "To run: open $APP_DIR"

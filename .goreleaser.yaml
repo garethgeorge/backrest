@@ -11,13 +11,27 @@ before:
     - sh -c "GOOS=windows BACKREST_BUILD_VERSION={{.Version}} go generate ./..."
 
 builds:
-  - id: other
+  - id: darwin
     main: ./cmd/backrest
     binary: backrest
     env:
       - CGO_ENABLED=0
     goos:
       - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+    hooks:
+      post:
+        - sh -c 'if [ -n "${MACOS_PREBUILT_CLI_DIR:-}" ]; then cp "${MACOS_PREBUILT_CLI_DIR}/backrest_{{ .Os }}_{{ .Arch }}" "{{ .Path }}" && chmod +x "{{ .Path }}"; fi'
+  - id: freebsd
+    main: ./cmd/backrest
+    binary: backrest
+    env:
+      - CGO_ENABLED=0
+    goos:
       - freebsd
     goarch:
       - amd64
@@ -31,6 +45,26 @@ builds:
       - CGO_ENABLED=0
     tags:
       - tray
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+      - arm
+      - "386"
+    goarm:
+      - 6
+      - 7
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+  - id: linux-flock
+    main: ./cmd/backrest
+    binary: backrest
+    env:
+      - CGO_ENABLED=0
+    tags:
+      - tray
+      - sqlite3_flock
     goos:
       - linux
     goarch:
@@ -78,7 +112,8 @@ builds:
 archives:
   - id: default
     ids:
-      - other
+      - darwin
+      - freebsd
       - linux
       - windows
     formats:
@@ -107,10 +142,12 @@ dockers_v2:
       - "garethgeorge/backrest"
       - "ghcr.io/garethgeorge/backrest"
     tags:
-      - latest
-      - latest-alpine
-      - v{{ .Major }}
-      - v{{ .Major }}.{{ .Minor }}
+      - "{{ if not .Prerelease }}latest{{ end }}"
+      - "{{ if not .Prerelease }}latest-alpine{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if .Prerelease }}beta{{ end }}"
+      - "{{ if .Prerelease }}beta-alpine{{ end }}"
       - "{{ .Tag }}"
       - "{{ .Tag }}-alpine"
     dockerfile: Dockerfile.alpine
@@ -133,9 +170,10 @@ dockers_v2:
       - garethgeorge/backrest
       - ghcr.io/garethgeorge/backrest
     tags:
-      - scratch
-      - v{{ .Major }}-scratch
-      - v{{ .Major }}.{{ .Minor }}-scratch
+      - "{{ if not .Prerelease }}scratch{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}-scratch{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}-scratch{{ end }}"
+      - "{{ if .Prerelease }}beta-scratch{{ end }}"
       - "{{ .Tag }}-scratch"
     dockerfile: Dockerfile.scratch
     flags:
@@ -152,8 +190,34 @@ dockers_v2:
       - linux/arm/v7
       - linux/386
 
+  - id: flock
+    images:
+      - garethgeorge/backrest
+      - ghcr.io/garethgeorge/backrest
+    tags:
+      - "{{ if not .Prerelease }}flock{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}-flock{{ end }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}-flock{{ end }}"
+      - "{{ if .Prerelease }}beta-flock{{ end }}"
+      - "{{ .Tag }}-flock"
+    dockerfile: Dockerfile.alpine
+    flags:
+      - "--pull"
+      # provenance attestations break the multi-arch manifest for armv6/armv7/386
+      - "--provenance=false"
+    ids:
+      - linux-flock
+      - docker-entrypoint
+    platforms:
+      - linux/amd64
+      - linux/arm64
+      - linux/arm/v6
+      - linux/arm/v7
+      - linux/386
+
 brews:
   - name: backrest
+    skip_upload: auto
     ids:
       - default
     homepage: https://github.com/garethgeorge/backrest
@@ -173,6 +237,7 @@ brews:
 
     service: |
       run opt_bin/"backrest"
+      environment_variables PATH: std_service_path_env
       error_log_path var/"log/backrest.log"
       log_path var/"log/backrest.log"
 
@@ -187,3 +252,5 @@ release:
   github:
     owner: garethgeorge
     name: backrest
+  prerelease: auto
+  make_latest: "{{ if .Prerelease }}false{{ else }}true{{ end }}"

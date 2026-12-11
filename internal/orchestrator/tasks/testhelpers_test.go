@@ -5,6 +5,7 @@ import (
 	"io"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
@@ -15,6 +16,7 @@ type fakeRepoOrchestrator struct {
 
 	backupResult *restic.BackupProgressEntry
 	backupErr    error
+	onBackup     func(plan *v1.Plan, paths []string)
 
 	forgetResult []*v1.ResticSnapshot
 	forgetErr    error
@@ -44,14 +46,17 @@ func (f *fakeRepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 	return f.unlockErr
 }
 
-func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, dryRun bool, cb func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
+func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, cb func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
+	if f.onBackup != nil {
+		f.onBackup(plan, paths)
+	}
 	if cb != nil && f.backupResult != nil {
 		cb(f.backupResult)
 	}
 	return f.backupResult, f.backupErr
 }
 
-func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...restic.GenericOption) ([]*v1.ResticSnapshot, error) {
+func (f *fakeRepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error) {
 	return f.forgetResult, f.forgetErr
 }
 

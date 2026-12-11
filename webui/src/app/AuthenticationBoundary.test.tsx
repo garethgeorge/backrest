@@ -1,3 +1,4 @@
+import React from "react";
 import { act, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as m from "../paraglide/messages";
@@ -7,6 +8,7 @@ import { backrestService } from "../api/client";
 import {
   connectError,
   Code,
+  makeCapabilities,
   makeConfig,
   makeFirstRunConfig,
 } from "../test/proto";
@@ -61,6 +63,27 @@ describe("AuthenticationBoundary", () => {
     // The config is still stored, so (with statefulConfig) children also render.
     expect(setConfig).toHaveBeenCalledWith(config);
     expect(screen.getByTestId("content")).toBeInTheDocument();
+  });
+
+  it("does not auto-open the settings modal when configReadOnly is true", async () => {
+    const config = makeFirstRunConfig();
+    vi.mocked(backrestService.getConfig).mockResolvedValue(config);
+    vi.mocked(backrestService.getCapabilities).mockResolvedValue(
+      makeCapabilities({ configReadOnly: true }),
+    );
+
+    const { setConfig } = renderWithProviders(
+      <AuthenticationBoundary>
+        <Child />
+      </AuthenticationBoundary>,
+      { statefulConfig: true },
+    );
+
+    expect(await screen.findByTestId("content")).toBeInTheDocument();
+    expect(setConfig).toHaveBeenCalledWith(config);
+    expect(
+      screen.queryByTestId("settings-modal-sentinel"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the login modal and hides children on an Unauthenticated error", async () => {
@@ -138,6 +161,37 @@ describe("AuthenticationBoundary", () => {
       expect(screen.getByTestId("content")).toBeInTheDocument();
       // 3 attempts: fail, fail, succeed.
       expect(backrestService.getConfig).toHaveBeenCalledTimes(3);
+    });
+
+    it("aborts pending retries and timers on unmount (StrictMode safe)", async () => {
+      vi.useFakeTimers();
+      vi.mocked(backrestService.getConfig).mockRejectedValue(
+        connectError(Code.Unavailable),
+      );
+
+      const { unmount } = renderWithProviders(
+        <React.StrictMode>
+          <AuthenticationBoundary>
+            <Child />
+          </AuthenticationBoundary>
+        </React.StrictMode>,
+        { statefulConfig: true },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const callsBeforeUnmount = vi.mocked(backrestService.getConfig).mock.calls
+        .length;
+      unmount();
+
+      // Advancing past all retry windows must not trigger further attempts or error toasts.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(backrestService.getConfig).toHaveBeenCalledTimes(
+        callsBeforeUnmount,
+      );
     });
   });
 });

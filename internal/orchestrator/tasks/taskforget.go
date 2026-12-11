@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/protoutil"
-	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -21,7 +19,7 @@ import (
 func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at time.Time) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   "forget",
+			TaskType:   TaskTypeForget,
 			TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,
@@ -41,12 +39,16 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			plan, err := runner.GetPlan(t.PlanID())
 			if err != nil {
-				return fmt.Errorf("get plan %q: %w", t.PlanID(), err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get plan %q: %w", t.PlanID(), err), v1.Hook_CONDITION_FORGET_ERROR)
+			}
+
+			if protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
+				return forgetHelper(ctx, st, runner, plan.Retention)
 			}
 
 			tags := []string{repo.TagForPlan(t.PlanID())}
 			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID()); err != nil {
-				return fmt.Errorf("check legacy compat mode: %w", err)
+				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("check legacy compat mode: %w", err), v1.Hook_CONDITION_FORGET_ERROR)
 			} else if !compat {
 				tags = append(tags, repo.TagForInstance(runner.Config().Instance))
 			} else {
@@ -56,8 +58,8 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			}
 
 			return forgetHelper(ctx, st, runner, plan.Retention,
-				restic.WithFlags("--tag", strings.Join(tags, ",")),
-				restic.WithFlags("--group-by", ""),
+				repo.WithTags(tags...),
+				repo.WithGroupBy(""),
 			)
 		},
 	}
@@ -74,7 +76,7 @@ type ScheduledForgetTask struct {
 func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
 	return &ScheduledForgetTask{
 		BaseTask: BaseTask{
-			TaskType:   "scheduled_forget",
+			TaskType:   TaskTypeScheduledForget,
 			TaskName:   fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,
@@ -149,11 +151,15 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 		return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get repo %q: %w", t.RepoID(), err), v1.Hook_CONDITION_FORGET_ERROR)
 	}
 
-	err = forgetHelper(ctx, st, runner, repoProto.GetForgetPolicy().GetRetention(),
-		restic.WithFlags("--group-by", "tags"),
-	)
-	if err != nil {
+	policy := repoProto.GetForgetPolicy().GetRetention()
+	if err := forgetHelper(ctx, st, runner, policy,
+		repo.WithGroupBy("tags"),
+	); err != nil {
 		return err
+	}
+
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		return nil
 	}
 
 	// Schedule a stats task after successful forget
@@ -165,9 +171,21 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 }
 
 // forgetHelper contains the shared logic for running a forget operation.
-// It handles unlock, hooks, calling restic forget, and marking forgotten snapshots in the oplog.
-func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...restic.GenericOption) error {
+// It handles unlock, hooks, calling forget, and marking forgotten snapshots in the oplog.
+func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...repo.Option) error {
 	t := st.Task
+
+	if protoutil.IsRetentionPolicyKeepAll(policy) {
+		if st.Op != nil {
+			st.Op.Op = &v1.Operation_OperationForget{
+				OperationForget: &v1.OperationForget{
+					Policy: policy,
+				},
+			}
+		}
+		runner.Logger(ctx).Debug("skipping forget, retention policy is keep-all")
+		return nil
+	}
 
 	notifyError := func(err error) error {
 		return NotifyError(ctx, runner, t.Name(), err, v1.Hook_CONDITION_FORGET_ERROR)
@@ -178,14 +196,14 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 		return notifyError(fmt.Errorf("get repo %q: %w", t.RepoID(), err))
 	}
 
-	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
-	}
-
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_START,
 	}, HookVars{}); err != nil {
 		return notifyError(fmt.Errorf("forget start hook: %w", err))
+	}
+
+	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
+		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
 	}
 
 	forgot, err := r.Forget(ctx, policy, opts...)
@@ -196,7 +214,9 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 			Policy: policy,
 		},
 	}
-	st.Op.Op = forgetOp
+	if st.Op != nil {
+		st.Op.Op = forgetOp
+	}
 
 	// Mark forgotten snapshots in the oplog
 	var ops []*v1.Operation
@@ -215,7 +235,10 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	l.Sugar().Debugf("found %v snapshots were forgotten, marking this in oplog", len(ops))
 
 	for _, op := range ops {
-		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok {
+		if indexOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok && !indexOp.OperationIndexSnapshot.GetForgot() {
+			if indexOp.OperationIndexSnapshot == nil {
+				indexOp.OperationIndexSnapshot = &v1.OperationIndexSnapshot{}
+			}
 			indexOp.OperationIndexSnapshot.Forgot = true
 			if e := runner.UpdateOperation(op); e != nil {
 				err = multierror.Append(err, fmt.Errorf("mark index snapshot %v as forgotten: %w", op.Id, e))
@@ -230,7 +253,7 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	if e := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_FORGET_SUCCESS,
 	}, HookVars{}); e != nil {
-		return fmt.Errorf("forget end hook: %w", e)
+		return PostCompletionHookError(l, "forget end hook", e)
 	}
 
 	return nil

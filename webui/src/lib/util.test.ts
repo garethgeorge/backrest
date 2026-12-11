@@ -1,5 +1,13 @@
+// @vitest-environment node
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { debounce, groupBy, keyBy, namePattern } from "./util";
+import {
+  debounce,
+  getAtPath,
+  groupBy,
+  keyBy,
+  namePattern,
+  setAtPath,
+} from "./util";
 
 describe("debounce", () => {
   beforeEach(() => {
@@ -121,5 +129,36 @@ describe("namePattern", () => {
 
   it.each(["a b", "a/b", "", "a@b", "a:b", "a#b"])("rejects %s", (value) => {
     expect(namePattern.test(value)).toBe(false);
+  });
+});
+
+describe("getAtPath and setAtPath", () => {
+  it("reads nested paths and returns undefined for missing or nullish segments", () => {
+    const obj = { a: { b: { c: 42 } }, empty: null, flag: false };
+    expect(getAtPath(obj, ["a", "b", "c"])).toBe(42);
+    expect(getAtPath(obj, ["flag"])).toBe(false);
+    expect(getAtPath(obj, ["a", "missing", "c"])).toBeUndefined();
+    expect(getAtPath(obj, ["empty", "x"])).toBeUndefined();
+    expect(getAtPath(undefined, ["a"])).toBeUndefined();
+  });
+
+  it("immutably sets nested values without mutating the original object or siblings", () => {
+    const original = {
+      a: { b: 1, untouched: { x: 10 } },
+      sibling: { y: 20 },
+    };
+    const updated = setAtPath(original, ["a", "b"], 2);
+
+    expect(updated).not.toBe(original);
+    expect(updated.a).not.toBe(original.a);
+    expect(updated.a.b).toBe(2);
+    expect(original.a.b).toBe(1);
+    expect(updated.a.untouched).toBe(original.a.untouched);
+    expect(updated.sibling).toBe(original.sibling);
+  });
+
+  it("creates intermediate objects along missing paths", () => {
+    const updated = setAtPath({} as any, ["auth", "users"], ["alice"]);
+    expect(updated).toEqual({ auth: { users: ["alice"] } });
   });
 });

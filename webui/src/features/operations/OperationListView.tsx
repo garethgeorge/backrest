@@ -29,6 +29,8 @@ export const OperationListView = ({
   displayHooksInline,
   filter,
   showDelete,
+  inFlowContext,
+  preserveOrder,
 }: React.PropsWithoutRef<{
   req?: GetOperationsRequest;
   useOperations?: Operation[]; // exact set of operations to display; no filtering will be applied.
@@ -36,13 +38,18 @@ export const OperationListView = ({
   displayHooksInline?: boolean;
   filter?: (op: Operation) => boolean;
   showDelete?: boolean; // allows deleting individual operation rows, useful for the list view in the plan / repo panels.
+  inFlowContext?: boolean;
+  preserveOrder?: boolean;
 }>) => {
   const [operations, setOperations] = useState<Operation[]>([]);
   const [loading, setLoading] = useState(!!req);
   const [page, setPage] = useState(1);
   const pageSize = 25;
 
+  const reqKey = req ? toJsonString(GetOperationsRequestSchema, req) : "";
+
   useEffect(() => {
+    setPage(1);
     if (!req) return;
     setLoading(true);
     const logState = new OplogState(
@@ -65,7 +72,7 @@ export const OperationListView = ({
         setLoading(false);
       },
     );
-  }, [req ? toJsonString(GetOperationsRequestSchema, req) : ""]);
+  }, [reqKey]);
 
   const hookExecutionsForOperation: Map<bigint, Operation[]> = new Map();
   let operationsForDisplay: Operation[] = [];
@@ -92,9 +99,21 @@ export const OperationListView = ({
     operationsForDisplay = sourceOperations;
   }
 
-  operationsForDisplay.sort((a, b) => {
-    return Number(b.unixTimeStartMs - a.unixTimeStartMs);
-  });
+  if (!preserveOrder) {
+    operationsForDisplay.sort((a, b) => {
+      return Number(b.unixTimeStartMs - a.unixTimeStartMs);
+    });
+  }
+
+  const total = operationsForDisplay.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
 
   if (!operationsForDisplay || operationsForDisplay.length === 0) {
     if (loading) {
@@ -113,12 +132,11 @@ export const OperationListView = ({
     );
   }
 
-  const total = operationsForDisplay.length;
-  const start = (page - 1) * pageSize;
+  const start = (currentPage - 1) * pageSize;
   const pagedOperations = operationsForDisplay.slice(start, start + pageSize);
 
   return (
-    <Stack gap={4}>
+    <Stack gap={3}>
       {pagedOperations.map((op) => (
         <OperationRow
           key={op.id}
@@ -126,6 +144,7 @@ export const OperationListView = ({
           showPlan={showPlan || false}
           hookOperations={hookExecutionsForOperation.get(op.id)}
           showDelete={showDelete}
+          inFlowContext={inFlowContext}
         />
       ))}
 
@@ -134,7 +153,7 @@ export const OperationListView = ({
           <PaginationRoot
             count={total}
             pageSize={pageSize}
-            page={page}
+            page={currentPage}
             onPageChange={(e: any) => setPage(e.page)}
           >
             <PaginationPrevTrigger />

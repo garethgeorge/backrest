@@ -7,7 +7,6 @@ import {
   createTreeCollection,
   EmptyState,
   VStack,
-  TreeCollection,
   Center,
   Spinner,
 } from "@chakra-ui/react";
@@ -19,7 +18,6 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchIndentGuide,
   TreeViewBranchContent,
   TreeViewBranchTrigger,
 } from "../../components/ui/tree-view";
@@ -40,7 +38,9 @@ import {
   formatMonth,
   formatTime,
   localISOTime,
+  normalizeSnapshotId,
 } from "../../lib/formatting";
+import { FiAlertCircle } from "react-icons/fi";
 import {
   LuFileQuestion,
   LuInfo,
@@ -48,11 +48,8 @@ import {
   LuFile,
   LuChevronRight,
 } from "react-icons/lu";
-import {
-  OperationEventType,
-  OperationStatus,
-} from "../../../gen/ts/v1/operations_pb";
-import { alerts } from "../../components/common/Alerts";
+import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
+import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { OperationListView } from "./OperationListView";
 import {
   ClearHistoryRequestSchema,
@@ -66,10 +63,15 @@ import { ConfirmButton } from "../../components/common/SpinButton";
 import { OplogState, syncStateFromRequest } from "../../api/logState";
 import {
   FlowDisplayInfo,
-  colorForStatus,
   displayInfoForFlow,
   displayTypeToString,
+  getSnapshotIDForOp,
+  nameForStatus,
 } from "../../api/flowDisplayAggregator";
+import {
+  pillToneForOpStatus,
+  StatusPill,
+} from "../../components/common/StatusPill";
 import { OperationIcon } from "./OperationIcon";
 import { shouldHideOperation } from "../../api/oplog";
 import { StickyPanel } from "../../components/common/StickyPanel";
@@ -85,6 +87,11 @@ interface OpTreeNode {
   icon?: React.ReactNode;
 }
 
+const TREE_SPLITTER_PANELS = [
+  { id: "tree", minSize: 20, maxSize: 70 },
+  { id: "view", minSize: 30 },
+];
+
 export const OperationTreeView = ({
   req,
   isPlanView,
@@ -97,6 +104,16 @@ export const OperationTreeView = ({
   const [backups, setBackups] = useState<FlowDisplayInfo[]>([]);
   const [selectedBackupId, setSelectedBackupId] = useState<bigint | null>(null);
   const [loading, setLoading] = useState(true);
+  const [forgettingSnapshotIds, setForgettingSnapshotIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [panelSizes, setPanelSizes] = useState<number[]>([42, 58]);
+  const handleSplitterResize = useCallback(
+    (details: { size: number[] }) => {
+      setPanelSizes(details.size);
+    },
+    [],
+  );
 
   // track the screen width so we can switch between mobile and desktop layouts.
   useEffect(() => {
@@ -116,32 +133,23 @@ export const OperationTreeView = ({
     const logState = new OplogState((op) => !shouldHideOperation(op));
 
     const backupInfoByFlowID = new Map<bigint, FlowDisplayInfo>();
-    logState.subscribe((ids, flowIDs, event) => {
-      if (
-        event === OperationEventType.EVENT_CREATED ||
-        event === OperationEventType.EVENT_UPDATED
-      ) {
-        for (const flowID of flowIDs) {
-          const ops = logState.getByFlowID(flowID);
-          if (!ops || ops[0].op.case === "operationRunHook") {
-            // sometimes hook operations become awkwardly orphaned. These are ignored.
-            continue;
-          }
-
-          const displayInfo = displayInfoForFlow(ops);
-          if (!displayInfo.hidden) {
-            backupInfoByFlowID.set(flowID, displayInfo);
-          } else {
-            backupInfoByFlowID.delete(flowID);
-          }
-        }
-      } else if (event === OperationEventType.EVENT_DELETED) {
-        for (const flowID of flowIDs) {
+    logState.subscribe((ids, flowIDs) => {
+      for (const flowID of flowIDs) {
+        const ops = logState.getByFlowID(flowID);
+        if (
+          !ops ||
+          ops.length === 0 ||
+          ops.every((o) => o.op.case === "operationRunHook")
+        ) {
+          // sometimes hook operations become awkwardly orphaned. These are ignored.
           backupInfoByFlowID.delete(flowID);
+          continue;
         }
+
+        backupInfoByFlowID.set(flowID, displayInfoForFlow(ops));
       }
 
-      setBackups([...backupInfoByFlowID.values()]);
+      setBackups([...backupInfoByFlowID.values()].filter((b) => !b.hidden));
       setLoading(false);
     });
 
@@ -149,13 +157,71 @@ export const OperationTreeView = ({
       logState,
       req,
       (err) => {
-        alerts.error(m.operation_tree_view_api_error_message({ message: err.message }));
+        alerts.error(
+          formatErrorAlert(
+            err,
+            m.operation_tree_view_api_error_message({ message: "" }),
+          ),
+        );
       },
       () => {
         setLoading(false);
       },
     );
   }, [toJsonString(GetOperationsRequestSchema, req)]);
+
+  // Stable identity per backups update, so React.memo(DisplayOperationTree)
+  // works and an unrelated re-render never rebuilds/remounts the tree.
+  // (Hooks must precede the early returns below.)
+  const backupsByInstance = useMemo(
+    () =>
+      groupBy(backups, (b) => {
+        return b.instanceID;
+      }),
+    [backups],
+  );
+
+  // Stable select handler (setState is state-stable, no stale closure).
+  const handleSelect = useCallback((flow: FlowDisplayInfo | null) => {
+    if (flow) {
+      setSelectedBackupId(flow.flowID);
+    }
+  }, []);
+
+  const handleForgetSnapshot = useCallback(
+    async (backup: FlowDisplayInfo, targetSnapshotId: string) => {
+      setForgettingSnapshotIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetSnapshotId);
+        return next;
+      });
+      try {
+        await backrestService.forget(
+          create(ForgetRequestSchema, {
+            planId: backup.planID!,
+            repoId: backup.repoID!,
+            snapshotId: targetSnapshotId,
+          }),
+        );
+        alerts.success(m.operation_tree_view_snapshot_forget_scheduled());
+      } catch (e: any) {
+        alerts.error(
+          formatErrorAlert(
+            e,
+            m.operation_tree_view_failed_to_forget_snapshot_e({ e: "" }),
+          ),
+        );
+      } finally {
+        setForgettingSnapshotIds((prev) => {
+          if (!prev.has(targetSnapshotId)) return prev;
+          const next = new Set(prev);
+          next.delete(targetSnapshotId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
 
   if (loading && backups.length === 0) {
     return (
@@ -185,10 +251,6 @@ export const OperationTreeView = ({
 
   const useMobileLayout = isMobile();
 
-  const backupsByInstance = groupBy(backups, (b) => {
-    return b.instanceID;
-  });
-
   let primaryTree: React.ReactNode | null = null;
   const allTrees: React.ReactNode[] = [];
 
@@ -198,15 +260,11 @@ export const OperationTreeView = ({
       <DisplayOperationTree
         operations={instanceBackups}
         isPlanView={isPlanView}
-        onSelect={(flow) => {
-          if (flow) {
-            setSelectedBackupId(flow.flowID);
-          }
-        }}
+        onSelect={handleSelect}
       />
     );
 
-    if (instance === config!.instance) {
+    if (instance === config?.instance) {
       primaryTree = instTree;
     } else {
       allTrees.push(
@@ -222,10 +280,10 @@ export const OperationTreeView = ({
 
   if (primaryTree) {
     allTrees.unshift(
-      <Box key={config!.instance} marginTop="4">
+      <Box key={config?.instance ?? "local"} marginTop="4">
         {allTrees.length > 0 ? (
           <Heading size="md" marginBottom="2">
-            {config!.instance}
+            {config?.instance}
           </Heading>
         ) : null}
         {primaryTree}
@@ -233,12 +291,16 @@ export const OperationTreeView = ({
     );
   }
 
+  const selectedBackup =
+    selectedBackupId !== null
+      ? backups.find((b) => b.flowID === selectedBackupId)
+      : undefined;
+
   if (useMobileLayout) {
-    const backup = backups.find((b) => b.flowID === selectedBackupId);
     return (
       <>
         <DialogRoot
-          open={!!backup}
+          open={!!selectedBackup}
           onOpenChange={(e: { open: boolean }) => {
             if (!e.open) setSelectedBackupId(null);
           }}
@@ -247,7 +309,12 @@ export const OperationTreeView = ({
           <DialogContent>
             <DialogCloseTrigger />
             <DialogBody>
-              <BackupView backup={backup} />
+              <BackupView
+                key={selectedBackup ? selectedBackup.flowID.toString() : "empty"}
+                backup={selectedBackup}
+                forgettingSnapshotIds={forgettingSnapshotIds}
+                onForgetSnapshot={handleForgetSnapshot}
+              />
             </DialogBody>
           </DialogContent>
         </DialogRoot>
@@ -260,9 +327,11 @@ export const OperationTreeView = ({
   return (
     <Flex direction="column" gap="4" height="100%">
       <Splitter
-        panels={[{ id: "tree", minSize: 20, maxSize: 70 }, { id: "view" }]}
+        panels={TREE_SPLITTER_PANELS}
+        size={panelSizes}
+        onResize={handleSplitterResize}
       >
-        <SplitterPanel id="tree">
+        <SplitterPanel id="tree" pr={3}>
           <Box overflowY="auto" height="100%">
             {allTrees}
           </Box>
@@ -271,9 +340,14 @@ export const OperationTreeView = ({
         <SplitterPanel id="view">
           <Box paddingLeft="2" height="100%" overflow="hidden">
             <StickyPanel>
-              {selectedBackupId ? (
+              {selectedBackupId !== null ? (
                 <BackupView
-                  backup={backups.find((b) => b.flowID === selectedBackupId)}
+                  key={
+                    selectedBackup ? selectedBackup.flowID.toString() : "empty"
+                  }
+                  backup={selectedBackup}
+                  forgettingSnapshotIds={forgettingSnapshotIds}
+                  onForgetSnapshot={handleForgetSnapshot}
                 />
               ) : null}
             </StickyPanel>
@@ -294,22 +368,29 @@ const DisplayOperationTree = React.memo(
     isPlanView?: boolean;
     onSelect?: (flow: FlowDisplayInfo | null) => any;
   }) => {
-    const [treeCollection, setTreeCollection] =
-      useState<TreeCollection<OpTreeNode> | null>(null);
-    const [expandedValue, setExpandedValue] = useState<string[]>([]);
-    const [selectedValue, setSelectedValue] = useState<string[]>([]);
-
     const buildTreeData = () => {
       const leafGroupFn = (op: FlowDisplayInfo) => op.flowID.toString(16);
       const leafFn = (groupKey: string, ops: FlowDisplayInfo[]) => {
         const b = ops[0];
-        let iconColor = colorForStatus(b.status);
         let icon: React.ReactNode | null = <LuFileQuestion />;
         if (
           b.status === OperationStatus.STATUS_ERROR ||
           b.status === OperationStatus.STATUS_WARNING
         ) {
-          icon = <Box color={iconColor}>!</Box>;
+          icon = (
+            <Box
+              as="span"
+              display="inline-flex"
+              alignItems="center"
+              color={
+                b.status === OperationStatus.STATUS_ERROR
+                  ? "fg.error"
+                  : "fg.warning"
+              }
+            >
+              <FiAlertCircle />
+            </Box>
+          );
         } else {
           icon = <OperationIcon status={b.status} type={b.type} />;
         }
@@ -321,8 +402,23 @@ const DisplayOperationTree = React.memo(
           icon,
         };
       };
-      const leafSortFn = (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-        op1.displayTime > op2.displayTime;
+      const compareByTimeDesc = (
+        op1: FlowDisplayInfo,
+        op2: FlowDisplayInfo,
+      ): number => {
+        if (op1.displayTime !== op2.displayTime) {
+          return op2.displayTime - op1.displayTime;
+        }
+        if (op1.flowID === op2.flowID) return 0;
+        return op1.flowID < op2.flowID ? 1 : -1;
+      };
+      const compareByPlanAsc = (
+        op1: FlowDisplayInfo,
+        op2: FlowDisplayInfo,
+      ): number => {
+        if (op1.planID === op2.planID) return 0;
+        return op1.planID < op2.planID ? -1 : 1;
+      };
 
       const buildLevel = (
         ops: FlowDisplayInfo[],
@@ -332,7 +428,7 @@ const DisplayOperationTree = React.memo(
         if (levels.length === 0) {
           const groups = groupBy(ops, leafGroupFn);
           const sortedKeys = Object.keys(groups).sort((a, b) =>
-            leafSortFn(groups[a][0], groups[b][0]) ? -1 : 1,
+            compareByTimeDesc(groups[a][0], groups[b][0]),
           );
           return sortedKeys.map((key) =>
             leafFn(prefix + "\0" + key, groups[key]),
@@ -343,7 +439,7 @@ const DisplayOperationTree = React.memo(
         const nextLevels = levels.slice(1);
         const groups = groupBy(ops, currentLevel.groupingFn);
         const sortedKeys = Object.keys(groups).sort((a, b) =>
-          currentLevel.sortFn(groups[a][0], groups[b][0]) ? -1 : 1,
+          currentLevel.compareFn(groups[a][0], groups[b][0]),
         );
 
         return sortedKeys.map((key) => {
@@ -364,8 +460,7 @@ const DisplayOperationTree = React.memo(
       const planLayer = {
         groupingFn: (op: FlowDisplayInfo) => op.planID,
         titleFn: (exemplar: FlowDisplayInfo) => exemplar.planID,
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.planID < op2.planID,
+        compareFn: compareByPlanAsc,
       };
 
       const monthLayer = {
@@ -373,8 +468,7 @@ const DisplayOperationTree = React.memo(
           localISOTime(op.displayTime).slice(0, 7),
         titleFn: (exemplar: FlowDisplayInfo) =>
           formatMonth(exemplar.displayTime),
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.displayTime > op2.displayTime,
+        compareFn: compareByTimeDesc,
       };
 
       const dayLayer = {
@@ -382,8 +476,7 @@ const DisplayOperationTree = React.memo(
           localISOTime(op.displayTime).slice(0, 10),
         titleFn: (exemplar: FlowDisplayInfo) =>
           formatDate(exemplar.displayTime),
-        sortFn: (op1: FlowDisplayInfo, op2: FlowDisplayInfo) =>
-          op1.displayTime > op2.displayTime,
+        compareFn: compareByTimeDesc,
       };
 
       const spec = isPlanView
@@ -392,7 +485,11 @@ const DisplayOperationTree = React.memo(
       return buildLevel(operations, spec.levels, "");
     };
 
-    useEffect(() => {
+    // Build the tree collection in a memo keyed on operations identity, not
+    // in an effect: the previous effect rebuilt the whole Chakra collection
+    // (remounting every tree node) whenever operations identity changed,
+    // which happened on every unrelated re-render.
+    const { collection, initialExpanded } = useMemo(() => {
       const nodes = buildTreeData();
       const collection = createTreeCollection<OpTreeNode>({
         nodeToValue: (node: OpTreeNode) => node.id,
@@ -403,13 +500,16 @@ const DisplayOperationTree = React.memo(
           children: nodes,
         },
       });
-      setTreeCollection(collection);
 
       // Identify the 5 most recent operations
       const CACHE_SIZE = 5;
-      const sortedOps = [...operations].sort((a, b) =>
-        a.displayTime > b.displayTime ? -1 : 1,
-      );
+      const sortedOps = [...operations].sort((a, b) => {
+        if (a.displayTime !== b.displayTime) {
+          return b.displayTime - a.displayTime;
+        }
+        if (a.flowID === b.flowID) return 0;
+        return a.flowID < b.flowID ? 1 : -1;
+      });
       const recentFlowIds = new Set(
         sortedOps.slice(0, CACHE_SIZE).map((op) => op.flowID.toString()),
       );
@@ -436,21 +536,38 @@ const DisplayOperationTree = React.memo(
         return hasRecent;
       };
 
-      // Expand the very first branch (most recent) if nothing else is expanded.
-      if (nodes.length > 0) {
-        nodes.forEach((n) => expandRecent(n));
-      }
-
       const expandFirst = (node: OpTreeNode) => {
         toExpand.add(node.id);
         if (node.children && node.children.length > 0) {
           expandFirst(node.children[0]);
         }
       };
-      expandFirst(nodes[0]);
 
-      setExpandedValue(Array.from([...expandedValue, ...toExpand]));
+      if (nodes.length > 0) {
+        nodes.forEach((n) => expandRecent(n));
+        expandFirst(nodes[0]);
+      }
+
+      return { collection, initialExpanded: Array.from(toExpand) };
     }, [operations, isPlanView]);
+
+    const [expandedValue, setExpandedValue] = useState<string[]>(
+      initialExpanded,
+    );
+    // When operations change, merge the fresh initial expansion into the
+    // current expanded keys (mirrors the previous effect's union behavior),
+    // adjusting state during render so the tree shows the right expansion
+    // without an extra commit.
+    const [prevOperations, setPrevOperations] = useState(operations);
+    const [prevIsPlanView, setPrevIsPlanView] = useState(isPlanView);
+    if (prevOperations !== operations || prevIsPlanView !== isPlanView) {
+      setPrevOperations(operations);
+      setPrevIsPlanView(isPlanView);
+      setExpandedValue((prev) =>
+        Array.from(new Set([...prev, ...initialExpanded])),
+      );
+    }
+    const [selectedValue, setSelectedValue] = useState<string[]>([]);
 
     const renderNode = useCallback(
       ({ node, nodeState }: { node: OpTreeNode; nodeState: any }) =>
@@ -526,11 +643,9 @@ const DisplayOperationTree = React.memo(
       [],
     );
 
-    if (!treeCollection) return <></>;
-
     return (
       <TreeViewRoot
-        collection={treeCollection}
+        collection={collection}
         expandedValue={expandedValue}
         selectedValue={selectedValue}
         onSelectionChange={(details: any) => {
@@ -551,7 +666,37 @@ const DisplayOperationTree = React.memo(
   },
 );
 
-const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
+const opSortRank = (op: Operation): number => {
+  switch (op.op.case) {
+    case "operationIndexSnapshot":
+      return 0;
+    case "operationBackup":
+      return 1;
+    case "operationRestore":
+    case "operationPrune":
+    case "operationCheck":
+    case "operationStats":
+    case "operationRunCommand":
+      return 2;
+    case "operationForget":
+      return 4;
+    default:
+      return 3;
+  }
+};
+
+const BackupView = ({
+  backup,
+  forgettingSnapshotIds,
+  onForgetSnapshot,
+}: {
+  backup?: FlowDisplayInfo;
+  forgettingSnapshotIds: Set<string>;
+  onForgetSnapshot: (
+    backup: FlowDisplayInfo,
+    targetSnapshotId: string,
+  ) => Promise<void>;
+}) => {
   if (!backup) {
     return (
       <EmptyState.Root>
@@ -559,75 +704,98 @@ const BackupView = ({ backup }: { backup?: FlowDisplayInfo }) => {
       </EmptyState.Root>
     );
   } else {
-    const doDeleteSnapshot = async () => {
-      try {
-        await backrestService.forget(
-          create(ForgetRequestSchema, {
-            planId: backup.planID!,
-            repoId: backup.repoID!,
-            snapshotId: backup.snapshotID!,
-          }),
-        );
-        alerts.success(m.operation_tree_view_snapshot_forget_scheduled());
-      } catch (e: any) {
-        alerts.error(m.operation_tree_view_failed_to_forget_snapshot_e({ e: e }));
-      }
-    };
-
-    const snapshotInFlow = backup?.operations.find(
+    const snapshotInFlow = backup.operations.find(
       (op) => op.op.case === "operationIndexSnapshot",
     );
+    const snapshotId = snapshotInFlow ? getSnapshotIDForOp(snapshotInFlow) : "";
+    const targetSnapshotId = backup.snapshotID || snapshotId;
+    const isForgetting =
+      targetSnapshotId !== "" && forgettingSnapshotIds.has(targetSnapshotId);
 
     const deleteButton =
-      snapshotInFlow && snapshotInFlow.snapshotId ? (
+      snapshotInFlow && snapshotId ? (
         <ConfirmButton
+          key={targetSnapshotId || backup.flowID.toString()}
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_forget()}
           confirmTimeout={2000}
-          onClickAsync={doDeleteSnapshot}
+          onClickAsync={() => onForgetSnapshot(backup, targetSnapshotId)}
+          disabled={isForgetting}
+          aria-busy={isForgetting || undefined}
           colorPalette="red"
           data-testid="forget-snapshot"
         >
-          {m.operation_tree_view_forget_destructive()}
+          {isForgetting ? (
+            <>
+              <Spinner size="xs" />
+              {m.operation_tree_view_forget_destructive()}
+            </>
+          ) : (
+            m.operation_tree_view_forget_destructive()
+          )}
         </ConfirmButton>
       ) : (
         <ConfirmButton
+          key={`clear-${backup.flowID.toString()}`}
           variant="ghost"
           confirmTitle={m.operation_tree_view_confirm_clear()}
           onClickAsync={async () => {
-            backrestService.clearHistory(
-              create(ClearHistoryRequestSchema, {
-                selector: {
-                  flowId: backup.flowID,
-                },
-              }),
-            );
+            try {
+              await backrestService.clearHistory(
+                create(ClearHistoryRequestSchema, {
+                  selector: {
+                    flowId: backup.flowID,
+                  },
+                }),
+              );
+            } catch (e: any) {
+              alerts.error(formatErrorAlert(e, m.plan_error_clear_history()));
+            }
           }}
         >
           {m.operation_tree_view_delete_event()}
         </ConfirmButton>
       );
 
+    const orderedOps = [...backup.operations].sort((a, b) => {
+      const rankDiff = opSortRank(a) - opSortRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return Number(a.id - b.id);
+    });
+
     return (
       <Box width="100%">
         <Flex
-          alignItems="center"
-          direction="row"
-          width="100%"
-          height="60px"
-          position="relative"
+          align="center"
+          justify="space-between"
+          gap={3}
+          pb={3}
+          mb={3}
+          borderBottomWidth="1px"
+          borderColor="border"
+          wrap="wrap"
         >
-          <Heading size="md">{formatTime(backup.displayTime)}</Heading>
-          <Box position="absolute" right="20px">
-            {backup.status !== OperationStatus.STATUS_PENDING &&
-            backup.status !== OperationStatus.STATUS_INPROGRESS
-              ? deleteButton
-              : null}
-          </Box>
+          <Flex align="center" gap={2} wrap="wrap">
+            <Heading size="md">{formatTime(backup.displayTime)}</Heading>
+            <StatusPill tone={pillToneForOpStatus(backup.status)}>
+              {nameForStatus(backup.status)}
+            </StatusPill>
+            {targetSnapshotId && (
+              <StatusPill tone="mono">
+                {normalizeSnapshotId(targetSnapshotId)}
+              </StatusPill>
+            )}
+          </Flex>
+          {backup.status !== OperationStatus.STATUS_PENDING &&
+          backup.status !== OperationStatus.STATUS_INPROGRESS
+            ? deleteButton
+            : null}
         </Flex>
         <OperationListView
           key={backup.flowID}
-          useOperations={backup.operations}
+          useOperations={orderedOps}
+          inFlowContext={true}
+          preserveOrder={true}
         />
       </Box>
     );

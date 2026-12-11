@@ -27,6 +27,30 @@ Backrest executes operations through the [restic](https://restic.net) backup too
 If an operation fails, you can always find the full diagnostic logs in the Backrest UI by clicking on the specific operation block in the history tree. 
 :::
 
+## Rustic Integration (Experimental)
+
+Backrest optionally supports [rustic](https://github.com/rustic-rs/rustic) as a per-repository backup engine alongside restic. When enabled on the server, newly created repositories can choose between **Restic** and **Rustic (Experimental)** in the WebUI.
+
+::: warning Experimental Engine
+Rustic is currently pre-1.0 upstream (with Windows support and `opendal:sftp` caveats) and should be treated as experimental in Backrest. Test restores regularly. Because rustic shares restic's on-disk repository format, you can cross-verify or restore repositories with `restic` if needed.
+:::
+
+### Enabling & Binary Management
+- **Opt-In Required**: Rustic support is disabled by default and is not bundled in the Backrest Docker images. Enable it by passing `--enable-rustic` or setting `BACKREST_ENABLE_RUSTIC=true`.
+- **Auto-Download & Verification**: When enabled, Backrest searches `BACKREST_RUSTIC_COMMAND`, `$PATH`, and then its data directory (`$BACKREST_DATA/rustic`, i.e. `~/.local/share/backrest/rustic` on Unix or `/data/rustic` in Docker) for the pinned rustic version (`0.12.0`). If absent, it downloads the release archive from [GitHub releases](https://github.com/rustic-rs/rustic/releases) (static `musl` binaries on Linux `amd64`/`arm64`, compatible with both Alpine and Scratch images) and verifies both its SHA256 checksum and Ed25519 minisign signature before installing into the data directory.
+- **Container Mounts & Persistence**: In Docker, mounting a persistent, executable volume at `/data` (`BACKREST_DATA=/data`) preserves the auto-downloaded `rustic` binary across container restarts. If your container has no outbound access to GitHub or `/data` is mounted `noexec`, bind-mount a `rustic` binary into `$PATH` (e.g. `/usr/local/bin/rustic`) or at a custom path and set `BACKREST_RUSTIC_COMMAND` (or `--rustic-cmd`).
+- **Override**: Set `BACKREST_RUSTIC_COMMAND` (or pass `--rustic-cmd`) to point to a custom rustic binary. Setting this override implicitly enables rustic unless `--enable-rustic=false` or `BACKREST_ENABLE_RUSTIC=false` is explicitly set.
+
+### Rustic-Native URIs & Credentials
+- **Native URIs**: Rustic repositories must use rustic-native repository URIs (e.g. a bare local path, `local:/path/to/repo`, `rclone:remote:path`, `rest:https://...`, or `opendal:<service>` such as `opendal:s3` or `opendal:sftp`). Restic backend schemes such as `s3:`, `b2:`, or `sftp:` are not translated automatically.
+- **Native Environment Variables**: Provide credentials and backend options using rustic environment variables (`RUSTIC_PASSWORD`, `RUSTIC_PASSWORD_FILE`, `RUSTIC_PASSWORD_COMMAND`, `RUSTIC_KEY*`, `RUSTIC_USE_PROFILE`, `OPENDAL_*`, `RUSTIC_REPO_OPT_*`). `RESTIC_PASSWORD*` and `--insecure-no-password` are not accepted for rustic repositories.
+- **Profile Isolation**: Backrest passes an empty profile (`--use-profile`) so ambient `rustic.toml` files on the host do not unexpectedly affect managed backups unless you explicitly pass `-P`, `--use-profile`, or set `RUSTIC_USE_PROFILE`.
+
+### Behavioral Differences vs. Restic
+- **Two-Phase Lock-Free Prune**: Backrest uses rustic's default two-phase prune (`--keep-marked 23h`). Unused packs are marked on the first prune and reclaimed by a subsequent prune after 23 hours, so disk space is not freed immediately on the first run.
+- **No Repository Locking**: Rustic uses lock-free append-only repository operations, so **Unlock** / **Auto-Unlock** controls are hidden in the WebUI and unnecessary. Avoid running `restic prune` concurrently while rustic is actively writing to the same repository.
+- **Progress Counts & Engine Immutability**: Rustic's JSON progress stream omits live per-file counts during backups (`—` is displayed until the completion summary). A repository's engine cannot be switched in-place after creation.
+
 ## Scheduling System
 
 Backrest provides flexible scheduling options for all operations through policies and clocks.
@@ -133,7 +157,7 @@ Removes unreferenced data using `restic prune`. Like Backup, Prune operations tr
 :::
 
 ### 🔍 Check
-[Restic Documentation](https://restic.readthedocs.io/en/latest/080_check.html)
+[Restic Documentation](https://restic.readthedocs.io/en/latest/045_working_with_repos.html#checking-integrity-and-consistency)
 
 Verifies repository integrity using `restic check`.
 

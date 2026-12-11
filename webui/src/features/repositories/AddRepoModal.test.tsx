@@ -1,13 +1,49 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { create } from "@bufbuild/protobuf";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
-import { AddRepoModal } from "./AddRepoModal";
+
+const mockBuildCfg = vi.hoisted(() => ({ isWindows: false }));
+vi.mock("../../state/buildcfg", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../../state/buildcfg")>();
+  return {
+    ...orig,
+    get isWindows() {
+      return mockBuildCfg.isWindows;
+    },
+  };
+});
+
+import {
+  AddRepoModal,
+  cryptoRandomPassword,
+  getMissingSchemeEnvVarsHint,
+  hasLocalPasswordConfig,
+} from "./AddRepoModal";
+import {
+  applySftpConfigToFlags,
+  extractSftpFieldsFromFlags,
+  hasCustomSftpFlags,
+  isSftpFlag,
+  parseManagedSftpArgsFlag,
+  parseSftpUri,
+} from "./sftpFlags";
 import { renderWithProviders } from "../../test/render";
 import { backrestService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
-import { makeConfig, makeRepo, connectError, Code } from "../../test/proto";
-import { CheckRepoExistsResponseSchema } from "../../../gen/ts/v1/service_pb";
+import {
+  makeCapabilities,
+  makeConfig,
+  makeRepo,
+  connectError,
+  Code,
+} from "../../test/proto";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
+import {
+  CheckRepoExistsResponseSchema,
+  SetupSftpResponseSchema,
+} from "../../../gen/ts/v1/service_pb";
 import { ResticSnapshotListSchema } from "../../../gen/ts/v1/restic_pb";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
 
@@ -37,6 +73,7 @@ const fillCreateForm = async (
 
 describe("AddRepoModal", () => {
   beforeEach(() => {
+    mockBuildCfg.isWindows = false;
     // pathAutocomplete is called by the URIAutocomplete on every keystroke; it
     // must return a thenable StringList or the input handler throws.
     vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
@@ -55,6 +92,7 @@ describe("AddRepoModal", () => {
     expect(await screen.findByPlaceholderText("repo1")).toBeInTheDocument();
     expect(getUriInput()).toBeInTheDocument();
     expect(getPasswordInput()).toBeInTheDocument();
+    expect(screen.getByText("S3 e.g. s3:https://...")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
     ).toBeInTheDocument();
@@ -159,7 +197,7 @@ describe("AddRepoModal", () => {
     );
   });
 
-  it("edit mode prefills and disables identity fields and deletes via confirm", async () => {
+  it("edit mode prefills fields, keeps name and password disabled while URI is editable, and deletes via confirm", async () => {
     const template = makeRepo({
       id: "existing-repo",
       uri: "/tmp/existing",
@@ -173,14 +211,20 @@ describe("AddRepoModal", () => {
       { config: makeConfig({ repos: [template] }) },
     );
 
-    // Prefilled + disabled identity/connection fields.
+    // Prefilled fields: name and password stay disabled, while URI is editable.
     const nameInput = (await screen.findByDisplayValue(
       "existing-repo",
     )) as HTMLInputElement;
     expect(nameInput).toBeDisabled();
     expect(getUriInput()).toHaveValue("/tmp/existing");
-    expect(getUriInput()).toBeDisabled();
+    expect(getUriInput()).not.toBeDisabled();
     expect(getPasswordInput()).toBeDisabled();
+    expect(
+      screen.getByText(m.add_repo_modal_field_uri_edit_hint()),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("add-repo-uri-change-warning"),
+    ).not.toBeInTheDocument();
 
     // Delete requires a confirm click (ConfirmButton second press).
     await user.click(
@@ -260,5 +304,1355 @@ describe("AddRepoModal", () => {
     expect(
       screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
     ).not.toBeDisabled();
+  });
+
+  it("shows a non-blocking password hint when no password/env/flag is configured and hides it once provided", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_warning_missing_password()),
+    ).toBeInTheDocument();
+
+    await user.type(getPasswordInput(), "secret");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-password-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("allows creating and testing a repo without inline password when password comes from process env", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: false }),
+    );
+    const resolvedConfig = makeConfig({
+      repos: [makeRepo({ id: "env-repo", uri: "/tmp/env-repo", password: "" })],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={null} />,
+      { config: makeConfig() },
+    );
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "env-repo");
+    await user.click(getUriInput());
+    await user.paste("/tmp/env-repo");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.checkRepoExists).toHaveBeenCalledWith(
+        expect.objectContaining({
+          repo: expect.objectContaining({
+            id: "env-repo",
+            uri: "/tmp/env-repo",
+            password: "",
+          }),
+        }),
+      ),
+    );
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_test_success_new({ uri: "/tmp/env-repo" }),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.addRepo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          repo: expect.objectContaining({
+            id: "env-repo",
+            uri: "/tmp/env-repo",
+            password: "",
+          }),
+        }),
+      ),
+    );
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+  });
+
+  it("surfaces backend error toast when Test Configuration rejects a missing password everywhere", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    vi.mocked(backrestService.checkRepoExists).mockRejectedValue(
+      connectError(Code.InvalidArgument, "validation error: missing repo password"),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "no-pw");
+    await user.click(getUriInput());
+    await user.paste("/tmp/no-pw");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
+    expect(String(content)).toContain("missing repo password");
+  });
+
+  it("allows editing and testing an existing repo with no inline password", async () => {
+    const template = makeRepo({
+      id: "env-existing",
+      uri: "/tmp/env-existing",
+      password: "",
+    });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: true }),
+    );
+    const updatedConfig = makeConfig({ repos: [template] });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(updatedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+    await waitFor(() =>
+      expect(backrestService.checkRepoExists).toHaveBeenCalled(),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(setConfig).toHaveBeenCalledWith(updatedConfig);
+  });
+
+  it("shows warning banner when URI changes in edit mode and submits updated URI", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    const template = makeRepo({
+      id: "moved-repo",
+      guid: "a".repeat(64),
+      uri: "/mnt/old/repo",
+      password: "existing-pw",
+    });
+    const updatedRepo = makeRepo({
+      id: "moved-repo",
+      guid: "a".repeat(64),
+      uri: "/mnt/new/repo",
+      password: "existing-pw",
+    });
+    const resolvedConfig = makeConfig({ repos: [updatedRepo] });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    const uriInput = getUriInput();
+    expect(uriInput).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("add-repo-uri-change-warning"),
+    ).not.toBeInTheDocument();
+
+    // Change URI to a new location -> warning banner appears.
+    await user.clear(uriInput);
+    await user.paste("/mnt/new/repo");
+
+    const warning = await screen.findByTestId("add-repo-uri-change-warning");
+    expect(warning).toBeInTheDocument();
+    expect(warning).toHaveTextContent(m.add_repo_modal_warning_uri_change());
+
+    // Reverting back to the initial URI hides the change warning.
+    await user.clear(uriInput);
+    await user.paste("/mnt/old/repo");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-uri-change-warning"),
+      ).not.toBeInTheDocument(),
+    );
+
+    // Update to the new URI and submit.
+    await user.clear(uriInput);
+    await user.paste("/mnt/new/repo");
+    await screen.findByTestId("add-repo-uri-change-warning");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          id: "moved-repo",
+          guid: "a".repeat(64),
+          uri: "/mnt/new/repo",
+          password: "existing-pw",
+        }),
+      }),
+    );
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_success_updated({ uri: "/mnt/new/repo" }),
+    );
+  });
+
+  it("keeps URI and custom toggles disabled for remote-origin read-only repositories while keeping JSON Preview accessible", async () => {
+    const template = makeRepo({
+      id: "remote-repo",
+      uri: "/tmp/remote",
+      password: "pw",
+      originInstanceId: "peer-1",
+      autoUnlock: false,
+      shared: false,
+    });
+
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+    });
+
+    const nameInput = (await screen.findByDisplayValue(
+      "remote-repo",
+    )) as HTMLInputElement;
+    expect(nameInput).toBeDisabled();
+    expect(getUriInput()).toBeDisabled();
+    expect(
+      screen.queryByText(m.add_repo_modal_field_uri_edit_hint()),
+    ).not.toBeInTheDocument();
+
+    const fieldset = nameInput.closest("fieldset") as HTMLFieldSetElement;
+    expect(fieldset).toBeDisabled();
+    expect(fieldset.style.pointerEvents).toBe("none");
+
+    // Verify custom ToggleField controls are disabled and synthetic clicks
+    // cannot mutate formData on read-only remote-origin repositories.
+    const autoUnlockLabel = screen
+      .getByText(m.add_repo_modal_field_auto_unlock())
+      .closest("label") as HTMLLabelElement;
+    const sharedLabel = screen
+      .getByText(m.add_repo_modal_shared())
+      .closest("label") as HTMLLabelElement;
+    const autoUnlockCheckbox = autoUnlockLabel.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    const sharedCheckbox = sharedLabel.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(autoUnlockCheckbox).toBeDisabled();
+    expect(sharedCheckbox).toBeDisabled();
+
+    fireEvent.click(autoUnlockLabel.firstElementChild as HTMLElement);
+    fireEvent.click(autoUnlockCheckbox);
+    fireEvent.click(sharedLabel.firstElementChild as HTMLElement);
+    fireEvent.click(sharedCheckbox);
+
+    expect(autoUnlockCheckbox).not.toBeChecked();
+    expect(sharedCheckbox).not.toBeChecked();
+    expect(
+      screen.queryByText(m.add_repo_modal_shared_forget_hint()),
+    ).not.toBeInTheDocument();
+
+    // JSON Preview lives outside the disabled fieldset so it remains clickable.
+    const previewTrigger = screen.getByRole("button", {
+      name: m.add_repo_modal_preview_json(),
+    });
+    expect(previewTrigger).toBeEnabled();
+    await user.click(previewTrigger);
+    const jsonPreview = await screen.findByText(/"id": "remote-repo"/);
+    expect(jsonPreview).toBeInTheDocument();
+    expect(jsonPreview).toHaveTextContent(/"autoUnlock": false/);
+    expect(jsonPreview).toHaveTextContent(/"shared": false/);
+  });
+
+  it("shows error when Test Configuration finds no repo at a changed URI in edit mode", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const template = makeRepo({
+      id: "existing-repo",
+      uri: "/tmp/old-path",
+      password: "pw",
+    });
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: false }),
+    );
+
+    const { user } = renderWithProviders(
+      <AddRepoModal template={template} />,
+      { config: makeConfig({ repos: [template] }) },
+    );
+
+    const uriInput = getUriInput();
+    await user.clear(uriInput);
+    await user.paste("/tmp/wrong-path");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(errorSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_test_error_not_found_on_edit({ uri: "/tmp/wrong-path" }),
+    );
+  });
+
+  it("allows submitting an s3: repo without inline AWS env vars while showing a non-blocking scheme env hint that hides once credentials are provided", async () => {
+    const resolvedConfig = makeConfig({
+      repos: [
+        makeRepo({
+          id: "s3-repo",
+          uri: "s3:https://s3.amazonaws.com/my-bucket",
+          password: "secret",
+        }),
+      ],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <AddRepoModal template={null} />,
+      { config: makeConfig() },
+    );
+
+    await fillCreateForm(user, {
+      id: "s3-repo",
+      uri: "s3:https://s3.amazonaws.com/my-bucket",
+      password: "secret",
+    });
+
+    const hint = await screen.findByTestId("add-repo-scheme-env-hint");
+    expect(hint).toBeInTheDocument();
+    expect(hint).toHaveTextContent(/AWS_ACCESS_KEY_ID/);
+    expect(hint).toHaveTextContent(/AWS_SHARED_CREDENTIALS_FILE/);
+
+    // Submit works even with no inline AWS env vars configured.
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(setConfig).toHaveBeenCalledWith(resolvedConfig);
+
+    // Supplying AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY hides the scheme hint.
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const firstEnvInput = within(envGroup).getAllByTestId(
+      "add-repo-env-input",
+    )[0];
+    await user.click(firstEnvInput);
+    await user.paste("AWS_ACCESS_KEY_ID=AKIAEXAMPLE");
+
+    // Partial match remains visible asking for AWS_SECRET_ACCESS_KEY.
+    expect(screen.getByTestId("add-repo-scheme-env-hint")).toHaveTextContent(
+      /AWS_SECRET_ACCESS_KEY/,
+    );
+
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInputs = within(envGroup).getAllByTestId("add-repo-env-input");
+    await user.click(envInputs[1]);
+    await user.paste("AWS_SECRET_ACCESS_KEY=supersecret");
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-scheme-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("hides the s3 scheme env hint when AWS_SHARED_CREDENTIALS_FILE is provided", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    await user.click(getUriInput());
+    await user.paste("s3:https://s3.amazonaws.com/my-bucket");
+
+    expect(
+      await screen.findByTestId("add-repo-scheme-env-hint"),
+    ).toBeInTheDocument();
+
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInput = within(envGroup).getByTestId("add-repo-env-input");
+    await user.click(envInput);
+    await user.paste("AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials");
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-scheme-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("blocks submission when an env var entry does not match KEY=VALUE format", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "bad-env-repo",
+      uri: "/tmp/repo",
+      password: "secret",
+    });
+
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(
+      within(envGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const envInput = within(envGroup).getByTestId("add-repo-env-input");
+    await user.click(envInput);
+    await user.paste("MISSING_EQUALS");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    const [content] = errorSpy.mock.calls[errorSpy.mock.calls.length - 1];
+    expect(String(content)).toContain(m.add_repo_modal_error_env_format());
+    expect(backrestService.addRepo).not.toHaveBeenCalled();
+  });
+
+  it("Generate button populates a 48-char alphanumeric password and clears the missing-password hint", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-password-env-hint"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_button_generate() }),
+    );
+
+    const pwInput = getPasswordInput();
+    expect(pwInput.value).toMatch(/^[A-Za-z0-9]{48}$/);
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-password-env-hint"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("hides engine selector by default when server does not report rustic available", async () => {
+    renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities({ rusticAvailable: false }),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    expect(screen.queryByTestId("add-repo-engine")).not.toBeInTheDocument();
+  });
+
+  it("shows engine selector when rustic is available, marks it experimental, differentiates form, and submits ENGINE_RUSTIC", async () => {
+    const resolvedConfig = makeConfig({
+      repos: [
+        makeRepo({
+          id: "myrustic",
+          uri: "opendal:s3",
+          engine: Repo_Engine.RUSTIC,
+        }),
+      ],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities({ rusticAvailable: true }),
+    });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    const engineTrigger = await screen.findByRole("combobox", {
+      name: m.add_repo_modal_field_engine(),
+    });
+    expect(
+      screen.queryByTestId("add-repo-rustic-experimental-warning"),
+    ).not.toBeInTheDocument();
+
+    await user.click(engineTrigger);
+    const rusticOption = await screen.findByRole("option", {
+      name: /Rustic \(Experimental\)/i,
+    });
+    await user.click(rusticOption);
+
+    // Experimental warning banner appears, Auto-Unlock hides, and URI helper switches to rustic-native URIs.
+    expect(
+      screen.getByTestId("add-repo-rustic-experimental-warning"),
+    ).toHaveTextContent(m.add_repo_modal_warning_rustic_experimental());
+    expect(
+      screen.queryByText(m.add_repo_modal_field_auto_unlock()),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_field_uri_tooltip_rustic_opendal()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.add_repo_modal_warning_missing_password_rustic()),
+    ).toBeInTheDocument();
+
+    // Entering a restic-only scheme triggers a warning banner and does NOT open SFTP wizard.
+    const nameInput = screen.getByPlaceholderText("repo1");
+    await user.type(nameInput, "myrustic");
+    await user.click(getUriInput());
+    await user.paste("sftp:user@host:/repo");
+    expect(
+      await screen.findByTestId("add-repo-rustic-uri-warning"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(m.add_repo_modal_setup_ssh_key_optional()),
+    ).not.toBeInTheDocument();
+
+    // Switching to opendal:s3 clears warning and submits without requiring restic AWS_* env vars.
+    await user.clear(getUriInput());
+    await user.paste("opendal:s3");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("add-repo-rustic-uri-warning"),
+      ).not.toBeInTheDocument(),
+    );
+    await user.type(getPasswordInput(), "rustic-secret");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(backrestService.addRepo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: expect.objectContaining({
+          id: "myrustic",
+          uri: "opendal:s3",
+          engine: Repo_Engine.RUSTIC,
+        }),
+      }),
+    );
+  });
+
+  it("disables engine selector in edit mode for an existing rustic repo and warns if server disables rustic", async () => {
+    const template = makeRepo({
+      id: "rustic-existing",
+      uri: "local:/tmp/rustic",
+      password: "pw",
+      engine: Repo_Engine.RUSTIC,
+    });
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ rusticAvailable: false }),
+    });
+
+    const engineTrigger = await screen.findByRole("combobox", {
+      name: m.add_repo_modal_field_engine(),
+    });
+    expect(engineTrigger).toBeDisabled();
+    expect(
+      screen.getByTestId("add-repo-rustic-experimental-warning"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("add-repo-rustic-unavailable"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("getMissingSchemeEnvVarsHint", () => {
+  it("returns null for non-cloud schemes or satisfied cloud schemes and returns hint otherwise", () => {
+    expect(getMissingSchemeEnvVarsHint({ uri: "/tmp/local", env: [] })).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({ uri: "sftp:user@host:/repo", env: [] }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        engine: "ENGINE_RUSTIC",
+        uri: "s3:https://example/bucket",
+        env: [],
+      }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({ uri: "s3:https://example/bucket", env: [] }),
+    ).toContain("s3");
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "s3:https://example/bucket",
+        env: ["AWS_SHARED_CREDENTIALS_FILE=/etc/aws/creds"],
+      }),
+    ).toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "s3:https://example/bucket",
+        env: ["AWS_SHARED_CREDENTIALS_FILE="],
+      }),
+    ).not.toBeNull();
+    expect(
+      getMissingSchemeEnvVarsHint({
+        uri: "b2:my-bucket",
+        env: ["B2_ACCOUNT_ID=id", "B2_ACCOUNT_KEY=key"],
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("cryptoRandomPassword", () => {
+  it("generates 48-character passwords strictly from [A-Za-z0-9]", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 100; i++) {
+      const pw = cryptoRandomPassword();
+      expect(pw).toHaveLength(48);
+      expect(pw).toMatch(/^[A-Za-z0-9]{48}$/);
+      seen.add(pw);
+    }
+    expect(seen.size).toBe(100);
+  });
+
+  it("uses rejection sampling to avoid modulo bias for bytes >= 248", () => {
+    const spy = vi.spyOn(crypto, "getRandomValues").mockImplementation((arr) => {
+      const bytes = arr as Uint8Array;
+      const sample = [248, 249, 254, 255, 0, 62, 124, 186, 61, 247];
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = sample[i % sample.length];
+      }
+      return arr;
+    });
+
+    try {
+      const pw = cryptoRandomPassword(6);
+      // 248, 249, 254, 255 must be skipped; 0/62/124/186 -> 'A', 61/247 -> '9'.
+      expect(pw).toBe("AAAA99");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("produces an unbiased uniform distribution across all 62 alphabet characters", () => {
+    const alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const counts = new Map<string, number>();
+    for (const ch of alphabet) counts.set(ch, 0);
+
+    const calls = 1292; // 1292 * 48 = 62,016 chars (~1000.26 expected per char)
+    for (let i = 0; i < calls; i++) {
+      const pw = cryptoRandomPassword();
+      for (const ch of pw) {
+        counts.set(ch, (counts.get(ch) ?? 0) + 1);
+      }
+    }
+
+    const total = calls * 48;
+    const expected = total / alphabet.length;
+    let chiSquared = 0;
+    for (const count of counts.values()) {
+      expect(count).toBeGreaterThan(0);
+      chiSquared += (count - expected) ** 2 / expected;
+    }
+    // df = 61: uniform mean = 61, std = ~11; biased modulo has chi2 ~ 470.
+    expect(chiSquared).toBeLessThan(140);
+  });
+});
+
+describe("hasLocalPasswordConfig", () => {
+  it("returns false when no password, env var, or password flag is set", () => {
+    expect(hasLocalPasswordConfig({ password: "", env: [], flags: [] })).toBe(
+      false,
+    );
+    expect(
+      hasLocalPasswordConfig({
+        password: "",
+        env: ["RESTIC_PASSWORD="],
+        flags: ["--no-cache", "--password-file=", "--password-file"],
+      }),
+    ).toBe(false);
+  });
+
+  it("returns true for inline password, RESTIC_PASSWORD* env vars, or password flags", () => {
+    expect(hasLocalPasswordConfig({ password: "secret" })).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD=secret"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD_FILE=/run/secrets/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        env: ["RESTIC_PASSWORD_COMMAND=cat /secrets/pw"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ env: ["RESTIC_PASSWORD=${MY_VAR}"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--insecure-no-password"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file=/tmp/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file /tmp/pw"] }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-file", "/tmp/pw"] }),
+    ).toBe(true);
+    expect(hasLocalPasswordConfig({ flags: ["-p /tmp/pw"] })).toBe(true);
+    expect(
+      hasLocalPasswordConfig({ flags: ["--password-command=echo secret"] }),
+    ).toBe(true);
+  });
+
+  it("enforces rustic-native env vars and flags when engine is ENGINE_RUSTIC", () => {
+    expect(
+      hasLocalPasswordConfig({ engine: "ENGINE_RUSTIC", password: "secret" }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_PASSWORD=secret"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_KEY_FILE=/tmp/key"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RUSTIC_USE_PROFILE=/etc/rustic.toml"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["-P myprofile"],
+      }),
+    ).toBe(true);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["--key-command=cat /key"],
+      }),
+    ).toBe(true);
+
+    // Rejects restic-specific credentials/flags on rustic repos.
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        env: ["RESTIC_PASSWORD=secret"],
+      }),
+    ).toBe(false);
+    expect(
+      hasLocalPasswordConfig({
+        engine: "ENGINE_RUSTIC",
+        flags: ["--insecure-no-password"],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("SFTP helpers", () => {
+  it("parseSftpUri handles scp-style, URL-style, and IPv6 URIs", () => {
+    expect(parseSftpUri("sftp:user@host:/repo")).toEqual({
+      user: "user",
+      host: "host",
+    });
+    expect(parseSftpUri("sftp:storagebox:/folder")).toEqual({
+      user: undefined,
+      host: "storagebox",
+    });
+    expect(parseSftpUri("sftp://alice@example.com:2222/backups")).toEqual({
+      user: "alice",
+      host: "example.com",
+      port: 2222,
+    });
+    expect(parseSftpUri("sftp://alice@[::1]:2323/backups")).toEqual({
+      user: "alice",
+      host: "::1",
+      port: 2323,
+    });
+    expect(parseSftpUri("sftp://[::1]/backups")).toEqual({
+      user: undefined,
+      host: "::1",
+    });
+    expect(parseSftpUri("sftp:user@[::1]:/repo")).toEqual({
+      user: "user",
+      host: "::1",
+    });
+    expect(parseSftpUri("sftp:[::1]:/repo")).toEqual({
+      user: undefined,
+      host: "::1",
+    });
+    expect(parseSftpUri("sftp:user@")).toEqual({
+      user: "user",
+      host: "",
+    });
+  });
+
+  it("detects custom SFTP flags vs Backrest-managed sftp.args and updates flags without clobbering custom configs", () => {
+    expect(isSftpFlag("--no-cache")).toBe(false);
+    expect(isSftpFlag("-o sftp.connections=5")).toBe(false);
+    expect(isSftpFlag(`-o sftp.args="-F /config/.ssh/config"`)).toBe(true);
+    expect(isSftpFlag(`-osftp.args='-i /key'`)).toBe(true);
+    expect(isSftpFlag(`-o cache.dir=/tmp,sftp.args="-i /key"`)).toBe(true);
+    expect(isSftpFlag(`-o sftp.command="ssh -i /key -s sftp"`)).toBe(true);
+
+    // Managed flags (standalone sftp.args with only -oBatchMode=yes, -i, -p, -oUserKnownHostsFile)
+    expect(
+      parseManagedSftpArgsFlag(
+        `--option=sftp.args='-oBatchMode=yes -i /my/key -p 2222 -oUserKnownHostsFile=/my/kh'`,
+      ),
+    ).toEqual({
+      identityFile: "/my/key",
+      port: 2222,
+      knownHostsPath: "/my/kh",
+    });
+    expect(
+      parseManagedSftpArgsFlag(
+        `-o sftp.args="-o userknownhostsfile=/kh1 -o BatchMode=yes"`,
+      ),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh1",
+    });
+    expect(
+      parseManagedSftpArgsFlag(`-o sftp.args="-ouserknownhostsfile=/kh2"`),
+    ).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "/kh2",
+    });
+
+    // Custom / combined / malformed flags return null from parseManagedSftpArgsFlag
+    const customFlag = `-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`;
+    const colocatedFlag = `--no-cache -o sftp.args="-i /config/.ssh/id_ed25519" --verbose`;
+    const csvFlag = `-o cache.dir=/tmp,sftp.args="-i /key"`;
+    const cmdFlag = `-o sftp.command="ssh -i /key -s sftp"`;
+    expect(parseManagedSftpArgsFlag(customFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(colocatedFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(csvFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(cmdFlag)).toBeNull();
+    expect(parseManagedSftpArgsFlag(`--option=sftp.args='unclosed`)).toBeNull();
+
+    // hasCustomSftpFlags flags any custom directive or duplicate sftp.args lines
+    expect(hasCustomSftpFlags(["--no-cache"])).toBe(false);
+    expect(
+      hasCustomSftpFlags([`--option=sftp.args='-oBatchMode=yes -p 23'`]),
+    ).toBe(false);
+    expect(hasCustomSftpFlags([customFlag])).toBe(true);
+    expect(hasCustomSftpFlags([colocatedFlag])).toBe(true);
+    expect(hasCustomSftpFlags([csvFlag])).toBe(true);
+    expect(hasCustomSftpFlags([cmdFlag])).toBe(true);
+    expect(hasCustomSftpFlags([`--no-cache ${cmdFlag}`])).toBe(true);
+    expect(
+      hasCustomSftpFlags([
+        `--option=sftp.args='-i /key1'`,
+        `--option=sftp.args='-p 2222'`,
+      ]),
+    ).toBe(true);
+
+    // extractSftpFieldsFromFlags leaves custom configs blank while helpers are disabled
+    expect(extractSftpFieldsFromFlags([customFlag])).toEqual({
+      identityFile: "",
+      port: null,
+      knownHostsPath: "",
+    });
+    expect(
+      extractSftpFieldsFromFlags([`--option=sftp.args='-i /my/key -p 2222'`]),
+    ).toEqual({
+      identityFile: "/my/key",
+      port: 2222,
+      knownHostsPath: "",
+    });
+
+    // applySftpConfigToFlags preserves non-SFTP and custom SFTP flags untouched
+    expect(
+      applySftpConfigToFlags(["--no-cache"], {
+        identityFile: "",
+        port: null,
+        knownHostsPath: "",
+      }),
+    ).toEqual(["--no-cache"]);
+    for (const preserved of [[customFlag], [colocatedFlag], [cmdFlag]]) {
+      expect(
+        applySftpConfigToFlags(preserved, {
+          identityFile: "/ignored",
+          port: 2222,
+          knownHostsPath: "/ignored/kh",
+        }),
+      ).toEqual(preserved);
+    }
+
+    // Builds, updates, and clears canonical managed --option=sftp.args flag
+    expect(
+      applySftpConfigToFlags([], {
+        identityFile: "C:\\Users\\Alice Smith\\.ssh\\id_ed25519",
+        port: null,
+        knownHostsPath: "C:\\Users\\Alice Smith\\.ssh\\known_hosts",
+      }),
+    ).toEqual([
+      `--option=sftp.args='-oBatchMode=yes -i "C:\\Users\\Alice Smith\\.ssh\\id_ed25519" -oUserKnownHostsFile="C:\\Users\\Alice Smith\\.ssh\\known_hosts"'`,
+    ]);
+    expect(
+      applySftpConfigToFlags(
+        ["--no-cache", `--option=sftp.args='-oBatchMode=yes -i /old'`],
+        {
+          identityFile: "/new",
+          port: 2222,
+          knownHostsPath: "",
+        },
+      ),
+    ).toEqual([
+      "--no-cache",
+      `--option=sftp.args='-oBatchMode=yes -i /new -p 2222'`,
+    ]);
+    expect(
+      applySftpConfigToFlags(
+        ["--no-cache", `--option=sftp.args='-oBatchMode=yes -p 2222'`],
+        {
+          identityFile: "",
+          port: null,
+          knownHostsPath: "",
+        },
+      ),
+    ).toEqual(["--no-cache"]);
+  });
+});
+
+describe("AddRepoModal SFTP behavior", () => {
+  beforeEach(() => {
+    mockBuildCfg.isWindows = false;
+    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+      create(StringListSchema, { values: [] }),
+    );
+    vi.mocked(backrestService.listSnapshots).mockResolvedValue(
+      create(ResticSnapshotListSchema, {}),
+    );
+  });
+
+  it("does not inject a duplicate sftp.args flag when custom -o sftp.args is added in Flags", async () => {
+    const resolvedConfig = makeConfig({
+      repos: [makeRepo({ id: "sftp-alias", uri: "sftp:storagebox:/repo" })],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(resolvedConfig);
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "sftp-alias",
+      uri: "sftp:storagebox:/repo",
+      password: "secret",
+    });
+
+    // Add custom -o sftp.args in Advanced -> Flags
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
+    await user.click(flagInput);
+    await user.paste(`-o sftp.args="-F /config/.ssh/config"`);
+
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0].repo!;
+    expect(submittedRepo.flags).toEqual([`-o sftp.args="-F /config/.ssh/config"`]);
+  });
+
+  it("preserves custom sftp.args options and disables helper fields when editing an existing SFTP repo", async () => {
+    const template = makeRepo({
+      id: "sftp-edit",
+      uri: "sftp:storagebox:/repo",
+      password: "secret",
+      flags: [
+        `-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`,
+      ],
+    });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(
+      makeConfig({ repos: [template] }),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0].repo!;
+    expect(submittedRepo.flags).toEqual([
+      `-o sftp.args="-F /config/.ssh/config -o UserKnownHostsFile=/config/.ssh/known_hosts"`,
+    ]);
+  });
+
+  it("Setup SSH Key sends empty port for ssh config aliases and preserves knownHostsPath on scan failure", async () => {
+    vi.mocked(backrestService.setupSftp).mockResolvedValue(
+      create(SetupSftpResponseSchema, {
+        publicKey: "ssh-ed25519 AAAA test",
+        keyPath: "/config/.backrest-ssh/id_ed25519_storagebox",
+        knownHostsPath: "",
+        error: "Could not scan host key",
+      }),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "alias-repo",
+      uri: "sftp:storagebox:/repo",
+      password: "secret",
+    });
+
+    await user.click(screen.getByTestId("add-repo-sftp-known-hosts"));
+    await user.paste("/custom/known_hosts");
+
+    await user.click(
+      screen.getByText(m.add_repo_modal_setup_ssh_key_optional()),
+    );
+    await user.click(screen.getByTestId("add-repo-sftp-generate-key"));
+
+    await waitFor(() =>
+      expect(backrestService.setupSftp).toHaveBeenCalledWith({
+        host: "storagebox",
+        port: "",
+        username: "",
+      }),
+    );
+    expect(screen.getByTestId("add-repo-sftp-identity")).toHaveValue(
+      "/config/.backrest-ssh/id_ed25519_storagebox",
+    );
+    // Must not overwrite existing knownHostsPath with "" when scan failed.
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toHaveValue(
+      "/custom/known_hosts",
+    );
+  });
+
+  it("Unknown SFTP Host Key dialog shows single Close button and omits Setup SSH Key when identity file is set", async () => {
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { hostKeyUntrusted: true }),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "sftp-repo",
+      uri: "sftp:user@host:/repo",
+      password: "secret",
+    });
+    await user.click(screen.getByTestId("add-repo-sftp-identity"));
+    await user.paste("/home/user/.ssh/id_ed25519");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    const title = await screen.findByText(
+      m.add_repo_modal_unknown_sftp_host_key(),
+    );
+    const alertDialog = title.closest('[role="dialog"]') as HTMLElement;
+    expect(alertDialog).toBeInTheDocument();
+    expect(alertDialog).toHaveTextContent(
+      m.add_repo_modal_to_proceed_known_hosts_manual_unix(),
+    );
+    expect(
+      within(alertDialog).queryByText(/Setup SSH Key/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(alertDialog).queryByRole("button", {
+        name: m.add_repo_modal_confirm(),
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(alertDialog).getByText(m.button_close()),
+    ).toBeInTheDocument();
+  });
+
+  it("on Windows, shows SFTP config fields without Setup SSH Key and shows Windows known_hosts guidance", async () => {
+    mockBuildCfg.isWindows = true;
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { hostKeyUntrusted: true }),
+    );
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "win-sftp",
+      uri: "sftp:user@host:/repo",
+      password: "secret",
+    });
+
+    // SFTP Identity / Port / Known Hosts fields are visible on Windows;
+    // Setup SSH Key accordion is hidden.
+    expect(
+      screen.getByTestId("add-repo-sftp-identity"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-port")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("add-repo-sftp-known-hosts"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(m.add_repo_modal_setup_ssh_key_optional()),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_test_config() }),
+    );
+
+    const title = await screen.findByText(
+      m.add_repo_modal_unknown_sftp_host_key(),
+    );
+    const alertDialog = title.closest('[role="dialog"]') as HTMLElement;
+    expect(
+      within(alertDialog).getByText(/%USERPROFILE%\\\.ssh\\known_hosts/),
+    ).toBeInTheDocument();
+    expect(
+      within(alertDialog).queryByText(/Setup SSH Key/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("syncs SFTP fields when flags are entered before switching URI to sftp: and preserves them on subsequent edits", async () => {
+    vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig());
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    const nameInput = await screen.findByPlaceholderText("repo1");
+    await user.type(nameInput, "flags-first");
+    await user.type(getPasswordInput(), "secret");
+
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
+    await user.click(flagInput);
+    await user.paste(
+      `-o sftp.args="-i /my/key -o UserKnownHostsFile=/my/known_hosts"`,
+    );
+
+    await user.click(getUriInput());
+    await user.paste("sftp:user@host:/repo");
+
+    expect(
+      await screen.findByTestId("add-repo-sftp-identity"),
+    ).toHaveValue("/my/key");
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toHaveValue(
+      "/my/known_hosts",
+    );
+
+    const portInput = within(
+      screen.getByTestId("add-repo-sftp-port"),
+    ).getByRole("spinbutton");
+    await user.click(portInput);
+    await user.paste("2222");
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0]
+      .repo!;
+    expect(submittedRepo.flags).toEqual([
+      `--option=sftp.args='-oBatchMode=yes -i /my/key -p 2222 -oUserKnownHostsFile=/my/known_hosts'`,
+    ]);
+  });
+
+  it("disables SFTP helper fields and preserves flags untouched when co-located flags share an entry with sftp.args", async () => {
+    vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig());
+
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await fillCreateForm(user, {
+      id: "multi-flag-sftp",
+      uri: "sftp:storagebox:/repo",
+      password: "secret",
+    });
+
+    const flagsGroup = screen.getByTestId("add-repo-flags");
+    await user.click(
+      within(flagsGroup).getByRole("button", {
+        name: m.add_plan_modal_field_add(),
+      }),
+    );
+    const flagInput = within(flagsGroup).getByTestId("add-repo-flags-input");
+    await user.click(flagInput);
+    await user.paste(`--no-cache -o sftp.args="-F /config/.ssh/config"`);
+
+    expect(
+      await screen.findByTestId("add-repo-sftp-custom-flags-hint"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toBeDisabled();
+    expect(
+      within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton"),
+    ).toBeDisabled();
+    expect(screen.getByTestId("add-repo-sftp-known-hosts")).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("button", { name: m.add_plan_modal_button_submit() }),
+    );
+
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const submittedRepo = vi.mocked(backrestService.addRepo).mock.calls[0][0]
+      .repo!;
+    expect(submittedRepo.flags).toEqual([
+      `--no-cache -o sftp.args="-F /config/.ssh/config"`,
+    ]);
+  });
+
+  it("disables Generate Key when SFTP URI lacks a host and enables it once host is present", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    await screen.findByPlaceholderText("repo1");
+    await user.click(getUriInput());
+    await user.paste("sftp:user@");
+
+    await user.click(
+      await screen.findByText(m.add_repo_modal_setup_ssh_key_optional()),
+    );
+    expect(screen.getByTestId("add-repo-sftp-generate-key")).toBeDisabled();
+
+    await user.click(getUriInput());
+    await user.paste("host:/repo");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("add-repo-sftp-generate-key")).toBeEnabled(),
+    );
+  });
+
+  it("renders read-only view mode when configReadOnly is true while preserving JSON preview and close", async () => {
+    const template = makeRepo({
+      id: "ext-repo",
+      uri: "/srv/ext",
+      password: "pw",
+    });
+
+    const { user } = renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByText(m.add_repo_modal_title_view()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("external-config-modal-banner"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("add-repo-submit")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("add-repo-test-config")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: m.add_plan_modal_button_delete() }),
+    ).not.toBeInTheDocument();
+
+    const nameInput = screen.getByTestId("add-repo-name") as HTMLInputElement;
+    expect(nameInput.closest("fieldset")).toBeDisabled();
+    expect(getUriInput()).toBeDisabled();
+
+    const previewTrigger = screen.getByRole("button", {
+      name: m.add_repo_modal_preview_json(),
+    });
+    expect(previewTrigger).toBeEnabled();
+    await user.click(previewTrigger);
+    expect(await screen.findByText(/"id": "ext-repo"/)).toBeInTheDocument();
+
+    const closeButtons = screen.getAllByRole("button", {
+      name: m.button_close(),
+    });
+    expect(closeButtons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of closeButtons) {
+      expect(btn).toBeEnabled();
+    }
+  });
+
+  it("displays env and file secret reference hints for URI, password, env vars, and flags", async () => {
+    const template = makeRepo({
+      id: "secret-repo",
+      uri: "s3:https://s3.example.com/${BUCKET_NAME}",
+      password: "${file:/run/secrets/repo-password}",
+      env: ["B2_ACCOUNT_KEY=${file:/run/secrets/b2-key}"],
+      flags: ["--password-file=${CREDS_DIR}/pw"],
+    });
+
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-uri-secret-hint"),
+    ).toHaveTextContent("Env: BUCKET_NAME");
+    expect(
+      screen.getByTestId("add-repo-password-secret-hint"),
+    ).toHaveTextContent(
+      "Will be read as a file reference (/run/secrets/repo-password); type $${ for a literal ${",
+    );
+    expect(
+      screen.getByTestId("add-repo-env-secret-hint-0"),
+    ).toHaveTextContent("File: /run/secrets/b2-key");
+    expect(
+      screen.getByTestId("add-repo-flags-secret-hint-0"),
+    ).toHaveTextContent("Env: CREDS_DIR");
   });
 });

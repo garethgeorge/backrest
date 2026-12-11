@@ -34,22 +34,62 @@ export interface FlowDisplayInfo {
   operations: Operation[];
 }
 
+export const getSnapshotIDForOp = (op: Operation): string => {
+  if (op.snapshotId) return op.snapshotId;
+  if (op.op.case === "operationIndexSnapshot") {
+    return op.op.value.snapshot?.id ?? "";
+  }
+  return "";
+};
+
+const primaryOpRank = (op: Operation): number => {
+  switch (op.op.case) {
+    case "operationBackup":
+      return 0;
+    case "operationRestore":
+    case "operationPrune":
+    case "operationCheck":
+    case "operationForget":
+    case "operationStats":
+    case "operationRunCommand":
+      return 1;
+    case "operationIndexSnapshot":
+      return 2;
+    case "operationRunHook":
+      return 3;
+    default:
+      return 4;
+  }
+};
+
 export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
-  ops.sort((a, b) => Number(a.id - b.id));
-  const firstOp = ops[0];
+  const sortedOps = [...ops].sort((a, b) => Number(a.id - b.id));
+  const firstOp = [...sortedOps].sort((a, b) => {
+    const rankDiff = primaryOpRank(a) - primaryOpRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return Number(a.id - b.id);
+  })[0];
+
+  let snapshotID = getSnapshotIDForOp(firstOp);
+  if (!snapshotID) {
+    for (const op of sortedOps) {
+      snapshotID = getSnapshotIDForOp(op);
+      if (snapshotID) break;
+    }
+  }
 
   const info: FlowDisplayInfo = {
     flowID: firstOp.flowId,
     planID: firstOp.planId,
     repoID: firstOp.repoId,
-    snapshotID: firstOp.snapshotId,
+    snapshotID,
     instanceID: firstOp.instanceId,
     type: getTypeForDisplay(firstOp),
     status: firstOp.status,
     displayTime: Number(firstOp.unixTimeStartMs),
     subtitleComponents: [],
     hidden: false,
-    operations: [...ops], // defensive copy
+    operations: sortedOps,
   };
 
   const duration = Number(firstOp.unixTimeEndMs - firstOp.unixTimeStartMs);
@@ -172,9 +212,13 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       }
   }
 
-  for (let op of ops) {
+  for (const op of sortedOps) {
     if (op.op.case === "operationIndexSnapshot") {
       if (op.op.value.forgot) {
+        info.hidden = true;
+      }
+    } else if (op.op.case === "operationBackup") {
+      if (op.op.value.snapshotForgot) {
         info.hidden = true;
       }
     }
@@ -195,15 +239,6 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
   }
 
   return info;
-};
-
-export const shouldHideOperation = (operation: Operation) => {
-  return (
-    operation.op.case === "operationStats" || shouldHideStatus(operation.status)
-  );
-};
-export const shouldHideStatus = (status: OperationStatus) => {
-  return status === OperationStatus.STATUS_SYSTEM_CANCELLED;
 };
 
 export const getTypeForDisplay = (op: Operation) => {

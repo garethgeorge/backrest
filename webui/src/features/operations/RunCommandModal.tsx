@@ -6,6 +6,7 @@ import {
   GetOperationsRequestSchema,
   RunCommandRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
+import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "./OperationListView";
 import { create } from "@bufbuild/protobuf";
@@ -61,7 +62,11 @@ export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
       <Stack gap={4}>
         <Group attached>
           <Input
-            placeholder={m.repo_command_tooltip()}
+            placeholder={
+              repo.engine === Repo_Engine.RUSTIC
+                ? m.repo_command_tooltip_rustic()
+                : m.repo_command_tooltip()
+            }
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             onKeyUp={(e) => {

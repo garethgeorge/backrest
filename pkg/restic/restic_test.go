@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,163 @@ func TestResticConfig(t *testing.T) {
 	}
 	if cfg.Version == 0 {
 		t.Errorf("expected version to be set, got: %d", cfg.Version)
+	}
+}
+
+func TestResticExistsDoesNotCacheTransientOrMissingErrors(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+
+	r := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
+
+	// Cancelled context causes Exists to fail transiently.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.Exists(cancelledCtx); err == nil {
+		t.Fatalf("expected Exists with cancelled context to fail")
+	}
+
+	// Uninitialized repo returns ErrRepoNotFound.
+	if err := r.Exists(context.Background()); !errors.Is(err, ErrRepoNotFound) {
+		t.Fatalf("expected ErrRepoNotFound before Init, got: %v", err)
+	}
+
+	// Once initialized externally, the same *Repo instance must detect it and return Config.
+	rInit := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
+	if err := rInit.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	if err := r.Exists(context.Background()); err != nil {
+		t.Fatalf("expected Exists to succeed after repo initialized, got: %v", err)
+	}
+	cfg, err := r.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected Config to succeed, got: %v", err)
+	}
+	if cfg.Id == "" {
+		t.Fatalf("expected non-empty RepoConfig.Id")
+	}
+}
+
+func TestResticInitDetectsAlreadyInitializedStderrAndClearsExists(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+
+	// Initialize with one password.
+	rGood := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=right-pw"))
+	if err := rGood.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	// With wrong password, Exists fails, then Init sees "config file already exists" on stderr.
+	rWrong := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=wrong-pw"))
+	if err := rWrong.Exists(context.Background()); err == nil {
+		t.Fatalf("expected Exists with wrong password to fail")
+	}
+	if err := rWrong.Init(context.Background()); !errors.Is(err, errAlreadyInitialized) {
+		t.Fatalf("expected errAlreadyInitialized when config exists on stderr, got: %v", err)
+	}
+	// Behaviorally verify Exists is neither stuck on a cached failure nor falsely cached as nil.
+	if err := rWrong.Exists(context.Background()); err == nil {
+		t.Fatalf("expected Exists with wrong password to still fail after errAlreadyInitialized")
+	}
+	if err := rWrong.Exists(context.Background(), WithEnv("RESTIC_PASSWORD=right-pw")); err != nil {
+		t.Fatalf("expected Exists with right password to recover, got: %v", err)
+	}
+	cfg, err := rWrong.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected Config to succeed once Exists cached repoConfig, got: %v", err)
+	}
+	if cfg.Id == "" {
+		t.Fatalf("expected non-empty RepoConfig.Id")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Also verify "already initialized" on stderr is recognized, does not cache failure or empty config,
+	// and recovers once `cat config` subsequently succeeds.
+	fakeDir := t.TempDir()
+	readyMarker := filepath.Join(fakeDir, "ready")
+	fakeRestic := filepath.Join(fakeDir, "restic")
+	script := `#!/bin/sh
+if [ "$1" = "cat" ]; then
+  if [ -f "` + readyMarker + `" ]; then
+    echo '{"id":"fake-repo-id","version":2,"chunker_polynomial":"123"}'
+    exit 0
+  fi
+  echo "transient failure" >&2
+  exit 1
+fi
+if [ "$1" = "init" ]; then
+  echo "repository already initialized" >&2
+  exit 1
+fi
+exit 1
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rFake := NewRepo(fakeRestic, repo)
+	if err := rFake.Exists(context.Background()); err == nil {
+		t.Fatalf("expected fake Exists to fail")
+	}
+	if err := rFake.Init(context.Background()); !errors.Is(err, errAlreadyInitialized) {
+		t.Fatalf("expected errAlreadyInitialized on stderr 'already initialized', got: %v", err)
+	}
+	if err := rFake.Exists(context.Background()); err == nil {
+		t.Fatalf("expected fake Exists to still fail before cat config recovers")
+	}
+
+	if err := os.WriteFile(readyMarker, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rFake.Exists(context.Background()); err != nil {
+		t.Fatalf("expected fake Exists to recover once cat config succeeds, got: %v", err)
+	}
+	fakeCfg, err := rFake.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected fake Config to succeed after recovery, got: %v", err)
+	}
+	if fakeCfg.Id != "fake-repo-id" {
+		t.Fatalf("expected fake-repo-id, got: %q", fakeCfg.Id)
+	}
+}
+
+func TestResticConcurrentExistsInitConfig(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+
+	r := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			switch idx % 3 {
+			case 0:
+				_ = r.Init(context.Background())
+			case 1:
+				_ = r.Exists(context.Background())
+			case 2:
+				_, _ = r.Config(context.Background())
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if err := r.Exists(context.Background()); err != nil {
+		t.Fatalf("expected Exists to succeed after concurrent Init, got: %v", err)
+	}
+	cfg, err := r.Config(context.Background())
+	if err != nil {
+		t.Fatalf("expected Config to succeed, got: %v", err)
+	}
+	if cfg.Id == "" {
+		t.Fatalf("expected non-empty RepoConfig.Id")
 	}
 }
 
@@ -443,6 +601,57 @@ func TestResticForget(t *testing.T) {
 
 	if !reflect.DeepEqual(keptIds, ids[7:]) {
 		t.Errorf("wanted kept ids to be %v, got: %v", ids[7:], keptIds)
+	}
+}
+
+func TestRetentionPolicyToForgetFlags(t *testing.T) {
+	t.Parallel()
+
+	var nilPolicy *RetentionPolicy
+	if flags := nilPolicy.toForgetFlags(); len(flags) != 0 {
+		t.Errorf("expected empty flags for nil policy, got %v", flags)
+	}
+
+	emptyPolicy := &RetentionPolicy{}
+	if flags := emptyPolicy.toForgetFlags(); len(flags) != 0 {
+		t.Errorf("expected empty flags for empty policy, got %v", flags)
+	}
+
+	fullPolicy := &RetentionPolicy{
+		KeepLastN:          3,
+		KeepHourly:         24,
+		KeepDaily:          7,
+		KeepWeekly:         4,
+		KeepMonthly:        12,
+		KeepYearly:         2,
+		KeepWithinDuration: "1y2m3d",
+	}
+	want := []string{
+		"--keep-last", "3",
+		"--keep-hourly", "24",
+		"--keep-daily", "7",
+		"--keep-weekly", "4",
+		"--keep-monthly", "12",
+		"--keep-yearly", "2",
+		"--keep-within", "1y2m3d",
+	}
+	if got := fullPolicy.toForgetFlags(); !reflect.DeepEqual(got, want) {
+		t.Errorf("toForgetFlags() = %v, want %v", got, want)
+	}
+}
+
+func TestResticForgetNilPolicy(t *testing.T) {
+	t.Parallel()
+
+	// Use a nonexistent binary path to prove Forget rejects a nil policy
+	// explicitly before attempting to spawn restic or dereferencing policy.
+	r := NewRepo("/nonexistent/restic", t.TempDir())
+	res, err := r.Forget(context.Background(), nil)
+	if err == nil {
+		t.Fatalf("expected error for nil retention policy, got nil (res=%+v)", res)
+	}
+	if res != nil {
+		t.Errorf("expected nil result for nil retention policy, got %+v", res)
 	}
 }
 

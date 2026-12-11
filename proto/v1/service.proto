@@ -78,6 +78,24 @@ service Backrest {
   // GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
   // The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
   rpc GeneratePairingToken(GeneratePairingTokenRequest) returns (GeneratePairingTokenResponse) {}
+
+  // ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+  rpc ListDockerContainers(ListDockerContainersRequest) returns (ListDockerContainersResponse) {}
+
+  // GetCapabilities returns server capabilities including available backup engines and config mutability.
+  rpc GetCapabilities(google.protobuf.Empty) returns (CapabilitiesResponse) {}
+
+  // PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
+  // Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
+  rpc PausePlan(PausePlanRequest) returns (RuntimeState) {}
+
+  // GetRuntimeState returns ephemeral in-memory server state (active plan pauses, server clock, and timezone).
+  rpc GetRuntimeState(google.protobuf.Empty) returns (RuntimeState) {}
+
+  // GetStateEvents streams coalesced state-invalidation hints telling clients which
+  // unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
+  // An empty `invalidated` list acts as a stream handshake / keep-alive.
+  rpc GetStateEvents(google.protobuf.Empty) returns (stream StateEvent) {}
 }
 
 // OpSelector is a message that can be used to select operations e.g. by query.
@@ -270,4 +288,86 @@ message GeneratePairingTokenRequest {
 
 message GeneratePairingTokenResponse {
   string token = 1; // the opaque pairing token string: "<keyid>:<secret>#<instanceid>"
+}
+
+message ListDockerContainersRequest {
+  bool force_refresh = 1;
+}
+
+message ListDockerContainersResponse {
+  bool available = 1;
+  string error = 2;
+  string server_version = 3;
+  repeated DockerContainer containers = 4;
+  int64 last_synced_unix_ms = 5;
+}
+
+message DockerContainer {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  string state = 4;
+  string status = 5;
+  string compose_project = 6;
+  string compose_service = 7;
+  bool is_database = 8;
+  repeated DockerMount mounts = 9;
+  repeated string plan_ids = 10;
+}
+
+message DockerMount {
+  enum AccessMode {
+    ACCESS_UNKNOWN = 0;
+    ACCESS_DIRECT = 1;      // Backrest can read resolved_path directly on disk.
+    ACCESS_NEEDS_MOUNT = 2; // Volume/bind mount exists but is not directly readable by Backrest; user must grant read-only mount/filesystem access.
+    ACCESS_UNAVAILABLE = 3; // Ephemeral / non-backupable mount (e.g. tmpfs, socket, virtual fs).
+  }
+  string type = 1;
+  string name = 2;
+  string source = 3;
+  string destination = 4;
+  bool rw = 5;
+  AccessMode access_mode = 6;
+  string resolved_path = 7;
+  bool recommended = 8;
+  string skip_reason = 9;
+  string mount_hint = 10;
+}
+
+message CapabilitiesResponse {
+  message EngineInfo {
+    Repo.Engine engine = 1;
+    bool available = 2;
+    string version = 3;
+  }
+  repeated EngineInfo engines = 1;
+  bool config_read_only = 2;
+}
+
+message PausePlanRequest {
+  string plan_id = 1;
+  int64 duration_seconds = 2; // > 0 pauses for this duration from now; <= 0 resumes immediately
+}
+
+message RuntimeState {
+  // Active in-memory plan pauses: plan_id -> unix timestamp in ms when pause expires.
+  map<string, int64> paused_plans_until_ms = 1;
+  // Current server wall-clock time (unix ms) when this snapshot was produced.
+  int64 server_time_ms = 2;
+  // Server local timezone name (IANA name when resolvable, else zone abbreviation).
+  string server_timezone = 3;
+  // Server UTC offset in seconds east of UTC at server_time_ms.
+  int32 server_timezone_offset_seconds = 4;
+}
+
+enum StateTopic {
+  STATE_TOPIC_UNKNOWN = 0;
+  STATE_TOPIC_CONFIG = 1;
+  STATE_TOPIC_RUNTIME_STATE = 2;
+  STATE_TOPIC_PEER_STATES = 3;
+  STATE_TOPIC_DOCKER_CONTAINERS = 4;
+}
+
+message StateEvent {
+  repeated StateTopic invalidated = 1;
 }

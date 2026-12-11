@@ -10,6 +10,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
 
@@ -25,8 +26,15 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
+	rawURL := h.GetActionDiscord().GetWebhookUrl()
+	webhookURL, err := secret.Expand(rawURL)
+	if err != nil {
+		return fmt.Errorf("expanding discord webhook URL: %w", err)
+	}
+	redactedURL := secret.RedactForLog(rawURL, webhookURL)
+
 	l := runner.Logger(ctx)
-	l.Sugar().Infof("Sending discord message to %s", h.GetActionDiscord().GetWebhookUrl())
+	l.Sugar().Infof("Sending discord message to %s", redactedURL)
 	l.Debug("Sending discord message", zap.String("payload", payload))
 
 	type Message struct {
@@ -38,11 +46,11 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 	}
 
 	requestBytes, _ := json.Marshal(request)
-	body, err := hookutil.PostRequest(h.GetActionDiscord().GetWebhookUrl(), "application/json", bytes.NewReader(requestBytes))
+	body, err := hookutil.PostRequestContext(ctx, webhookURL, "application/json", bytes.NewReader(requestBytes))
 	if err != nil {
-		return fmt.Errorf("sending discord message to %q: %w", h.GetActionDiscord().GetWebhookUrl(), err)
+		return fmt.Errorf("sending discord message to %q: %w", redactedURL, secret.SanitizeError(err, webhookURL, redactedURL))
 	}
-	zap.S().Debug("Discord response", zap.String("body", body))
+	l.Debug("Discord response", zap.String("body", body))
 	return nil
 }
 

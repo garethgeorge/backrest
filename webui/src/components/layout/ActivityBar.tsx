@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Flex, Text } from "@chakra-ui/react";
 import { operationsStream } from "../../api/oplog";
 import { formatDuration } from "../../lib/formatting";
 import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
@@ -52,17 +53,17 @@ export const ActivityBar = () => {
   }, []);
 
   return (
-    <span style={{ color: "white" }}>
+    <Flex align="center" wrap="wrap" color="white">
       {activeOperations.map((op, idx) => {
         const displayName = displayTypeToString(getTypeForDisplay(op));
 
         return (
-          <span key={idx} style={{ marginRight: "2em" }}>
+          <Text as="span" key={op.id ? `${op.id}-${idx}` : idx} color="white" mr={6}>
             {displayName} {m.activity_bar_in_progress_for_plan()} {op.planId} to {op.repoId} for{" "}
             {formatDuration(Date.now() - Number(op.unixTimeStartMs))}
-          </span>
+          </Text>
         );
       })}
-    </span>
+    </Flex>
   );
 };

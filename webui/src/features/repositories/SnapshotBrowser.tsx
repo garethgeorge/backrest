@@ -1,32 +1,40 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ListSnapshotFilesRequestSchema,
-  ListSnapshotFilesResponse,
-  ListSnapshotFilesResponseSchema,
   LsEntry,
   LsEntrySchema,
-  RestoreSnapshotRequest,
   RestoreSnapshotRequestSchema,
 } from "../../../gen/ts/v1/service_pb";
 import {
+  FiAlertTriangle,
+  FiBox,
+  FiChevronRight,
   FiFile,
   FiFolder,
+  FiHardDrive,
   FiDownload,
   FiInfo,
   FiRefreshCw,
   FiMoreHorizontal,
 } from "react-icons/fi";
 import { useShowModal } from "../../components/common/ModalManager";
-import { formatBytes, normalizeSnapshotId } from "../../lib/formatting";
+import {
+  formatBytes,
+  formatRestoreTargetPath,
+} from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
 import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
-import { pathSeparator } from "../../state/buildcfg";
+import { SegmentedControl } from "../../components/common/SegmentedControl";
+import { StatusPill } from "../../components/common/StatusPill";
+import { useConfig } from "../../app/provider";
+import { isWindows } from "../../state/buildcfg";
 import { create, toJsonString } from "@bufbuild/protobuf";
 import {
   createTreeCollection,
   Flex,
   Box,
+  Code,
   Text,
   Button,
   Stack,
@@ -40,10 +48,6 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchIndicator,
-  TreeViewBranchContent,
-  TreeViewBranch,
-  TreeViewNodeProvider,
 } from "../../components/ui/tree-view";
 import {
   MenuRoot,
@@ -52,9 +56,16 @@ import {
   MenuItem,
   MenuItemText,
 } from "../../components/ui/menu";
+import { Tooltip } from "../../components/ui/tooltip";
 import { FormModal } from "../../components/common/FormModal";
 import { Field } from "../../components/ui/field";
 import { alerts } from "../../components/common/Alerts";
+import { useDockerContainers } from "../containers/useDockerContainers";
+import {
+  buildDockerSnapshotTreeModel,
+  type SnapshotContainerGroup,
+  type SnapshotSkippedMount,
+} from "./snapshotContainerTree";
 
 import * as m from "../../paraglide/messages";
 const SnapshotBrowserContext = React.createContext<{
@@ -64,182 +75,489 @@ const SnapshotBrowserContext = React.createContext<{
   showModal: (modal: React.ReactNode) => void;
 } | null>(null);
 
+type SnapshotNodeKind =
+  | "container"
+  | "mount"
+  | "other-paths"
+  | "skipped-mount"
+  | "empty-notice"
+  | "entry";
+
 interface SnapshotNode {
   key: string;
+  kind: SnapshotNodeKind;
+  snapshotPath?: string;
   title: React.ReactNode;
   children?: SnapshotNode[];
   isLeaf?: boolean;
-  entry: LsEntry;
+  entry?: LsEntry;
 }
 
-// replaceKeyInTree returns a value only if changes are made.
-const replaceKeyInTree = (
-  curNode: SnapshotNode,
-  setKey: string,
-  setValue: SnapshotNode,
-): SnapshotNode | null => {
-  if (curNode.key === setKey) {
-    return setValue;
-  }
-  if (!curNode.children || setKey.indexOf(curNode.key as string) === -1) {
-    return null;
-  }
-  for (const idx in curNode.children!) {
-    const child = curNode.children![idx];
-    const newChild = replaceKeyInTree(child, setKey, setValue);
-    if (newChild) {
-      const curNodeCopy = { ...curNode };
-      curNodeCopy.children = [...curNode.children!];
-      curNodeCopy.children[idx] = newChild;
-      return curNodeCopy;
-    }
-  }
-  return null;
+const normalizePathKey = (rawPath: string): string => {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed === "/") return "/";
+  return trimmed.replace(/\/+$/, "") || "/";
 };
 
-const findInTree = (
-  curNode: SnapshotNode,
-  key: string,
-): SnapshotNode | null => {
-  if (curNode.key === key) {
-    return curNode;
-  }
-  if (!curNode.children || key.indexOf(curNode.key as string) === -1) {
-    return null;
-  }
-  for (const child of curNode.children) {
-    const found = findInTree(child, key);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
+const containerStateTone = (state: string | undefined) => {
+  if (!state) return "warn";
+  if (state === "running") return "ok";
+  return "neutral";
 };
+
+const ContainerGroupTitle = ({ group }: { group: SnapshotContainerGroup }) => {
+  const stateLabel = group.state || m.containers_state_missing();
+  return (
+    <Flex align="center" gap={2} wrap="wrap" minW={0}>
+      <Text fontWeight="semibold" fontSize="sm">
+        {group.containerName}
+      </Text>
+      <StatusPill size="xs" tone={containerStateTone(group.state)}>
+        {stateLabel}
+      </StatusPill>
+      {group.composeProject && (
+        <StatusPill size="xs" tone="mono">
+          {m.containers_banner_project()}: {group.composeProject}
+          {group.composeService ? `/${group.composeService}` : ""}
+        </StatusPill>
+      )}
+      {group.mounts.length === 0 && (
+        <StatusPill size="xs" tone="warn">
+          {m.snapshot_browser_not_in_snapshot()}
+        </StatusPill>
+      )}
+    </Flex>
+  );
+};
+
+const SkippedMountTitle = ({
+  mount,
+  containerName,
+}: {
+  mount: SnapshotSkippedMount;
+  containerName: string;
+}) => (
+  <Flex
+    align="center"
+    gap={2}
+    wrap="wrap"
+    minW={0}
+    data-testid={`snapshot-skipped-mount-${containerName}-${mount.destination}`}
+  >
+    <Code fontSize="xs" flexShrink={0}>
+      {mount.destination}
+    </Code>
+    {mount.volumeName && (
+      <StatusPill size="xs" tone="mono">
+        {mount.volumeName}
+      </StatusPill>
+    )}
+    <Tooltip
+      content={mount.mountHint || m.containers_access_needs_mount_tooltip()}
+    >
+      <span>
+        <StatusPill size="xs" tone="warn">
+          {m.snapshot_browser_mount_not_backed_up()}
+        </StatusPill>
+      </span>
+    </Tooltip>
+    <Text fontSize="xs" color="fg.muted" minW={0} truncate>
+      {mount.mountHint || mount.source}
+    </Text>
+  </Flex>
+);
 
 export const SnapshotBrowser = ({
   repoId,
   planId,
   snapshotId,
   snapshotOpId,
+  snapshotPaths,
 }: React.PropsWithoutRef<{
   snapshotId: string;
   snapshotOpId?: bigint;
   repoId: string;
   planId?: string;
+  snapshotPaths?: string[];
 }>) => {
   const showModal = useShowModal();
-  const [treeData, setTreeData] = useState<SnapshotNode[]>([]);
-  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
-  const [loadingKeys, setLoadingKeys] = useState<Set<string>>(new Set());
+  const [config] = useConfig();
+  const plan = useMemo(
+    () => config?.plans.find((p) => p.id === planId),
+    [config, planId],
+  );
+  const dockerTargets = plan?.docker?.containers ?? [];
+  const isDockerPlan = dockerTargets.length > 0;
+  const canBrowseByContainer =
+    isDockerPlan && (snapshotPaths?.length ?? 0) > 0;
+  const { containers } = useDockerContainers(isDockerPlan);
 
-  const respToNodes = (resp: ListSnapshotFilesResponse): SnapshotNode[] => {
-    return (
-      resp
-        .entries! // Strictly filter children that are longer than the parent path to avoid self-references.
-        // This is crucial for fixing the infinite recursion / display issues, while ensuring
-        // we don't accidentally filter the root node in other contexts (though root is manually init now).
-        .filter((entry) => entry.path!.length > resp.path!.length)
-        .map((entry) => ({
-          key: entry.path!,
-          title: <FileNode entry={entry} snapshotOpId={snapshotOpId} />,
-          isLeaf: entry.type === "file",
-          children: entry.type !== "file" ? [] : undefined,
-          entry: entry,
-        }))
-    );
-  };
+  const [userViewMode, setUserViewMode] = useState<
+    "containers" | "filesystem" | null
+  >(null);
+  const effectiveViewMode: "containers" | "filesystem" = canBrowseByContainer
+    ? (userViewMode ?? "containers")
+    : "filesystem";
+
+  const [loadedEntriesByPath, setLoadedEntriesByPath] = useState<
+    Record<string, LsEntry[]>
+  >({});
+  const [loadedSelfEntryByPath, setLoadedSelfEntryByPath] = useState<
+    Record<string, LsEntry>
+  >({});
+  const [loadingPaths, setLoadingPaths] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  const requestEpochRef = useRef(0);
+  const inFlightPathsRef = useRef<Set<string>>(new Set());
+  const autoExpandedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    // Manually initialize the root node, ensures tree always starts with a visible root.
+    requestEpochRef.current += 1;
+    inFlightPathsRef.current.clear();
+    autoExpandedKeysRef.current.clear();
+    setLoadedEntriesByPath({});
+    setLoadedSelfEntryByPath({});
+    setLoadingPaths(new Set());
+    setExpandedKeys(new Set());
+  }, [repoId, snapshotId]);
+
+  const loadPath = useCallback(
+    async (snapshotPath: string) => {
+      const normKey = normalizePathKey(snapshotPath);
+      if (inFlightPathsRef.current.has(normKey)) {
+        return;
+      }
+
+      const epoch = requestEpochRef.current;
+      const reqPath = normKey === "/" ? "/" : `${normKey}/`;
+      inFlightPathsRef.current.add(normKey);
+      setLoadingPaths((prev) => {
+        const next = new Set(prev);
+        next.add(normKey);
+        return next;
+      });
+
+      try {
+        const resp = await backrestService.listSnapshotFiles(
+          create(ListSnapshotFilesRequestSchema, {
+            path: reqPath,
+            repoId,
+            snapshotId,
+          }),
+        );
+        if (epoch !== requestEpochRef.current) {
+          return;
+        }
+
+        const baseNorm = normalizePathKey(resp.path || reqPath);
+        const entries = resp.entries ?? [];
+        const selfEntry = entries.find(
+          (entry) => normalizePathKey(entry.path ?? "") === normKey,
+        );
+        // Filter out the queried path itself (plus any short self-references) to avoid recursion.
+        const children = entries.filter((entry) => {
+          const entryPath = entry.path ?? "";
+          const entryNorm = normalizePathKey(entryPath);
+          if (baseNorm === "/") {
+            return entryNorm !== "/" && entryPath.length > 1;
+          }
+          return entryNorm !== baseNorm && entryPath.length > baseNorm.length;
+        });
+
+        const storedChildren =
+          children.length === 0 && selfEntry?.type === "file"
+            ? [selfEntry]
+            : children;
+
+        setLoadedEntriesByPath((prev) => ({
+          ...prev,
+          [normKey]: storedChildren,
+        }));
+        if (selfEntry) {
+          setLoadedSelfEntryByPath((prev) => ({
+            ...prev,
+            [normKey]: selfEntry,
+          }));
+        }
+      } catch (e: any) {
+        if (epoch === requestEpochRef.current) {
+          alerts.error(
+            m.snapshot_browser_failed_to_load_snapshot_files_message({
+              message: e.message,
+            }),
+          );
+        }
+      } finally {
+        inFlightPathsRef.current.delete(normKey);
+        if (epoch === requestEpochRef.current) {
+          setLoadingPaths((prev) => {
+            const next = new Set(prev);
+            next.delete(normKey);
+            return next;
+          });
+        }
+      }
+    },
+    [repoId, snapshotId],
+  );
+
+  const dockerModel = useMemo(() => {
+    if (!canBrowseByContainer) {
+      return null;
+    }
+    return buildDockerSnapshotTreeModel({
+      targets: dockerTargets,
+      containers,
+      snapshotPaths: snapshotPaths ?? [],
+    });
+  }, [canBrowseByContainer, dockerTargets, containers, snapshotPaths]);
+
+  useEffect(() => {
+    if (effectiveViewMode === "filesystem") {
+      if (!autoExpandedKeysRef.current.has("fs:/")) {
+        autoExpandedKeysRef.current.add("fs:/");
+        setExpandedKeys((prev) => {
+          if (prev.has("/")) return prev;
+          const next = new Set(prev);
+          next.add("/");
+          return next;
+        });
+      }
+      if (!Object.prototype.hasOwnProperty.call(loadedEntriesByPath, "/")) {
+        void loadPath("/");
+      }
+      return;
+    }
+
+    if (!dockerModel) return;
+    const keysToExpand: string[] = [];
+    for (const g of dockerModel.groups) {
+      const k = `container:${g.containerName}`;
+      if (!autoExpandedKeysRef.current.has(k)) {
+        autoExpandedKeysRef.current.add(k);
+        keysToExpand.push(k);
+      }
+    }
+    if (
+      dockerModel.otherPaths.length > 0 &&
+      !autoExpandedKeysRef.current.has("other-paths")
+    ) {
+      autoExpandedKeysRef.current.add("other-paths");
+      keysToExpand.push("other-paths");
+    }
+    if (keysToExpand.length > 0) {
+      setExpandedKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of keysToExpand) {
+          next.add(k);
+        }
+        return next;
+      });
+    }
+  }, [effectiveViewMode, dockerModel, loadedEntriesByPath, loadPath]);
+
+  const treeData = useMemo((): SnapshotNode[] => {
+    const buildChildNodes = (
+      parentKey: string,
+      snapshotPath: string,
+      prefixKeys: boolean,
+    ): SnapshotNode[] => {
+      const entries = loadedEntriesByPath[normalizePathKey(snapshotPath)] ?? [];
+      return entries.map((entry) => {
+        const entryPath = entry.path!;
+        const nodeKey = prefixKeys ? `${parentKey}::${entryPath}` : entryPath;
+        const isLeaf = entry.type === "file";
+        return {
+          key: nodeKey,
+          kind: "entry",
+          snapshotPath: entryPath,
+          title: <FileNode entry={entry} snapshotOpId={snapshotOpId} />,
+          isLeaf,
+          children: isLeaf
+            ? undefined
+            : buildChildNodes(nodeKey, entryPath, prefixKeys),
+          entry,
+        };
+      });
+    };
+
+    if (effectiveViewMode === "containers" && dockerModel) {
+      const nodes: SnapshotNode[] = dockerModel.groups.map((group) => {
+        const containerKey = `container:${group.containerName}`;
+        const children: SnapshotNode[] = [];
+
+        for (const mt of group.mounts) {
+          const mountKey = `${containerKey}::mount:${mt.destination ?? ""}::${mt.snapshotPath}`;
+          const mountEntry =
+            loadedSelfEntryByPath[normalizePathKey(mt.snapshotPath)] ??
+            create(LsEntrySchema, {
+              path: mt.snapshotPath,
+              name: mt.destination || mt.snapshotPath,
+              type: "dir",
+            });
+          children.push({
+            key: mountKey,
+            kind: "mount",
+            snapshotPath: mt.snapshotPath,
+            isLeaf: false,
+            children: buildChildNodes(mountKey, mt.snapshotPath, true),
+            entry: mountEntry,
+            title: (
+              <FileNode
+                entry={mountEntry}
+                snapshotOpId={snapshotOpId}
+                titleContent={
+                  mt.destination ? (
+                    <Flex align="center" gap={2} minW={0} wrap="wrap">
+                      <Code fontSize="xs" flexShrink={0}>
+                        {mt.destination}
+                      </Code>
+                      {mt.volumeName && (
+                        <StatusPill size="xs" tone="mono">
+                          {mt.volumeName}
+                        </StatusPill>
+                      )}
+                      <Text
+                        fontSize="xs"
+                        fontFamily="mono"
+                        color="fg.muted"
+                        minW={0}
+                        truncate
+                      >
+                        {mt.snapshotPath}
+                      </Text>
+                    </Flex>
+                  ) : (
+                    <Code fontSize="xs" minW={0} truncate>
+                      {mt.snapshotPath}
+                    </Code>
+                  )
+                }
+              />
+            ),
+          });
+        }
+
+        for (const sm of group.skippedMounts) {
+          children.push({
+            key: `${containerKey}::skipped:${sm.destination}`,
+            kind: "skipped-mount",
+            isLeaf: true,
+            title: (
+              <SkippedMountTitle
+                mount={sm}
+                containerName={group.containerName}
+              />
+            ),
+          });
+        }
+
+        if (children.length === 0) {
+          children.push({
+            key: `${containerKey}::empty`,
+            kind: "empty-notice",
+            isLeaf: true,
+            title: (
+              <Text fontSize="xs" color="fg.muted" fontStyle="italic">
+                {m.snapshot_browser_no_mounts_in_snapshot()}
+              </Text>
+            ),
+          });
+        }
+
+        return {
+          key: containerKey,
+          kind: "container",
+          isLeaf: false,
+          children,
+          title: <ContainerGroupTitle group={group} />,
+        };
+      });
+
+      if (dockerModel.otherPaths.length > 0) {
+        nodes.push({
+          key: "other-paths",
+          kind: "other-paths",
+          isLeaf: false,
+          title: (
+            <Text fontWeight="semibold" fontSize="sm">
+              {m.snapshot_browser_other_paths()}
+            </Text>
+          ),
+          children: dockerModel.otherPaths.map((p) => {
+            const mountKey = `other-paths::mount::${p}`;
+            const mountEntry =
+              loadedSelfEntryByPath[normalizePathKey(p)] ??
+              create(LsEntrySchema, {
+                path: p,
+                name: p,
+                type: "dir",
+              });
+            return {
+              key: mountKey,
+              kind: "mount",
+              snapshotPath: p,
+              isLeaf: false,
+              children: buildChildNodes(mountKey, p, true),
+              entry: mountEntry,
+              title: (
+                <FileNode
+                  entry={mountEntry}
+                  snapshotOpId={snapshotOpId}
+                  titleContent={
+                    <Code fontSize="xs" minW={0} truncate>
+                      {p}
+                    </Code>
+                  }
+                />
+              ),
+            };
+          }),
+        });
+      }
+
+      return nodes;
+    }
+
     const rootEntry = create(LsEntrySchema, {
       path: "/",
       type: "directory",
       name: "/",
     });
-    setTreeData([
+    return [
       {
-        key: rootEntry.path!,
+        key: "/",
+        kind: "entry",
+        snapshotPath: "/",
         title: <FileNode entry={rootEntry} snapshotOpId={snapshotOpId} />,
         isLeaf: false,
-        children: [],
+        children: buildChildNodes("/", "/", false),
         entry: rootEntry,
       },
-    ]);
-
-    // Auto-load root explicitly as an expanded key so it fetches children immediately
-    // or just rely on the user expanding it?
-    // Antd version initialized with root but didn't auto-expand?
-    // Actually Antd version called loadData via user interaction usually.
-    // But we can trigger a load for root immediately to populate it if expanded.
-    loadData("/");
-    setExpandedKeys(new Set(["/"])); // Auto-expand root for better UX
-  }, [repoId, snapshotId]);
-
-  const loadData = async (key: string) => {
-    // Check if node exists first
-    let exists = false;
-    for (const node of treeData) {
-      if (findInTree(node, key)) {
-        exists = true;
-        break;
-      }
-    }
-
-    let path = key;
-    if (!path.endsWith("/")) {
-      path += "/";
-    }
-
-    setLoadingKeys((prev) => {
-      const next = new Set(prev);
-      next.add(key);
-      return next;
-    });
-
-    try {
-      const resp = await backrestService.listSnapshotFiles(
-        create(ListSnapshotFilesRequestSchema, {
-          path,
-          repoId,
-          snapshotId,
-        }),
-      );
-
-      setTreeData((prev) => {
-        let toUpdate: SnapshotNode | null = null;
-        for (const node of prev) {
-          toUpdate = findInTree(node, key);
-          if (toUpdate) break;
-        }
-
-        if (!toUpdate) return prev;
-
-        const toUpdateCopy = { ...toUpdate };
-        toUpdateCopy.children = respToNodes(resp);
-
-        return prev.map((node) => {
-          const didUpdate = replaceKeyInTree(node, key, toUpdateCopy);
-          return didUpdate || node;
-        });
-      });
-    } catch (e: any) {
-      alerts.error(m.snapshot_browser_failed_to_load_snapshot_files_message({ message: e.message }));
-    } finally {
-      setLoadingKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    }
-  };
+    ];
+  }, [
+    effectiveViewMode,
+    dockerModel,
+    loadedEntriesByPath,
+    loadedSelfEntryByPath,
+    snapshotOpId,
+  ]);
 
   const collection = useMemo(() => {
     return createTreeCollection<SnapshotNode>({
       nodeToValue: (node: SnapshotNode) => node?.key ?? "",
       nodeToString: (node: SnapshotNode) => node?.key ?? "",
+      nodeToChildrenCount: (node: SnapshotNode) =>
+        node.children ? node.children.length : undefined,
 
       rootNode: {
         key: "root",
+        kind: "entry",
         title: "root",
         children: treeData,
         entry: create(LsEntrySchema, {}),
@@ -252,6 +570,29 @@ export const SnapshotBrowser = ({
     <SnapshotBrowserContext.Provider
       value={{ snapshotId, repoId, planId, showModal }}
     >
+      {canBrowseByContainer && (
+        <Flex mb={2} data-testid="snapshot-browser-view-mode">
+          <SegmentedControl
+            size="xs"
+            value={effectiveViewMode}
+            onChange={(val) =>
+              setUserViewMode(
+                val === "filesystem" ? "filesystem" : "containers",
+              )
+            }
+            options={[
+              {
+                value: "containers",
+                label: m.snapshot_browser_view_by_container(),
+              },
+              {
+                value: "filesystem",
+                label: m.snapshot_browser_view_filesystem(),
+              },
+            ]}
+          />
+        </Flex>
+      )}
       <Box minH="200px" overflow="auto">
         {/* @ts-ignore */}
         <TreeViewRoot
@@ -260,46 +601,94 @@ export const SnapshotBrowser = ({
         >
           <TreeViewTree>
             <TreeViewNode
-              render={({ node, nodeState }: any) => {
+              render={({ node }: { node: SnapshotNode }) => {
                 const isBranch = !!node.children;
                 if (isBranch) {
+                  const isExpanded = expandedKeys.has(node.key);
+                  const normTargetPath = node.snapshotPath
+                    ? normalizePathKey(node.snapshotPath)
+                    : null;
+                  const isLoading = Boolean(
+                    normTargetPath && loadingPaths.has(normTargetPath),
+                  );
+                  const branchIcon = isLoading ? (
+                    <Spinner size="xs" />
+                  ) : node.kind === "container" ? (
+                    <FiBox />
+                  ) : node.kind === "mount" ? (
+                    <FiHardDrive />
+                  ) : (
+                    <FiFolder />
+                  );
                   return (
-                    <TreeViewBranch>
-                      <TreeViewBranchControl
-                        cursor="pointer"
-                        onClick={(e: any) => {
-                          e.stopPropagation();
-                          if (loadingKeys.has(node.key)) return;
-                          const newExpanded = new Set(expandedKeys);
-                          if (newExpanded.has(node.key)) {
-                            newExpanded.delete(node.key);
-                          } else {
-                            newExpanded.add(node.key);
-                            loadData(node.key);
+                    <TreeViewBranchControl
+                      cursor="pointer"
+                      onClick={(e: any) => {
+                        e.stopPropagation();
+                        if (isLoading) return;
+                        const newExpanded = new Set(expandedKeys);
+                        if (newExpanded.has(node.key)) {
+                          newExpanded.delete(node.key);
+                        } else {
+                          newExpanded.add(node.key);
+                          if (node.snapshotPath) {
+                            void loadPath(node.snapshotPath);
                           }
-                          setExpandedKeys(newExpanded);
-                        }}
+                        }
+                        setExpandedKeys(newExpanded);
+                      }}
+                    >
+                      <Box
+                        mr={1}
+                        display="inline-flex"
+                        alignItems="center"
+                        justifyContent="center"
+                        flexShrink={0}
+                        color="fg.muted"
+                        transform={isExpanded ? "rotate(90deg)" : undefined}
+                        transition="transform 0.15s"
                       >
-                        <Box mr={2}>
-                          {loadingKeys.has(node.key) ? (
-                            <Spinner size="xs" />
-                          ) : (
-                            <FiFolder />
-                          )}
-                        </Box>
-                        <TreeViewBranchText>{node.title}</TreeViewBranchText>
-                      </TreeViewBranchControl>
-                      <TreeViewBranchContent />
-                    </TreeViewBranch>
+                        <FiChevronRight size={13} />
+                      </Box>
+                      <Box
+                        mr={2}
+                        display="inline-flex"
+                        alignItems="center"
+                        flexShrink={0}
+                      >
+                        {branchIcon}
+                      </Box>
+                      <TreeViewBranchText flex={1} minW={0}>
+                        {node.title}
+                      </TreeViewBranchText>
+                    </TreeViewBranchControl>
                   );
                 }
+                const leafIcon =
+                  node.kind === "skipped-mount" ? (
+                    <Box color="orange.fg" display="inline-flex">
+                      <FiAlertTriangle />
+                    </Box>
+                  ) : node.kind === "empty-notice" ? null : (
+                    <FiFile />
+                  );
                 return (
                   // @ts-ignore
                   <TreeViewItem value={node.key}>
-                    <Box mr={2}>
-                      <FiFile />
-                    </Box>
-                    <TreeViewItemText>{node.title}</TreeViewItemText>
+                    <Box w="13px" mr={1} flexShrink={0} aria-hidden="true" />
+                    {leafIcon && (
+                      <Box
+                        mr={2}
+                        display="inline-flex"
+                        alignItems="center"
+                        flexShrink={0}
+                      >
+                        {leafIcon}
+                      </Box>
+                    )}
+                    <TreeViewItemText flex={1} minW={0}>
+                      {node.title}
+                    </TreeViewItemText>
                   </TreeViewItem>
                 );
               }}
@@ -314,9 +703,11 @@ export const SnapshotBrowser = ({
 const FileNode = ({
   entry,
   snapshotOpId,
+  titleContent,
 }: {
   entry: LsEntry;
   snapshotOpId?: bigint;
+  titleContent?: React.ReactNode;
 }) => {
   const { snapshotId, repoId, planId, showModal } = React.useContext(
     SnapshotBrowserContext,
@@ -329,7 +720,11 @@ const FileNode = ({
         window.open(resp.value, "_blank");
       })
       .catch((e) => {
-        alerts.error(m.snapshot_browser_failed_to_fetch_download_url_message({ message: e.message }));
+        alerts.error(
+          m.snapshot_browser_failed_to_fetch_download_url_message({
+            message: e.message,
+          }),
+        );
       });
   };
 
@@ -365,23 +760,44 @@ const FileNode = ({
     <Flex
       align="center"
       justify="space-between"
+      gap={2}
       width="full"
+      minW={0}
       data-testid="snapshot-browser-entry"
     >
-      <Text>
-        {entry.name}
-        {entry.type === "file" && (
-          <Text as="span" color="fg.muted" ml={2} fontSize="sm">
-            ({formatBytes(Number(entry.size))})
+      {titleContent ? (
+        <Box minW={0} flex={1}>
+          {titleContent}
+        </Box>
+      ) : (
+        <Flex align="center" gap={2} minW={0} flex={1}>
+          <Text minW={0} truncate>
+            {entry.name}
           </Text>
-        )}
-      </Text>
+          {entry.type === "file" && (
+            <Text
+              as="span"
+              flexShrink={0}
+              whiteSpace="nowrap"
+              fontFamily="mono"
+              fontSize="xs"
+              color="fg.muted"
+            >
+              ({formatBytes(Number(entry.size))})
+            </Text>
+          )}
+        </Flex>
+      )}
 
-      <Box onClick={(e: any) => e.stopPropagation()}>
+      <Box flexShrink={0} onClick={(e: any) => e.stopPropagation()}>
         <MenuRoot>
           {/* @ts-ignore */}
           <MenuTrigger asChild>
-            <Button size="xs" variant="ghost">
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={m.operation_row_actions()}
+            >
               <FiMoreHorizontal />
             </Button>
           </MenuTrigger>
@@ -422,7 +838,7 @@ const FileNode = ({
   );
 };
 
-const RestoreModal = ({
+export const RestoreModal = ({
   repoId,
   planId,
   snapshotId,
@@ -434,31 +850,14 @@ const RestoreModal = ({
   path: string;
 }) => {
   const showModal = useShowModal();
-  const [target, setTarget] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
   const defaultPath = useMemo(() => {
-    if (path === pathSeparator) {
-      return "";
-    }
-    return path + "-backrest-restore-" + normalizeSnapshotId(snapshotId);
-  }, [path]);
+    return formatRestoreTargetPath(path, snapshotId, isWindows);
+  }, [path, snapshotId, isWindows]);
+  const [target, setTarget] = useState(defaultPath);
 
   useEffect(() => {
     setTarget(defaultPath);
   }, [defaultPath]);
-
-  const handleValid = () => {
-    // Basic validation
-    if (target) {
-      let p = target;
-      if (p.endsWith(pathSeparator)) {
-        p = p.slice(0, -1);
-      }
-      const dirname = basename(p);
-    }
-    return true;
-  };
 
   const handleOk = async () => {
     try {
@@ -505,7 +904,7 @@ const RestoreModal = ({
           {m.snapshot_browser_you_may_set_the_path_to_an_empty_string_to_restore_to_your_d()}
         </Text>
 
-        <Field label={m.snapshot_browser_restore_to_path()} errorText={error}>
+        <Field label={m.snapshot_browser_restore_to_path()}>
           <URIAutocomplete
             placeholder={m.snapshot_browser_restoring_to_downloads()}
             value={target}
@@ -515,12 +914,4 @@ const RestoreModal = ({
       </Stack>
     </FormModal>
   );
-};
-
-const basename = (path: string) => {
-  const idx = path.lastIndexOf(pathSeparator);
-  if (idx === -1) {
-    return path;
-  }
-  return path.slice(0, idx + 1);
 };

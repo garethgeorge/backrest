@@ -1,17 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,12 +27,16 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
+	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/testutil"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/hashicorp/go-multierror"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
@@ -1259,6 +1269,207 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestResolveRestoreTarget(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 3, 11, 14, 5, 9, 0, time.UTC)
+	unixHome := func() (string, error) { return "/home/alice", nil }
+	winHome := func() (string, error) { return `C:\Users\Alice`, nil }
+	errHome := func() (string, error) { return "", errors.New("home not set") }
+
+	tests := []struct {
+		name      string
+		target    string
+		isWindows bool
+		getHome   func() (string, error)
+		want      string
+		wantCode  connect.Code
+	}{
+		{
+			name:      "unix empty uses HOME Downloads",
+			target:    "",
+			isWindows: false,
+			getHome:   unixHome,
+			want:      "/home/alice/Downloads/restic-restore-2026-03-11T14-05-09",
+		},
+		{
+			name:      "windows empty uses USERPROFILE Downloads",
+			target:    "   ",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `C:\Users\Alice\Downloads\restic-restore-2026-03-11T14-05-09`,
+		},
+		{
+			name:      "windows empty fails when home missing",
+			target:    "",
+			isWindows: true,
+			getHome:   errHome,
+			wantCode:  connect.CodeFailedPrecondition,
+		},
+		{
+			name:      "unix preserves /A path without mangling",
+			target:    "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+			isWindows: false,
+			getHome:   unixHome,
+			want:      "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+		},
+		{
+			name:      "windows denormalizes restic drive path",
+			target:    "/A/[portable]/[Internet]/Firefox-backrest-restore-12345678",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+		},
+		{
+			name:      "windows denormalizes lowercase drive path",
+			target:    "/a/foo/bar",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\foo\bar`,
+		},
+		{
+			name:      "windows accepts native drive path",
+			target:    `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+			isWindows: true,
+			getHome:   winHome,
+			want:      `A:\[portable]\[Internet]\Firefox-backrest-restore-12345678`,
+		},
+		{
+			name:      "windows normalizes forward slashes in drive path",
+			target:    "C:/Users/Alice/restore",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `C:\Users\Alice\restore`,
+		},
+		{
+			name:      "windows accepts UNC backslash path",
+			target:    `\\fileserver\share\restore`,
+			isWindows: true,
+			getHome:   winHome,
+			want:      `\\fileserver\share\restore`,
+		},
+		{
+			name:      "windows accepts UNC forward slash path",
+			target:    "//fileserver/share/restore",
+			isWindows: true,
+			getHome:   winHome,
+			want:      `\\fileserver\share\restore`,
+		},
+		{
+			name:      "windows rejects drive-relative path",
+			target:    "C:foo",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects bare drive colon",
+			target:    "C:",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects backslash current-drive rooted path",
+			target:    `\A\foo`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects multi-char posix root path",
+			target:    "/home/user/foo",
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects relative path",
+			target:    `restore\out`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+		{
+			name:      "windows rejects incomplete UNC path",
+			target:    `\\fileserver`,
+			isWindows: true,
+			getHome:   winHome,
+			wantCode:  connect.CodeInvalidArgument,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveRestoreTarget(tc.target, tc.isWindows, tc.getHome, fixedNow)
+			if tc.wantCode != 0 {
+				if err == nil {
+					t.Fatalf("expected error code %v, got nil (result %q)", tc.wantCode, got)
+				}
+				if connect.CodeOf(err) != tc.wantCode {
+					t.Fatalf("error code = %v, want %v (err: %v)", connect.CodeOf(err), tc.wantCode, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveRestoreTarget(%q) = %q, want %q", tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRestoreDefaultDownloadsTarget(t *testing.T) {
+	// Initialize SUT before overriding HOME/USERPROFILE so resticinstaller's
+	// sync.Once resolves the persistent restic binary rather than a temp dir.
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "local",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:      t.TempDir(),
+				Password: "test",
+				Flags:    []string{"--no-cache"},
+			},
+		},
+	}))
+
+	tempHome := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", tempHome)
+	} else {
+		t.Setenv("HOME", tempHome)
+	}
+
+	resp, err := sut.handler.Restore(context.Background(), connect.NewRequest(&v1.RestoreSnapshotRequest{
+		RepoId:     "local",
+		PlanId:     "test",
+		SnapshotId: strings.Repeat("a", 64),
+		Target:     "",
+	}))
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+
+	op, err := sut.oplog.Get(resp.Msg.OperationId)
+	if err != nil {
+		t.Fatalf("oplog.Get() error = %v", err)
+	}
+	restoreOp := op.GetOperationRestore()
+	if restoreOp == nil {
+		t.Fatalf("expected OperationRestore, got %T", op.Op)
+	}
+	wantPrefix := filepath.Join(tempHome, "Downloads", "restic-restore-")
+	if !strings.HasPrefix(restoreOp.Target, wantPrefix) {
+		t.Errorf("OperationRestore.Target = %q, want prefix %q", restoreOp.Target, wantPrefix)
+	}
+}
+
 func TestRunCommand(t *testing.T) {
 	testutil.InstallZapLogger(t)
 	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
@@ -1458,7 +1669,7 @@ type systemUnderTest struct {
 	config   *v1.Config
 }
 
-func createSystemUnderTest(t *testing.T, config *config.ConfigManager) systemUnderTest {
+func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...HandlerOption) systemUnderTest {
 	dir := t.TempDir()
 
 	cfg, err := config.Get()
@@ -1502,7 +1713,7 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager) systemUnd
 		}
 	}
 
-	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore)
+	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore, opts...)
 
 	return systemUnderTest{
 		handler:  h,
@@ -1525,50 +1736,60 @@ func getOperations(t *testing.T, log *oplog.OpLog) []*v1.Operation {
 	return operations
 }
 
-func TestSanitizeRepoFlags(t *testing.T) {
+func TestAddRepo_PreservesRepoFlags(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name  string
 		flags []string
-		want  []string
 	}{
 		{
-			name:  "strip double quotes from sftp.args",
-			flags: []string{`--option=sftp.args='-oBatchMode=yes -i "/root/.ssh/id_ed25519" -p 23 -oUserKnownHostsFile="/root/.ssh/known_hosts"'`},
-			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519 -p 23 -oUserKnownHostsFile=/root/.ssh/known_hosts'`},
+			name:  "space-separated --option sftp.args with -i @ and spaced path",
+			flags: []string{"--no-cache", `--option sftp.args='-oBatchMode=yes -i @"/tmp/my keys/id_ed25519"'`},
 		},
 		{
-			name:  "strip double quotes with -i @ workaround",
-			flags: []string{`--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
-			want:  []string{`--option=sftp.args='-oBatchMode=yes -i /root/.ssh/id_ed25519'`},
+			name:  "equals --option=sftp.args with -i @ and unspaced double quote",
+			flags: []string{"--no-cache", `--option=sftp.args='-oBatchMode=yes -i @/root/.ssh/id_ed25519"'`},
 		},
 		{
-			name:  "no sftp.args flags unchanged",
-			flags: []string{`--option=some.other=value`},
-			want:  []string{`--option=some.other=value`},
-		},
-		{
-			name:  "sftp.args without double quotes unchanged",
-			flags: []string{`--option=sftp.args=-oBatchMode=yes`},
-			want:  []string{`--option=sftp.args=-oBatchMode=yes`},
-		},
-		{
-			name:  "mixed flags only sftp.args modified",
-			flags: []string{`--option=other=val`, `--option=sftp.args='-i "/path/key"'`},
-			want:  []string{`--option=other=val`, `--option=sftp.args='-i /path/key'`},
+			name:  "short -o sftp.args with inner double quotes",
+			flags: []string{"--no-cache", `-o sftp.args='-i "/path/key"'`},
 		},
 	}
 
 	for _, tt := range tests {
+		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &v1.Repo{Flags: tt.flags}
-			sanitizeRepoFlags(repo)
-			if len(repo.Flags) != len(tt.want) {
-				t.Fatalf("got %d flags, want %d", len(repo.Flags), len(tt.want))
+			t.Parallel()
+
+			sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+				Modno:    1,
+				Instance: "test",
+			}))
+
+			repoDir := filepath.Join(t.TempDir(), "repo")
+			reqRepo := &v1.Repo{
+				Id:       "sftp-flags-repo",
+				Uri:      repoDir,
+				Password: "secret",
+				Flags:    slices.Clone(tt.flags),
 			}
-			for i, got := range repo.Flags {
-				if got != tt.want[i] {
-					t.Errorf("flags[%d] = %q, want %q", i, got, tt.want[i])
-				}
+			origRepo := proto.Clone(reqRepo).(*v1.Repo)
+
+			cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+				Repo: reqRepo,
+			}))
+			if err != nil {
+				t.Fatalf("AddRepo() error = %v", err)
+			}
+			if len(cfgResp.Msg.Repos) != 1 {
+				t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+			}
+			if !slices.Equal(cfgResp.Msg.Repos[0].Flags, tt.flags) {
+				t.Fatalf("saved Flags = %#v, want %#v", cfgResp.Msg.Repos[0].Flags, tt.flags)
+			}
+			if !proto.Equal(reqRepo, origRepo) {
+				t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", reqRepo, origRepo)
 			}
 		})
 	}
@@ -1752,5 +1973,2693 @@ func TestGetSummaryDashboardDispatch(t *testing.T) {
 	if planA.ProtectedBytes != 300 || repo.ProtectedBytes != 70 {
 		t.Errorf("expected protected bytes plan-a=300 repo=70, got %d / %d",
 			planA.ProtectedBytes, repo.ProtectedBytes)
+	}
+}
+
+func TestForgetPolicyKeepAllEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	hookSentinel := filepath.Join(t.TempDir(), "forget_error_hook.txt")
+	errorCmd := fmt.Sprintf("echo err > %s", hookSentinel)
+	if runtime.GOOS == "windows" {
+		errorCmd = fmt.Sprintf("echo \"err\" | Out-File -FilePath %q", hookSentinel)
+	}
+
+	backupDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(backupDir, "data.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "local",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:      t.TempDir(),
+				Password: "test",
+				Flags:    []string{"--no-cache"},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1},
+					},
+					Retention: &v1.RetentionPolicy{
+						Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{
+							v1.Hook_CONDITION_FORGET_ERROR,
+							v1.Hook_CONDITION_ANY_ERROR,
+						},
+						Action: &v1.Hook_ActionCommand{
+							ActionCommand: &v1.Hook_Command{
+								Command: errorCmd,
+							},
+						},
+					},
+				},
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:   "test",
+				Repo: "local",
+				Paths: []string{
+					backupDir,
+				},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Disabled{Disabled: true},
+				},
+				Retention: &v1.RetentionPolicy{
+					Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+				},
+			},
+		},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+
+	go func() {
+		sut.orch.Run(ctx)
+	}()
+
+	// Create 2 snapshots so any non-keep-all forget would have snapshots to inspect.
+	for i := 0; i < 2; i++ {
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"})); err != nil {
+			t.Fatalf("Backup() %d error = %v", i, err)
+		}
+	}
+
+	if err := testutil.Retry(t, ctx, func() error {
+		var indexed int
+		for _, op := range getOperations(t, sut.oplog) {
+			if _, ok := op.GetOp().(*v1.Operation_OperationIndexSnapshot); ok && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				indexed++
+			}
+		}
+		if indexed < 2 {
+			return fmt.Errorf("waiting for 2 indexed snapshots, got %d", indexed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("backups did not finish indexing: %v", err)
+	}
+
+	// Trigger repo-level forget (ScheduledForgetTask) and plan-level forget (OneoffForgetTask).
+	repoForgetResp, err := sut.handler.DoRepoTask(ctx, connect.NewRequest(&v1.DoRepoTaskRequest{
+		RepoId: "local",
+		Task:   v1.DoRepoTaskRequest_TASK_FORGET,
+	}))
+	if err != nil {
+		t.Fatalf("DoRepoTask(TASK_FORGET) error = %v", err)
+	}
+
+	planForgetResp, err := sut.handler.Forget(ctx, connect.NewRequest(&v1.ForgetRequest{
+		RepoId: "local",
+		PlanId: "test",
+	}))
+	if err != nil {
+		t.Fatalf("Forget() error = %v", err)
+	}
+
+	waitSuccess := func(opID int64, label string) {
+		if err := testutil.Retry(t, ctx, func() error {
+			op, err := sut.oplog.Get(opID)
+			if err != nil {
+				return err
+			}
+			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_INPROGRESS {
+				return fmt.Errorf("%s operation %d still %v", label, opID, op.Status)
+			}
+			if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+				t.Fatalf("%s operation %d failed with status %v: %s", label, opID, op.Status, op.DisplayMessage)
+			}
+			forgetOp := op.GetOperationForget()
+			if forgetOp == nil {
+				t.Fatalf("%s operation %d missing OperationForget", label, opID)
+			}
+			if len(forgetOp.Forget) != 0 {
+				t.Fatalf("%s removed %d snapshots, want 0", label, len(forgetOp.Forget))
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("waiting for %s operation %d: %v", label, opID, err)
+		}
+	}
+
+	waitSuccess(repoForgetResp.Msg.OperationId, "repo forget")
+	waitSuccess(planForgetResp.Msg.OperationId, "plan forget")
+
+	if _, err := os.Stat(hookSentinel); err == nil {
+		t.Fatalf("forget error hook fired unexpectedly (sentinel %q exists)", hookSentinel)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat hook sentinel: %v", err)
+	}
+
+	repoOrch, err := sut.orch.GetRepoOrchestrator("local")
+	if err != nil {
+		t.Fatalf("GetRepoOrchestrator() error = %v", err)
+	}
+	snaps, err := repoOrch.Snapshots(ctx)
+	if err != nil {
+		t.Fatalf("Snapshots() error = %v", err)
+	}
+	if len(snaps) != 2 {
+		t.Fatalf("expected 2 snapshots preserved, got %d", len(snaps))
+	}
+}
+
+func scheduleBlockingOrchestratorTask(t *testing.T, orch *orchestrator.Orchestrator, repo *v1.Repo) (started <-chan struct{}, release func()) {
+	t.Helper()
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var closeOnce sync.Once
+	releaseFn := func() {
+		closeOnce.Do(func() { close(releaseCh) })
+	}
+
+	blocker := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   "blocker",
+			TaskName:   "test blocker task",
+			TaskRepo:   repo,
+			TaskPlanID: tasks.PlanForSystemTasks,
+		},
+		RunAt: time.Now().Add(-time.Second),
+		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+			close(startedCh)
+			select {
+			case <-releaseCh:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	if _, err := orch.ScheduleTask(blocker, tasks.TaskPriorityInteractive+100); err != nil {
+		t.Fatalf("ScheduleTask(blocker): %v", err)
+	}
+	return startedCh, releaseFn
+}
+
+func waitForPendingBackupOpID(t *testing.T, ctx context.Context, log *oplog.OpLog, planID string) int64 {
+	t.Helper()
+	var opID int64
+	if err := testutil.Retry(t, ctx, func() error {
+		for _, op := range getOperations(t, log) {
+			if op.GetOperationBackup() != nil && op.PlanId == planID && op.Status == v1.OperationStatus_STATUS_PENDING {
+				opID = op.Id
+				return nil
+			}
+		}
+		return errors.New("pending backup operation not found")
+	}); err != nil {
+		t.Fatalf("timed out waiting for pending backup operation for plan %q: %v", planID, err)
+	}
+	return opID
+}
+
+func TestBackupSurvivesConfigChangeAndClockJump(t *testing.T) {
+	t.Parallel()
+
+	backupDataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(backupDataDir, "file.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{backupDataDir},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+		Retention: &v1.RetentionPolicy{
+			Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 10},
+		},
+	}
+	planOther := &v1.Plan{
+		Id:       "other",
+		Repo:     "local",
+		Paths:    []string{backupDataDir},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest, planOther},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Update config removing the unrelated "other" plan, then also trigger a queue reset
+	// simulating a clock jump.
+	cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	updatedCfg := proto.Clone(cfgResp.Msg).(*v1.Config)
+	updatedCfg.Plans = []*v1.Plan{planTest}
+	if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(updatedCfg)); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	if err := testutil.Retry(t, ctx, func() error {
+		if got := len(sut.orch.Config().GetPlans()); got != 1 {
+			return fmt.Errorf("expected orchestrator config to have 1 plan, got %d", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for orchestrator to apply SetConfig: %v", err)
+	}
+	if err := sut.orch.ScheduleDefaultTasks(sut.orch.Config()); err != nil {
+		t.Fatalf("ScheduleDefaultTasks: %v", err)
+	}
+
+	// Ensure the queued one-off backup op was not deleted.
+	if op, err := sut.oplog.Get(backupOpID); err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	} else if op.Status != v1.OperationStatus_STATUS_PENDING {
+		t.Fatalf("expected pending backup op to remain STATUS_PENDING, got %v", op.Status)
+	}
+
+	// Unblock orchestrator and verify Backup RPC returns nil.
+	release()
+	select {
+	case err := <-backupErrCh:
+		if err != nil {
+			t.Fatalf("Backup() error = %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for Backup() to return")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+		t.Fatalf("expected backup op %d to succeed, got %v", backupOpID, op.Status)
+	}
+}
+
+func TestBackupReturnsErrorWhenPlanDeletedWhileQueued(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Delete plan "test" while the backup is still queued behind the blocker.
+	cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	updatedCfg := proto.Clone(cfgResp.Msg).(*v1.Config)
+	updatedCfg.Plans = nil
+	if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(updatedCfg)); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+
+	// Backup RPC must return promptly without waiting for the blocker to finish.
+	select {
+	case err := <-backupErrCh:
+		if err == nil {
+			t.Fatalf("expected Backup() error when plan deleted, got nil")
+		}
+		if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, orchestrator.ErrPlanNotFound) {
+			t.Fatalf("expected TaskCancelledError wrapping ErrPlanNotFound, got %v", err)
+		}
+		if code := connect.CodeOf(err); code != connect.CodeNotFound {
+			t.Fatalf("expected connect.CodeNotFound, got %v", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung instead of returning when queued plan was deleted")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected STATUS_SYSTEM_CANCELLED, got %v", op.Status)
+	}
+}
+
+func TestBackupReturnsPromptlyOnContextCancel(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(reqCtx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	reqCancel()
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after request context cancellation")
+	}
+
+	// Release blocker and ensure the late completion of the backup runs cleanly without blocking.
+	release()
+	if err := testutil.Retry(t, ctx, func() error {
+		op, err := sut.oplog.Get(backupOpID)
+		if err != nil {
+			return err
+		}
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			return fmt.Errorf("expected STATUS_SUCCESS, got %v", op.Status)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("expected background backup to complete cleanly: %v", err)
+	}
+}
+
+func TestBackupReturnsPromptlyWhenQueuedTaskCancelled(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		_, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	if _, err := sut.handler.Cancel(ctx, connect.NewRequest(&v1.CancelOperationRequest{OperationId: backupOpID})); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, tasks.TaskCancelledError{}) {
+			t.Fatalf("expected TaskCancelledError, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after Cancel of queued task")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+		t.Fatalf("expected STATUS_USER_CANCELLED, got %v", op.Status)
+	}
+}
+
+func TestBackupReturnsPromptlyOnOrchestratorShutdown(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		Uri:      t.TempDir(),
+		Password: "test",
+		Flags:    []string{"--no-cache"},
+	}
+	planTest := &v1.Plan{
+		Id:       "test",
+		Repo:     "local",
+		Paths:    []string{t.TempDir()},
+		Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1,
+		Instance: "test",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{planTest},
+	}))
+
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	orchCtx, orchCancel := context.WithCancel(ctx)
+	defer orchCancel()
+
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(orchCtx)
+	}()
+
+	started, release := scheduleBlockingOrchestratorTask(t, sut.orch, repo)
+	defer release()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("blocker task never started")
+	}
+
+	backupErrCh := make(chan error, 1)
+	go func() {
+		// Use context.Background() so Backup only unblocks via orchestrator shutdown callback.
+		_, err := sut.handler.Backup(context.Background(), connect.NewRequest(&v1.BackupRequest{Value: "test"}))
+		backupErrCh <- err
+	}()
+
+	backupOpID := waitForPendingBackupOpID(t, ctx, sut.oplog, "test")
+
+	// Shut down orchestrator while backupOpID is still queued behind the blocker.
+	orchCancel()
+	select {
+	case <-orchDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("orchestrator Run did not exit on shutdown")
+	}
+
+	select {
+	case err := <-backupErrCh:
+		if !errors.Is(err, tasks.TaskCancelledError{}) || !errors.Is(err, orchestrator.ErrOrchestratorStopped) {
+			t.Fatalf("expected TaskCancelledError wrapping ErrOrchestratorStopped, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Backup() hung after orchestrator shutdown")
+	}
+
+	op, err := sut.oplog.Get(backupOpID)
+	if err != nil {
+		t.Fatalf("oplog.Get(%d): %v", backupOpID, err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected STATUS_SYSTEM_CANCELLED, got %v", op.Status)
+	}
+
+	// Scheduling new Backup / Forget / DoRepoTask / Restore with a cancelled context fails promptly.
+	cancelledCtx, cancelReq := context.WithCancel(context.Background())
+	cancelReq()
+	if _, err := sut.handler.Backup(cancelledCtx, connect.NewRequest(&v1.BackupRequest{Value: "test"})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Backup(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.Forget(cancelledCtx, connect.NewRequest(&v1.ForgetRequest{RepoId: "local", PlanId: "test"})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Forget(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.DoRepoTask(cancelledCtx, connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "local", Task: v1.DoRepoTaskRequest_TASK_CHECK})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DoRepoTask(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+	if _, err := sut.handler.Restore(cancelledCtx, connect.NewRequest(&v1.RestoreSnapshotRequest{RepoId: "local", PlanId: "test", SnapshotId: "abc", Target: filepath.Join(t.TempDir(), "out")})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Restore(cancelledCtx): expected context.Canceled, got %v", err)
+	}
+}
+
+func TestGeneratePairingToken(t *testing.T) {
+	t.Parallel()
+
+	identity, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatalf("GeneratePrivateKey() error = %v", err)
+	}
+
+	tests := []struct {
+		name        string
+		permissions []*v1.Multihost_Permission
+		wantCode    connect.Code
+	}{
+		{
+			name:        "empty permissions allowed",
+			permissions: nil,
+		},
+		{
+			name: "receive shared repos with wildcard scope",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"*"},
+				},
+			},
+		},
+		{
+			name: "receive shared repos with repo scope",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"repo:shared-nas", "!repo:excluded"},
+				},
+			},
+		},
+		{
+			name: "read config permission",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_READ_CONFIG,
+					Scopes: []string{"*"},
+				},
+			},
+		},
+		{
+			name: "rejects unknown permission type",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_UNKNOWN,
+					Scopes: []string{"*"},
+				},
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects invalid scope format",
+			permissions: []*v1.Multihost_Permission{
+				{
+					Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+					Scopes: []string{"invalid-scope"},
+				},
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfgMgr := createConfigManager(&v1.Config{
+				Version:  migrations.CurrentVersion,
+				Modno:    1,
+				Instance: "server-1",
+				Multihost: &v1.Multihost{
+					Identity: identity,
+				},
+			})
+			sut := createSystemUnderTest(t, cfgMgr)
+
+			resp, err := sut.handler.GeneratePairingToken(context.Background(), connect.NewRequest(&v1.GeneratePairingTokenRequest{
+				Label:       "laptop",
+				TtlSeconds:  3600,
+				MaxUses:     1,
+				Permissions: tc.permissions,
+			}))
+			if tc.wantCode != 0 {
+				if err == nil {
+					t.Fatalf("expected error with code %v, got nil", tc.wantCode)
+				}
+				if got := connect.CodeOf(err); got != tc.wantCode {
+					t.Fatalf("expected error code %v, got %v (%v)", tc.wantCode, got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GeneratePairingToken() error = %v", err)
+			}
+
+			parsed, err := cryptoutil.ParsePairingToken(resp.Msg.Token)
+			if err != nil {
+				t.Fatalf("ParsePairingToken() error = %v", err)
+			}
+			if parsed.KeyID != identity.Keyid || parsed.InstanceID != "server-1" {
+				t.Errorf("parsed token mismatch: %+v", parsed)
+			}
+
+			cfg, err := cfgMgr.Get()
+			if err != nil {
+				t.Fatalf("cfgMgr.Get() error = %v", err)
+			}
+			if len(cfg.Multihost.PairingTokens) != 1 {
+				t.Fatalf("expected 1 pairing token, got %d", len(cfg.Multihost.PairingTokens))
+			}
+			saved := cfg.Multihost.PairingTokens[0]
+			if len(saved.Permissions) != len(tc.permissions) {
+				t.Fatalf("saved permissions len = %d, want %d", len(saved.Permissions), len(tc.permissions))
+			}
+			for i := range tc.permissions {
+				if !proto.Equal(saved.Permissions[i], tc.permissions[i]) {
+					t.Errorf("saved permission[%d] = %v, want %v", i, saved.Permissions[i], tc.permissions[i])
+				}
+			}
+		})
+	}
+}
+
+func TestRepoProcessEnvPassword(t *testing.T) {
+	// Cannot use t.Parallel() because subtests use t.Setenv.
+
+	clearPasswordEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("RESTIC_PASSWORD", "")
+		t.Setenv("RESTIC_PASSWORD_FILE", "")
+		t.Setenv("RESTIC_PASSWORD_COMMAND", "")
+	}
+
+	t.Run("missing password everywhere fails CheckRepoExists and AddRepo", func(t *testing.T) {
+		clearPasswordEnv(t)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := filepath.Join(t.TempDir(), "new-repo")
+		candidate := &v1.Repo{
+			Id:    "no-pw",
+			Uri:   repoDir,
+			Flags: []string{"--no-cache"},
+		}
+
+		ctx := context.Background()
+		_, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected CheckRepoExists to fail when no password is configured")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("CheckRepoExists code = %v, want %v (err=%v)", got, connect.CodeInvalidArgument, err)
+		}
+		if !strings.Contains(err.Error(), "missing repo password") {
+			t.Fatalf("CheckRepoExists error = %q, expected missing repo password", err.Error())
+		}
+
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo to fail when no password is configured")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("AddRepo code = %v, want %v (err=%v)", got, connect.CodeInvalidArgument, err)
+		}
+		if !strings.Contains(err.Error(), "missing repo password") {
+			t.Fatalf("AddRepo error = %q, expected missing repo password", err.Error())
+		}
+
+		cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetConfig() error = %v", err)
+		}
+		if len(cfgResp.Msg.Repos) != 0 {
+			t.Fatalf("expected 0 persisted repos, got %d", len(cfgResp.Msg.Repos))
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD in process env allows CheckRepoExists, AddRepo, and edit", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD", "container-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := t.TempDir()
+		candidate := &v1.Repo{
+			Id:    "env-repo",
+			Uri:   repoDir,
+			Flags: []string{"--no-cache"},
+		}
+
+		ctx := context.Background()
+		existsBefore, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() before init error = %v", err)
+		}
+		if existsBefore.Msg.Exists {
+			t.Fatalf("expected Exists=false before init")
+		}
+
+		addedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if len(addedCfg.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo after AddRepo, got %d", len(addedCfg.Msg.Repos))
+		}
+		saved := addedCfg.Msg.Repos[0]
+		if saved.Password != "" {
+			t.Errorf("expected saved repo Password to remain empty, got %q", saved.Password)
+		}
+		if len(saved.Guid) != 64 {
+			t.Errorf("expected 64-char Guid, got %q", saved.Guid)
+		}
+
+		existsAfter, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(saved).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() after init error = %v", err)
+		}
+		if !existsAfter.Msg.Exists {
+			t.Fatalf("expected Exists=true after init")
+		}
+
+		// Edit existing repo without setting an inline password.
+		edited := proto.Clone(saved).(*v1.Repo)
+		edited.AutoUnlock = true
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: edited,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() edit error = %v", err)
+		}
+		if !updatedCfg.Msg.Repos[0].AutoUnlock {
+			t.Errorf("expected AutoUnlock=true after edit")
+		}
+		if updatedCfg.Msg.Repos[0].Password != "" {
+			t.Errorf("expected Password to remain empty after edit, got %q", updatedCfg.Msg.Repos[0].Password)
+		}
+
+		// Wrong process env password against initialized repo must still fail CheckRepoExists.
+		t.Setenv("RESTIC_PASSWORD", "wrong-secret")
+		if _, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(saved).(*v1.Repo),
+		})); err == nil {
+			t.Fatalf("expected CheckRepoExists to fail with wrong RESTIC_PASSWORD")
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD_FILE in process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		pwFile := filepath.Join(t.TempDir(), "restic-pw")
+		if err := os.WriteFile(pwFile, []byte("file-secret\n"), 0600); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+		t.Setenv("RESTIC_PASSWORD_FILE", pwFile)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "file-env-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() before init = (%v, %v), want Exists=false, nil", resp, err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+
+	t.Run("RESTIC_PASSWORD_COMMAND in process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD_COMMAND", "echo command-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "cmd-env-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+
+	t.Run("repo env clearing RESTIC_PASSWORD overrides process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+		t.Setenv("RESTIC_PASSWORD", "container-secret")
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "cleared-pw-repo",
+			Uri:   t.TempDir(),
+			Env:   []string{"RESTIC_PASSWORD="},
+			Flags: []string{"--no-cache"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("expected CodeInvalidArgument from CheckRepoExists, got err=%v", err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("expected CodeInvalidArgument from AddRepo, got err=%v", err)
+		}
+	})
+
+	t.Run("insecure-no-password flag works without process env", func(t *testing.T) {
+		clearPasswordEnv(t)
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		candidate := &v1.Repo{
+			Id:    "nopw-flag-repo",
+			Uri:   t.TempDir(),
+			Flags: []string{"--no-cache", "--insecure-no-password"},
+		}
+		ctx := context.Background()
+
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		})); err != nil || !resp.Msg.Exists {
+			t.Fatalf("CheckRepoExists() after init = (%v, %v), want Exists=true, nil", resp, err)
+		}
+	})
+}
+
+// TestGetSummaryDashboardOldBackups verifies that plans and repos whose backups all predate
+// the 30-day window keep 30-day totals at zero while still populating recent_backups and
+// protected_bytes (as opposed to looking like they have no backups yet).
+func TestGetSummaryDashboardOldBackups(t *testing.T) {
+	t.Parallel()
+
+	oldRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	mixedRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	emptyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{Id: "repo-old", Guid: oldRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-mixed", Guid: mixedRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-empty", Guid: emptyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "old-unscheduled",
+				Repo:     "repo-old",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+			{
+				Id:       "old-then-failed",
+				Repo:     "repo-mixed",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+			{
+				Id:       "never-backed-up",
+				Repo:     "repo-empty",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		},
+	}))
+
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	dayMs := func(daysAgo int) int64 { return midnight.AddDate(0, 0, -daysAgo).Add(12 * time.Hour).UnixMilli() }
+
+	var flowID int64
+	addBackup := func(planID, repoID, repoGUID string, daysAgo int, status v1.OperationStatus, summary *v1.BackupProgressSummary) {
+		flowID++
+		start := dayMs(daysAgo)
+		op := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			FlowId:          flowID,
+			Status:          status,
+			UnixTimeStartMs: start,
+			UnixTimeEndMs:   start + 60*1000,
+		}
+		backup := &v1.OperationBackup{}
+		if summary != nil {
+			backup.LastStatus = &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{Summary: summary}}
+		}
+		op.Op = &v1.Operation_OperationBackup{OperationBackup: backup}
+		if err := sut.oplog.Add(op); err != nil {
+			t.Fatalf("failed to add operation: %v", err)
+		}
+	}
+
+	// Non-scheduled plan whose backups are all >30 days old.
+	addBackup("old-unscheduled", "repo-old", oldRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 120, TotalBytesProcessed: 5000})
+	addBackup("old-unscheduled", "repo-old", oldRepoGUID, 70, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 300, TotalBytesProcessed: 4000})
+
+	// Plan with a failed backup inside the 30-day window and its last good backup >30 days ago.
+	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 10, v1.OperationStatus_STATUS_ERROR, nil)
+	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 50, TotalBytesProcessed: 2500})
+
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	bySummaryID := func(summaries []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range summaries {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("no summary with id %q", id)
+		return nil
+	}
+
+	// old-unscheduled: 30d counts remain 0, recent_backups and protected_bytes reflect the 45d-ago backup.
+	oldPlan := bySummaryID(resp.Msg.PlanSummaries, "old-unscheduled")
+	if oldPlan.BackupsSuccessLast_30Days != 0 || oldPlan.BackupsFailed_30Days != 0 || oldPlan.BackupsWarningLast_30Days != 0 {
+		t.Errorf("old-unscheduled: expected 0 30d counts, got success=%d failed=%d warn=%d",
+			oldPlan.BackupsSuccessLast_30Days, oldPlan.BackupsFailed_30Days, oldPlan.BackupsWarningLast_30Days)
+	}
+	if oldPlan.BytesScannedLast_30Days != 0 || oldPlan.BytesAddedLast_30Days != 0 || oldPlan.BytesScannedAvg != 0 || oldPlan.BytesAddedAvg != 0 {
+		t.Errorf("old-unscheduled: expected 0 30d byte metrics, got scanned=%d added=%d avgScanned=%d avgAdded=%d",
+			oldPlan.BytesScannedLast_30Days, oldPlan.BytesAddedLast_30Days, oldPlan.BytesScannedAvg, oldPlan.BytesAddedAvg)
+	}
+	if oldPlan.ProtectedBytes != 5000 {
+		t.Errorf("old-unscheduled: expected protected_bytes=5000, got %d", oldPlan.ProtectedBytes)
+	}
+	if got := len(oldPlan.RecentBackups.GetTimestampMs()); got != 2 {
+		t.Fatalf("old-unscheduled: expected 2 recent_backups entries, got %d", got)
+	}
+	if oldPlan.RecentBackups.TimestampMs[0] != dayMs(45) || oldPlan.RecentBackups.TimestampMs[1] != dayMs(70) {
+		t.Errorf("old-unscheduled: unexpected recent_backups timestamps %v", oldPlan.RecentBackups.TimestampMs)
+	}
+	if oldPlan.RecentBackups.Status[0] != v1.OperationStatus_STATUS_SUCCESS || oldPlan.RecentBackups.BytesAdded[0] != 120 {
+		t.Errorf("old-unscheduled: unexpected latest backup status=%v bytesAdded=%d",
+			oldPlan.RecentBackups.Status[0], oldPlan.RecentBackups.BytesAdded[0])
+	}
+	if len(oldPlan.HistoryLast_30Days) != 30 {
+		t.Fatalf("old-unscheduled: expected 30 history buckets, got %d", len(oldPlan.HistoryLast_30Days))
+	}
+	for i, b := range oldPlan.HistoryLast_30Days {
+		if len(b.StatusCounts) != 0 || b.Overdue {
+			t.Errorf("old-unscheduled: expected empty non-overdue bucket[%d], got %+v", i, b)
+		}
+	}
+
+	// repo-old shares the same pre-window backups.
+	oldRepo := bySummaryID(resp.Msg.RepoSummaries, "repo-old")
+	if oldRepo.ProtectedBytes != 5000 || len(oldRepo.RecentBackups.GetTimestampMs()) != 2 {
+		t.Errorf("repo-old: expected protected_bytes=5000 and 2 recent_backups, got %d / %d",
+			oldRepo.ProtectedBytes, len(oldRepo.RecentBackups.GetTimestampMs()))
+	}
+	if oldRepo.BackupsSuccessLast_30Days != 0 || len(oldRepo.HistoryLast_30Days) != 30 {
+		t.Errorf("repo-old: expected 0 30d successes and 30 history buckets, got %d / %d",
+			oldRepo.BackupsSuccessLast_30Days, len(oldRepo.HistoryLast_30Days))
+	}
+
+	// old-then-failed: latest status is ERROR (10d ago), protected_bytes still comes from 45d-ago OK backup.
+	mixedPlan := bySummaryID(resp.Msg.PlanSummaries, "old-then-failed")
+	if mixedPlan.BackupsFailed_30Days != 1 || mixedPlan.BackupsSuccessLast_30Days != 0 {
+		t.Errorf("old-then-failed: expected 1 failure / 0 successes in 30d, got %d / %d",
+			mixedPlan.BackupsFailed_30Days, mixedPlan.BackupsSuccessLast_30Days)
+	}
+	if mixedPlan.ProtectedBytes != 2500 {
+		t.Errorf("old-then-failed: expected protected_bytes=2500 from pre-window backup, got %d", mixedPlan.ProtectedBytes)
+	}
+	if len(mixedPlan.RecentBackups.GetStatus()) != 2 || mixedPlan.RecentBackups.Status[0] != v1.OperationStatus_STATUS_ERROR {
+		t.Errorf("old-then-failed: expected latest recent_backups status ERROR, got %v", mixedPlan.RecentBackups.GetStatus())
+	}
+
+	// never-backed-up: genuinely has no backups ever.
+	emptyPlan := bySummaryID(resp.Msg.PlanSummaries, "never-backed-up")
+	if emptyPlan.ProtectedBytes != 0 || len(emptyPlan.RecentBackups.GetTimestampMs()) != 0 {
+		t.Errorf("never-backed-up: expected 0 protected_bytes and 0 recent_backups, got %d / %d",
+			emptyPlan.ProtectedBytes, len(emptyPlan.RecentBackups.GetTimestampMs()))
+	}
+	if len(emptyPlan.HistoryLast_30Days) != 1 {
+		t.Errorf("never-backed-up: expected 1 history bucket (today), got %d", len(emptyPlan.HistoryLast_30Days))
+	}
+}
+
+// TestGetSummaryDashboardAfterForgottenSnapshotGC verifies end-to-end that running
+// CollectGarbageTask after snapshots are forgotten under retention deletes the
+// forgotten OperationIndexSnapshot metadata while retaining OperationBackup records
+// across the 30-day window (including >100 hourly backups and the #1414 pre-window anchor).
+func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
+	t.Parallel()
+
+	dailyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	hourlyRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	archiveRepoGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Modno:    1234,
+		Instance: "test",
+		Repos: []*v1.Repo{
+			{
+				Id: "repo-daily", Guid: dailyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"},
+				ForgetPolicy: &v1.ForgetPolicy{
+					Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+					Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+						PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{Daily: 7},
+					}},
+				},
+			},
+			{Id: "repo-hourly", Guid: hourlyRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+			{Id: "repo-archive", Guid: archiveRepoGUID, Uri: t.TempDir(), Password: "test", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:       "daily-plan",
+				Repo:     "repo-daily",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+			},
+			{
+				Id:       "hourly-plan",
+				Repo:     "repo-hourly",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1}},
+			},
+			{
+				Id:       "archive-plan",
+				Repo:     "repo-archive",
+				Paths:    []string{t.TempDir()},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		},
+	}))
+
+	now := time.Now()
+	midnight := localMidnight(now)
+
+	var flowSeq int
+	seedFlow := func(planID, repoID, repoGUID string, startMs int64, forgot bool, totalBytes int64) (int64, int64) {
+		flowSeq++
+		snapID := fmt.Sprintf("%064x", flowSeq)
+		bOp := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: startMs,
+			UnixTimeEndMs:   startMs + 1000,
+			SnapshotId:      snapID,
+			Op: &v1.Operation_OperationBackup{
+				OperationBackup: &v1.OperationBackup{
+					LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+						Summary: &v1.BackupProgressSummary{
+							SnapshotId:          snapID,
+							TotalBytesProcessed: totalBytes,
+							DataAdded:           100,
+						},
+					}},
+				},
+			},
+		}
+		if err := sut.oplog.Add(bOp); err != nil {
+			t.Fatalf("add backup op: %v", err)
+		}
+		iOp := &v1.Operation{
+			InstanceId:      "test",
+			RepoId:          repoID,
+			RepoGuid:        repoGUID,
+			PlanId:          planID,
+			FlowId:          bOp.FlowId,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: startMs + 1000,
+			UnixTimeEndMs:   startMs + 2000,
+			SnapshotId:      snapID,
+			Op: &v1.Operation_OperationIndexSnapshot{
+				OperationIndexSnapshot: &v1.OperationIndexSnapshot{
+					Snapshot: &v1.ResticSnapshot{Id: snapID, UnixTimeMs: startMs},
+					Forgot:   forgot,
+				},
+			},
+		}
+		if err := sut.oplog.Add(iOp); err != nil {
+			t.Fatalf("add index snapshot op: %v", err)
+		}
+		return bOp.Id, iOp.Id
+	}
+
+	// Daily plan: 10 days ago through today (days 7..10 forgotten), plus a 35-day-old forgotten backup.
+	oldDailyBackupID, oldDailyIdxID := seedFlow("daily-plan", "repo-daily", dailyRepoGUID, midnight.AddDate(0, 0, -35).Add(2*time.Hour).UnixMilli(), true, 1000)
+	var recentDailyIdxIDs []int64
+	var recentDailyForgottenBackupIDs []int64
+	for daysAgo := 10; daysAgo >= 0; daysAgo-- {
+		forgot := daysAgo >= 7
+		bID, iID := seedFlow("daily-plan", "repo-daily", dailyRepoGUID, midnight.AddDate(0, 0, -daysAgo).Add(2*time.Hour).UnixMilli(), forgot, 2000)
+		if forgot {
+			recentDailyIdxIDs = append(recentDailyIdxIDs, iID)
+			recentDailyForgottenBackupIDs = append(recentDailyForgottenBackupIDs, bID)
+		}
+	}
+
+	// Hourly plan: 120 hourly backups (5 days), oldest 96 forgotten.
+	for h := 119; h >= 0; h-- {
+		ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
+		seedFlow("hourly-plan", "repo-hourly", hourlyRepoGUID, ts, h >= 24, 3000)
+	}
+
+	// Archive plan (#1414): only pre-window backups at 40d and 50d ago, both forgotten.
+	archive40BackupID, archive40IdxID := seedFlow("archive-plan", "repo-archive", archiveRepoGUID, midnight.AddDate(0, 0, -40).Add(2*time.Hour).UnixMilli(), true, 4200)
+	archive50BackupID, archive50IdxID := seedFlow("archive-plan", "repo-archive", archiveRepoGUID, midnight.AddDate(0, 0, -50).Add(2*time.Hour).UnixMilli(), true, 4100)
+
+	// Run CollectGarbageTask.
+	gcTask := tasks.NewCollectGarbageTask(sut.logStore)
+	st, err := sut.orch.CreateUnscheduledTask(gcTask, tasks.TaskPriorityDefault, now)
+	if err != nil {
+		t.Fatalf("CreateUnscheduledTask(gc): %v", err)
+	}
+	if err := sut.orch.RunTask(context.Background(), st); err != nil {
+		t.Fatalf("RunTask(gc): %v", err)
+	}
+
+	// Verify GC outcomes in oplog.
+	for _, id := range append([]int64{oldDailyBackupID, oldDailyIdxID, archive40IdxID, archive50BackupID, archive50IdxID}, recentDailyIdxIDs...) {
+		if _, err := sut.oplog.Get(id); !errors.Is(err, oplog.ErrNotExist) {
+			t.Errorf("expected op %d to be GC'd, got err=%v", id, err)
+		}
+	}
+	for _, id := range recentDailyForgottenBackupIDs {
+		op, err := sut.oplog.Get(id)
+		if err != nil {
+			t.Fatalf("expected recent forgotten backup %d to survive GC: %v", id, err)
+		}
+		if !op.GetOperationBackup().GetSnapshotForgot() {
+			t.Errorf("expected backup %d to have SnapshotForgot=true", id)
+		}
+	}
+	if op, err := sut.oplog.Get(archive40BackupID); err != nil || !op.GetOperationBackup().GetSnapshotForgot() {
+		t.Fatalf("expected archive 40d anchor backup %d to survive with SnapshotForgot=true, op=%v err=%v", archive40BackupID, op, err)
+	}
+
+	// Call GetSummaryDashboard and verify plan & repo summaries.
+	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+
+	findSummary := func(list []*v1.SummaryDashboardResponse_Summary, id string) *v1.SummaryDashboardResponse_Summary {
+		for _, s := range list {
+			if s.Id == id {
+				return s
+			}
+		}
+		t.Fatalf("missing summary %q", id)
+		return nil
+	}
+
+	dailySummary := findSummary(resp.Msg.PlanSummaries, "daily-plan")
+	if dailySummary.BackupsSuccessLast_30Days != 11 {
+		t.Errorf("daily-plan: expected 11 30d successes, got %d", dailySummary.BackupsSuccessLast_30Days)
+	}
+	if len(dailySummary.HistoryLast_30Days) != 11 {
+		t.Fatalf("daily-plan: expected 11 history buckets (since 35d-old backup was GC'd), got %d", len(dailySummary.HistoryLast_30Days))
+	}
+	for i, b := range dailySummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("daily-plan day %d: unexpected Overdue=true", i)
+		}
+		if len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+			t.Errorf("daily-plan day %d: expected STATUS_SUCCESS, got %+v", i, b.StatusCounts)
+		}
+	}
+
+	dailyRepoSummary := findSummary(resp.Msg.RepoSummaries, "repo-daily")
+	if dailyRepoSummary.BackupsSuccessLast_30Days != 11 {
+		t.Errorf("repo-daily: expected 11 30d successes, got %d", dailyRepoSummary.BackupsSuccessLast_30Days)
+	}
+	for i, b := range dailyRepoSummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("repo-daily day %d: unexpected Overdue=true", i)
+		}
+	}
+
+	hourlySummary := findSummary(resp.Msg.PlanSummaries, "hourly-plan")
+	if hourlySummary.BackupsSuccessLast_30Days != 120 {
+		t.Errorf("hourly-plan: expected 120 30d successes, got %d", hourlySummary.BackupsSuccessLast_30Days)
+	}
+	for i, b := range hourlySummary.HistoryLast_30Days {
+		if b.Overdue {
+			t.Errorf("hourly-plan day %d: unexpected Overdue=true", i)
+		}
+	}
+
+	archiveSummary := findSummary(resp.Msg.PlanSummaries, "archive-plan")
+	if archiveSummary.ProtectedBytes != 0 || archiveSummary.TotalSnapshots != 0 || archiveSummary.BackupsSuccessLast_30Days != 0 {
+		t.Errorf("archive-plan: expected ProtectedBytes=0 TotalSnapshots=0 and 0 30d successes after all snapshots forgotten+GC'd, got %d / %d / %d",
+			archiveSummary.ProtectedBytes, archiveSummary.TotalSnapshots, archiveSummary.BackupsSuccessLast_30Days)
+	}
+	if len(archiveSummary.RecentBackups.GetTimestampMs()) != 1 {
+		t.Errorf("archive-plan: expected 1 recent_backups anchor, got %d", len(archiveSummary.RecentBackups.GetTimestampMs()))
+	}
+	if len(archiveSummary.HistoryLast_30Days) != 30 {
+		t.Errorf("archive-plan: expected 30 history buckets from pre-window anchor, got %d", len(archiveSummary.HistoryLast_30Days))
+	}
+}
+
+func TestAddRepo_PreValidationPreventsInit(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	repoDir := filepath.Join(t.TempDir(), "should-not-exist")
+	// Invalid config (e.g. Env missing '=') must fail validation BEFORE r.Init creates the repo directory.
+	_, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:       "_reserved_",
+			Uri:      repoDir,
+			Password: "secret",
+			Env:      []string{"INVALID_ENV_NO_EQUALS"},
+			Flags:    []string{"--no-cache"},
+		},
+	}))
+	if err == nil {
+		t.Fatal("expected AddRepo to fail for invalid repo ID")
+	}
+	if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument, got %v (err=%v)", got, err)
+	}
+	if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected repoDir %s not to be initialized when validation fails (statErr=%v)", repoDir, statErr)
+	}
+}
+
+func TestAddRepo_AutoInitializeAndNoMutation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AutoInitialize true succeeds, clears AutoInitialize, and does not mutate request", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		})
+		sut := createSystemUnderTest(t, cfgMgr)
+
+		repoDir := filepath.Join(t.TempDir(), "auto-init-repo")
+		checkReqRepo := &v1.Repo{
+			Id:             "auto-init-repo",
+			Uri:            repoDir,
+			Password:       "secret",
+			AutoInitialize: true,
+			Env:            []string{"Z_VAR=2", "A_VAR=1"},
+			Flags:          []string{"--no-cache", `--option sftp.args='-i "/tmp/key"'`},
+		}
+		origCheckReq := proto.Clone(checkReqRepo).(*v1.Repo)
+
+		existsResp, err := sut.handler.CheckRepoExists(context.Background(), connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: checkReqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() error = %v", err)
+		}
+		if existsResp.Msg.Exists {
+			t.Fatalf("expected Exists=false before init")
+		}
+		if !proto.Equal(checkReqRepo, origCheckReq) {
+			t.Fatalf("CheckRepoExists mutated caller req.Msg.Repo: got %+v, want %+v", checkReqRepo, origCheckReq)
+		}
+
+		addReqRepo := proto.Clone(origCheckReq).(*v1.Repo)
+		cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: addReqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if !proto.Equal(addReqRepo, origCheckReq) {
+			t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", addReqRepo, origCheckReq)
+		}
+		if len(cfgResp.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+		}
+		saved := cfgResp.Msg.Repos[0]
+		if len(saved.Guid) != 64 {
+			t.Fatalf("expected 64-char Guid, got %q", saved.Guid)
+		}
+		if saved.AutoInitialize {
+			t.Fatalf("expected saved AutoInitialize=false, got true")
+		}
+
+		persisted, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatalf("cfgMgr.Get() error = %v", err)
+		}
+		if err := config.ValidateConfig(proto.Clone(persisted).(*v1.Config)); err != nil {
+			t.Fatalf("persisted config failed ValidateConfig: %v", err)
+		}
+	})
+
+	t.Run("AutoInitialize true with non-empty Guid passes validation and discovers real Guid", func(t *testing.T) {
+		t.Parallel()
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		repoDir := filepath.Join(t.TempDir(), "pinned-and-auto-init")
+		cfgResp, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:             "pinned-auto-init",
+				Uri:            repoDir,
+				Password:       "secret",
+				Guid:           strings.Repeat("a", 64),
+				AutoInitialize: true,
+				Flags:          []string{"--no-cache"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("expected AddRepo to succeed when both Guid and AutoInitialize are set, got: %v", err)
+		}
+		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 || cfgResp.Msg.Repos[0].AutoInitialize {
+			t.Fatalf("unexpected saved repo: %+v", cfgResp.Msg.Repos)
+		}
+	})
+
+	t.Run("handles nil orchestrator safely and edits pending AutoInitialize repo cleanly", func(t *testing.T) {
+		t.Parallel()
+
+		baseDir := t.TempDir()
+		oldDir := filepath.Join(baseDir, "old-uninit")
+		newDir := filepath.Join(baseDir, "new-init")
+
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+			Repos: []*v1.Repo{
+				{
+					Id:             "pending-repo",
+					Uri:            oldDir,
+					Password:       "secret",
+					AutoInitialize: true,
+					Flags:          []string{"--no-cache"},
+				},
+			},
+		})
+		handler := NewBackrestHandler(cfgMgr, syncapi.NewInMemoryPeerStateManager(), nil, nil, nil)
+
+		reqRepo := &v1.Repo{
+			Id:             "pending-repo",
+			Uri:            newDir,
+			Password:       "secret",
+			AutoInitialize: true,
+			Flags:          []string{"--no-cache"},
+		}
+		origReq := proto.Clone(reqRepo).(*v1.Repo)
+
+		cfgResp, err := handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo: reqRepo,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() with nil orchestrator error = %v", err)
+		}
+		if !proto.Equal(reqRepo, origReq) {
+			t.Fatalf("AddRepo mutated caller req.Msg.Repo: got %+v, want %+v", reqRepo, origReq)
+		}
+		if len(cfgResp.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(cfgResp.Msg.Repos))
+		}
+		saved := cfgResp.Msg.Repos[0]
+		if saved.Uri != newDir || len(saved.Guid) != 64 || saved.AutoInitialize {
+			t.Fatalf("unexpected saved repo: %+v", saved)
+		}
+		if _, statErr := os.Stat(oldDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected oldDir %s not to be initialized (statErr=%v)", oldDir, statErr)
+		}
+	})
+}
+
+func TestSetupSftp_RejectsInvalidHostPortBeforeKeyGen(t *testing.T) {
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	root := t.TempDir()
+	fakeHome := filepath.Join(root, "home")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv(env.EnvVarConfigPath, filepath.Join(root, "config", "config.json"))
+
+	cases := []struct {
+		name string
+		host string
+		port string
+	}{
+		{name: "empty host", host: "", port: "22"},
+		{name: "whitespace-only host", host: "   ", port: "22"},
+		{name: "whitespace in host", host: "bad host", port: "22"},
+		{name: "flag injection host", host: "-oProxyCommand=id", port: "22"},
+		{name: "control char in host", host: "bad\nhost", port: "22"},
+		{name: "port zero", host: "example.com", port: "0"},
+		{name: "port out of range", host: "example.com", port: "65536"},
+		{name: "negative port", host: "example.com", port: "-1"},
+		{name: "non-numeric port", host: "example.com", port: "ssh"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+				Host: tc.host,
+				Port: tc.port,
+			}))
+			if err == nil {
+				t.Fatalf("SetupSftp(%q, %q) expected error, got nil", tc.host, tc.port)
+			}
+			if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+				t.Fatalf("SetupSftp(%q, %q) code = %v, want %v (err=%v)", tc.host, tc.port, got, connect.CodeInvalidArgument, err)
+			}
+			entries, readErr := os.ReadDir(env.SSHDir())
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("ReadDir(%s) unexpected error = %v", env.SSHDir(), readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("expected no files created in %s on invalid input, found %d", env.SSHDir(), len(entries))
+			}
+		})
+	}
+}
+
+func findHandlerTestBinary(name string) (string, bool) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, true
+	}
+	for _, dir := range []string{"/etc/current-system-sw/bin", "/run/current-system/sw/bin", "/usr/sbin", "/sbin", "/usr/local/sbin"} {
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func TestSetupSftp_AliasAndScanFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetupSftp is unimplemented on Windows")
+	}
+
+	sshdBin, ok := findHandlerTestBinary("sshd")
+	if !ok {
+		t.Skip("sshd binary not found")
+	}
+
+	// Initialize sut BEFORE overriding HOME so resticinstaller caches the real
+	// restic binary rather than downloading into fakeHome (which t.TempDir removes).
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	root := t.TempDir()
+	fakeHome := filepath.Join(root, "home")
+	dotSSH := filepath.Join(fakeHome, ".ssh")
+	if err := os.MkdirAll(dotSSH, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv(env.EnvVarConfigPath, filepath.Join(root, "config", "config.json"))
+
+	hostKey := filepath.Join(root, "host_key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen host_key: %v (%s)", err, string(out))
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+
+	authKeys := filepath.Join(root, "authorized_keys")
+	if err := os.WriteFile(authKeys, []byte{}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sshdCfg := filepath.Join(root, "sshd_config")
+	cfgLines := []string{
+		"Port " + port,
+		"ListenAddress 127.0.0.1",
+		"HostKey " + hostKey,
+		"PidFile none",
+		"PubkeyAuthentication yes",
+		"PasswordAuthentication no",
+		"UsePAM no",
+		"StrictModes no",
+		"AuthorizedKeysFile " + authKeys,
+		"Subsystem sftp internal-sftp",
+		"ForceCommand internal-sftp",
+	}
+	if err := os.WriteFile(sshdCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshdBin, "-D", "-e", "-f", sshdCfg)
+	var sshdLogs bytes.Buffer
+	sshdCmd.Stdout = &sshdLogs
+	sshdCmd.Stderr = &sshdLogs
+	if err := sshdCmd.Start(); err != nil {
+		t.Fatalf("start sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sshdCmd.Process.Kill()
+		_ = sshdCmd.Wait()
+	})
+
+	ready := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sshd did not start:\n%s", sshdLogs.String())
+	}
+
+	sshCfg := fmt.Sprintf("Host my-sftp-box\n    HostName 127.0.0.1\n    Port %s\n", port)
+	if err := os.WriteFile(filepath.Join(dotSSH, "config"), []byte(sshCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("resolves ssh config alias when port is empty", func(t *testing.T) {
+		resp, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+			Host: "my-sftp-box",
+			Port: "",
+		}))
+		if err != nil {
+			t.Fatalf("SetupSftp() error = %v", err)
+		}
+		if resp.Msg.Error != "" {
+			t.Fatalf("unexpected SetupSftp warning: %s", resp.Msg.Error)
+		}
+		if resp.Msg.KnownHostsPath == "" {
+			t.Fatal("expected non-empty KnownHostsPath when scan succeeds")
+		}
+		if resp.Msg.KeyPath == "" || resp.Msg.PublicKey == "" {
+			t.Fatal("expected keypair paths/public key to be returned")
+		}
+		spec := fmt.Sprintf("[127.0.0.1]:%s", port)
+		if out, err := exec.Command("ssh-keygen", "-F", spec, "-f", resp.Msg.KnownHostsPath).CombinedOutput(); err != nil {
+			t.Fatalf("expected scanned key for %s in %s: %v (%s)", spec, resp.Msg.KnownHostsPath, err, string(out))
+		}
+	})
+
+	t.Run("returns empty KnownHostsPath when host key scan fails", func(t *testing.T) {
+		resp, err := sut.handler.SetupSftp(context.Background(), connect.NewRequest(&v1.SetupSftpRequest{
+			Host: "127.0.0.1",
+			Port: "1", // privileged unreachable port
+		}))
+		if err != nil {
+			t.Fatalf("SetupSftp() unexpected RPC error = %v", err)
+		}
+		if resp.Msg.Error == "" {
+			t.Fatal("expected non-empty warning message when scan fails")
+		}
+		if resp.Msg.KnownHostsPath != "" {
+			t.Errorf("expected empty KnownHostsPath on scan failure, got %q", resp.Msg.KnownHostsPath)
+		}
+		if resp.Msg.KeyPath == "" || resp.Msg.PublicKey == "" {
+			t.Fatal("expected local keypair to still be generated on scan failure")
+		}
+	})
+}
+
+func TestIsHostKeyVerificationError(t *testing.T) {
+	t.Parallel()
+
+	if isHostKeyVerificationError(nil) {
+		t.Fatal("expected false for nil error")
+	}
+	if isHostKeyVerificationError(errors.New("permission denied (publickey)")) {
+		t.Fatal("expected false for unrelated auth error")
+	}
+	for _, msg := range []string{
+		"subprocess ssh: Host key verification failed.",
+		"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!",
+	} {
+		if !isHostKeyVerificationError(fmt.Errorf("wrapped: %w", errors.New(msg))) {
+			t.Errorf("expected true for %q", msg)
+		}
+	}
+}
+
+func TestCheckRepoExistsAndAddRepo_Sftp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("OpenSSH daemon integration test requires Unix")
+	}
+
+	sshdBin, ok := findHandlerTestBinary("sshd")
+	if !ok {
+		t.Skip("sshd binary not found")
+	}
+
+	root := t.TempDir()
+	hostKey := filepath.Join(root, "host_key")
+	clientKey := filepath.Join(root, "client_key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen host_key: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", clientKey).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen client_key: %v (%s)", err, string(out))
+	}
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, err := os.ReadFile(clientKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authKeys := filepath.Join(root, "authorized_keys")
+	if err := os.WriteFile(authKeys, clientPub, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+
+	sshdCfg := filepath.Join(root, "sshd_config")
+	cfgLines := []string{
+		"Port " + port,
+		"ListenAddress 127.0.0.1",
+		"HostKey " + hostKey,
+		"PidFile none",
+		"PubkeyAuthentication yes",
+		"PasswordAuthentication no",
+		"UsePAM no",
+		"StrictModes no",
+		"AuthorizedKeysFile " + authKeys,
+		"Subsystem sftp internal-sftp",
+		"ForceCommand internal-sftp",
+	}
+	if err := os.WriteFile(sshdCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshdBin, "-D", "-e", "-f", sshdCfg)
+	var sshdLogs bytes.Buffer
+	sshdCmd.Stdout = &sshdLogs
+	sshdCmd.Stderr = &sshdLogs
+	if err := sshdCmd.Start(); err != nil {
+		t.Fatalf("start sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sshdCmd.Process.Kill()
+		_ = sshdCmd.Wait()
+	})
+
+	ready := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sshd did not start:\n%s", sshdLogs.String())
+	}
+
+	goodKH := filepath.Join(root, "good_known_hosts")
+	if err := os.WriteFile(goodKH, []byte(fmt.Sprintf("[127.0.0.1]:%s %s", port, string(hostPub))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	badKH := filepath.Join(root, "bad_known_hosts")
+	if err := os.WriteFile(badKH, []byte(fmt.Sprintf("[127.0.0.1]:%s %s", port, string(clientPub))), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshUser := os.Getenv("USER")
+	if sshUser == "" {
+		sshUser = "nobody"
+	}
+	sshClientCfg := filepath.Join(root, "ssh_config")
+	if err := os.WriteFile(sshClientCfg, []byte(fmt.Sprintf(
+		"Host sftp-alias\n    HostName 127.0.0.1\n    User %s\n    Port %s\n    IdentityFile %s\n    UserKnownHostsFile %s\n",
+		sshUser, port, clientKey, goodKH,
+	)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+	go func() {
+		sut.orch.Run(ctx)
+	}()
+
+	t.Run("untrusted host key reports HostKeyUntrusted without error", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-untrusted")
+		resp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: &v1.Repo{
+				Id:       "sftp-untrusted",
+				Uri:      fmt.Sprintf("sftp:%s@127.0.0.1:%s", sshUser, repoDir),
+				Password: "test-password",
+				Flags: []string{
+					"--no-cache",
+					fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, badKH),
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() error = %v", err)
+		}
+		if !resp.Msg.HostKeyUntrusted {
+			t.Fatalf("expected HostKeyUntrusted=true, got %+v", resp.Msg)
+		}
+	})
+
+	t.Run("AddRepo succeeds for ssh config alias with custom -o sftp.args without shell access", func(t *testing.T) {
+		repoDir := filepath.Join(root, "repo-ok")
+		if err := os.MkdirAll(repoDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		candidate := &v1.Repo{
+			Id:       "sftp-alias",
+			Uri:      fmt.Sprintf("sftp:sftp-alias:%s", repoDir),
+			Password: "test-password",
+			Flags: []string{
+				"--no-cache",
+				fmt.Sprintf(`-o sftp.args="-F %s"`, sshClientCfg),
+			},
+		}
+		existsBefore, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists() before init error = %v", err)
+		}
+		if existsBefore.Msg.Exists || existsBefore.Msg.HostKeyUntrusted {
+			t.Fatalf("expected Exists=false, HostKeyUntrusted=false; got %+v", existsBefore.Msg)
+		}
+
+		cfgResp, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(candidate).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo() error = %v", err)
+		}
+		if len(cfgResp.Msg.Repos) != 1 || len(cfgResp.Msg.Repos[0].Guid) != 64 {
+			t.Fatalf("unexpected repos after AddRepo: %+v", cfgResp.Msg.Repos)
+		}
+	})
+
+	droppedErr := errors.New("Fatal: unable to open repository at sftp:user@host:/repo: unable to start the sftp session, error: error receiving version packet from server: server unexpectedly closed connection: unexpected EOF")
+	newProbeOrch := func(t *testing.T, id string, flags []string) *repo.RepoOrchestrator {
+		t.Helper()
+		r, err := repo.NewRepoOrchestrator(&v1.Config{Instance: "test"}, &v1.Repo{
+			Id:       id,
+			Uri:      fmt.Sprintf("sftp:%s@127.0.0.1:%s", sshUser, filepath.Join(root, id)),
+			Password: "test-password",
+			Flags:    flags,
+		}, "restic")
+		if err != nil {
+			t.Fatalf("NewRepoOrchestrator() error = %v", err)
+		}
+		return r
+	}
+
+	t.Run("dropped stderr with untrusted host key falls back to ssh probe", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-untrusted", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, badKH),
+		})
+		resp, err := classifyCheckRepoExistsError(ctx, r, "sftp-probe-untrusted", droppedErr)
+		if err != nil {
+			t.Fatalf("classifyCheckRepoExistsError() error = %v, want HostKeyUntrusted", err)
+		}
+		if resp == nil || !resp.HostKeyUntrusted {
+			t.Fatalf("expected HostKeyUntrusted=true, got %+v", resp)
+		}
+	})
+
+	t.Run("dropped stderr with auth failure enriches error with ssh stderr", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-auth-fail", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -oIdentitiesOnly=yes -i %s -p %s -oUserKnownHostsFile=%s'`, hostKey, port, goodKH),
+		})
+		resp, err := classifyCheckRepoExistsError(ctx, r, "sftp-probe-auth-fail", droppedErr)
+		if err == nil {
+			t.Fatalf("expected error on auth failure, got resp=%+v", resp)
+		}
+		if resp != nil {
+			t.Fatalf("expected nil response on error, got %+v", resp)
+		}
+		lowerErr := strings.ToLower(err.Error())
+		if !strings.Contains(lowerErr, "permission denied") || !strings.Contains(err.Error(), "ssh stderr:") {
+			t.Fatalf("expected enriched error with permission denied and ssh stderr, got: %v", err)
+		}
+	})
+
+	t.Run("dropped stderr probe does not hang when ssh succeeds", func(t *testing.T) {
+		r := newProbeOrch(t, "sftp-probe-ok", []string{
+			"--no-cache",
+			fmt.Sprintf(`--option=sftp.args='-oBatchMode=yes -F /dev/null -i %s -p %s -oUserKnownHostsFile=%s'`, clientKey, port, goodKH),
+		})
+		probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+		defer probeCancel()
+		resp, err := classifyCheckRepoExistsError(probeCtx, r, "sftp-probe-ok", droppedErr)
+		if resp != nil {
+			t.Fatalf("expected nil response, got %+v", resp)
+		}
+		if !errors.Is(err, droppedErr) {
+			t.Fatalf("expected wrapped droppedErr, got %v", err)
+		}
+	})
+}
+
+func TestEditRepoURI(t *testing.T) {
+	t.Parallel()
+
+	t.Run("moves existing repo URI, preserves GUID and history, and invalidates cached orchestrator", func(t *testing.T) {
+		t.Parallel()
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+		}))
+
+		ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+		defer cancel()
+		orchDone := make(chan struct{})
+		go func() {
+			defer close(orchDone)
+			sut.orch.Run(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-orchDone
+		})
+
+		baseDir := t.TempDir()
+		oldRepoDir := filepath.Join(baseDir, "repo-old")
+		newRepoDir := filepath.Join(baseDir, "repo-new")
+		backupDataDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(backupDataDir, "file1.txt"), []byte("hello"), 0644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+
+		// 1. Create the repository via AddRepo and add a plan targeting it.
+		addedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "local",
+				Uri:      oldRepoDir,
+				Password: "test-password",
+				Flags:    []string{"--no-cache"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(create) error = %v", err)
+		}
+		if len(addedCfg.Msg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(addedCfg.Msg.Repos))
+		}
+		origRepo := addedCfg.Msg.Repos[0]
+		origGUID := origRepo.Guid
+		if len(origGUID) != 64 {
+			t.Fatalf("expected 64-char Guid, got %q", origGUID)
+		}
+
+		cfgToSet := proto.Clone(addedCfg.Msg).(*v1.Config)
+		cfgToSet.Plans = []*v1.Plan{
+			{
+				Id:       "plan1",
+				Repo:     "local",
+				Paths:    []string{backupDataDir},
+				Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}},
+			},
+		}
+		if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(cfgToSet)); err != nil {
+			t.Fatalf("SetConfig() error = %v", err)
+		}
+
+		// 2. Run an initial backup, wait for snapshot indexing, and list snapshots so the orchestrator caches oldRepoDir.
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "plan1"})); err != nil {
+			t.Fatalf("Backup(1) error = %v", err)
+		}
+		if err := testutil.Retry(t, ctx, func() error {
+			for _, op := range getOperations(t, sut.oplog) {
+				if op.GetOperationIndexSnapshot() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+					return nil
+				}
+			}
+			return errors.New("initial snapshot not indexed yet")
+		}); err != nil {
+			t.Fatalf("waiting for initial snapshot index: %v", err)
+		}
+		snapsBefore, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(before move) error = %v", err)
+		}
+		if len(snapsBefore.Msg.Snapshots) != 1 {
+			t.Fatalf("expected 1 snapshot before move, got %d", len(snapsBefore.Msg.Snapshots))
+		}
+		firstSnapshotID := snapsBefore.Msg.Snapshots[0].Id
+
+		// 3. Move the restic repo directory on disk so oldRepoDir no longer exists.
+		if err := os.Rename(oldRepoDir, newRepoDir); err != nil {
+			t.Fatalf("os.Rename() error = %v", err)
+		}
+
+		// CheckRepoExists against newRepoDir must succeed with no GUID mismatch error.
+		edited := proto.Clone(origRepo).(*v1.Repo)
+		edited.Uri = newRepoDir
+		checkResp, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(edited).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists(moved) error = %v", err)
+		}
+		if !checkResp.Msg.Exists || checkResp.Msg.Error != "" {
+			t.Fatalf("CheckRepoExists(moved) = %+v, want Exists=true and empty Error", checkResp.Msg)
+		}
+
+		// 4. Update the repo URI via AddRepo.
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(edited).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(update URI) error = %v", err)
+		}
+		if updatedCfg.Msg.Repos[0].Uri != newRepoDir {
+			t.Fatalf("expected updated Uri %q, got %q", newRepoDir, updatedCfg.Msg.Repos[0].Uri)
+		}
+		if updatedCfg.Msg.Repos[0].Guid != origGUID {
+			t.Fatalf("expected Guid %q to be preserved, got %q", origGUID, updatedCfg.Msg.Repos[0].Guid)
+		}
+
+		// Orchestrator's cached RepoOrchestrator must immediately reflect newRepoDir.
+		rorch, err := sut.orch.GetRepoOrchestrator("local")
+		if err != nil {
+			t.Fatalf("GetRepoOrchestrator() error = %v", err)
+		}
+		if rorch.Config().GetUri() != newRepoDir {
+			t.Fatalf("expected RepoOrchestrator URI %q, got %q", newRepoDir, rorch.Config().GetUri())
+		}
+
+		snapsAfterMove, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(after move) error = %v", err)
+		}
+		if len(snapsAfterMove.Msg.Snapshots) != 1 || snapsAfterMove.Msg.Snapshots[0].Id != firstSnapshotID {
+			t.Fatalf("expected existing snapshot %q after move, got %v", firstSnapshotID, snapsAfterMove.Msg.Snapshots)
+		}
+
+		// 5. Subsequent backup uses newRepoDir and appends history under the same GUID.
+		if err := os.WriteFile(filepath.Join(backupDataDir, "file2.txt"), []byte("world"), 0644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+		if _, err := sut.handler.Backup(ctx, connect.NewRequest(&v1.BackupRequest{Value: "plan1"})); err != nil {
+			t.Fatalf("Backup(2) error = %v", err)
+		}
+
+		snapsAfterBackup2, err := sut.handler.ListSnapshots(ctx, connect.NewRequest(&v1.ListSnapshotsRequest{RepoId: "local"}))
+		if err != nil {
+			t.Fatalf("ListSnapshots(after backup 2) error = %v", err)
+		}
+		if len(snapsAfterBackup2.Msg.Snapshots) != 2 {
+			t.Fatalf("expected 2 snapshots after post-move backup, got %d", len(snapsAfterBackup2.Msg.Snapshots))
+		}
+
+		// Verify oplog retained pre-move and post-move backup operations under origGUID.
+		opsResp, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{
+			Selector: &v1.OpSelector{
+				InstanceId: proto.String("test"),
+				RepoGuid:   proto.String(origGUID),
+			},
+		}))
+		if err != nil {
+			t.Fatalf("GetOperations() error = %v", err)
+		}
+		backupSuccessCount := 0
+		for _, op := range opsResp.Msg.Operations {
+			if op.GetOperationBackup() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				backupSuccessCount++
+			}
+		}
+		if backupSuccessCount != 2 {
+			t.Fatalf("expected 2 successful backup ops under Guid %q, got %d", origGUID, backupSuccessCount)
+		}
+
+		// 6. Reject updating URI to a different existing restic repository (mismatched GUID).
+		resticBin, err := resticinstaller.FindOrInstallResticBinary()
+		if err != nil {
+			t.Fatalf("FindOrInstallResticBinary() error = %v", err)
+		}
+		otherRepoDir := filepath.Join(baseDir, "other-repo")
+		otherRepo := restic.NewRepo(resticBin, otherRepoDir, restic.WithEnv("RESTIC_PASSWORD=test-password"), restic.WithFlags("--no-cache"))
+		if err := otherRepo.Init(ctx); err != nil {
+			t.Fatalf("otherRepo.Init() error = %v", err)
+		}
+
+		mismatchReq := proto.Clone(edited).(*v1.Repo)
+		mismatchReq.Uri = otherRepoDir
+		mismatchCheck, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: proto.Clone(mismatchReq).(*v1.Repo),
+		}))
+		if err != nil {
+			t.Fatalf("CheckRepoExists(mismatch) error = %v", err)
+		}
+		if !mismatchCheck.Msg.Exists || !strings.Contains(mismatchCheck.Msg.Error, "does not match existing repo") {
+			t.Fatalf("expected Exists=true with GUID mismatch error, got %+v", mismatchCheck.Msg)
+		}
+
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(mismatchReq).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo(mismatch GUID) to fail")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo(mismatch GUID) code = %v, want %v (err=%v)", got, connect.CodeFailedPrecondition, err)
+		}
+		if !strings.Contains(err.Error(), "does not match existing repo") {
+			t.Fatalf("AddRepo(mismatch GUID) error = %q, expected mismatch details", err.Error())
+		}
+
+		// 7. Reject updating URI to a non-existent path without creating a new empty repo there.
+		missingRepoDir := filepath.Join(baseDir, "missing-repo")
+		missingReq := proto.Clone(edited).(*v1.Repo)
+		missingReq.Uri = missingRepoDir
+		_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: proto.Clone(missingReq).(*v1.Repo),
+		}))
+		if err == nil {
+			t.Fatalf("expected AddRepo(missing target URI) to fail")
+		}
+		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo(missing target URI) code = %v, want %v (err=%v)", got, connect.CodeFailedPrecondition, err)
+		}
+		if _, statErr := os.Stat(missingRepoDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %q not to be initialized on disk, stat err = %v", missingRepoDir, statErr)
+		}
+
+		// Config must remain intact at newRepoDir with origGUID.
+		cfgAfterErrors, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetConfig() error = %v", err)
+		}
+		if cfgAfterErrors.Msg.Repos[0].Uri != newRepoDir || cfgAfterErrors.Msg.Repos[0].Guid != origGUID {
+			t.Fatalf("config corrupted after rejected edits: got %+v", cfgAfterErrors.Msg.Repos[0])
+		}
+	})
+
+	t.Run("migrates legacy sha256(id) placeholder GUID when moving repo URI", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		resticBin, err := resticinstaller.FindOrInstallResticBinary()
+		if err != nil {
+			t.Fatalf("FindOrInstallResticBinary() error = %v", err)
+		}
+
+		baseDir := t.TempDir()
+		srcDir := filepath.Join(baseDir, "src")
+		dstDir := filepath.Join(baseDir, "dst")
+		r := restic.NewRepo(resticBin, srcDir, restic.WithEnv("RESTIC_PASSWORD=legacy-pw"), restic.WithFlags("--no-cache"))
+		if err := r.Init(ctx); err != nil {
+			t.Fatalf("r.Init() error = %v", err)
+		}
+		rcfg, err := r.Config(ctx)
+		if err != nil {
+			t.Fatalf("r.Config() error = %v", err)
+		}
+		wantRealGUID := cryptoutil.TruncateID(rcfg.Id, cryptoutil.DefaultIDBits)
+
+		sum := sha256.Sum256([]byte("legacy-repo"))
+		placeholderGUID := hex.EncodeToString(sum[:])
+
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "test",
+			Repos: []*v1.Repo{
+				{
+					Id:       "legacy-repo",
+					Guid:     placeholderGUID,
+					Uri:      srcDir,
+					Password: "legacy-pw",
+					Flags:    []string{"--no-cache"},
+				},
+			},
+		}))
+
+		if err := sut.oplog.Add(&v1.Operation{
+			InstanceId:      "test",
+			RepoId:          "legacy-repo",
+			RepoGuid:        placeholderGUID,
+			PlanId:          "legacy-plan",
+			FlowId:          1,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: time.Now().UnixMilli(),
+			UnixTimeEndMs:   time.Now().UnixMilli(),
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}); err != nil {
+			t.Fatalf("oplog.Add() error = %v", err)
+		}
+
+		if err := os.Rename(srcDir, dstDir); err != nil {
+			t.Fatalf("os.Rename() error = %v", err)
+		}
+
+		updatedCfg, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "legacy-repo",
+				Guid:     placeholderGUID,
+				Uri:      dstDir,
+				Password: "legacy-pw",
+				Flags:    []string{"--no-cache"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(legacy URI move) error = %v", err)
+		}
+		if updatedCfg.Msg.Repos[0].Guid != wantRealGUID {
+			t.Fatalf("expected real GUID %q, got %q", wantRealGUID, updatedCfg.Msg.Repos[0].Guid)
+		}
+
+		ops := getOperations(t, sut.oplog)
+		if len(ops) != 1 || ops[0].RepoGuid != wantRealGUID {
+			t.Fatalf("expected historical operation migrated to real GUID %q, got %+v", wantRealGUID, ops)
+		}
+	})
+}
+
+type fakeDockerProvider struct {
+	resp     *v1.ListDockerContainersResponse
+	gotForce bool
+}
+
+func (f *fakeDockerProvider) ListContainers(ctx context.Context, forceRefresh bool) *v1.ListDockerContainersResponse {
+	f.gotForce = forceRefresh
+	return f.resp
+}
+
+func TestListDockerContainersHandler(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "test",
+	}))
+
+	// Without a DockerProvider set, returns available=false cleanly.
+	resp, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+	if err != nil {
+		t.Fatalf("ListDockerContainers() without provider error = %v", err)
+	}
+	if resp.Msg.Available {
+		t.Fatalf("expected Available=false when no DockerProvider is configured")
+	}
+
+	provider := &fakeDockerProvider{
+		resp: &v1.ListDockerContainersResponse{
+			Available:     true,
+			ServerVersion: "29.0.0",
+			Containers: []*v1.DockerContainer{
+				{Id: "c1", Name: "postgres", IsDatabase: true},
+			},
+		},
+	}
+	sutWithProvider := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "test",
+	}), WithDockerProvider(provider))
+
+	resp2, err := sutWithProvider.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
+	if err != nil {
+		t.Fatalf("ListDockerContainers() with provider error = %v", err)
+	}
+	if !provider.gotForce || !resp2.Msg.Available || len(resp2.Msg.Containers) != 1 || resp2.Msg.Containers[0].Name != "postgres" {
+		t.Fatalf("unexpected ListDockerContainers response: %+v", resp2.Msg)
+	}
+}
+
+func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("mutable config reports ConfigReadOnly=false", func(t *testing.T) {
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "mutable",
+		}))
+		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities: %v", err)
+		}
+		if caps.Msg.ConfigReadOnly {
+			t.Fatal("expected ConfigReadOnly=false for normal ConfigManager")
+		}
+	})
+
+	t.Run("external config reports ConfigReadOnly=true, blocks mutations, and allows operational RPCs", func(t *testing.T) {
+		dir := t.TempDir()
+		repoDir := filepath.Join(dir, "repo")
+		srcDir := filepath.Join(dir, "src")
+		if err := os.MkdirAll(srcDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte("hello"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		extPath := filepath.Join(dir, "external.json")
+		cfgPath := filepath.Join(dir, "config.json")
+		extJSON := fmt.Sprintf(`{
+			"instance": "ext-inst",
+			"repos": [
+				{
+					"id": "r1",
+					"uri": %q,
+					"password": "secret",
+					"flags": ["--no-cache"],
+					"autoInitialize": true
+				}
+			],
+			"plans": [
+				{
+					"id": "p1",
+					"repo": "r1",
+					"paths": [%q],
+					"schedule": {"disabled": true}
+				}
+			]
+		}`, repoDir, srcDir)
+		if err := os.WriteFile(extPath, []byte(extJSON), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfgMgr := &config.ConfigManager{
+			Store: config.NewExternalConfigStore(&config.JsonFileStore{Path: cfgPath}, extPath),
+		}
+		if _, err := cfgMgr.Reload(); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+
+		sut := createSystemUnderTest(t, cfgMgr)
+
+		orchCtx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+		defer cancel()
+		orchDone := make(chan struct{})
+		go func() {
+			defer close(orchDone)
+			sut.orch.Run(orchCtx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-orchDone
+		})
+
+		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities: %v", err)
+		}
+		if !caps.Msg.ConfigReadOnly {
+			t.Fatal("expected ConfigReadOnly=true in external config mode")
+		}
+
+		// Read RPCs work.
+		cfgResp, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil || cfgResp.Msg.Instance != "ext-inst" {
+			t.Fatalf("GetConfig: resp=%+v err=%v", cfgResp, err)
+		}
+
+		// All mutating config RPCs must be rejected with CodeFailedPrecondition.
+		if _, err := sut.handler.SetConfig(ctx, connect.NewRequest(cfgResp.Msg)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("SetConfig: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: &v1.Repo{Id: "r2", Uri: t.TempDir()}})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("AddRepo: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.RemoveRepo(ctx, connect.NewRequest(&v1.RemoveRepoRequest{RepoId: "r1"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("RemoveRepo: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.GeneratePairingToken(ctx, connect.NewRequest(&v1.GeneratePairingTokenRequest{Label: "tok"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("GeneratePairingToken: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+
+		// Operational RPCs (e.g. Backup, DoRepoTask, PausePlan) still work in external config mode.
+		if _, err := sut.handler.Backup(orchCtx, connect.NewRequest(&v1.BackupRequest{Value: "p1"})); err != nil {
+			t.Fatalf("Backup in external config mode failed: %v", err)
+		}
+		if _, err := sut.handler.DoRepoTask(orchCtx, connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "r1", Task: v1.DoRepoTaskRequest_TASK_INDEX_SNAPSHOTS})); err != nil {
+			t.Fatalf("DoRepoTask in external config mode failed: %v", err)
+		}
+
+		// Timed in-memory plan pause & resume also work in read-only external config mode
+		// without modifying config.json on disk.
+		diskBeforePause, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("ReadFile(config.json): %v", err)
+		}
+		pauseResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+			PlanId:          "p1",
+			DurationSeconds: 3600,
+		}))
+		if err != nil {
+			t.Fatalf("PausePlan in external config mode failed: %v", err)
+		}
+		if pauseResp.Msg.PausedPlansUntilMs["p1"] <= 0 {
+			t.Fatalf("expected positive PausedPlansUntilMs for p1, got %v", pauseResp.Msg.PausedPlansUntilMs)
+		}
+		if pauseResp.Msg.ServerTimeMs <= 0 || pauseResp.Msg.ServerTimezone == "" {
+			t.Fatalf("expected server clock & timezone metadata, got %+v", pauseResp.Msg)
+		}
+		statesResp, err := sut.handler.GetRuntimeState(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil || statesResp.Msg.PausedPlansUntilMs["p1"] != pauseResp.Msg.PausedPlansUntilMs["p1"] {
+			t.Fatalf("GetRuntimeState: resp=%+v err=%v", statesResp, err)
+		}
+		if statesResp.Msg.ServerTimeMs <= 0 || statesResp.Msg.ServerTimezone == "" {
+			t.Fatalf("expected server clock & timezone metadata in GetRuntimeState, got %+v", statesResp.Msg)
+		}
+		resumeResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+			PlanId:          "p1",
+			DurationSeconds: 0,
+		}))
+		if err != nil {
+			t.Fatalf("PausePlan(resume) in external config mode failed: %v", err)
+		}
+		if _, stillPaused := resumeResp.Msg.PausedPlansUntilMs["p1"]; stillPaused {
+			t.Fatalf("expected p1 resumed, got %v", resumeResp.Msg.PausedPlansUntilMs)
+		}
+		diskAfterPause, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("ReadFile(config.json) after pause: %v", err)
+		}
+		if string(diskBeforePause) != string(diskAfterPause) {
+			t.Fatalf("PausePlan/Resume must not modify sparse config.json on disk")
+		}
+	})
+}
+
+func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	guid := strings.Repeat("a", 64)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "pause-api-test",
+		Repos: []*v1.Repo{
+			{
+				Id:       "r1",
+				Guid:     guid,
+				Uri:      t.TempDir(),
+				Password: "pw",
+			},
+		},
+		Plans: []*v1.Plan{
+			{
+				Id:    "p1",
+				Repo:  "r1",
+				Paths: []string{t.TempDir()},
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Cron{Cron: "*/5 * * * *"},
+					Clock:    v1.Schedule_CLOCK_UTC,
+				},
+			},
+		},
+	}))
+
+	// Empty plan_id -> InvalidArgument.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "  ", DurationSeconds: 60})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("empty plan_id: got code %v (err=%v), want CodeInvalidArgument", connect.CodeOf(err), err)
+	}
+	// Excessive duration (> 30 days) -> InvalidArgument.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "p1", DurationSeconds: 31 * 24 * 3600})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("excessive duration: got code %v (err=%v), want CodeInvalidArgument", connect.CodeOf(err), err)
+	}
+	// Unknown plan -> NotFound.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{PlanId: "missing", DurationSeconds: 60})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("missing plan: got code %v (err=%v), want CodeNotFound", connect.CodeOf(err), err)
+	}
+
+	// Capture unpaused next backup timestamp, pause for 2 hours, verify RuntimeState + delayed next run.
+	beforeSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard before pause: %v", err)
+	}
+	if len(beforeSummary.Msg.PlanSummaries) != 1 {
+		t.Fatalf("unexpected initial plan summary: %+v", beforeSummary.Msg.PlanSummaries)
+	}
+	beforeNextMs := beforeSummary.Msg.PlanSummaries[0].NextBackupTimeMs
+
+	pauseResp, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+		PlanId:          "p1",
+		DurationSeconds: 7200,
+	}))
+	if err != nil {
+		t.Fatalf("PausePlan: %v", err)
+	}
+	pausedUntilMs := pauseResp.Msg.PausedPlansUntilMs["p1"]
+	if pausedUntilMs <= time.Now().UnixMilli() {
+		t.Fatalf("expected pausedUntilMs in future, got %d", pausedUntilMs)
+	}
+	if pauseResp.Msg.ServerTimeMs <= 0 || pauseResp.Msg.ServerTimezone == "" {
+		t.Fatalf("expected ServerTimeMs and ServerTimezone, got %+v", pauseResp.Msg)
+	}
+
+	rtResp, err := sut.handler.GetRuntimeState(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetRuntimeState: %v", err)
+	}
+	if rtResp.Msg.PausedPlansUntilMs["p1"] != pausedUntilMs {
+		t.Fatalf("expected GetRuntimeState PausedPlansUntilMs[p1]=%d, got %d", pausedUntilMs, rtResp.Msg.PausedPlansUntilMs["p1"])
+	}
+
+	pausedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard while paused: %v", err)
+	}
+	ps := pausedSummary.Msg.PlanSummaries[0]
+	if ps.NextBackupTimeMs < pausedUntilMs || ps.NextBackupTimeMs <= beforeNextMs {
+		t.Fatalf("expected delayed NextBackupTimeMs >= %d and > %d, got %d", pausedUntilMs, beforeNextMs, ps.NextBackupTimeMs)
+	}
+
+	// Resume clears RuntimeState pause and restores earlier next backup time.
+	if _, err := sut.handler.PausePlan(ctx, connect.NewRequest(&v1.PausePlanRequest{
+		PlanId:          "p1",
+		DurationSeconds: 0,
+	})); err != nil {
+		t.Fatalf("PausePlan(resume): %v", err)
+	}
+	resumedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard after resume: %v", err)
+	}
+	rs := resumedSummary.Msg.PlanSummaries[0]
+	if rs.NextBackupTimeMs >= pausedUntilMs {
+		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
 	}
 }

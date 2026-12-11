@@ -113,6 +113,12 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("creating temporary file: %w", err)
 		}
+		oldOpsFilePath = tempFile.Name()
+		defer func() {
+			if oldOpsFilePath != "" {
+				_ = os.Remove(oldOpsFilePath)
+			}
+		}()
 		defer tempFile.Close()
 		if err := dumpOperations(tx, tempFile); err != nil {
 			return fmt.Errorf("dumping operations: %w", err)
@@ -120,7 +126,6 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 		if err := tempFile.Close(); err != nil {
 			return fmt.Errorf("closing temporary file: %w", err)
 		}
-		oldOpsFilePath = tempFile.Name()
 
 		// drop all tables that we're about to replace
 		drop_tables := []string{

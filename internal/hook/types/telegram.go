@@ -10,6 +10,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
 
@@ -47,11 +48,18 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 		return fmt.Errorf("json marshal: %w", err)
 	}
 
-	postUrl := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.GetBotToken())
-
-	body, err := hookutil.PostRequest(postUrl, "application/json", bytes.NewReader(b))
+	rawToken := t.GetBotToken()
+	botToken, err := secret.Expand(rawToken)
 	if err != nil {
-		return fmt.Errorf("send telegram message: %w", err)
+		return fmt.Errorf("expanding telegram bot token: %w", err)
+	}
+
+	postUrl := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+
+	body, err := hookutil.PostRequestContext(ctx, postUrl, "application/json", bytes.NewReader(b))
+	if err != nil {
+		redactedToken := secret.RedactForLog(rawToken, botToken)
+		return fmt.Errorf("send telegram message: %w", secret.SanitizeError(err, botToken, redactedToken))
 	}
 
 	l.Sugar().Debugf("Telegram response: %s", body)

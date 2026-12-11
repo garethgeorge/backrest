@@ -1,10 +1,13 @@
-import { Box, Container } from "@chakra-ui/react";
+import { Box } from "@chakra-ui/react";
 import {
   BreadcrumbRoot,
   BreadcrumbLink,
   BreadcrumbCurrentLink,
 } from "../ui/breadcrumb";
 import React from "react";
+import { canMutateConfig, useCapabilities } from "../../app/provider";
+import { StatusBanner } from "../common/StatusBanner";
+import * as m from "../../paraglide/messages";
 
 interface BreadcrumbItem {
   title: string;
@@ -18,38 +21,42 @@ export const MainContentAreaTemplate = ({
   breadcrumbs: BreadcrumbItem[];
   children: React.ReactNode;
 }) => {
+  const configMutable = canMutateConfig(useCapabilities());
+
   return (
-    <Box px={6} pb={6}>
-      <BreadcrumbRoot my={4}>
-        {breadcrumbs.map((b, i) => {
-          const isLast = i === breadcrumbs.length - 1;
-          if (isLast) {
+    <Box px={{ base: 4, md: 8 }} py={5} maxW="1360px" mx="auto" w="full">
+      {!configMutable && (
+        <StatusBanner
+          status="info"
+          mb={4}
+          data-testid="external-config-banner"
+        >
+          {m.external_config_banner()}
+        </StatusBanner>
+      )}
+      {breadcrumbs.length > 0 && (
+        <BreadcrumbRoot mb={4}>
+          {breadcrumbs.map((b, i) => {
+            const isLast = i === breadcrumbs.length - 1;
+            if (isLast) {
+              return (
+                <BreadcrumbCurrentLink key={i}>{b.title}</BreadcrumbCurrentLink>
+              );
+            }
             return (
-              <BreadcrumbCurrentLink key={i}>{b.title}</BreadcrumbCurrentLink>
+              <BreadcrumbLink
+                key={i}
+                onClick={b.onClick}
+                cursor={b.onClick ? "pointer" : "default"}
+                color={b.onClick ? "blue.fg" : "inherit"}
+              >
+                {b.title}
+              </BreadcrumbLink>
             );
-          }
-          return (
-            <BreadcrumbLink
-              key={i}
-              onClick={b.onClick}
-              cursor={b.onClick ? "pointer" : "default"}
-              color={b.onClick ? "blue.500" : "inherit"}
-            >
-              {b.title}
-            </BreadcrumbLink>
-          );
-        })}
-      </BreadcrumbRoot>
-      <Box
-        p={6}
-        m={0}
-        minH={280}
-        bg="bg.panel" // Using semantic token for generic background
-        borderRadius="md"
-        boxShadow="none" // Antd usually has no shadow on content bg, but Chakra Cards do. Keeping simple for now.
-      >
-        {children}
-      </Box>
+          })}
+        </BreadcrumbRoot>
+      )}
+      <Box minH={280}>{children}</Box>
     </Box>
   );
 };
