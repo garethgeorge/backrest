@@ -1190,7 +1190,15 @@ func hookActionFieldValue(payload proto.Message, field string) string {
 	}
 	v := reflect.ValueOf(payload)
 	if v.Kind() == reflect.Ptr {
+		// The hook getters return a typed nil when the hook is of a different
+		// action type; such a value is non-nil as an interface, so check here.
+		if v.IsNil() {
+			return ""
+		}
 		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return ""
 	}
 	f := v.FieldByName(goName)
 	if !f.IsValid() || f.Kind() != reflect.String {
