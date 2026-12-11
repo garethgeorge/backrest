@@ -87,6 +87,90 @@ func TestResolveSchedule(t *testing.T) {
 			curTime:  now,
 			expected: time.Date(2023, 10, 31, 0, 0, 0, 0, time.Local),
 		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 1 * *",
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan still rejects impossible cron",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 30 2 *",
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with zero lastRan still rejects invalid cron",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "not a cron",
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
+		{
+			name: "Cron - CLOCK_LAST_RUN_TIME with non-zero lastRan",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Cron{
+					Cron: "0 0 1 * *",
+				},
+			},
+			lastRan:  time.Date(2023, 9, 15, 0, 0, 0, 0, time.Local),
+			curTime:  now,
+			expected: time.Date(2023, 10, 1, 0, 0, 0, 0, time.Local),
+		},
+		{
+			name: "MaxFrequencyDays - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_MaxFrequencyDays{
+					MaxFrequencyDays: 7,
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "MaxFrequencyHours - CLOCK_LAST_RUN_TIME with zero lastRan is due immediately",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_MaxFrequencyHours{
+					MaxFrequencyHours: 1,
+				},
+			},
+			lastRan:  time.Time{},
+			curTime:  now,
+			expected: now,
+		},
+		{
+			name: "Disabled - CLOCK_LAST_RUN_TIME with zero lastRan returns error",
+			schedule: &v1.Schedule{
+				Clock: v1.Schedule_CLOCK_LAST_RUN_TIME,
+				Schedule: &v1.Schedule_Disabled{
+					Disabled: true,
+				},
+			},
+			lastRan:     time.Time{},
+			curTime:     now,
+			expectError: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -333,6 +417,10 @@ func FuzzValidateSchedule(f *testing.F) {
 		}
 		// Anything that validates must also resolve and report a period without panicking.
 		_, _ = protoutil.ResolveSchedule(sched, time.Now(), time.Now())
+		_, _ = protoutil.ResolveSchedule(&v1.Schedule{
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+			Schedule: &v1.Schedule_Cron{Cron: cron},
+		}, time.Time{}, time.Now())
 		_, _ = protoutil.NominalPeriod(sched, time.Now())
 	})
 }
