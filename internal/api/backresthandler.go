@@ -1224,7 +1224,14 @@ func (s *BackrestHandler) GetRuntimeState(ctx context.Context, req *connect.Requ
 }
 
 // TestHook sends a test message using the provided hook configuration.
+//
+// The hook comes from the request rather than from the stored config, so running
+// it is equivalent to configuring and firing a new hook (e.g. an arbitrary command).
+// It is therefore refused when the config is read-only (external config mode).
 func (s *BackrestHandler) TestHook(ctx context.Context, req *connect.Request[v1.Hook]) (*connect.Response[emptypb.Empty], error) {
+	if config.IsReadOnly(s.config) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, config.ErrConfigReadOnly)
+	}
 	hook := req.Msg
 
 	handler, err := hooktypes.DefaultRegistry().GetHandler(hook)
