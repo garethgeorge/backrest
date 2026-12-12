@@ -39,7 +39,8 @@ const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
 
 export const RepoView = ({
   repo,
-}: React.PropsWithChildren<{ repo: RepoProps }>) => {
+  selectedFlowId,
+}: React.PropsWithChildren<{ repo: RepoProps; selectedFlowId?: string }>) => {
   const [config] = useConfig();
   const capabilities = useCapabilities();
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
@@ -295,7 +296,10 @@ export const RepoView = ({
         </TabsList>
 
         <TabsContent value="tree">
-          <OperationTreeView req={operationsReq} />
+          <OperationTreeView
+            req={operationsReq}
+            selectedFlowId={selectedFlowId}
+          />
         </TabsContent>
 
         <TabsContent value="list">
