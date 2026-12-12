@@ -72,7 +72,7 @@ export const OperationListView = ({
         setLoading(false);
       },
     );
-  }, [reqKey]);
+  }, [reqKey, filter]);
 
   const hookExecutionsForOperation: Map<bigint, Operation[]> = new Map();
   let operationsForDisplay: Operation[] = [];
