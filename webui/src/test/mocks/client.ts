@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
+import { StringListSchema } from "../../../gen/ts/types/value_pb";
 import {
   OperationListSchema,
   type OperationEvent,
@@ -87,6 +88,7 @@ export const backrestService = {
   getDownloadURL: vi.fn(),
   clearHistory: vi.fn(),
   pathAutocomplete: vi.fn(),
+  hookAutocomplete: vi.fn(async () => create(StringListSchema, {})),
   getSummaryDashboard: vi.fn(),
   generatePairingToken: vi.fn(),
   listDockerContainers: vi.fn(async () =>
