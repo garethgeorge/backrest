@@ -2151,7 +2151,7 @@ func scheduleBlockingOrchestratorTask(t *testing.T, orch *orchestrator.Orchestra
 			TaskPlanID: tasks.PlanForSystemTasks,
 		},
 		RunAt: time.Now().Add(-time.Second),
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, _ *v1.Operation, _ tasks.TaskRunner) error {
 			close(startedCh)
 			select {
 			case <-releaseCh:

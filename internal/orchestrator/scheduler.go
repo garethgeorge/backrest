@@ -159,7 +159,7 @@ func (s *taskScheduler) Schedule(t tasks.Task, priority int, callbacks ...func(e
 		s.mu.Unlock()
 		return 0, err
 	}
-	if st.Eq(tasks.NeverScheduledTask) {
+	if st.IsZero() {
 		s.mu.Unlock()
 		for _, cb := range callbacks {
 			go cb(nil)
@@ -338,7 +338,7 @@ func (s *taskScheduler) executeEntry(ctx context.Context, entry *scheduledEntry)
 	var retryErr *tasks.TaskRetryError
 	if !errors.As(err, &retryErr) && entry.Op != nil {
 		// Persist terminal status and UnixTimeEndMs before completeEntry calls
-		// Next(), while liveManaged still prevents concurrent SyncManaged duplicates.
+		// NextRun(), while liveManaged still prevents concurrent SyncManaged duplicates.
 		s.executor.FinalizeOp(entry.Op, res, err)
 	}
 
@@ -383,8 +383,10 @@ func (s *taskScheduler) completeEntry(entry *scheduledEntry, res attemptResult, 
 	}
 
 	if !s.stopped && res.ctxErr == nil && entry.syncGen == s.syncGen {
-		if _, schedErr := s.scheduleOneoffLocked(entry.Task, entry.priority, s.curTime(), nil); schedErr != nil && !errors.Is(schedErr, ErrOrchestratorStopped) {
-			zap.L().Error("reschedule task", zap.String("task", entry.Task.Name()), zap.Error(schedErr))
+		if _, ok := entry.Task.(tasks.RecurringTask); ok {
+			if _, schedErr := s.scheduleOneoffLocked(entry.Task, entry.priority, s.curTime(), nil); schedErr != nil && !errors.Is(schedErr, ErrOrchestratorStopped) {
+				zap.L().Error("reschedule task", zap.String("task", entry.Task.Name()), zap.Error(schedErr))
+			}
 		}
 	}
 	return false
@@ -440,7 +442,7 @@ func (s *taskScheduler) scheduleManagedLocked(spec ManagedTaskSpec, at time.Time
 	if err != nil {
 		return fmt.Errorf("schedule %s: %w", spec.Task.Name(), err)
 	}
-	if st.Eq(tasks.NeverScheduledTask) {
+	if st.IsZero() {
 		return nil
 	}
 
@@ -465,7 +467,7 @@ func (s *taskScheduler) scheduleOneoffLocked(t tasks.Task, priority int, at time
 	if err != nil {
 		return 0, err
 	}
-	if st.Eq(tasks.NeverScheduledTask) {
+	if st.IsZero() {
 		for _, cb := range callbacks {
 			go cb(nil)
 		}

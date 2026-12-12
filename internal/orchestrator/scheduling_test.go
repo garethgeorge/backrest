@@ -19,7 +19,7 @@ type testTask struct {
 	onNext func(curTime time.Time) *time.Time
 }
 
-var _ tasks.Task = &testTask{}
+var _ tasks.RecurringTask = &testTask{}
 
 func newTestTask(onRun func() error, onNext func(curTime time.Time) *time.Time) tasks.Task {
 	return &testTask{
@@ -33,18 +33,19 @@ func newTestTask(onRun func() error, onNext func(curTime time.Time) *time.Time) 
 	}
 }
 
-func (t *testTask) Next(curTime time.Time, runner tasks.TaskRunner) (tasks.ScheduledTask, error) {
-	at := t.onNext(curTime)
-	if at == nil {
-		return tasks.NeverScheduledTask, nil
-	}
-	return tasks.ScheduledTask{
-		Task:  t,
-		RunAt: *at,
-	}, nil
+func (t *testTask) NewOperation() *v1.Operation {
+	return nil
 }
 
-func (t *testTask) Run(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+func (t *testTask) NextRun(curTime time.Time, _ tasks.ScheduleContext) (time.Time, error) {
+	at := t.onNext(curTime)
+	if at == nil {
+		return time.Time{}, nil
+	}
+	return *at, nil
+}
+
+func (t *testTask) Run(ctx context.Context, _ *v1.Operation, _ tasks.TaskRunner) error {
 	return t.onRun()
 }
 

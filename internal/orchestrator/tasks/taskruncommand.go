@@ -12,7 +12,8 @@ import (
 var DefaultCommandOutputSizeLimit uint64 = 2_000_000 // 2MB
 
 func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time.Time, command string) Task {
-	return &GenericOneoffTask{
+	var t *GenericOneoffTask
+	t = &GenericOneoffTask{
 		BaseTask: BaseTask{
 			TaskType:   TaskTypeRunCommand,
 			TaskName:   fmt.Sprintf("run command in repo %q", repo.Id),
@@ -28,21 +29,20 @@ func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time
 				},
 			},
 		},
-		Do: func(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-			op := st.Op
+		Do: func(ctx context.Context, op *v1.Operation, taskRunner TaskRunner) error {
 			rc := op.GetOperationRunCommand()
 			if rc == nil {
-				panic("run command task with non-forget operation")
+				panic("run command task without run_command operation")
 			}
 
-			return NotifyError(ctx, taskRunner, st.Task.Name(), runCommandHelper(ctx, st, taskRunner, command))
+			return NotifyError(ctx, taskRunner, t.Name(), runCommandHelper(ctx, t, op, taskRunner, command))
 		},
 	}
+	return t
 }
 
-func runCommandHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner, command string) error {
-	t := st.Task
-	runCmdOp := st.Op.GetOperationRunCommand()
+func runCommandHelper(ctx context.Context, t Task, op *v1.Operation, taskRunner TaskRunner, command string) error {
+	runCmdOp := op.GetOperationRunCommand()
 
 	repo, err := taskRunner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
@@ -64,7 +64,7 @@ func runCommandHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunn
 	}()
 
 	runCmdOp.OutputLogref = id
-	if err := taskRunner.UpdateOperation(st.Op); err != nil {
+	if err := taskRunner.UpdateOperation(op); err != nil {
 		return fmt.Errorf("update operation: %w", err)
 	}
 

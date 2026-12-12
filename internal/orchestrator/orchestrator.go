@@ -45,8 +45,6 @@ type Orchestrator struct {
 	now func() time.Time
 }
 
-var _ tasks.TaskExecutor = &Orchestrator{}
-
 // Option configures optional dependencies on an Orchestrator during construction.
 type Option func(*Orchestrator)
 

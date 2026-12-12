@@ -36,13 +36,6 @@ type BackupPathResolver interface {
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 }
 
-// PlanPauseProvider is optionally implemented by a TaskRunner to report active in-memory plan pauses.
-type PlanPauseProvider interface {
-	PlanPausedUntil(planID string) time.Time
-}
-
-var NeverScheduledTask = ScheduledTask{}
-
 const (
 	PlanForUnassociatedOperations       = "_unassociated_"
 	InstanceIDForUnassociatedOperations = "_unassociated_"
@@ -81,26 +74,35 @@ const (
 	TaskTypeHook            = "hook"
 )
 
-// TaskRunner is an interface for running tasks. It is used by tasks to create operations and write logs.
-type TaskRunner interface {
+// ScheduleContext provides read-only state needed to compute when a recurring task should next run.
+type ScheduleContext interface {
 	// InstanceID returns the instance ID executing this task.
 	InstanceID() string
 	// GetOperation returns the operation with the given ID.
 	GetOperation(id int64) (*v1.Operation, error)
+	// QueryOperations queries the operation log.
+	QueryOperations(oplog.Query, func(*v1.Operation) error) error
+	// GetRepo returns the repo with the given ID.
+	GetRepo(repoID string) (*v1.Repo, error)
+	// GetPlan returns the plan with the given ID.
+	GetPlan(planID string) (*v1.Plan, error)
+	// Config returns the current config.
+	Config() *v1.Config
+	// PlanPausedUntil returns the time until which planID is paused in memory, or zero time if not paused.
+	PlanPausedUntil(planID string) time.Time
+}
+
+// TaskRunner is an interface for running tasks. It is used by tasks to create operations and write logs.
+type TaskRunner interface {
+	ScheduleContext
 	// CreateOperation creates the operation in storage and sets the operation ID in the task.
 	CreateOperation(...*v1.Operation) error
 	// UpdateOperation updates the operation in storage. It must be called after CreateOperation.
 	UpdateOperation(...*v1.Operation) error
 	// DeleteOperation deletes the operation from storage.
 	DeleteOperation(...int64) error
-	// QueryOperations queries the operation log.
-	QueryOperations(oplog.Query, func(*v1.Operation) error) error
-	// ExecuteHooks
+	// ExecuteHooks executes hooks for the given events.
 	ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
-	// GetRepo returns the repo with the given ID.
-	GetRepo(repoID string) (*v1.Repo, error)
-	// GetPlan returns the plan with the given ID.
-	GetPlan(planID string) (*v1.Plan, error)
 	// ResolveBackupPaths resolves the complete effective backup path list (defaulting to plan.GetPaths())
 	// and non-fatal warnings to pass to RepoOrchestrator.Backup.
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
@@ -108,16 +110,10 @@ type TaskRunner interface {
 	GetRepoOrchestrator(repoID string) (RepoOrchestrator, error)
 	// ScheduleTask schedules a task to run at a specific time.
 	ScheduleTask(task Task, priority int) error
-	// Config returns the current config.
-	Config() *v1.Config
 	// Logger returns the logger.
 	Logger(ctx context.Context) *zap.Logger
 	// LogrefWriter returns a writer that can be used to track streaming operation output.
 	LogrefWriter() (id string, w io.WriteCloser, err error)
-}
-
-type TaskExecutor interface {
-	RunTask(ctx context.Context, st ScheduledTask) error
 }
 
 // ScheduledTask is a task that is scheduled to run at a specific time.
@@ -125,6 +121,11 @@ type ScheduledTask struct {
 	Task  Task          // the task to run
 	RunAt time.Time     // the time at which the task should be run.
 	Op    *v1.Operation // operation associated with this execution of the task.
+}
+
+// IsZero reports whether s represents an unscheduled zero value.
+func (s ScheduledTask) IsZero() bool {
+	return s.Task == nil && s.RunAt.IsZero() && s.Op == nil
 }
 
 func (s ScheduledTask) Eq(other ScheduledTask) bool {
@@ -138,15 +139,22 @@ func (s ScheduledTask) Less(other ScheduledTask) bool {
 	return s.RunAt.Before(other.RunAt)
 }
 
-// Task is a task that can be scheduled to run at a specific time.
+// Task is a unit of executable work managed by the orchestrator.
+// One-off tasks implement only Task; repeating tasks also implement RecurringTask.
 type Task interface {
-	Name() string                                                       // human readable name for this task.
-	Type() string                                                       // simple string 'type' for this task.
-	Next(now time.Time, runner TaskRunner) (ScheduledTask, error)       // returns the next scheduled task.
-	Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error // run the task.
-	PlanID() string                                                     // the ID of the plan this task is associated with.
-	RepoID() string                                                     // the ID of the repo this task is associated with.
-	Repo() *v1.Repo                                                     // the repo this task is associated with.
+	Name() string                                                      // human readable name for this task.
+	Type() string                                                      // simple string 'type' for this task.
+	PlanID() string                                                    // the ID of the plan this task is associated with.
+	RepoID() string                                                    // the ID of the repo this task is associated with.
+	Repo() *v1.Repo                                                    // the repo this task is associated with.
+	NewOperation() *v1.Operation                                       // returns the operation prototype for an execution, or nil if unlogged.
+	Run(ctx context.Context, op *v1.Operation, runner TaskRunner) error // executes the task.
+}
+
+// RecurringTask is implemented by tasks that compute their own next run time.
+type RecurringTask interface {
+	Task
+	NextRun(now time.Time, sc ScheduleContext) (time.Time, error)
 }
 
 type BaseTask struct {
@@ -189,31 +197,26 @@ func (b BaseTask) RequiresPlanInConfig() bool {
 
 type GenericOneoffTask struct {
 	BaseTask
-	RunAt       time.Time
-	FlowID      int64 // the ID of the flow this task is associated with.
-	DidSchedule bool
-	ProtoOp     *v1.Operation // the prototype operation for this class of task.
-	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
+	RunAt   time.Time
+	FlowID  int64         // the ID of the flow this task is associated with.
+	ProtoOp *v1.Operation // the prototype operation for this class of task.
+	Do      func(ctx context.Context, op *v1.Operation, runner TaskRunner) error
 }
 
-func (o *GenericOneoffTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if o.DidSchedule {
-		return NeverScheduledTask, nil
-	}
-	o.DidSchedule = true
-
-	var op *v1.Operation
-	if o.ProtoOp != nil {
-		op = proto.Clone(o.ProtoOp).(*v1.Operation)
-		op.FlowId = o.FlowID
-	}
-
-	return ScheduledTask{
-		RunAt: o.RunAt,
-		Op:    op,
-	}, nil
+// ScheduledAt returns the requested run time for the one-off task, or zero for immediate execution.
+func (o *GenericOneoffTask) ScheduledAt() time.Time {
+	return o.RunAt
 }
 
-func (g *GenericOneoffTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	return g.Do(ctx, st, runner)
+func (o *GenericOneoffTask) NewOperation() *v1.Operation {
+	if o.ProtoOp == nil {
+		return nil
+	}
+	op := proto.Clone(o.ProtoOp).(*v1.Operation)
+	op.FlowId = o.FlowID
+	return op
+}
+
+func (g *GenericOneoffTask) Run(ctx context.Context, op *v1.Operation, runner TaskRunner) error {
+	return g.Do(ctx, op, runner)
 }

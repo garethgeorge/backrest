@@ -234,7 +234,7 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	stc := scheduledEntry{
 		ScheduledTask: tasks.ScheduledTask{
-			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
+			Task:  tasks.NewOneoffCheckTask(repo1, tasks.PlanForSystemTasks),
 			RunAt: initialRunAt,
 			Op:    op,
 		},
@@ -307,7 +307,7 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	}
 	orch, cfgMgr, _ := newTestOrchestratorWithOpLog(t, cfg)
 
-	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
+	task := tasks.NewOneoffCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks)
 	runner := newTaskRunnerImpl(orch, task, nil)
 
 	// Update orchestrator config AFTER runner was created.

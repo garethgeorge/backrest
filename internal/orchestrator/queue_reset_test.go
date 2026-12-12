@@ -99,7 +99,7 @@ func scheduleBlockingTask(t *testing.T, orch *Orchestrator, repo *v1.Repo) (star
 			TaskPlanID: tasks.PlanForSystemTasks,
 		},
 		RunAt: time.Now().Add(-time.Second),
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			close(startedCh)
 			select {
 			case <-releaseCh:
@@ -164,7 +164,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			ranBackup.Store(true)
 			return nil
 		},
@@ -184,7 +184,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			ranForget.Store(true)
 			return nil
 		},
@@ -202,7 +202,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 			TaskRepo: repo1,
 		},
 		RunAt: time.Now(),
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			ranIndex.Store(true)
 			return nil
 		},
@@ -221,7 +221,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			ranRestore.Store(true)
 			return nil
 		},
@@ -343,7 +343,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) {
 		// Verify invoking orchestrator methods inside the callback cannot deadlock.
 		_ = orch.Config()
@@ -362,7 +362,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) { backupPlan2Cb <- err })
 	if err != nil {
 		t.Fatalf("ScheduleTask(backup plan2): %v", err)
@@ -380,7 +380,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) { restoreRepo1Cb <- err })
 	if err != nil {
 		t.Fatalf("ScheduleTask(restore): %v", err)
@@ -396,7 +396,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) { forgetSnapRepo1Cb <- err })
 	if err != nil {
 		t.Fatalf("ScheduleTask(forget_snapshot): %v", err)
@@ -526,7 +526,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) { cancelCb <- err })
 	if err != nil {
 		t.Fatalf("ScheduleTask(cancel target): %v", err)
@@ -541,7 +541,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:      func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive, func(err error) { shutdownCb <- err })
 	if err != nil {
 		t.Fatalf("ScheduleTask(shutdown target): %v", err)
@@ -622,7 +622,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 	if _, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "post-shutdown", TaskRepo: repo1, TaskPlanID: plan1.Id},
 		RunAt:    time.Now(),
-		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+		Do:       func(context.Context, *v1.Operation, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive); !errors.Is(err, ErrOrchestratorStopped) {
 		t.Fatalf("expected ErrOrchestratorStopped after shutdown, got %v", err)
 	}
@@ -666,7 +666,7 @@ func TestRetriedOneoffTaskSurvivesClockJump(t *testing.T) {
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, op *v1.Operation, runner tasks.TaskRunner) error {
 			n := attempts.Add(1)
 			if n == 1 {
 				close(firstAttemptWaiting)
@@ -734,11 +734,11 @@ func TestBuiltinOneoffTasksPreservedAcrossScheduleDefaultTasks(t *testing.T) {
 		{"oneoff_forget_snapshot", tasks.NewOneoffForgetSnapshotTask(repo1, tasks.PlanForUnassociatedOperations, 0, now, snapID), tasks.TaskPriorityInteractive + tasks.TaskPriorityForget},
 		{"oneoff_restore", tasks.NewOneoffRestoreTask(repo1, tasks.PlanForUnassociatedOperations, 0, now, snapID, "/", "/tmp/restore"), tasks.TaskPriorityInteractive},
 		{"oneoff_index", tasks.NewOneoffIndexSnapshotsTask(repo1, now), tasks.TaskPriorityIndexSnapshots},
-		{"force_check", tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive},
-		{"force_prune", tasks.NewPruneTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityPrune},
-		{"force_forget", tasks.NewScheduledForgetTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityForget},
-		{"force_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityStats},
-		{"followup_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, false), tasks.TaskPriorityStats},
+		{"force_check", tasks.NewOneoffCheckTask(repo1, tasks.PlanForSystemTasks), tasks.TaskPriorityInteractive},
+		{"force_prune", tasks.NewOneoffPruneTask(repo1, tasks.PlanForSystemTasks), tasks.TaskPriorityInteractive | tasks.TaskPriorityPrune},
+		{"force_forget", tasks.NewOneoffRepoForgetTask(repo1, tasks.PlanForSystemTasks), tasks.TaskPriorityInteractive | tasks.TaskPriorityForget},
+		{"force_stats", tasks.NewOneoffStatsTask(repo1, tasks.PlanForSystemTasks), tasks.TaskPriorityInteractive | tasks.TaskPriorityStats},
+		{"followup_stats", tasks.NewRateLimitedStatsTask(repo1, tasks.PlanForSystemTasks), tasks.TaskPriorityStats},
 	}
 
 	var cbCount atomic.Int32
