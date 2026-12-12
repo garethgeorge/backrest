@@ -256,7 +256,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("check fails on auto unlock and triggers repo check error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewCheckTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffCheckTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -273,7 +273,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("prune fails on auto unlock and triggers repo prune error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewPruneTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffPruneTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -290,7 +290,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("scheduled forget fails on auto unlock and triggers repo forget error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewScheduledForgetTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffRepoForgetTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -321,7 +321,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("stats and index snapshots trigger repo any error hook on inaccessible repo", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewStatsTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffStatsTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)

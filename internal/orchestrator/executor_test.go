@@ -42,7 +42,7 @@ func newTestExecutor(t *testing.T) (*taskExecutor, *oplog.OpLog) {
 	return exec, opLog
 }
 
-func makeOpOneoffTask(name string, withOp bool, do func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error) tasks.Task {
+func makeOpOneoffTask(name string, withOp bool, do func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error) tasks.Task {
 	var protoOp *v1.Operation
 	if withOp {
 		protoOp = &v1.Operation{
@@ -67,7 +67,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("ok", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("ok", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			return nil
 		}), time.Now())
 		if err != nil {
@@ -87,9 +87,9 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 
 	t.Run("warning status preserved on nil error", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("warn", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
-			st.Op.Status = v1.OperationStatus_STATUS_WARNING
-			st.Op.DisplayMessage = "partial warning"
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("warn", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
+			op.Status = v1.OperationStatus_STATUS_WARNING
+			op.DisplayMessage = "partial warning"
 			return nil
 		}), time.Now())
 		if err != nil {
@@ -109,7 +109,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 
 	t.Run("normal error marks STATUS_ERROR", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("err", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("err", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			return errors.New("boom")
 		}), time.Now())
 		if err != nil {
@@ -129,7 +129,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 
 	t.Run("TaskCancelledError marks STATUS_USER_CANCELLED", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("cancelled", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("cancelled", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			return tasks.TaskCancelledError{}
 		}), time.Now())
 		if err != nil {
@@ -150,7 +150,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 	t.Run("CancelRunning records requested status and note", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
 		started := make(chan struct{})
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("user-cancel", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("user-cancel", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
@@ -185,7 +185,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		started := make(chan struct{})
-		st, err := exec.CreateScheduledTask(makeOpOneoffTask("shutdown-cancel", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		st, err := exec.CreateScheduledTask(makeOpOneoffTask("shutdown-cancel", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
@@ -214,7 +214,7 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 
 	t.Run("nil op and self-deleted op succeed cleanly", func(t *testing.T) {
 		exec, opLog := newTestExecutor(t)
-		stNil, err := exec.CreateScheduledTask(makeOpOneoffTask("nil-op", false, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		stNil, err := exec.CreateScheduledTask(makeOpOneoffTask("nil-op", false, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			return nil
 		}), time.Now())
 		if err != nil {
@@ -224,8 +224,8 @@ func TestTaskExecutorRunOutcomes(t *testing.T) {
 			t.Fatalf("Run(nil-op): %v", err)
 		}
 
-		stDel, err := exec.CreateScheduledTask(makeOpOneoffTask("self-delete", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
-			return r.DeleteOperation(st.Op.Id)
+		stDel, err := exec.CreateScheduledTask(makeOpOneoffTask("self-delete", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
+			return r.DeleteOperation(op.Id)
 		}), time.Now())
 		if err != nil {
 			t.Fatalf("CreateScheduledTask(self-delete): %v", err)

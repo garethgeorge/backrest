@@ -118,18 +118,18 @@ func TestValidateTaskForConfig(t *testing.T) {
 	if err := ValidateTaskForConfig(tasks.NewOneoffBackupTask(repo1, plan1, time.Now(), false), cfg); err != nil {
 		t.Fatalf("unexpected error for valid backup task: %v", err)
 	}
-	if err := ValidateTaskForConfig(tasks.NewPruneTask(repo1, tasks.PlanForSystemTasks, true), cfg); err != nil {
+	if err := ValidateTaskForConfig(tasks.NewOneoffPruneTask(repo1, tasks.PlanForSystemTasks), cfg); err != nil {
 		t.Fatalf("unexpected error for system plan task: %v", err)
 	}
 
 	// Missing repo
-	missingRepoTask := tasks.NewCheckTask(&v1.Repo{Id: "gone", Guid: "guid-x"}, tasks.PlanForSystemTasks, true)
+	missingRepoTask := tasks.NewOneoffCheckTask(&v1.Repo{Id: "gone", Guid: "guid-x"}, tasks.PlanForSystemTasks)
 	if err := ValidateTaskForConfig(missingRepoTask, cfg); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("expected ErrRepoNotFound, got %v", err)
 	}
 
 	// GUID mismatch
-	changedGUIDTask := tasks.NewCheckTask(&v1.Repo{Id: "repo1", Guid: "other-guid"}, tasks.PlanForSystemTasks, true)
+	changedGUIDTask := tasks.NewOneoffCheckTask(&v1.Repo{Id: "repo1", Guid: "other-guid"}, tasks.PlanForSystemTasks)
 	if err := ValidateTaskForConfig(changedGUIDTask, cfg); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("expected ErrRepoNotFound on guid mismatch, got %v", err)
 	}

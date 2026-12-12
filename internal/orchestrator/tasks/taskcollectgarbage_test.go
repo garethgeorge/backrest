@@ -406,9 +406,9 @@ func TestScheduledForgetThenCollectGarbage(t *testing.T) {
 	}
 
 	// Run repo-level scheduled forget, then GC.
-	forgetTask := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
-	st := nextAndCreate(t, forgetTask, runner)
-	require.NoError(t, forgetTask.Run(context.Background(), st, runner))
+	forgetTask := NewOneoffRepoForgetTask(repo, PlanForSystemTasks)
+	op := nextAndCreate(t, forgetTask, runner)
+	require.NoError(t, forgetTask.Run(context.Background(), op, runner))
 	require.NoError(t, NewCollectGarbageTask(nil).gcOperations(runner))
 
 	for daysAgo := 10; daysAgo >= 0; daysAgo-- {

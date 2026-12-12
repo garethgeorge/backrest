@@ -98,17 +98,17 @@ func BuildConfigTasks(cfg *v1.Config, logStore *logstore.LogStore) ([]ManagedTas
 		specs = append(specs,
 			ManagedTaskSpec{
 				Key:      ManagedKeyPrune(r.GetId()),
-				Task:     tasks.NewPruneTask(r, tasks.PlanForSystemTasks, false),
+				Task:     tasks.NewScheduledPruneTask(r, tasks.PlanForSystemTasks),
 				Priority: tasks.TaskPriorityPrune,
 			},
 			ManagedTaskSpec{
 				Key:      ManagedKeyCheck(r.GetId()),
-				Task:     tasks.NewCheckTask(r, tasks.PlanForSystemTasks, false),
+				Task:     tasks.NewScheduledCheckTask(r, tasks.PlanForSystemTasks),
 				Priority: tasks.TaskPriorityCheck,
 			},
 			ManagedTaskSpec{
 				Key:      ManagedKeyScheduledForget(r.GetId()),
-				Task:     tasks.NewScheduledForgetTask(r, tasks.PlanForSystemTasks, false),
+				Task:     tasks.NewScheduledForgetTask(r, tasks.PlanForSystemTasks),
 				Priority: tasks.TaskPriorityForget,
 			},
 		)

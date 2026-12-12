@@ -37,34 +37,32 @@ func setupTestRunner(t *testing.T, cfg *v1.Config, fake *fakeRepoOrchestrator) *
 	return runner
 }
 
-func nextAndCreate(t *testing.T, task Task, runner *testTaskRunner) ScheduledTask {
+func nextAndCreate(t *testing.T, task Task, runner *testTaskRunner) *v1.Operation {
 	t.Helper()
-	st, err := task.Next(time.Now(), runner)
-	require.NoError(t, err)
-	st.Task = task
-	if st.Op != nil {
+	op := task.NewOperation()
+	if op != nil {
 		// Populate fields the orchestrator normally sets before storing.
-		if st.Op.RepoId == "" && task.Repo() != nil {
-			st.Op.RepoId = task.Repo().Id
+		if op.RepoId == "" && task.Repo() != nil {
+			op.RepoId = task.Repo().Id
 		}
-		if st.Op.RepoGuid == "" && task.Repo() != nil {
-			st.Op.RepoGuid = task.Repo().Guid
+		if op.RepoGuid == "" && task.Repo() != nil {
+			op.RepoGuid = task.Repo().Guid
 		}
-		if st.Op.PlanId == "" {
-			st.Op.PlanId = task.PlanID()
+		if op.PlanId == "" {
+			op.PlanId = task.PlanID()
 		}
-		if st.Op.InstanceId == "" {
-			st.Op.InstanceId = runner.InstanceID()
+		if op.InstanceId == "" {
+			op.InstanceId = runner.InstanceID()
 		}
-		if st.Op.FlowId == 0 {
-			st.Op.FlowId = 1
+		if op.FlowId == 0 {
+			op.FlowId = 1
 		}
-		if st.Op.UnixTimeStartMs == 0 {
-			st.Op.UnixTimeStartMs = time.Now().UnixMilli()
+		if op.UnixTimeStartMs == 0 {
+			op.UnixTimeStartMs = time.Now().UnixMilli()
 		}
-		require.NoError(t, runner.CreateOperation(st.Op))
+		require.NoError(t, runner.CreateOperation(op))
 	}
-	return st
+	return op
 }
 
 func hookContains(calls []hookCall, cond v1.Hook_Condition) bool {
@@ -116,10 +114,10 @@ func TestPruneTaskRun(t *testing.T) {
 			cfg := newTestConfig(repo)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
-			task := NewPruneTask(repo, PlanForSystemTasks, true)
-			st := nextAndCreate(t, task, runner)
+			task := NewOneoffPruneTask(repo, PlanForSystemTasks)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -172,10 +170,10 @@ func TestCheckTaskRun(t *testing.T) {
 			cfg := newTestConfig(repo)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
-			task := NewCheckTask(repo, PlanForSystemTasks, true)
-			st := nextAndCreate(t, task, runner)
+			task := NewOneoffCheckTask(repo, PlanForSystemTasks)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -218,15 +216,15 @@ func TestStatsTaskRun(t *testing.T) {
 			cfg := newTestConfig(repo)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
-			task := NewStatsTask(repo, PlanForSystemTasks, true)
-			st := nextAndCreate(t, task, runner)
+			task := NewOneoffStatsTask(repo, PlanForSystemTasks)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				statsOp := st.Op.GetOperationStats()
+				statsOp := op.GetOperationStats()
 				require.NotNil(t, statsOp)
 				assert.Equal(t, tc.fake.statsResult.TotalSize, statsOp.Stats.TotalSize)
 			}
@@ -387,9 +385,9 @@ func TestBackupTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffBackupTask(repo, tc.plan, time.Now(), tc.dryRun)
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -445,9 +443,9 @@ func TestForgetSnapshotTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffForgetSnapshotTask(repo, "plan1", 1, time.Now(), testSnapshotID)
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -571,11 +569,16 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			cfg := newTestConfig(tc.repo)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
-			task := NewScheduledForgetTask(tc.repo, PlanForSystemTasks, tc.force)
-			st := nextAndCreate(t, task, runner)
-			require.NotNil(t, st.Op, "expected scheduled task to produce an operation")
+			var task Task
+			if tc.force {
+				task = NewOneoffRepoForgetTask(tc.repo, PlanForSystemTasks)
+			} else {
+				task = NewScheduledForgetTask(tc.repo, PlanForSystemTasks)
+			}
+			op := nextAndCreate(t, task, runner)
+			require.NotNil(t, op, "expected scheduled task to produce an operation")
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -590,7 +593,7 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			}
 
 			if tc.wantKeepAllOp {
-				forgetOp := st.Op.GetOperationForget()
+				forgetOp := op.GetOperationForget()
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
@@ -665,9 +668,9 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffForgetTask(repo, plan.Id, 1, time.Now())
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -682,7 +685,7 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 			}
 
 			if tc.wantKeepAll {
-				forgetOp := st.Op.GetOperationForget()
+				forgetOp := op.GetOperationForget()
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
@@ -725,14 +728,14 @@ func TestRestoreTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffRestoreTask(repo, "plan1", 1, time.Now(), testSnapshotID, "/data", "/tmp/restore")
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				restoreOp := st.Op.GetOperationRestore()
+				restoreOp := op.GetOperationRestore()
 				require.NotNil(t, restoreOp)
 				assert.NotNil(t, restoreOp.LastStatus)
 			}
@@ -766,9 +769,9 @@ func TestRunCommandTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffRunCommandTask(repo, "plan1", 1, time.Now(), "echo hello")
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -820,9 +823,9 @@ func TestIndexSnapshotsTaskRun(t *testing.T) {
 			runner := setupTestRunner(t, cfg, tc.fake)
 
 			task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -915,8 +918,8 @@ func TestIndexSnapshotsDeduplicationAndForget(t *testing.T) {
 		require.NoError(t, runner.oplog.Add(dup2a, dup2b, dup2c))
 
 		task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-		st := nextAndCreate(t, task, runner)
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		op := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), op, runner))
 
 		bySnap := map[string][]*v1.Operation{}
 		var backups int
@@ -986,8 +989,8 @@ func TestIndexSnapshotsDeduplicationAndForget(t *testing.T) {
 		require.NoError(t, runner.oplog.Add(standaloneLocal, backupA3))
 
 		task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-		st := nextAndCreate(t, task, runner)
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		op := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), op, runner))
 
 		bySnap := map[string][]*v1.Operation{}
 		require.NoError(t, runner.oplog.Query(oplog.SelectAll, func(op *v1.Operation) error {
@@ -1044,8 +1047,8 @@ func TestIndexSnapshotsDeduplicationAndForget(t *testing.T) {
 		require.NoError(t, runner.oplog.Add(opA, opB, nilPayload, nilOuterPayload))
 
 		task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-		st := nextAndCreate(t, task, runner)
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		op := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), op, runner))
 
 		for _, id := range []int64{opA.Id, opB.Id, nilPayload.Id, nilOuterPayload.Id} {
 			got, err := runner.GetOperation(id)
@@ -1128,8 +1131,8 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		}
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		op := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), op, runner))
 		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
 		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
 		assert.Equal(t, []string{"hook_start", "resolve", "backup", "hook_end"}, events)
@@ -1156,8 +1159,8 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		}
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(context.Background(), st, runner)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		assert.False(t, backupCalled)
 	})
@@ -1197,11 +1200,11 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		}
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		op := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), op, runner))
 
-		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, st.Op.Status)
-		assert.Contains(t, st.Op.DisplayMessage, "Skipped vol-only:/data")
+		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, op.Status)
+		assert.Contains(t, op.DisplayMessage, "Skipped vol-only:/data")
 		assert.Contains(t, seenVarsError, "Skipped vol-only:/data")
 		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)
 		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_END)

@@ -61,17 +61,33 @@ func newTaskExecutor(
 	}
 }
 
-// CreateScheduledTask evaluates t.Next(curTime, ...) and, if a run is scheduled
-// with an associated operation, records it as STATUS_PENDING in OpLog.
+// CreateScheduledTask determines when t should run, builds its operation, and if
+// an operation is produced, records it as STATUS_PENDING in OpLog.
 func (e *taskExecutor) CreateScheduledTask(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
-	nextRun, err := t.Next(curTime, e.newRunner(t, nil))
-	if err != nil {
-		return tasks.NeverScheduledTask, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
+	var runAt time.Time
+	if rt, ok := t.(tasks.RecurringTask); ok {
+		nextTime, err := rt.NextRun(curTime, e.newRunner(t, nil))
+		if err != nil {
+			return tasks.ScheduledTask{}, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
+		}
+		if nextTime.IsZero() {
+			return tasks.ScheduledTask{}, nil
+		}
+		runAt = nextTime
+	} else {
+		runAt = curTime
+		if sp, ok := t.(interface{ ScheduledAt() time.Time }); ok {
+			if at := sp.ScheduledAt(); !at.IsZero() {
+				runAt = at
+			}
+		}
 	}
-	if nextRun.Eq(tasks.NeverScheduledTask) {
-		return tasks.NeverScheduledTask, nil
+
+	nextRun := tasks.ScheduledTask{
+		Task:  t,
+		RunAt: runAt,
+		Op:    t.NewOperation(),
 	}
-	nextRun.Task = t
 
 	if nextRun.Op != nil {
 		var instID string
@@ -87,7 +103,7 @@ func (e *taskExecutor) CreateScheduledTask(t tasks.Task, curTime time.Time) (tas
 
 		if e.opLog != nil {
 			if err := e.opLog.Add(nextRun.Op); err != nil {
-				return tasks.NeverScheduledTask, fmt.Errorf("add operation to oplog: %w", err)
+				return tasks.ScheduledTask{}, fmt.Errorf("add operation to oplog: %w", err)
 			}
 		}
 	}
@@ -197,7 +213,7 @@ func (e *taskExecutor) RunAttempt(ctx context.Context, st tasks.ScheduledTask) (
 
 	start := time.Now()
 	runner := e.newRunner(st.Task, st.Op)
-	err := st.Task.Run(runCtx, st, runner)
+	err := st.Task.Run(runCtx, st.Op, runner)
 
 	if err != nil {
 		runner.Logger(runCtx).Error("task failed", zap.Error(err), zap.Duration("duration", time.Since(start)))

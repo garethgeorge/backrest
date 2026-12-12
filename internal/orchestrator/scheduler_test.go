@@ -32,7 +32,7 @@ func TestSchedulerOneoffLifecycle(t *testing.T) {
 
 	var runs atomic.Int32
 	cbErr := make(chan error, 1)
-	opID, err := sched.Schedule(makeOpOneoffTask("oneoff", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+	opID, err := sched.Schedule(makeOpOneoffTask("oneoff", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 		runs.Add(1)
 		return nil
 	}), tasks.TaskPriorityInteractive, func(err error) { cbErr <- err })
@@ -172,7 +172,7 @@ func TestSchedulerRetryDeferredCallbacksAndTerminalFinalization(t *testing.T) {
 
 		var attempts atomic.Int32
 		cbCh := make(chan error, 2)
-		opID, err := sched.Schedule(makeOpOneoffTask("retry-then-ok", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		opID, err := sched.Schedule(makeOpOneoffTask("retry-then-ok", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			if attempts.Add(1) == 1 {
 				return &tasks.TaskRetryError{
 					Err:     errors.New("temporary"),
@@ -237,7 +237,7 @@ func TestSchedulerRetryDeferredCallbacksAndTerminalFinalization(t *testing.T) {
 			<-done
 		})
 
-		opID, err := sched.Schedule(makeOpOneoffTask("removed-midrun", true, func(ctx context.Context, st tasks.ScheduledTask, r tasks.TaskRunner) error {
+		opID, err := sched.Schedule(makeOpOneoffTask("removed-midrun", true, func(ctx context.Context, op *v1.Operation, r tasks.TaskRunner) error {
 			close(started)
 			<-release
 			return &tasks.TaskRetryError{
