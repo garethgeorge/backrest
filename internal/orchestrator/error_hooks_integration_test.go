@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -784,7 +785,7 @@ esac
 
 	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
 	// Clear default scheduled tasks so queue assertions check only our task.
-	orch.taskQueue.Reset()
+	orch.scheduler.ResetForTest()
 
 	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
 	require.NoError(t, err)
@@ -793,14 +794,17 @@ esac
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
 
-	stc := stContainer{
+	entry := scheduledEntry{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		resetGen:      orch.queueResetGen,
+		syncGen:       orch.scheduler.syncGen,
+		retry:         retryTracker{originalOp: originalOp},
 	}
-	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	var retryErr *tasks.TaskRetryError
+	_ = errors.As(err, &retryErr)
+	retried := orch.scheduler.completeEntry(&entry, attemptResult{}, err, retryErr)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
-	for _, queued := range orch.taskQueue.GetAll() {
+	for _, queued := range orch.scheduler.QueuedEntries() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
 	}
 
