@@ -232,27 +232,34 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	}
 	originalOp := proto.Clone(op).(*v1.Operation)
 
-	stc := stContainer{
+	stc := scheduledEntry{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
 			Op:    op,
 		},
 		priority: tasks.TaskPriorityCheck,
+		retry:    retryTracker{originalOp: originalOp},
 	}
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.scheduleMu.Lock()
-	orch.retryTaskLocked(&stc, &tasks.TaskRetryError{
+	orch.scheduler.mu.Lock()
+	orch.scheduler.requeueRetryLocked(&stc, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
-	}, originalOp)
-	orch.scheduleMu.Unlock()
+	})
+	orch.scheduler.mu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
 		t.Fatalf("opLog.Get: %v", err)
+	}
+	if stored.Status != v1.OperationStatus_STATUS_PENDING {
+		t.Fatalf("expected Status STATUS_PENDING, got %v", stored.Status)
+	}
+	if stored.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs == 0, got %d", stored.UnixTimeEndMs)
 	}
 	if stored.UnixTimeStartMs != stc.RunAt.UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, stc.RunAt.UnixMilli())
@@ -354,7 +361,7 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 		Repos:    []*v1.Repo{repo1},
 	}
 	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
-	orch.engines.Register(repo.EngineRestic, repo.EngineConfig{BinPath: fakeRestic})
+	orch.Engines().Register(repo.EngineRestic, repo.EngineConfig{BinPath: fakeRestic})
 
 	st, err := orch.CreateUnscheduledTask(
 		tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"),
@@ -427,7 +434,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 
 	// Only plan-ok should have a scheduled backup task initially.
 	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.taskQueue.GetAll() {
+		for _, c := range o.scheduler.QueuedEntries() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
 				return true
 			}
@@ -601,7 +608,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
-	orch.reconcileInitialBackoff = 50 * time.Millisecond
+	orch.reconciler.initialBackoff = 50 * time.Millisecond
 
 	if config.FindRepo(orch.Config(), "pending") != nil {
 		t.Fatal("expected pending repo to initially be excluded")
@@ -632,7 +639,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 		if config.FindPlan(orch.Config(), "plan-pending") == nil {
 			return errors.New("plan-pending not active yet")
 		}
-		for _, c := range orch.taskQueue.GetAll() {
+		for _, c := range orch.scheduler.QueuedEntries() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
 				return nil
 			}

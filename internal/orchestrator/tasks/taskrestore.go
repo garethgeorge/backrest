@@ -14,10 +14,11 @@ import (
 func NewOneoffRestoreTask(repo *v1.Repo, planID string, flowID int64, at time.Time, snapshotID, path, target string) Task {
 	return &GenericOneoffTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeRestore,
-			TaskName:   fmt.Sprintf("restore snapshot %q in repo %q", snapshotID, repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeRestore,
+			TaskName:     fmt.Sprintf("restore snapshot %q in repo %q", snapshotID, repo.Id),
+			TaskRepo:     repo,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		FlowID: flowID,
 		RunAt:  at,
