@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "Deja intactos los contenedores que ya estaban detenidos antes de iniciar la copia de seguridad.",
   "hooks_docker_only_restore_affected_label": "Restaurar solo los contenedores detenidos/pausados por esta copia de seguridad",
-  "hooks_docker_stop_timeout_label": "Tiempo de espera para detener (segundos)"
+  "hooks_docker_stop_timeout_label": "Tiempo de espera para detener (segundos)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }
