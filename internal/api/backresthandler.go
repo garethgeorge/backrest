@@ -116,6 +116,9 @@ func mapConfigError(err error) error {
 	if errors.Is(err, config.ErrConfigValidation) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
+	if errors.Is(err, security.ErrPolicyViolation) {
+		return connect.NewError(connect.CodePermissionDenied, err)
+	}
 	return err
 }
 
@@ -151,7 +154,7 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("rehydrate secrets: %w", err))
 		}
-		if err := s.validateConfigPathsAndRepos(cfg, rehydrated); err != nil {
+		if err := s.policy().CheckConfigMutation(cfg, rehydrated); err != nil {
 			return nil, connect.NewError(connect.CodePermissionDenied, err)
 		}
 		rehydrated.Modno++
@@ -200,6 +203,9 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 			if errors.Is(err, repo.ErrEngineNotAvailable) {
 				return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, err)
 			}
+			if errors.Is(err, security.ErrPolicyViolation) {
+				return nil, nil, nil, connect.NewError(connect.CodePermissionDenied, err)
+			}
 			return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
 		}
 		return cfg, oldRepo, orch, nil
@@ -221,56 +227,22 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		}
 	}
 
-	orch, err = repo.NewRepoOrchestratorWithEngine(cfg, r, engine, bin)
+	orch, err = repo.NewRepoOrchestratorWithPolicy(cfg, r, engine, bin, s.securityPolicy)
 	if err != nil {
+		if errors.Is(err, security.ErrPolicyViolation) {
+			return nil, nil, nil, connect.NewError(connect.CodePermissionDenied, err)
+		}
 		return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
 	}
 
 	return cfg, oldRepo, orch, nil
 }
 
-func (s *BackrestHandler) validateConfigPathsAndRepos(oldCfg, newCfg *v1.Config) error {
-	pol := s.policy()
-	oldPlanPaths := make(map[string]map[string]bool, len(oldCfg.Plans))
-	for _, p := range oldCfg.Plans {
-		set := make(map[string]bool, len(p.Paths))
-		for _, pathStr := range p.Paths {
-			set[pathStr] = true
-		}
-		oldPlanPaths[p.Id] = set
-	}
-	for _, p := range newCfg.Plans {
-		prev := oldPlanPaths[p.Id]
-		for _, pathStr := range p.Paths {
-			if prev != nil && prev[pathStr] {
-				continue
-			}
-			if err := pol.CheckBackupPath(pathStr); err != nil {
-				return err
-			}
-		}
-	}
-
-	oldRepoURIs := make(map[string]string, len(oldCfg.Repos))
-	for _, r := range oldCfg.Repos {
-		oldRepoURIs[r.Id] = r.Uri
-	}
-	for _, r := range newCfg.Repos {
-		prevURI, exists := oldRepoURIs[r.Id]
-		if !exists || prevURI != r.Uri {
-			if err := pol.CheckLocalRepoURI(r.Uri); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
 	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
-	if err := s.policy().CheckLocalRepoURI(req.Msg.GetRepo().GetUri()); err != nil {
+	if err := s.policy().CheckRepo(req.Msg.GetRepo()); err != nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, err)
 	}
 	repoCfg := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
@@ -386,7 +358,7 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
-	if err := s.policy().CheckLocalRepoURI(req.Msg.GetRepo().GetUri()); err != nil {
+	if err := s.policy().CheckRepo(req.Msg.GetRepo()); err != nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, err)
 	}
 	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)

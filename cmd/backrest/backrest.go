@@ -106,6 +106,7 @@ func runApp() {
 	if cacheDir := os.Getenv("XDG_CACHE_HOME"); cacheDir != "" {
 		internalDirs = append(internalDirs, cacheDir)
 	}
+	sandboxBinPath, _ := os.Executable()
 	secPolicy, err := security.NewPolicy(security.Config{
 		Profile:            env.SecurityProfile(),
 		Allow:              env.SecurityAllow(),
@@ -116,6 +117,7 @@ func runApp() {
 		SecretDirs:         env.SecretDirs(),
 		InternalDirs:       internalDirs,
 		ExternalConfigMode: env.ExternalConfigPath() != "",
+		SandboxBinPath:     sandboxBinPath,
 	})
 	if err != nil {
 		zap.L().Fatal("invalid security configuration", zap.Error(err))
@@ -123,6 +125,7 @@ func runApp() {
 	secret.SetFilePathValidator(secPolicy.CheckSecretFilePath)
 	zap.L().Info("security policy active",
 		zap.String("profile", string(secPolicy.Profile())),
+		zap.Bool("seccomp_nofork_active", len(secPolicy.SandboxPrefix()) > 0),
 		zap.Strings("allowed_capabilities", secPolicy.AllowedCapabilities()),
 		zap.Strings("allowed_paths", secPolicy.AllowedPaths()),
 		zap.Strings("writable_paths", secPolicy.WritablePaths()),
@@ -136,7 +139,7 @@ func runApp() {
 	go onterm(os.Interrupt, newForceKillHandler())
 
 	// Create dependency components
-	configMgr, err := newAppConfigManager()
+	configMgr, err := newAppConfigManagerWithSecurity(secPolicy)
 	if err != nil {
 		zap.L().Fatal("error initializing config", zap.Error(err))
 	}
@@ -144,6 +147,7 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
 	}
+	maybeHintHardenedProfile(cfg, internalDirs)
 	if configMgr.IsReadOnly() {
 		zap.L().Info("external config mode active (API/UI config mutations disabled)",
 			zap.String("external_config", env.ExternalConfigPath()))
@@ -186,7 +190,7 @@ func runApp() {
 	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
 		BinPath:      resticPath,
 		VersionProbe: resticinstaller.GetResticVersion,
-	})
+	}).WithSecurityPolicy(secPolicy)
 	if rusticPath != "" {
 		engines.Register(repo.EngineRustic, repo.EngineConfig{
 			BinPath:      rusticPath,
@@ -278,13 +282,40 @@ func createConfigStore() config.ConfigStore {
 }
 
 func newAppConfigManager() (*config.ConfigManager, error) {
+	return newAppConfigManagerWithSecurity(nil)
+}
+
+func newAppConfigManagerWithSecurity(secPolicy *security.Policy) (*config.ConfigManager, error) {
 	configMgr := &config.ConfigManager{
-		Store: createConfigStore(),
+		Store: config.NewSecurityPolicyStore(createConfigStore(), secPolicy),
 	}
 	if _, err := configMgr.Get(); err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	return configMgr, nil
+}
+
+func maybeHintHardenedProfile(cfg *v1.Config, internalDirs []string) bool {
+	if env.SecurityProfile() != "" || len(env.SecurityAllow()) > 0 || len(env.SecurityDeny()) > 0 || cfg.GetInstance() == "" {
+		return false
+	}
+	candidate, err := security.NewPolicy(security.Config{
+		Profile:            string(security.ProfileHardened),
+		AllowedPaths:       env.AllowedPaths(),
+		WritablePaths:      env.WritablePaths(),
+		DeniedPaths:        env.DeniedPaths(),
+		SecretDirs:         env.SecretDirs(),
+		InternalDirs:       internalDirs,
+		ExternalConfigMode: env.ExternalConfigPath() != "",
+	})
+	if err != nil {
+		return false
+	}
+	ok, _ := security.CheckHardenedCompatibility(cfg, candidate)
+	if ok {
+		zap.L().Info("configuration appears compatible with the hardened security profile; consider enabling --security-profile=hardened or BACKREST_SECURITY_PROFILE=hardened")
+	}
+	return ok
 }
 
 func validateConfigOffline() error {

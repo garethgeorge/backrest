@@ -158,6 +158,37 @@ func HasReferences(s string) bool {
 	return false
 }
 
+// ExtractFileReferences returns the target paths referenced by any ${file:...}
+// expressions in s, expanding one level of ${VAR} in the path when possible and
+// otherwise falling back to the unexpanded path template.
+func ExtractFileReferences(s string) []string {
+	var paths []string
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "$${") {
+			i += 3
+			continue
+		}
+		if strings.HasPrefix(s[i:], "${") {
+			closeIdx, ok := findClosingBrace(s, i+1)
+			if !ok {
+				break
+			}
+			expr := s[i+2 : closeIdx]
+			if rawPath, ok := strings.CutPrefix(expr, "file:"); ok && rawPath != "" {
+				if expanded, err := expandString(rawPath, false); err == nil && expanded != "" {
+					paths = append(paths, expanded)
+				} else {
+					paths = append(paths, rawPath)
+				}
+			}
+			i = closeIdx + 1
+			continue
+		}
+		i++
+	}
+	return paths
+}
+
 // IsPureReference reports whether s is a single syntactically valid secret reference
 // with no surrounding literal text or escapes (e.g. "${VAR}" or "${file:/path}").
 func IsPureReference(s string) bool {

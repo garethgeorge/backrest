@@ -12,6 +12,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -87,6 +88,10 @@ func (h *dockerHandler) Name() string {
 
 func (h *dockerHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionDocker{})
+}
+
+func (h *dockerHandler) RequiredCapability() security.Capability {
+	return security.CapDockerWrite
 }
 
 func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {

@@ -195,12 +195,12 @@ describe("HooksFormList", () => {
     ).toBeInTheDocument();
   });
 
-  it("hides Docker hooks under hardened profile while keeping command and notification hooks", async () => {
+  it("hides command and Docker hooks under hardened profile while keeping notification hooks", async () => {
     const { user } = renderWithProviders(<HooksFormList onChange={vi.fn()} />, {
       capabilities: makeCapabilities({
         security: {
           profile: "hardened",
-          allowedCapabilities: ["command_hooks", "notification_hooks", "docker_read"],
+          allowedCapabilities: ["notification_hooks", "docker_read"],
         },
       }),
     });
@@ -210,9 +210,11 @@ describe("HooksFormList", () => {
     await user.click(addBtn);
 
     expect(
-      await screen.findByRole("menuitem", { name: m.repo_hooks_command_label() }),
+      await screen.findByRole("menuitem", { name: "Discord" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Discord" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: m.repo_hooks_command_label() }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("menuitem", { name: m.hooks_docker_label() }),
     ).not.toBeInTheDocument();
@@ -223,7 +225,7 @@ describe("HooksFormList", () => {
       capabilities: makeCapabilities({
         security: {
           profile: "strict",
-          allowedCapabilities: ["docker_read"],
+          allowedCapabilities: [],
         },
       }),
     });

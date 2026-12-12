@@ -1,12 +1,16 @@
 package security
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
 func noMounts() (bool, []MountRoot, error) {
@@ -34,25 +38,31 @@ func TestNewPolicy_ProfilesAndOverrides(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewPolicy: %v", err)
 		}
-		if !p.Allows(CapCommandHooks) || !p.Allows(CapNotificationHooks) || !p.Allows(CapDockerRead) {
-			t.Fatalf("expected hardened to allow command_hooks, notification_hooks, docker_read")
+		if !p.Allows(CapNotificationHooks) || !p.Allows(CapDockerRead) {
+			t.Fatalf("expected hardened to allow notification_hooks and docker_read")
 		}
-		for _, denied := range []Capability{CapDockerWrite, CapRunCommand, CapFileSecrets, CapSystemPaths, CapUnmountedPaths} {
+		for _, denied := range []Capability{
+			CapCommandHooks,
+			CapDockerWrite,
+			CapRunCommand,
+			CapUnrestrictedFlags,
+			CapUnrestrictedEnv,
+			CapFileSecrets,
+			CapSystemPaths,
+			CapUnmountedPaths,
+		} {
 			if p.Allows(denied) {
 				t.Fatalf("expected hardened to deny %q", denied)
 			}
 		}
 	})
 
-	t.Run("strict profile denies all hooks", func(t *testing.T) {
+	t.Run("strict profile denies all capabilities", func(t *testing.T) {
 		p, err := NewPolicy(Config{Profile: "strict", DetectMounts: noMounts})
 		if err != nil {
 			t.Fatalf("NewPolicy: %v", err)
 		}
-		if !p.Allows(CapDockerRead) {
-			t.Fatalf("expected strict to allow docker_read")
-		}
-		for _, denied := range []Capability{CapCommandHooks, CapNotificationHooks, CapDockerWrite, CapRunCommand, CapFileSecrets, CapSystemPaths, CapUnmountedPaths} {
+		for _, denied := range allCapabilities {
 			if p.Allows(denied) {
 				t.Fatalf("expected strict to deny %q", denied)
 			}
@@ -62,18 +72,18 @@ func TestNewPolicy_ProfilesAndOverrides(t *testing.T) {
 	t.Run("allow and deny overrides", func(t *testing.T) {
 		p, err := NewPolicy(Config{
 			Profile:      "hardened",
-			Allow:        []string{"docker_write", "run_command"},
-			Deny:         []string{"command_hooks"},
+			Allow:        []string{"docker_write", "run_command", "unrestricted_flags"},
+			Deny:         []string{"notification_hooks"},
 			DetectMounts: noMounts,
 		})
 		if err != nil {
 			t.Fatalf("NewPolicy: %v", err)
 		}
-		if !p.Allows(CapDockerWrite) || !p.Allows(CapRunCommand) {
-			t.Fatal("expected Allow overrides to enable docker_write and run_command")
+		if !p.Allows(CapDockerWrite) || !p.Allows(CapRunCommand) || !p.Allows(CapUnrestrictedFlags) {
+			t.Fatal("expected Allow overrides to enable docker_write, run_command, unrestricted_flags")
 		}
-		if p.Allows(CapCommandHooks) {
-			t.Fatal("expected Deny override to disable command_hooks")
+		if p.Allows(CapNotificationHooks) {
+			t.Fatal("expected Deny override to disable notification_hooks")
 		}
 	})
 
@@ -198,8 +208,11 @@ func TestPolicy_PathRestrictionsAndExclusions(t *testing.T) {
 	if err := p.CheckLocalRepoURI("s3:https://s3.example.com/bucket"); err != nil {
 		t.Fatalf("expected remote s3 URI allowed: %v", err)
 	}
-	if err := p.CheckLocalRepoURI("sftp:user@host:/etc/repo"); err != nil {
-		t.Fatalf("expected remote sftp URI allowed: %v", err)
+	if err := p.CheckLocalRepoURI("rest:https://rest.example.com/repo"); err != nil {
+		t.Fatalf("expected remote rest URI allowed: %v", err)
+	}
+	if err := p.CheckLocalRepoURI("sftp:user@host:/etc/repo"); !errors.Is(err, ErrPolicyViolation) {
+		t.Fatalf("expected sftp URI rejected under hardened without unrestricted_flags, got: %v", err)
 	}
 	if err := p.CheckLocalRepoURI(filepath.Join(restoreDir, "repo")); err != nil {
 		t.Fatalf("expected local repo under writable root allowed: %v", err)
@@ -385,4 +398,233 @@ func TestPolicy_ParentAllowedDoesNotBypassDefaultDeniedChild(t *testing.T) {
 	if err := pExplicit.CheckBackupPath("/etc/shadow"); err != nil {
 		t.Fatalf("expected explicit /etc/shadow in AllowedPaths to unlock it: %v", err)
 	}
+}
+
+func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix path layout test")
+	}
+
+	root := t.TempDir()
+	restoreDir := filepath.Join(root, "restore")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(restoreDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	pHardened, err := NewPolicy(Config{
+		Profile:       "hardened",
+		AllowedPaths:  []string{dataDir, restoreDir},
+		WritablePaths: []string{restoreDir},
+		DetectMounts:  noMounts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("flag allowlist enforces safe flags and returns PolicyError", func(t *testing.T) {
+		safeFlags := []string{
+			"--no-cache",
+			"--compression max",
+			"--pack-size=64",
+			"-o s3.connections=8",
+			"--option=b2.connections=4,s3.layout=default",
+			"-x",
+			"-vv",
+			"--exclude-caches",
+			`--exclude "*.tmp"`,
+		}
+		if err := pHardened.CheckRepoFlags(safeFlags); err != nil {
+			t.Fatalf("expected safe repo flags allowed: %v", err)
+		}
+		if err := pHardened.CheckBackupFlags([]string{"--one-file-system", "--exclude-larger-than 100M"}); err != nil {
+			t.Fatalf("expected safe backup flags allowed: %v", err)
+		}
+
+		badFlags := []string{
+			"--password-command=whoami",
+			"--password-command whoami",
+			"--password-file=/etc/shadow",
+			"-p /etc/shadow",
+			"--files-from=/etc/passwd",
+			"--exclude-file /etc/passwd",
+			"--cacert=/tmp/ca.pem",
+			"-o sftp.args='-o ProxyCommand=id'",
+			"-o sftp.command=sh",
+			"-o rclone.program=/bin/sh",
+			"-r /etc/repo",
+			"--unknown-flag",
+		}
+		for _, f := range badFlags {
+			err := pHardened.CheckRepoFlags([]string{f})
+			if err == nil {
+				t.Fatalf("expected flag %q rejected under hardened", f)
+			}
+			var pe *PolicyError
+			if !errors.Is(err, ErrPolicyViolation) || !errors.As(err, &pe) {
+				t.Fatalf("flag %q error = %T (%v), want *PolicyError matching ErrPolicyViolation", f, err, err)
+			}
+			if pe.Capability != CapUnrestrictedFlags || !strings.Contains(pe.Error(), "unrestricted_flags") {
+				t.Fatalf("flag %q error = %+v, expected hint for unrestricted_flags", f, pe)
+			}
+		}
+	})
+
+	t.Run("env allowlist restricts dangerous variables", func(t *testing.T) {
+		safeEnv := []string{
+			"AWS_ACCESS_KEY_ID=AKIA123",
+			"AWS_SECRET_ACCESS_KEY=secret",
+			"B2_ACCOUNT_ID=id",
+			"RESTIC_COMPRESSION=max",
+			"OPENDAL_BUCKET=mybucket",
+			"OS_AUTH_URL=https://auth.example.com",
+		}
+		if err := pHardened.CheckRepoEnv(safeEnv); err != nil {
+			t.Fatalf("expected safe env allowed: %v", err)
+		}
+
+		badEnv := []string{
+			"RESTIC_PASSWORD_COMMAND=id",
+			"RESTIC_PASSWORD_FILE=/etc/shadow",
+			"RESTIC_REPOSITORY=/etc/repo",
+			"RUSTIC_PASSWORD_COMMAND=id",
+			"RUSTIC_USE_PROFILE=/tmp/p.toml",
+			"AWS_SHARED_CREDENTIALS_FILE=/root/.aws/creds",
+			"GOOGLE_APPLICATION_CREDENTIALS=/etc/key.json",
+			"LD_PRELOAD=/tmp/evil.so",
+			"PATH=/tmp/bin",
+			"OPENDAL_ROOT=/etc",
+			"OPENDAL_CONFIG_PATH=/etc/cfg",
+		}
+		for _, e := range badEnv {
+			err := pHardened.CheckRepoEnv([]string{e})
+			if !errors.Is(err, ErrPolicyViolation) {
+				t.Fatalf("expected env %q rejected with ErrPolicyViolation, got %v", e, err)
+			}
+			if !strings.Contains(err.Error(), "unrestricted_env") {
+				t.Fatalf("expected hint for unrestricted_env in %v", err)
+			}
+		}
+	})
+
+	t.Run("CheckRepo handles sftp, rclone, opendal:s3, and opendal:fs", func(t *testing.T) {
+		for _, uri := range []string{"sftp:user@host:/repo", "rclone:remote:path"} {
+			err := pHardened.CheckRepo(&v1.Repo{Id: "r", Uri: uri})
+			if !errors.Is(err, ErrPolicyViolation) {
+				t.Fatalf("expected %q denied without unrestricted_flags, got %v", uri, err)
+			}
+		}
+
+		if err := pHardened.CheckRepo(&v1.Repo{Id: "s3", Uri: "opendal:s3", Env: []string{"OPENDAL_BUCKET=b"}}); err != nil {
+			t.Fatalf("expected opendal:s3 allowed: %v", err)
+		}
+
+		if err := pHardened.CheckRepo(&v1.Repo{Id: "fs-bad", Uri: "opendal:fs", Env: []string{"OPENDAL_ROOT=/etc"}}); !errors.Is(err, ErrPolicyViolation) {
+			t.Fatalf("expected opendal:fs with /etc rejected: %v", err)
+		}
+
+		if err := pHardened.CheckRepo(&v1.Repo{Id: "fs-noroot", Uri: "opendal:fs"}); !errors.Is(err, ErrPolicyViolation) {
+			t.Fatalf("expected opendal:fs without OPENDAL_ROOT rejected: %v", err)
+		}
+
+		if err := pHardened.CheckRepo(&v1.Repo{
+			Id:  "fs-ok",
+			Uri: "opendal:fs",
+			Env: []string{"OPENDAL_ROOT=" + filepath.Join(restoreDir, "rustic-repo")},
+		}); err != nil {
+			t.Fatalf("expected opendal:fs inside writableDir allowed: %v", err)
+		}
+
+		pWithUnrestrictedFlags, err := NewPolicy(Config{
+			Profile:        "hardened",
+			Allow:          []string{string(CapUnrestrictedFlags)},
+			SandboxBinPath: "/usr/local/bin/backrest",
+			DetectMounts:   noMounts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pWithUnrestrictedFlags.CheckRepo(&v1.Repo{Id: "sftp-ok", Uri: "sftp:user@host:/repo"}); err != nil {
+			t.Fatalf("expected sftp allowed when unrestricted_flags enabled: %v", err)
+		}
+		if pref := pWithUnrestrictedFlags.SandboxPrefix(); len(pref) != 0 {
+			t.Fatalf("expected nil SandboxPrefix when unrestricted_flags enabled (sftp/rclone need fork), got %v", pref)
+		}
+		pSandboxed, err := NewPolicy(Config{
+			Profile:        "hardened",
+			SandboxBinPath: "/usr/local/bin/backrest",
+			DetectMounts:   noMounts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if SeccompSupported() {
+			if pref := pSandboxed.SandboxPrefix(); !reflect.DeepEqual(pref, []string{"/usr/local/bin/backrest", "--sandbox-exec", "--"}) {
+				t.Fatalf("expected SandboxPrefix when seccomp supported and unrestricted_flags denied, got %v", pref)
+			}
+		}
+	})
+
+	t.Run("CheckHardenedCompatibility identifies compatible vs incompatible configs", func(t *testing.T) {
+		compatibleCfg := &v1.Config{
+			Instance: "ok-box",
+			Repos: []*v1.Repo{
+				{
+					Id:    "s3",
+					Uri:   "s3:https://s3.example.com/bucket",
+					Flags: []string{"--no-cache"},
+					Env:   []string{"AWS_ACCESS_KEY_ID=abc", "AWS_SECRET_ACCESS_KEY=def"},
+					Hooks: []*v1.Hook{
+						{
+							Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
+							Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: "https://discord.invalid/hook"}},
+						},
+					},
+				},
+			},
+			Plans: []*v1.Plan{
+				{
+					Id:          "p1",
+					Repo:        "s3",
+					Paths:       []string{dataDir},
+					BackupFlags: []string{"--one-file-system"},
+				},
+			},
+		}
+		ok, reasons := CheckHardenedCompatibility(compatibleCfg, pHardened)
+		if !ok || len(reasons) != 0 {
+			t.Fatalf("expected compatible config to pass, got ok=%v reasons=%v", ok, reasons)
+		}
+
+		incompatibleCfg := &v1.Config{
+			Instance: "bad-box",
+			Repos: []*v1.Repo{
+				{
+					Id:    "sftp-repo",
+					Uri:   "sftp:user@host:/repo",
+					Flags: []string{"--password-command=id"},
+				},
+			},
+			Plans: []*v1.Plan{
+				{
+					Id:    "p1",
+					Repo:  "sftp-repo",
+					Paths: []string{dataDir},
+					Hooks: []*v1.Hook{
+						{
+							Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+							Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+						},
+					},
+				},
+			},
+		}
+		ok, reasons = CheckHardenedCompatibility(incompatibleCfg, pHardened)
+		if ok || len(reasons) < 2 {
+			t.Fatalf("expected incompatible config to fail with multiple reasons, got ok=%v reasons=%v", ok, reasons)
+		}
+	})
 }

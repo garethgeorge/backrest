@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -86,6 +87,10 @@ func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, 
 
 func (gotifyHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionGotify{})
+}
+
+func (gotifyHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

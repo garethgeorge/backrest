@@ -10,6 +10,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -61,6 +62,10 @@ func (slackHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{},
 
 func (slackHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionSlack{})
+}
+
+func (slackHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

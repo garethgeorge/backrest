@@ -1261,7 +1261,7 @@ describe("SettingsModal (multihost permissions)", () => {
       capabilities: makeCapabilities({
         security: {
           profile: "hardened",
-          allowedCapabilities: ["command_hooks", "notification_hooks", "docker_read"],
+          allowedCapabilities: ["notification_hooks", "docker_read"],
           allowedPaths: ["/userdata", "/restore"],
           writablePaths: ["/restore"],
           deniedPaths: ["/userdata/private"],
@@ -1273,7 +1273,7 @@ describe("SettingsModal (multihost permissions)", () => {
     expect(secSection).toBeInTheDocument();
     expect(secSection).toHaveTextContent(m.settings_security_env_note());
     expect(secSection).toHaveTextContent("hardened");
-    expect(secSection).toHaveTextContent("command_hooks");
+    expect(secSection).toHaveTextContent("notification_hooks");
     expect(secSection).toHaveTextContent("docker_read");
     expect(secSection).toHaveTextContent("/userdata");
     expect(secSection).toHaveTextContent("/restore");

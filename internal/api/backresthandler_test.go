@@ -4832,20 +4832,27 @@ func TestSecurityPolicyEnforcement(t *testing.T) {
 		}
 	})
 
-	t.Run("CheckRepoExists and AddRepo enforce CheckLocalRepoURI", func(t *testing.T) {
-		for _, uri := range []string{filepath.Join(outsideDir, "badrepo"), "local:" + filepath.Join(outsideDir, "badrepo")} {
+	t.Run("CheckRepoExists and AddRepo enforce CheckRepo policy rules", func(t *testing.T) {
+		for _, badRepo := range []*v1.Repo{
+			{Id: "bad-path", Uri: filepath.Join(outsideDir, "badrepo"), Password: "pw"},
+			{Id: "bad-local", Uri: "local:" + filepath.Join(outsideDir, "badrepo"), Password: "pw"},
+			{Id: "bad-sftp", Uri: "sftp:user@host:/repo", Password: "pw"},
+			{Id: "bad-opendal", Uri: "opendal:fs", Engine: v1.Repo_ENGINE_RUSTIC, Env: []string{"OPENDAL_ROOT=" + outsideDir}},
+			{Id: "bad-flag", Uri: "s3:https://s3.example.com/b", Password: "pw", Flags: []string{"--password-command=id"}},
+			{Id: "bad-env", Uri: "s3:https://s3.example.com/b", Password: "pw", Env: []string{"RESTIC_PASSWORD_COMMAND=id"}},
+		} {
 			_, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
-				Repo: &v1.Repo{Id: "bad", Uri: uri, Password: "pw"},
+				Repo: badRepo,
 			}))
 			if connect.CodeOf(err) != connect.CodePermissionDenied {
-				t.Fatalf("CheckRepoExists(%q): code=%v err=%v, want CodePermissionDenied", uri, connect.CodeOf(err), err)
+				t.Fatalf("CheckRepoExists(%s): code=%v err=%v, want CodePermissionDenied", badRepo.Id, connect.CodeOf(err), err)
 			}
 
 			_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
-				Repo: &v1.Repo{Id: "bad", Uri: uri, Password: "pw"},
+				Repo: badRepo,
 			}))
 			if connect.CodeOf(err) != connect.CodePermissionDenied {
-				t.Fatalf("AddRepo(%q): code=%v err=%v, want CodePermissionDenied", uri, connect.CodeOf(err), err)
+				t.Fatalf("AddRepo(%s): code=%v err=%v, want CodePermissionDenied", badRepo.Id, connect.CodeOf(err), err)
 			}
 		}
 
@@ -4905,6 +4912,24 @@ func TestSecurityPolicyEnforcement(t *testing.T) {
 		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadRepo))
 		if connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("SetConfig changing repo URI outside writable paths: code=%v err=%v, want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+
+		// Adding disallowed flag on repo -> CodePermissionDenied with unrestricted_flags hint
+		reqBadFlag := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadFlag.Modno = nextModno
+		reqBadFlag.Repos[0].Flags = []string{"--password-command=id"}
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadFlag))
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "unrestricted_flags") {
+			t.Fatalf("SetConfig adding disallowed flag: code=%v err=%v, want CodePermissionDenied + unrestricted_flags hint", connect.CodeOf(err), err)
+		}
+
+		// Adding disallowed env var on repo -> CodePermissionDenied with unrestricted_env hint
+		reqBadEnv := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadEnv.Modno = nextModno
+		reqBadEnv.Repos[0].Env = []string{"RESTIC_PASSWORD_COMMAND=id"}
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadEnv))
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "unrestricted_env") {
+			t.Fatalf("SetConfig adding disallowed env: code=%v err=%v, want CodePermissionDenied + unrestricted_env hint", connect.CodeOf(err), err)
 		}
 	})
 

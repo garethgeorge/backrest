@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/nicholas-fedor/shoutrrr"
 	shoutrrrtypes "github.com/nicholas-fedor/shoutrrr/pkg/types"
 	"go.uber.org/zap"
@@ -153,6 +154,10 @@ func (c *cancelOnCloseReadCloser) Close() error {
 
 func (shoutrrrHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionShoutrrr{})
+}
+
+func (shoutrrrHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

@@ -90,6 +90,9 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 			opt(o)
 		}
 	}
+	if o.securityPolicy != nil && engines != nil {
+		engines.WithSecurityPolicy(o.securityPolicy)
+	}
 
 	o.executor = newTaskExecutor(log, logStore, o.state.InstanceID, func(t tasks.Task, op *v1.Operation) tasks.TaskRunner {
 		return newTaskRunnerImpl(o, t, op)

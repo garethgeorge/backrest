@@ -116,6 +116,10 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 
 ### Command Hook Shells & Windows PowerShell
 
+::: info Security Profile Requirement
+Shell command hooks (`ActionCommand`) execute arbitrary commands on the host and are disabled under `--security-profile=hardened` and `--security-profile=strict` unless explicitly enabled with `--security-allow=command_hooks`.
+:::
+
 By default, command hooks run with `sh` on Unix/macOS and `powershell -NoLogo -NoProfile` on Windows. You can select another interpreter by starting the script with a `#!` shebang line (such as `#!/bin/bash`, `#!pwsh`, or `#!powershell`).
 
 When running under PowerShell (`powershell` or `pwsh`), Backrest writes the rendered script (UTF-8 with BOM) to a temporary `.ps1` file and executes it with `-ExecutionPolicy Bypass -File` (unless you pass an explicit non-stdin flag such as `-Command <inline>`, `-File <path>`, or `-EncodedCommand` in the shebang). This allows multi-line `if`/`else` blocks and multi-line strings such as <code v-pre>{{ .ShellEscape .Summary }}</code> to run cleanly without interactive prompt quirks.

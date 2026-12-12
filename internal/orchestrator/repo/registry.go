@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/security"
 )
 
 // ErrEngineNotAvailable is returned when a repository requests a backup engine
@@ -52,8 +53,9 @@ func (e *engineEntry) resolveVersion() string {
 // EngineRegistry stores configured backup engine binaries, caches resolved
 // engine versions, reports capabilities, and constructs RepoOrchestrators.
 type EngineRegistry struct {
-	mu      sync.RWMutex
-	entries map[Engine]*engineEntry
+	mu             sync.RWMutex
+	entries        map[Engine]*engineEntry
+	securityPolicy *security.Policy
 }
 
 // NewEngineRegistry returns an empty EngineRegistry safe for concurrent use.
@@ -61,6 +63,28 @@ func NewEngineRegistry() *EngineRegistry {
 	return &EngineRegistry{
 		entries: make(map[Engine]*engineEntry),
 	}
+}
+
+// WithSecurityPolicy configures the security.Policy attached to RepoOrchestrators
+// constructed from this registry and returns r for chaining.
+func (r *EngineRegistry) WithSecurityPolicy(p *security.Policy) *EngineRegistry {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.securityPolicy = p
+	return r
+}
+
+// SecurityPolicy returns the configured security Policy, if any.
+func (r *EngineRegistry) SecurityPolicy() *security.Policy {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.securityPolicy
 }
 
 // Register configures engine with cfg and returns r for chaining.
@@ -148,5 +172,8 @@ func (r *EngineRegistry) NewRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo)
 		}
 		return nil, fmt.Errorf("%w: repo %q uses engine %q, which is not available on this server", ErrEngineNotAvailable, repoProto.GetId(), engine)
 	}
-	return NewRepoOrchestratorWithEngine(cfg, repoProto, engine, binPath)
+	r.mu.RLock()
+	pol := r.securityPolicy
+	r.mu.RUnlock()
+	return NewRepoOrchestratorWithPolicy(cfg, repoProto, engine, binPath, pol)
 }

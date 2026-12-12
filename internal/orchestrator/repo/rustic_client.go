@@ -21,7 +21,7 @@ type rusticClient struct {
 
 var _ RepoClient = &rusticClient{}
 
-func newRusticClient(repoConfig *v1.Repo, rusticPath string) (*rusticClient, error) {
+func newRusticClient(repoConfig *v1.Repo, rusticPath string, sandboxPrefix []string) (*rusticClient, error) {
 	var opts []rustic.GenericOption
 	if p := repoConfig.GetPassword(); p != "" {
 		// Filter out ambient RUSTIC_PASSWORD* overrides rather than setting empty
@@ -54,6 +54,9 @@ func newRusticClient(repoConfig *v1.Repo, rusticPath string) (*rusticClient, err
 		return nil, fmt.Errorf("resolve command prefix: %w", err)
 	}
 	opts = append(opts, extraOpts...)
+	if len(sandboxPrefix) > 0 {
+		opts = append(opts, restic.WithPrefixCommand(sandboxPrefix...))
+	}
 
 	return &rusticClient{
 		repo: rustic.NewRepo(rusticPath, uri, opts...),

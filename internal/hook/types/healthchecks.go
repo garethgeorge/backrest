@@ -12,6 +12,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -83,6 +84,10 @@ func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars int
 
 func (healthchecksHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionHealthchecks{})
+}
+
+func (healthchecksHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

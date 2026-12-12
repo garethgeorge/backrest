@@ -29,6 +29,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/internal/testutil"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -1702,6 +1703,70 @@ func TestHandleSetConfig_StripsHooksOnSharedReposOnly(t *testing.T) {
 		}
 		if len(cfg.Repos) != 1 || len(cfg.Repos[0].GetHooks()) != 1 {
 			t.Fatalf("expected hooks preserved with READ_WRITE_CONFIG, got %+v", cfg.Repos)
+		}
+	})
+
+	t.Run("SecurityPolicyStore WriteGate blocks sync of disallowed URI or flags", func(t *testing.T) {
+		pol, err := security.NewPolicy(security.Config{
+			Profile:       "hardened",
+			AllowedPaths:  []string{"/data"},
+			WritablePaths: []string{"/restore"},
+			DetectMounts:  func() (bool, []security.MountRoot, error) { return false, nil, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cfgMgr := &config.ConfigManager{
+			Store: config.NewSecurityPolicyStore(&config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "client-sec",
+				},
+			}, pol),
+		}
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG,
+				Scopes: []string{"*"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         &SyncManager{configMgr: cfgMgr},
+			peer:        &v1.Multihost_Peer{InstanceId: "host-peer", Keyid: "k-host"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+
+		if err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{
+					Id:       "bad-local-sync",
+					Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+					Uri:      "local:///etc/evil-repo",
+					Password: "secret",
+				},
+			},
+		}); !errors.Is(err, security.ErrPolicyViolation) {
+			t.Fatalf("expected ErrPolicyViolation on synced local repo outside writable roots, got %v", err)
+		}
+
+		if err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{
+					Id:       "bad-flag-sync",
+					Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+					Uri:      "s3:https://s3.example.com/bucket",
+					Password: "secret",
+					Flags:    []string{"--password-command=id"},
+				},
+			},
+		}); !errors.Is(err, security.ErrPolicyViolation) {
+			t.Fatalf("expected ErrPolicyViolation on synced repo with disallowed flag, got %v", err)
 		}
 	})
 }

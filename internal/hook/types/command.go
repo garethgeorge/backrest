@@ -18,6 +18,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/google/shlex"
 	"go.uber.org/zap"
@@ -276,6 +277,10 @@ func writePowerShellTempFile(command string) (string, error) {
 
 func (commandHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionCommand{})
+}
+
+func (commandHandler) RequiredCapability() security.Capability {
+	return security.CapCommandHooks
 }
 
 type powershellHookVars struct {

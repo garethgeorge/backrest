@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/google/shlex"
+	"google.golang.org/protobuf/proto"
 )
 
 // Profile identifies a built-in security posture preset.
@@ -31,6 +34,8 @@ const (
 	CapDockerRead        Capability = "docker_read"
 	CapDockerWrite       Capability = "docker_write"
 	CapRunCommand        Capability = "run_command"
+	CapUnrestrictedFlags Capability = "unrestricted_flags"
+	CapUnrestrictedEnv   Capability = "unrestricted_env"
 	CapFileSecrets       Capability = "file_secrets"
 	CapSystemPaths       Capability = "system_paths"
 	CapUnmountedPaths    Capability = "unmounted_paths"
@@ -42,6 +47,8 @@ var allCapabilities = []Capability{
 	CapDockerRead,
 	CapDockerWrite,
 	CapRunCommand,
+	CapUnrestrictedFlags,
+	CapUnrestrictedEnv,
 	CapFileSecrets,
 	CapSystemPaths,
 	CapUnmountedPaths,
@@ -62,16 +69,20 @@ var profileDefaults = map[Profile]map[Capability]bool{
 		CapDockerRead:        true,
 		CapDockerWrite:       true,
 		CapRunCommand:        true,
+		CapUnrestrictedFlags: true,
+		CapUnrestrictedEnv:   true,
 		CapFileSecrets:       true,
 		CapSystemPaths:       true,
 		CapUnmountedPaths:    true,
 	},
 	ProfileHardened: {
-		CapCommandHooks:      true,
+		CapCommandHooks:      false,
 		CapNotificationHooks: true,
 		CapDockerRead:        true,
 		CapDockerWrite:       false,
 		CapRunCommand:        false,
+		CapUnrestrictedFlags: false,
+		CapUnrestrictedEnv:   false,
 		CapFileSecrets:       false,
 		CapSystemPaths:       false,
 		CapUnmountedPaths:    false,
@@ -79,13 +90,48 @@ var profileDefaults = map[Profile]map[Capability]bool{
 	ProfileStrict: {
 		CapCommandHooks:      false,
 		CapNotificationHooks: false,
-		CapDockerRead:        true,
+		CapDockerRead:        false,
 		CapDockerWrite:       false,
 		CapRunCommand:        false,
+		CapUnrestrictedFlags: false,
+		CapUnrestrictedEnv:   false,
 		CapFileSecrets:       false,
 		CapSystemPaths:       false,
 		CapUnmountedPaths:    false,
 	},
+}
+
+// ErrPolicyViolation is a sentinel error matched by any *PolicyError via errors.Is.
+var ErrPolicyViolation = errors.New("security policy violation")
+
+// PolicyError describes an action or configuration rejected by Policy along with
+// the active profile, required capability (if any), and remediation hint.
+type PolicyError struct {
+	Profile    Profile
+	Capability Capability
+	Message    string
+	Hint       string
+}
+
+func (e *PolicyError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Hint != "" {
+		return fmt.Sprintf("%s (%s)", e.Message, e.Hint)
+	}
+	return e.Message
+}
+
+func (e *PolicyError) Is(target error) bool {
+	return target == ErrPolicyViolation
+}
+
+func allowCapabilityHint(c Capability) string {
+	if c == "" {
+		return "adjust security profile overrides to allow this operation"
+	}
+	return fmt.Sprintf("pass --security-allow=%s or set BACKREST_SECURITY_ALLOW=%s to enable", c, c)
 }
 
 // Config specifies operator-supplied security policy parameters (from CLI flags / env vars).
@@ -99,10 +145,11 @@ type Config struct {
 	SecretDirs         []string
 	InternalDirs       []string
 	ExternalConfigMode bool
+	SandboxBinPath     string
 	DetectMounts       func() (bool, []MountRoot, error) // optional override for testing
 }
 
-// Policy enforces capability gates and filesystem path restrictions.
+// Policy enforces capability gates, flag/env allowlists, and filesystem path restrictions.
 type Policy struct {
 	profile        Profile
 	allowed        map[Capability]bool
@@ -113,6 +160,7 @@ type Policy struct {
 	defaultDenied  []string
 	internalDirs   []string
 	secretDirs     []string
+	sandboxBinPath string
 }
 
 // PermissivePolicy returns a Policy with the default permissive profile and no path restrictions.
@@ -167,8 +215,9 @@ func NewPolicy(cfg Config) (*Policy, error) {
 	}
 
 	p := &Policy{
-		profile: prof,
-		allowed: allowed,
+		profile:        prof,
+		allowed:        allowed,
+		sandboxBinPath: strings.TrimSpace(cfg.SandboxBinPath),
 	}
 
 	var err error
@@ -287,6 +336,9 @@ func (p *Policy) Allows(c Capability) bool {
 	if p == nil {
 		return true
 	}
+	if c == "" {
+		return false
+	}
 	return p.allowed[c]
 }
 
@@ -309,6 +361,33 @@ func (p *Policy) WritablePaths() []string { return slices.Clone(p.writablePaths)
 func (p *Policy) DeniedPaths() []string   { return slices.Clone(p.explicitDenied) }
 func (p *Policy) SecretDirs() []string    { return slices.Clone(p.secretDirs) }
 
+// SandboxPrefix returns the command wrapper prefix for launching backup engines
+// inside the OS-level no-fork sandbox when CapUnrestrictedFlags is denied and the
+// platform supports seccomp-bpf filtering.
+func (p *Policy) SandboxPrefix() []string {
+	if p == nil || p.Allows(CapUnrestrictedFlags) || p.sandboxBinPath == "" || !SeccompSupported() {
+		return nil
+	}
+	return []string{p.sandboxBinPath, "--sandbox-exec", "--"}
+}
+
+func (p *Policy) newViolation(cap Capability, msg, hint string) error {
+	return &PolicyError{
+		Profile:    p.Profile(),
+		Capability: cap,
+		Message:    msg,
+		Hint:       hint,
+	}
+}
+
+// RequireCapability returns a *PolicyError when cap is denied by p.
+func (p *Policy) RequireCapability(cap Capability, msg string) error {
+	if p == nil || p.Allows(cap) {
+		return nil
+	}
+	return p.newViolation(cap, msg, allowCapabilityHint(cap))
+}
+
 func isDefaultDeniedOverridden(deniedRoot, target string, allowList []string) bool {
 	for _, a := range allowList {
 		if isFilesystemRoot(a) {
@@ -324,24 +403,36 @@ func isDefaultDeniedOverridden(deniedRoot, target string, allowList []string) bo
 func (p *Policy) checkDeniedAndSystem(target, rawPath string, allowList []string, rejectInternalAncestors bool) error {
 	for _, d := range p.explicitDenied {
 		if isPathWithin(target, d) {
-			return fmt.Errorf("path %q is denied by security policy", rawPath)
+			return p.newViolation("", fmt.Sprintf("path %q is denied by security policy", rawPath), fmt.Sprintf("remove %q from --denied-paths", d))
 		}
 	}
 	if p.Allows(CapSystemPaths) {
 		return nil
 	}
 	if isFilesystemRoot(target) {
-		return fmt.Errorf("filesystem root %q is denied by security policy %q (use --allowed-paths or --security-allow=system_paths to override)", rawPath, p.profile)
+		return p.newViolation(
+			CapSystemPaths,
+			fmt.Sprintf("filesystem root %q is denied by security policy %q", rawPath, p.profile),
+			fmt.Sprintf("configure --allowed-paths or %s", allowCapabilityHint(CapSystemPaths)),
+		)
 	}
 	for _, d := range p.defaultDenied {
 		if isPathWithin(target, d) && !isDefaultDeniedOverridden(d, target, allowList) {
-			return fmt.Errorf("system or internal path %q is denied by security policy %q", rawPath, p.profile)
+			return p.newViolation(
+				CapSystemPaths,
+				fmt.Sprintf("system or internal path %q is denied by security policy %q", rawPath, p.profile),
+				allowCapabilityHint(CapSystemPaths),
+			)
 		}
 	}
 	if rejectInternalAncestors {
 		for _, intDir := range p.internalDirs {
 			if isStrictAncestor(target, intDir) {
-				return fmt.Errorf("path %q encompasses Backrest internal directory %q and is denied by security policy %q", rawPath, intDir, p.profile)
+				return p.newViolation(
+					CapSystemPaths,
+					fmt.Sprintf("path %q encompasses Backrest internal directory %q and is denied by security policy %q", rawPath, intDir, p.profile),
+					"choose a narrower path outside Backrest's state directories",
+				)
 			}
 		}
 	}
@@ -355,7 +446,7 @@ func (p *Policy) CheckBackupPath(rawPath string) error {
 	}
 	target, err := canonicalizePath(rawPath)
 	if err != nil {
-		return fmt.Errorf("invalid backup path %q: %w", rawPath, err)
+		return p.newViolation("", fmt.Sprintf("invalid backup path %q: %v", rawPath, err), "provide a valid filesystem path")
 	}
 	if err := p.checkDeniedAndSystem(target, rawPath, p.allowedPaths, true); err != nil {
 		return err
@@ -367,9 +458,17 @@ func (p *Policy) CheckBackupPath(rawPath string) error {
 			}
 		}
 		if len(p.allowedPaths) == 0 {
-			return fmt.Errorf("backup path %q is denied: no mounted user volumes or --allowed-paths configured", rawPath)
+			return p.newViolation(
+				CapUnmountedPaths,
+				fmt.Sprintf("backup path %q is denied: no mounted user volumes or --allowed-paths configured", rawPath),
+				fmt.Sprintf("mount a volume, set --allowed-paths, or %s", allowCapabilityHint(CapUnmountedPaths)),
+			)
 		}
-		return fmt.Errorf("backup path %q is outside allowed paths %v", rawPath, p.allowedPaths)
+		return p.newViolation(
+			"",
+			fmt.Sprintf("backup path %q is outside allowed paths %v", rawPath, p.allowedPaths),
+			fmt.Sprintf("choose a path under %v or add it to --allowed-paths", p.allowedPaths),
+		)
 	}
 	return nil
 }
@@ -381,7 +480,7 @@ func (p *Policy) CheckWritablePath(rawPath string) error {
 	}
 	target, err := canonicalizePath(rawPath)
 	if err != nil {
-		return fmt.Errorf("invalid writable path %q: %w", rawPath, err)
+		return p.newViolation("", fmt.Sprintf("invalid writable path %q: %v", rawPath, err), "provide a valid filesystem path")
 	}
 	if err := p.checkDeniedAndSystem(target, rawPath, p.writablePaths, true); err != nil {
 		return err
@@ -393,19 +492,65 @@ func (p *Policy) CheckWritablePath(rawPath string) error {
 			}
 		}
 		if len(p.writablePaths) == 0 {
-			return fmt.Errorf("path %q is not writable under security policy %q (mount a writable volume or configure --writable-paths)", rawPath, p.profile)
+			return p.newViolation(
+				CapUnmountedPaths,
+				fmt.Sprintf("path %q is not writable under security policy %q", rawPath, p.profile),
+				"mount a writable volume or configure --writable-paths",
+			)
 		}
-		return fmt.Errorf("path %q is outside writable paths %v", rawPath, p.writablePaths)
+		return p.newViolation(
+			"",
+			fmt.Sprintf("path %q is outside writable paths %v", rawPath, p.writablePaths),
+			fmt.Sprintf("choose a destination under %v or update --writable-paths", p.writablePaths),
+		)
 	}
 	return nil
 }
 
 var remoteRepoSchemes = []string{
-	"s3:", "sftp:", "rest:", "gs:", "azure:", "b2:", "swift:", "rclone:", "opendal:", "http:", "https:",
+	"s3:", "rest:", "gs:", "azure:", "b2:", "swift:", "http:", "https:",
 }
 
-// CheckLocalRepoURI validates repo URI against WritablePaths when it refers to a local filesystem repository.
-func (p *Policy) CheckLocalRepoURI(uri string) error {
+var remoteOpenDALServices = map[string]bool{
+	"s3":     true,
+	"gcs":    true,
+	"azblob": true,
+	"azdls":  true,
+	"b2":     true,
+	"cos":    true,
+	"obs":    true,
+	"oss":    true,
+	"swift":  true,
+	"webdav": true,
+	"http":   true,
+	"https":  true,
+	"ftp":    true,
+	"ftps":   true,
+}
+
+func parseOpenDALService(uri string) (service string, isOpenDAL bool) {
+	lower := strings.ToLower(strings.TrimSpace(uri))
+	rest, ok := strings.CutPrefix(lower, "opendal:")
+	if !ok {
+		return "", false
+	}
+	rest = strings.TrimLeft(rest, "/")
+	if idx := strings.IndexAny(rest, ":/?# \t"); idx != -1 {
+		rest = rest[:idx]
+	}
+	return rest, true
+}
+
+func isOpenDALLocalService(service string) bool {
+	return service == "fs" || service == "local"
+}
+
+func isOpenDALLocalURI(uri string) bool {
+	svc, ok := parseOpenDALService(uri)
+	return ok && isOpenDALLocalService(svc)
+}
+
+func (p *Policy) checkRepoURI(uri string, envVars []string) error {
 	if p == nil {
 		return nil
 	}
@@ -414,6 +559,55 @@ func (p *Policy) CheckLocalRepoURI(uri string) error {
 		return nil
 	}
 	lower := strings.ToLower(trimmed)
+
+	if strings.HasPrefix(lower, "sftp:") || strings.HasPrefix(lower, "rclone:") {
+		if !p.Allows(CapUnrestrictedFlags) {
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("repository URI %q requires external subprocess execution (ssh/rclone), which is disabled under security profile %q", trimmed, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+		return nil
+	}
+
+	if svc, isOpenDAL := parseOpenDALService(trimmed); isOpenDAL {
+		if isOpenDALLocalService(svc) {
+			var roots []string
+			for _, e := range envVars {
+				k, v, ok := strings.Cut(e, "=")
+				if !ok || strings.TrimSpace(k) != "OPENDAL_ROOT" {
+					continue
+				}
+				roots = append(roots, v)
+			}
+			if len(roots) == 0 {
+				if envRoot := os.Getenv("OPENDAL_ROOT"); envRoot != "" {
+					roots = append(roots, envRoot)
+				} else {
+					roots = append(roots, "/")
+				}
+			}
+			for _, r := range roots {
+				if err := p.CheckWritablePath(r); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if remoteOpenDALServices[svc] {
+			return nil
+		}
+		if !p.Allows(CapUnrestrictedFlags) {
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("opendal service %q in repository URI %q is not in the remote allowlist under security profile %q", svc, trimmed, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+		return nil
+	}
+
 	if strings.HasPrefix(lower, "local:") {
 		return p.CheckWritablePath(trimmed[len("local:"):])
 	}
@@ -423,6 +617,439 @@ func (p *Policy) CheckLocalRepoURI(uri string) error {
 		}
 	}
 	return p.CheckWritablePath(trimmed)
+}
+
+// CheckRepoURI validates a repository URI (without repo env context, e.g. quick checks).
+func (p *Policy) CheckRepoURI(uri string) error {
+	return p.checkRepoURI(uri, nil)
+}
+
+// CheckLocalRepoURI validates repo URI against security policy and WritablePaths.
+func (p *Policy) CheckLocalRepoURI(uri string) error {
+	return p.CheckRepoURI(uri)
+}
+
+var allowedBoolFlags = map[string]bool{
+	"--no-cache":              true,
+	"--cleanup-cache":         true,
+	"--one-file-system":       true,
+	"-x":                      true,
+	"--exclude-caches":        true,
+	"--ignore-inode":          true,
+	"--ignore-ctime":          true,
+	"--skip-if-unchanged":     true,
+	"--insecure-tls":          true,
+	"--insecure-no-password":  true,
+	"--verbose":               true,
+	"-v":                      true,
+	"-vv":                     true,
+	"-vvv":                    true,
+	"--quiet":                 true,
+	"-q":                      true,
+	"-qq":                     true,
+	"-qqq":                    true,
+	"--no-lock":               true,
+	"--json":                  true,
+	"--dry-run":               true,
+	"--no-scan":               true,
+	"--with-atime":            true,
+	"--force":                 true,
+	"--ignore-xattrs":         true,
+}
+
+var allowedValueFlags = map[string]bool{
+	"--compression":         true,
+	"--pack-size":           true,
+	"--limit-upload":        true,
+	"--limit-download":      true,
+	"--exclude-larger-than": true,
+	"--exclude-if-present":  true,
+	"--read-concurrency":    true,
+	"--retry-lock":          true,
+	"--tag":                 true,
+	"--host":                true,
+	"-H":                    true,
+	"--group-by":            true,
+	"--exclude":             true,
+	"-e":                    true,
+	"--iexclude":            true,
+	"--glob":                true,
+	"--iglob":               true,
+	"--filter-tags":         true,
+	"--keep-marked":         true,
+}
+
+var allowedOptionPrefixes = []string{
+	"s3.",
+	"b2.",
+	"azure.",
+	"gs.",
+	"swift.",
+	"rest.",
+	"local.",
+}
+
+var dangerousOptionKeySuffixes = []string{
+	".command",
+	".program",
+	".exec",
+	".script",
+}
+
+func (p *Policy) checkOptionSegments(rawOpt string) error {
+	var segments []string
+	if rawOpt == "" {
+		return p.newViolation(CapUnrestrictedFlags, fmt.Sprintf("empty backend --option flag under security profile %q", p.profile), allowCapabilityHint(CapUnrestrictedFlags))
+	}
+	r := csv.NewReader(strings.NewReader(rawOpt))
+	r.FieldsPerRecord = -1
+	if fields, err := r.Read(); err == nil {
+		segments = fields
+	} else {
+		segments = strings.Split(rawOpt, ",")
+	}
+	for _, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		key, _, hasEq := strings.Cut(seg, "=")
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !hasEq || key == "" {
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("invalid backend option %q is denied under security profile %q", seg, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+		prefixAllowed := false
+		for _, pref := range allowedOptionPrefixes {
+			if strings.HasPrefix(key, pref) {
+				prefixAllowed = true
+				break
+			}
+		}
+		suffixBlocked := false
+		for _, suf := range dangerousOptionKeySuffixes {
+			if strings.HasSuffix(key, suf) {
+				suffixBlocked = true
+				break
+			}
+		}
+		if !prefixAllowed || suffixBlocked {
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("backend option %q is not allowlisted under security profile %q", key, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+	}
+	return nil
+}
+
+func (p *Policy) checkFlags(rawFlags []string, kind string) error {
+	if p == nil || p.Allows(CapUnrestrictedFlags) {
+		return nil
+	}
+	var tokens []string
+	for _, raw := range rawFlags {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		args, err := shlex.Split(raw)
+		if err != nil {
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("malformed %s flag %q (%v) rejected under security profile %q", kind, raw, err, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+		tokens = append(tokens, args...)
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if allowedBoolFlags[tok] {
+			continue
+		}
+		if optVal, ok := strings.CutPrefix(tok, "--option="); ok {
+			if err := p.checkOptionSegments(optVal); err != nil {
+				return err
+			}
+			continue
+		}
+		if tok == "--option" || tok == "-o" {
+			if i+1 >= len(tokens) {
+				return p.newViolation(
+					CapUnrestrictedFlags,
+					fmt.Sprintf("%s flag %q is missing a value under security profile %q", kind, tok, p.profile),
+					allowCapabilityHint(CapUnrestrictedFlags),
+				)
+			}
+			i++
+			if err := p.checkOptionSegments(tokens[i]); err != nil {
+				return err
+			}
+			continue
+		}
+		if optVal, ok := strings.CutPrefix(tok, "-o"); ok && optVal != "" {
+			if err := p.checkOptionSegments(optVal); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Check long/short value flags as "--flag=val" or "--flag val"
+		if name, _, hasEq := strings.Cut(tok, "="); hasEq {
+			if allowedValueFlags[name] {
+				continue
+			}
+			return p.newViolation(
+				CapUnrestrictedFlags,
+				fmt.Sprintf("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile),
+				allowCapabilityHint(CapUnrestrictedFlags),
+			)
+		}
+		if allowedValueFlags[tok] {
+			if i+1 >= len(tokens) {
+				return p.newViolation(
+					CapUnrestrictedFlags,
+					fmt.Sprintf("%s flag %q is missing a value under security profile %q", kind, tok, p.profile),
+					allowCapabilityHint(CapUnrestrictedFlags),
+				)
+			}
+			i++
+			continue
+		}
+
+		return p.newViolation(
+			CapUnrestrictedFlags,
+			fmt.Sprintf("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile),
+			allowCapabilityHint(CapUnrestrictedFlags),
+		)
+	}
+	return nil
+}
+
+// CheckRepoFlags validates Repository CLI flags against the safe flag allowlist when CapUnrestrictedFlags is denied.
+func (p *Policy) CheckRepoFlags(flags []string) error {
+	return p.checkFlags(flags, "repo")
+}
+
+// CheckBackupFlags validates Plan backup CLI flags against the safe flag allowlist when CapUnrestrictedFlags is denied.
+func (p *Policy) CheckBackupFlags(flags []string) error {
+	return p.checkFlags(flags, "plan backup")
+}
+
+var allowedEnvKeys = map[string]bool{
+	"AWS_ACCESS_KEY_ID":                  true,
+	"AWS_SECRET_ACCESS_KEY":              true,
+	"AWS_SESSION_TOKEN":                  true,
+	"AWS_DEFAULT_REGION":                 true,
+	"AWS_REGION":                         true,
+	"AWS_ENDPOINT_URL":                   true,
+	"AWS_ENDPOINT_URL_S3":                true,
+	"AWS_S3_FORCE_PATH_STYLE":            true,
+	"AWS_REQUEST_CHECKSUM_CALCULATION":   true,
+	"AWS_RESPONSE_CHECKSUM_VALIDATION":   true,
+	"B2_ACCOUNT_ID":                      true,
+	"B2_ACCOUNT_KEY":                     true,
+	"AZURE_ACCOUNT_NAME":                 true,
+	"AZURE_ACCOUNT_KEY":                  true,
+	"AZURE_ACCOUNT_SAS":                  true,
+	"AZURE_ENDPOINT_SUFFIX":              true,
+	"GOOGLE_PROJECT_ID":                  true,
+	"GOOGLE_ACCESS_TOKEN":                true,
+	"RESTIC_REST_USERNAME":               true,
+	"RESTIC_REST_PASSWORD":               true,
+	"RESTIC_PASSWORD":                    true,
+	"RESTIC_COMPRESSION":                 true,
+	"RESTIC_PACK_SIZE":                   true,
+	"RESTIC_READ_CONCURRENCY":            true,
+	"RESTIC_FEATURES":                    true,
+	"RUSTIC_PASSWORD":                    true,
+	"GOMAXPROCS":                         true,
+	"GOGC":                               true,
+	"GOMEMLIMIT":                         true,
+	"HTTP_PROXY":                         true,
+	"HTTPS_PROXY":                        true,
+	"NO_PROXY":                           true,
+	"http_proxy":                         true,
+	"https_proxy":                        true,
+	"no_proxy":                           true,
+	"TZ":                                 true,
+}
+
+var blockedEnvSuffixes = []string{
+	"_COMMAND",
+	"_FILE",
+	"_PATH",
+	"_CONFIG",
+	"_BIN",
+	"_PROGRAM",
+	"_EXEC",
+}
+
+func isAllowedRepoEnvKey(key string, allowOpenDALRoot bool) bool {
+	if allowedEnvKeys[key] {
+		return true
+	}
+	if key == "OPENDAL_ROOT" {
+		return allowOpenDALRoot
+	}
+	if strings.HasPrefix(key, "OS_") || strings.HasPrefix(key, "OPENDAL_") {
+		upper := strings.ToUpper(key)
+		for _, suf := range blockedEnvSuffixes {
+			if strings.HasSuffix(upper, suf) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (p *Policy) checkRepoEnv(envVars []string, allowOpenDALRoot bool) error {
+	if p == nil || p.Allows(CapUnrestrictedEnv) {
+		return nil
+	}
+	for _, entry := range envVars {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		key, _, hasEq := strings.Cut(entry, "=")
+		key = strings.TrimSpace(key)
+		if !hasEq || key == "" {
+			return p.newViolation(
+				CapUnrestrictedEnv,
+				fmt.Sprintf("malformed repo env entry %q rejected under security profile %q", entry, p.profile),
+				allowCapabilityHint(CapUnrestrictedEnv),
+			)
+		}
+		if !isAllowedRepoEnvKey(key, allowOpenDALRoot) {
+			return p.newViolation(
+				CapUnrestrictedEnv,
+				fmt.Sprintf("repo environment variable %q is not allowlisted under security profile %q", key, p.profile),
+				allowCapabilityHint(CapUnrestrictedEnv),
+			)
+		}
+	}
+	return nil
+}
+
+// CheckRepoEnv validates Repo.Env entries against the safe env allowlist when CapUnrestrictedEnv is denied.
+func (p *Policy) CheckRepoEnv(envVars []string) error {
+	return p.checkRepoEnv(envVars, false)
+}
+
+// CheckRepo validates a Repo's URI (with env context), flags, and environment variables.
+func (p *Policy) CheckRepo(r *v1.Repo) error {
+	if p == nil || r == nil {
+		return nil
+	}
+	uri := strings.TrimSpace(r.GetUri())
+	if err := p.checkRepoURI(uri, r.GetEnv()); err != nil {
+		return err
+	}
+	if err := p.CheckRepoFlags(r.GetFlags()); err != nil {
+		return err
+	}
+	if err := p.checkRepoEnv(r.GetEnv(), isOpenDALLocalURI(uri)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CheckPlan validates a Plan's source paths and backup flags.
+func (p *Policy) CheckPlan(plan *v1.Plan) error {
+	if p == nil || plan == nil {
+		return nil
+	}
+	for _, pathStr := range plan.GetPaths() {
+		if err := p.CheckBackupPath(pathStr); err != nil {
+			return err
+		}
+	}
+	if err := p.CheckBackupFlags(plan.GetBackupFlags()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CheckConfigMutation validates newly added or modified plan paths/flags and repo URIs/flags/envs
+// between before and after config snapshots while leaving unchanged legacy entries untouched.
+func (p *Policy) CheckConfigMutation(before, after *v1.Config) error {
+	if p == nil || after == nil {
+		return nil
+	}
+
+	oldPlans := make(map[string]*v1.Plan)
+	oldPlanPaths := make(map[string]map[string]bool)
+	if before != nil {
+		for _, pl := range before.GetPlans() {
+			oldPlans[pl.GetId()] = pl
+			set := make(map[string]bool, len(pl.GetPaths()))
+			for _, pathStr := range pl.GetPaths() {
+				set[pathStr] = true
+			}
+			oldPlanPaths[pl.GetId()] = set
+		}
+	}
+
+	for _, pl := range after.GetPlans() {
+		prev := oldPlans[pl.GetId()]
+		prevPaths := oldPlanPaths[pl.GetId()]
+		for _, pathStr := range pl.GetPaths() {
+			if prevPaths != nil && prevPaths[pathStr] {
+				continue
+			}
+			if err := p.CheckBackupPath(pathStr); err != nil {
+				return err
+			}
+		}
+		if prev == nil || !slices.Equal(pl.GetBackupFlags(), prev.GetBackupFlags()) {
+			if err := p.CheckBackupFlags(pl.GetBackupFlags()); err != nil {
+				return err
+			}
+		}
+	}
+
+	oldRepos := make(map[string]*v1.Repo)
+	if before != nil {
+		for _, r := range before.GetRepos() {
+			oldRepos[r.GetId()] = r
+		}
+	}
+
+	for _, r := range after.GetRepos() {
+		prev, exists := oldRepos[r.GetId()]
+		if !exists {
+			if err := p.CheckRepo(r); err != nil {
+				return err
+			}
+			continue
+		}
+		uriChanged := r.GetUri() != prev.GetUri()
+		flagsChanged := !slices.Equal(r.GetFlags(), prev.GetFlags())
+		envChanged := !slices.Equal(r.GetEnv(), prev.GetEnv())
+		if !uriChanged && !flagsChanged && !envChanged && proto.Equal(r, prev) {
+			continue
+		}
+		if uriChanged || (isOpenDALLocalURI(r.GetUri()) && envChanged) {
+			if err := p.checkRepoURI(r.GetUri(), r.GetEnv()); err != nil {
+				return err
+			}
+		}
+		if flagsChanged {
+			if err := p.CheckRepoFlags(r.GetFlags()); err != nil {
+				return err
+			}
+		}
+		if envChanged {
+			if err := p.checkRepoEnv(r.GetEnv(), isOpenDALLocalURI(r.GetUri())); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func (p *Policy) allowsBrowse(rawPath string, allowAncestors bool) bool {
@@ -479,11 +1106,11 @@ func (p *Policy) CheckSecretFilePath(rawPath string) error {
 	}
 	target, err := canonicalizePath(rawPath)
 	if err != nil {
-		return fmt.Errorf("invalid secret file path %q: %w", rawPath, err)
+		return p.newViolation(CapFileSecrets, fmt.Sprintf("invalid secret file path %q: %v", rawPath, err), "provide a valid secret file path")
 	}
 	for _, d := range p.explicitDenied {
 		if isPathWithin(target, d) {
-			return fmt.Errorf("secret file %q is denied by security policy", rawPath)
+			return p.newViolation(CapFileSecrets, fmt.Sprintf("secret file %q is denied by security policy", rawPath), allowCapabilityHint(CapFileSecrets))
 		}
 	}
 	for _, dir := range p.secretDirs {
@@ -491,7 +1118,11 @@ func (p *Policy) CheckSecretFilePath(rawPath string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("secret file %q is outside allowed secret directories %v under security profile %q", rawPath, p.secretDirs, p.profile)
+	return p.newViolation(
+		CapFileSecrets,
+		fmt.Sprintf("secret file %q is outside allowed secret directories %v under security profile %q", rawPath, p.secretDirs, p.profile),
+		fmt.Sprintf("move secret under %v, pass --secret-dirs, or %s", p.secretDirs, allowCapabilityHint(CapFileSecrets)),
+	)
 }
 
 // ToProto converts Policy into its CapabilitiesResponse.SecurityInfo representation.

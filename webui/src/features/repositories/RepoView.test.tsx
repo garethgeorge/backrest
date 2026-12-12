@@ -46,7 +46,7 @@ describe("RepoView", () => {
       capabilities: makeCapabilities({
         security: {
           profile: "hardened",
-          allowedCapabilities: ["command_hooks", "notification_hooks", "docker_read"],
+          allowedCapabilities: ["notification_hooks", "docker_read"],
         },
       }),
     });
