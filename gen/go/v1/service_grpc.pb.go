@@ -48,6 +48,7 @@ const (
 	Backrest_PausePlan_FullMethodName            = "/v1.Backrest/PausePlan"
 	Backrest_GetRuntimeState_FullMethodName      = "/v1.Backrest/GetRuntimeState"
 	Backrest_GetStateEvents_FullMethodName       = "/v1.Backrest/GetStateEvents"
+	Backrest_TestHook_FullMethodName             = "/v1.Backrest/TestHook"
 )
 
 // BackrestClient is the client API for Backrest service.
@@ -102,6 +103,8 @@ type BackrestClient interface {
 	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
 	// An empty `invalidated` list acts as a stream handshake / keep-alive.
 	GetStateEvents(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StateEvent], error)
+	// TestHook sends a test message using the provided hook configuration.
+	TestHook(ctx context.Context, in *Hook, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
 type backrestClient struct {
@@ -409,6 +412,16 @@ func (c *backrestClient) GetStateEvents(ctx context.Context, in *emptypb.Empty, 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Backrest_GetStateEventsClient = grpc.ServerStreamingClient[StateEvent]
 
+func (c *backrestClient) TestHook(ctx context.Context, in *Hook, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Backrest_TestHook_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackrestServer is the server API for Backrest service.
 // All implementations must embed UnimplementedBackrestServer
 // for forward compatibility.
@@ -461,6 +474,8 @@ type BackrestServer interface {
 	// unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
 	// An empty `invalidated` list acts as a stream handshake / keep-alive.
 	GetStateEvents(*emptypb.Empty, grpc.ServerStreamingServer[StateEvent]) error
+	// TestHook sends a test message using the provided hook configuration.
+	TestHook(context.Context, *Hook) (*emptypb.Empty, error)
 	mustEmbedUnimplementedBackrestServer()
 }
 
@@ -551,6 +566,9 @@ func (UnimplementedBackrestServer) GetRuntimeState(context.Context, *emptypb.Emp
 }
 func (UnimplementedBackrestServer) GetStateEvents(*emptypb.Empty, grpc.ServerStreamingServer[StateEvent]) error {
 	return status.Error(codes.Unimplemented, "method GetStateEvents not implemented")
+}
+func (UnimplementedBackrestServer) TestHook(context.Context, *Hook) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestHook not implemented")
 }
 func (UnimplementedBackrestServer) mustEmbedUnimplementedBackrestServer() {}
 func (UnimplementedBackrestServer) testEmbeddedByValue()                  {}
@@ -1038,6 +1056,24 @@ func _Backrest_GetStateEvents_Handler(srv interface{}, stream grpc.ServerStream)
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Backrest_GetStateEventsServer = grpc.ServerStreamingServer[StateEvent]
 
+func _Backrest_TestHook_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Hook)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestServer).TestHook(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Backrest_TestHook_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestServer).TestHook(ctx, req.(*Hook))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Backrest_ServiceDesc is the grpc.ServiceDesc for Backrest service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1140,6 +1176,10 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetRuntimeState",
 			Handler:    _Backrest_GetRuntimeState_Handler,
+		},
+		{
+			MethodName: "TestHook",
+			Handler:    _Backrest_TestHook_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
