@@ -16,6 +16,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -32,6 +33,7 @@ type Orchestrator struct {
 	logStore           *logstore.LogStore
 	backupPathResolver tasks.BackupPathResolver
 	hookRegistry       *types.HandlerRegistry
+	securityPolicy     *security.Policy
 
 	state      *configState
 	executor   *taskExecutor
@@ -59,6 +61,13 @@ func WithBackupPathResolver(r tasks.BackupPathResolver) Option {
 func WithHookRegistry(r *types.HandlerRegistry) Option {
 	return func(o *Orchestrator) {
 		o.hookRegistry = r
+	}
+}
+
+// WithSecurityPolicy configures an optional security Policy enforced during task execution.
+func WithSecurityPolicy(p *security.Policy) Option {
+	return func(o *Orchestrator) {
+		o.securityPolicy = p
 	}
 }
 

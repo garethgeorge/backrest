@@ -58,6 +58,34 @@ describe("SettingsModal (first-run path)", () => {
     expect(instanceInput).toBeEnabled();
   });
 
+  it("defaults authentication to enabled on uninitialized backend config even when backend ships auth.disabled=true", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig({ instance: "", auth: { disabled: true, users: [] } }),
+    });
+
+    await screen.findByText(initialSetupTitle);
+    const disableSwitch = document.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(disableSwitch).toBeTruthy();
+    expect(disableSwitch.checked).toBe(false);
+  });
+
+  it("preserves auth.disabled=true on an already-initialized instance", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig({ instance: "my-box", auth: { disabled: true, users: [] } }),
+    });
+
+    await screen.findByPlaceholderText(instancePlaceholder);
+    const disableSwitch = document.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(disableSwitch).toBeTruthy();
+    expect(disableSwitch.checked).toBe(true);
+  });
+
   it("keeps Save disabled on a pristine first-run form and never calls setConfig", async () => {
     // NOTE: SettingsModal has no client-side instance-id *format* validation
     // (a bad id like "bad name!" is passed through and rejected server-side).
@@ -1224,5 +1252,44 @@ describe("SettingsModal (multihost permissions)", () => {
     ).toHaveTextContent(
       "Will be read as a file reference (/run/secrets/admin-bcrypt); type $${ for a literal ${",
     );
+  });
+
+  it("renders a read-only Security section when capabilities.security is provided", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities({
+        security: {
+          profile: "hardened",
+          allowedCapabilities: ["command_hooks", "notification_hooks", "docker_read"],
+          allowedPaths: ["/userdata", "/restore"],
+          writablePaths: ["/restore"],
+          deniedPaths: ["/userdata/private"],
+        },
+      }),
+    });
+
+    const secSection = await screen.findByTestId("settings-security-section");
+    expect(secSection).toBeInTheDocument();
+    expect(secSection).toHaveTextContent(m.settings_security_env_note());
+    expect(secSection).toHaveTextContent("hardened");
+    expect(secSection).toHaveTextContent("command_hooks");
+    expect(secSection).toHaveTextContent("docker_read");
+    expect(secSection).toHaveTextContent("/userdata");
+    expect(secSection).toHaveTextContent("/restore");
+    expect(secSection).toHaveTextContent("/userdata/private");
+  });
+
+  it("hides the Security section when capabilities.security is absent", async () => {
+    primeDefaults();
+    renderWithProviders(<SettingsModal />, {
+      config: makeConfig(),
+      capabilities: makeCapabilities(),
+    });
+
+    await screen.findByPlaceholderText(instancePlaceholder);
+    expect(
+      screen.queryByTestId("settings-security-section"),
+    ).not.toBeInTheDocument();
   });
 });

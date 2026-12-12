@@ -148,11 +148,28 @@ func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestra
 }
 
 func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {
+	var (
+		paths    []string
+		warnings []string
+		err      error
+	)
 	resolver := t.orchestrator.backupPathResolver
 	if resolver == nil {
-		return plan.GetPaths(), nil, nil
+		paths = plan.GetPaths()
+	} else {
+		paths, warnings, err = resolver.ResolveBackupPaths(ctx, plan)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	return resolver.ResolveBackupPaths(ctx, plan)
+	if t.orchestrator.securityPolicy != nil {
+		for _, p := range paths {
+			if cerr := t.orchestrator.securityPolicy.CheckBackupPath(p); cerr != nil {
+				return nil, nil, cerr
+			}
+		}
+	}
+	return paths, warnings, nil
 }
 
 func (t *taskRunnerImpl) PlanPausedUntil(planID string) time.Time {

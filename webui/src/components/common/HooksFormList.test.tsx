@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
 import { renderWithProviders } from "../../test/render";
+import { makeCapabilities } from "../../test/proto";
 
 // HooksFormList manages its own list state via Chakra's useControllableState:
 // when no `value` prop is passed it behaves uncontrolled (seeded from
@@ -192,5 +193,44 @@ describe("HooksFormList", () => {
     expect(
       screen.getByText("File: /run/secrets/gotify-token"),
     ).toBeInTheDocument();
+  });
+
+  it("hides Docker hooks under hardened profile while keeping command and notification hooks", async () => {
+    const { user } = renderWithProviders(<HooksFormList onChange={vi.fn()} />, {
+      capabilities: makeCapabilities({
+        security: {
+          profile: "hardened",
+          allowedCapabilities: ["command_hooks", "notification_hooks", "docker_read"],
+        },
+      }),
+    });
+
+    const addBtn = screen.getByTestId("hooks-add");
+    expect(addBtn).toBeEnabled();
+    await user.click(addBtn);
+
+    expect(
+      await screen.findByRole("menuitem", { name: m.repo_hooks_command_label() }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Discord" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: m.hooks_docker_label() }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables Add Hook and shows notice under strict profile", () => {
+    renderWithProviders(<HooksFormList onChange={vi.fn()} />, {
+      capabilities: makeCapabilities({
+        security: {
+          profile: "strict",
+          allowedCapabilities: ["docker_read"],
+        },
+      }),
+    });
+
+    expect(screen.getByTestId("hooks-add")).toBeDisabled();
+    expect(screen.getByTestId("hooks-disabled-notice")).toHaveTextContent(
+      m.hooks_disabled_by_security_policy(),
+    );
   });
 });

@@ -6,6 +6,7 @@ import {
   IconButton,
   Text,
   Box,
+  Code,
 } from "@chakra-ui/react";
 import { useState } from "react";
 import { useShowModal } from "../../components/common/ModalManager";
@@ -18,6 +19,7 @@ import {
   FiSettings,
   FiLock,
   FiGlobe,
+  FiShield,
 } from "react-icons/fi";
 import { formatErrorAlert, alerts } from "../../components/common/Alerts";
 import { backrestService, authenticationService } from "../../api/client";
@@ -63,6 +65,7 @@ import {
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
 import { StatusBanner } from "../../components/common/StatusBanner";
+import { StatusPill } from "../../components/common/StatusPill";
 import { ToggleField } from "../../components/common/ToggleField";
 import { getAtPath, setAtPath } from "../../lib/util";
 
@@ -124,7 +127,8 @@ const formatPermissionsSummary = (
 
 export const SettingsModal = () => {
   const [config, setConfig] = useConfig();
-  const isReadOnly = !canMutateConfig(useCapabilities());
+  const capabilities = useCapabilities();
+  const isReadOnly = !canMutateConfig(capabilities);
   const showModal = useShowModal();
   const peerStates = useSyncStates();
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -146,10 +150,11 @@ export const SettingsModal = () => {
   // Local state initialized from config
   const [formData, setFormData] = useState<any>(() => {
     if (!config) return null;
+    const isFirstRun = !config.instance && !(config.auth?.users?.length);
     return {
       instance: config.instance || "",
       auth: {
-        disabled: config.auth?.disabled || false,
+        disabled: isFirstRun ? false : config.auth?.disabled || false,
         users:
           config.auth?.users?.map((u: any) => ({
             ...(toJson(UserSchema, u, { alwaysEmitImplicit: true }) as any),
@@ -327,6 +332,15 @@ export const SettingsModal = () => {
             id: "multihost",
             label: m.settings_modal_multihost(),
             icon: <FiGlobe size={14} />,
+          } as SectionDef,
+        ]
+      : []),
+    ...(capabilities?.security
+      ? [
+          {
+            id: "security",
+            label: m.settings_modal_security(),
+            icon: <FiShield size={14} />,
           } as SectionDef,
         ]
       : []),
@@ -712,6 +726,95 @@ export const SettingsModal = () => {
                 config={config}
               />
             </ReadOnlyFieldset>
+          </SectionCard>
+        </TwoPaneSection>
+      )}
+
+      {/* Security Section (read-only) */}
+      {capabilities?.security && (
+        <TwoPaneSection id="security">
+          <SectionCard
+            icon={<FiShield size={16} />}
+            title={m.settings_modal_security()}
+            description={m.settings_security_description()}
+          >
+            <Stack gap={4} data-testid="settings-security-section">
+              <StatusBanner status="info">
+                {m.settings_security_env_note()}
+              </StatusBanner>
+
+              <Field label={m.settings_security_profile()}>
+                <Box>
+                  <StatusPill size="sm" tone="info">
+                    {capabilities.security.profile}
+                  </StatusPill>
+                </Box>
+              </Field>
+
+              <Field label={m.settings_security_capabilities()}>
+                {capabilities.security.allowedCapabilities.length > 0 ? (
+                  <Flex gap={1.5} wrap="wrap">
+                    {capabilities.security.allowedCapabilities.map((cap) => (
+                      <StatusPill key={cap} size="xs" tone="mono">
+                        {cap}
+                      </StatusPill>
+                    ))}
+                  </Flex>
+                ) : (
+                  <Text fontSize="sm" color="fg.muted">
+                    {m.settings_security_none()}
+                  </Text>
+                )}
+              </Field>
+
+              <Field label={m.settings_security_allowed_paths()}>
+                {capabilities.security.allowedPaths.length > 0 ? (
+                  <Flex gap={1.5} wrap="wrap">
+                    {capabilities.security.allowedPaths.map((p) => (
+                      <Code key={p} fontSize="xs">
+                        {p}
+                      </Code>
+                    ))}
+                  </Flex>
+                ) : (
+                  <Text fontSize="sm" color="fg.muted">
+                    {m.settings_security_unrestricted()}
+                  </Text>
+                )}
+              </Field>
+
+              <Field label={m.settings_security_writable_paths()}>
+                {capabilities.security.writablePaths.length > 0 ? (
+                  <Flex gap={1.5} wrap="wrap">
+                    {capabilities.security.writablePaths.map((p) => (
+                      <Code key={p} fontSize="xs">
+                        {p}
+                      </Code>
+                    ))}
+                  </Flex>
+                ) : (
+                  <Text fontSize="sm" color="fg.muted">
+                    {m.settings_security_unrestricted()}
+                  </Text>
+                )}
+              </Field>
+
+              <Field label={m.settings_security_denied_paths()}>
+                {capabilities.security.deniedPaths.length > 0 ? (
+                  <Flex gap={1.5} wrap="wrap">
+                    {capabilities.security.deniedPaths.map((p) => (
+                      <Code key={p} fontSize="xs">
+                        {p}
+                      </Code>
+                    ))}
+                  </Flex>
+                ) : (
+                  <Text fontSize="sm" color="fg.muted">
+                    {m.settings_security_none()}
+                  </Text>
+                )}
+              </Field>
+            </Stack>
           </SectionCard>
         </TwoPaneSection>
       )}

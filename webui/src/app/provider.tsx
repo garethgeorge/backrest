@@ -61,6 +61,16 @@ export const isEngineAvailable = (
 export const canMutateConfig = (caps: CapabilitiesResponse | null): boolean =>
   !caps?.configReadOnly;
 
+export const hasSecurityCapability = (
+  caps: CapabilitiesResponse | null,
+  cap: string,
+): boolean => {
+  if (!caps?.security) {
+    return true;
+  }
+  return caps.security.allowedCapabilities.includes(cap);
+};
+
 // Lookup of repos by their stable GUID, derived from the config. Cached on the
 // config object's identity so it is built once per config instance and shared
 // across all consumers (and garbage-collected when the config is replaced),

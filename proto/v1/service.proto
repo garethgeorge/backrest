@@ -340,8 +340,16 @@ message CapabilitiesResponse {
     bool available = 2;
     string version = 3;
   }
+  message SecurityInfo {
+    string profile = 1;
+    repeated string allowed_capabilities = 2;
+    repeated string allowed_paths = 3;
+    repeated string writable_paths = 4;
+    repeated string denied_paths = 5;
+  }
   repeated EngineInfo engines = 1;
   bool config_read_only = 2;
+  SecurityInfo security = 3;
 }
 
 message PausePlanRequest {

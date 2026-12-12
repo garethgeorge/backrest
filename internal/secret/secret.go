@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const maxSecretFileBytes = 1 << 20 // 1 MiB
@@ -99,7 +100,33 @@ func IsValidVarName(name string) bool {
 	return validVarNameRe.MatchString(name)
 }
 
+var (
+	filePathValidatorMu sync.RWMutex
+	filePathValidator   func(string) error
+)
+
+// SetFilePathValidator registers an optional validation hook invoked before any
+// ${file:...} secret reference is opened. Passing nil clears the validator.
+func SetFilePathValidator(fn func(string) error) {
+	filePathValidatorMu.Lock()
+	defer filePathValidatorMu.Unlock()
+	filePathValidator = fn
+}
+
+func validateSecretFilePath(path string) error {
+	filePathValidatorMu.RLock()
+	fn := filePathValidator
+	filePathValidatorMu.RUnlock()
+	if fn != nil {
+		return fn(path)
+	}
+	return nil
+}
+
 func readSecretFile(path string) (string, error) {
+	if err := validateSecretFilePath(path); err != nil {
+		return "", err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("read secret file %q: %w", path, err)

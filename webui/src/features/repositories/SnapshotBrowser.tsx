@@ -27,7 +27,7 @@ import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusPill } from "../../components/common/StatusPill";
-import { useConfig } from "../../app/provider";
+import { useCapabilities, useConfig } from "../../app/provider";
 import { isWindows } from "../../state/buildcfg";
 import { create, toJsonString } from "@bufbuild/protobuf";
 import {
@@ -850,6 +850,7 @@ export const RestoreModal = ({
   path: string;
 }) => {
   const showModal = useShowModal();
+  const capabilities = useCapabilities();
   const defaultPath = useMemo(() => {
     return formatRestoreTargetPath(path, snapshotId, isWindows);
   }, [path, snapshotId, isWindows]);
@@ -910,6 +911,17 @@ export const RestoreModal = ({
             value={target}
             onChange={(val: string) => setTarget(val || "")}
           />
+          {capabilities?.security?.writablePaths?.length ? (
+            <Text
+              fontSize="xs"
+              color="fg.muted"
+              data-testid="restore-writable-paths-hint"
+            >
+              {m.snapshot_browser_restore_writable_paths_hint({
+                paths: capabilities.security.writablePaths.join(", "),
+              })}
+            </Text>
+          ) : null}
         </Field>
       </Stack>
     </FormModal>

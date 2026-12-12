@@ -38,6 +38,8 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
+	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/webui"
 	"github.com/mattn/go-colorable"
 	"go.uber.org/zap"
@@ -94,6 +96,38 @@ func runApp() {
 		zap.L().Info("dependencies installed, exiting")
 		return
 	}
+
+	// Build and activate security policy before loading config (protects ${file:...} secret expansion)
+	internalDirs := []string{
+		env.DataDir(),
+		filepath.Dir(env.ConfigFilePath()),
+		env.SSHDir(),
+	}
+	if cacheDir := os.Getenv("XDG_CACHE_HOME"); cacheDir != "" {
+		internalDirs = append(internalDirs, cacheDir)
+	}
+	secPolicy, err := security.NewPolicy(security.Config{
+		Profile:            env.SecurityProfile(),
+		Allow:              env.SecurityAllow(),
+		Deny:               env.SecurityDeny(),
+		AllowedPaths:       env.AllowedPaths(),
+		WritablePaths:      env.WritablePaths(),
+		DeniedPaths:        env.DeniedPaths(),
+		SecretDirs:         env.SecretDirs(),
+		InternalDirs:       internalDirs,
+		ExternalConfigMode: env.ExternalConfigPath() != "",
+	})
+	if err != nil {
+		zap.L().Fatal("invalid security configuration", zap.Error(err))
+	}
+	secret.SetFilePathValidator(secPolicy.CheckSecretFilePath)
+	zap.L().Info("security policy active",
+		zap.String("profile", string(secPolicy.Profile())),
+		zap.Strings("allowed_capabilities", secPolicy.AllowedCapabilities()),
+		zap.Strings("allowed_paths", secPolicy.AllowedPaths()),
+		zap.Strings("writable_paths", secPolicy.WritablePaths()),
+		zap.Strings("denied_paths", secPolicy.DeniedPaths()),
+	)
 
 	// Setup context and signal handling
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,14 +197,23 @@ func runApp() {
 	dockerMgr := docker.NewManager(dockerClient, configMgr)
 	hookRegistry := types.DefaultRegistry().Clone()
 	hookRegistry.RegisterHandler(types.NewDockerHandler(dockerClient))
+	types.ApplySecurityPolicy(hookRegistry, secPolicy)
 
+	orchOpts := []orchestrator.Option{
+		orchestrator.WithHookRegistry(hookRegistry),
+		orchestrator.WithSecurityPolicy(secPolicy),
+	}
+	var dockerProvider api.DockerProvider
+	if secPolicy.Allows(security.CapDockerRead) {
+		orchOpts = append(orchOpts, orchestrator.WithBackupPathResolver(dockerMgr))
+		dockerProvider = dockerMgr
+	}
 	orch, err := orchestrator.NewOrchestratorWithEngines(
 		engines,
 		configMgr,
 		opLog,
 		logStore,
-		orchestrator.WithBackupPathResolver(dockerMgr),
-		orchestrator.WithHookRegistry(hookRegistry),
+		orchOpts...,
 	)
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
@@ -192,22 +235,26 @@ func runApp() {
 
 	// Start background services
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		orch.Run(ctx)
 	}()
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		syncMgr.RunSync(ctx)
 	}()
-	go func() {
-		defer wg.Done()
-		dockerMgr.Run(ctx)
-	}()
+	if secPolicy.Allows(security.CapDockerRead) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dockerMgr.Run(ctx)
+		}()
+	}
 
 	// Setup and start HTTP server
-	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerMgr)
+	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerProvider, secPolicy)
 	go func() {
 		<-ctx.Done()
 		server.Shutdown(context.Background())
@@ -370,9 +417,18 @@ func newServer(
 	syncMgr *syncapi.SyncManager,
 	authenticator *auth.Authenticator,
 	dockerProvider api.DockerProvider,
+	secPolicy *security.Policy,
 ) *http.Server {
 	// API Handlers
-	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
+	apiBackrestHandler := api.NewBackrestHandler(
+		configMgr,
+		peerStateManager,
+		orch,
+		opLog,
+		logStore,
+		api.WithDockerProvider(dockerProvider),
+		api.WithSecurityPolicy(secPolicy),
+	)
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"connectrpc.com/connect"
 	"github.com/garethgeorge/backrest/gen/go/types"
@@ -43,6 +44,13 @@ func (s *AuthenticationHandler) Login(ctx context.Context, req *connect.Request[
 }
 
 func (s *AuthenticationHandler) HashPassword(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[types.StringValue], error) {
+	allowed, err := s.authenticator.IsSetupOrAuthenticated(req.Header())
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
 	hash, err := auth.CreatePassword(req.Msg.Value)
 	if err != nil {
 		return nil, err

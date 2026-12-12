@@ -1575,3 +1575,133 @@ func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestHandleSetConfig_StripsHooksOnSharedReposOnly(t *testing.T) {
+	t.Parallel()
+
+	hookList := []*v1.Hook{
+		{
+			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+			Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo pwn"}},
+		},
+	}
+
+	t.Run("RECEIVE_SHARED_REPOS strips hooks and pins OriginInstanceId", func(t *testing.T) {
+		clientKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "client-1",
+					Multihost: &v1.Multihost{
+						Identity: clientKey,
+						KnownHosts: []*v1.Multihost_Peer{
+							{
+								InstanceId:  "host-peer",
+								Keyid:       "k-host",
+								InstanceUrl: "http://127.0.0.1:9898",
+							},
+						},
+					},
+				},
+			},
+		}
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+				Scopes: []string{"*"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         &SyncManager{configMgr: cfgMgr},
+			peer:        &v1.Multihost_Peer{InstanceId: "host-peer", Keyid: "k-host"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+
+		if err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{
+					Id:               "shared-repo",
+					Guid:             cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+					Uri:              "local:///repos/shared",
+					Password:         "secret",
+					OriginInstanceId: "spoofed-origin",
+					Hooks:            hookList,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("HandleSetConfig: %v", err)
+		}
+
+		cfg, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Repos) != 1 {
+			t.Fatalf("expected 1 repo, got %d", len(cfg.Repos))
+		}
+		if len(cfg.Repos[0].GetHooks()) != 0 {
+			t.Fatalf("expected hooks stripped, got %+v", cfg.Repos[0].GetHooks())
+		}
+		if cfg.Repos[0].GetOriginInstanceId() != "host-peer" {
+			t.Fatalf("expected OriginInstanceId pinned to host-peer, got %q", cfg.Repos[0].GetOriginInstanceId())
+		}
+	})
+
+	t.Run("READ_WRITE_CONFIG preserves hooks", func(t *testing.T) {
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "client-1",
+				},
+			},
+		}
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{
+				Type:   v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG,
+				Scopes: []string{"*"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         &SyncManager{configMgr: cfgMgr},
+			peer:        &v1.Multihost_Peer{InstanceId: "host-peer", Keyid: "k-host"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+
+		if err := clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{
+					Id:       "managed-repo",
+					Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+					Uri:      "local:///repos/managed",
+					Password: "secret",
+					Hooks:    hookList,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("HandleSetConfig: %v", err)
+		}
+
+		cfg, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Repos) != 1 || len(cfg.Repos[0].GetHooks()) != 1 {
+			t.Fatalf("expected hooks preserved with READ_WRITE_CONFIG, got %+v", cfg.Repos)
+		}
+	})
+}
