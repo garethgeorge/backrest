@@ -186,7 +186,7 @@ func (m *ConfigManager) loadBaseConfigLocked() (config *v1.Config, existed bool,
 	if config == nil {
 		return NewDefaultConfig(), false, nil
 	}
-	if !m.IsReadOnly() && config.GetExternalConfigState() != nil {
+	if !m.IsReadOnly() && IsExternalOverlayConfig(config) {
 		return nil, true, ErrExternalConfigRequired
 	}
 

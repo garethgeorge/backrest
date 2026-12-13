@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -71,7 +72,7 @@ var defaultGcSettings = gcSettingsForType{
 
 type CollectGarbageTask struct {
 	BaseTask
-	firstRun bool
+	ran      atomic.Bool
 	logstore *logstore.LogStore
 }
 
@@ -85,24 +86,21 @@ func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 	}
 }
 
-var _ Task = &CollectGarbageTask{}
+var _ RecurringTask = &CollectGarbageTask{}
 
-func (t *CollectGarbageTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if !t.firstRun {
-		t.firstRun = true
-		runAt := now.Add(gcStartupDelay)
-		return ScheduledTask{
-			RunAt: runAt,
-		}, nil
-	}
-
-	runAt := now.Add(gcInterval)
-	return ScheduledTask{
-		RunAt: runAt,
-	}, nil
+func (t *CollectGarbageTask) NewOperation() *v1.Operation {
+	return nil
 }
 
-func (t *CollectGarbageTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+func (t *CollectGarbageTask) NextRun(now time.Time, _ ScheduleContext) (time.Time, error) {
+	if !t.ran.Load() {
+		return now.Add(gcStartupDelay), nil
+	}
+	return now.Add(gcInterval), nil
+}
+
+func (t *CollectGarbageTask) Run(ctx context.Context, _ *v1.Operation, runner TaskRunner) error {
+	t.ran.Store(true)
 	if err := t.gcOperations(runner); err != nil {
 		return fmt.Errorf("collecting garbage: %w", err)
 	}

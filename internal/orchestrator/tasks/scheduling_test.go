@@ -179,7 +179,7 @@ func TestScheduling(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		task     Task
+		task     RecurringTask
 		ops      []*v1.Operation // operations in the log
 		wantTime time.Time       // time to run the next task
 	}{
@@ -314,7 +314,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule absolute",
-			task: NewCheckTask(repoAbsolute, "_system_", false),
+			task: NewScheduledCheckTask(repoAbsolute, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -332,7 +332,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule relative no backup yet",
-			task: NewCheckTask(repoRelative, "_system_", false),
+			task: NewScheduledCheckTask(repoRelative, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -350,7 +350,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule relative",
-			task: NewCheckTask(repoRelative, "_system_", false),
+			task: NewScheduledCheckTask(repoRelative, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -379,7 +379,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule absolute",
-			task: NewPruneTask(repoAbsolute, "_system_", false),
+			task: NewScheduledPruneTask(repoAbsolute, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -397,7 +397,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule relative no backup yet",
-			task: NewPruneTask(repoRelative, "_system_", false),
+			task: NewScheduledPruneTask(repoRelative, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -415,7 +415,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule relative",
-			task: NewPruneTask(repoRelative, "_system_", false),
+			task: NewScheduledPruneTask(repoRelative, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -444,7 +444,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "prune schedule relative cron with backup and no prior prune",
-			task: NewPruneTask(repoRelativeCron, "_system_", false),
+			task: NewScheduledPruneTask(repoRelativeCron, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -462,7 +462,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "check schedule relative cron with backup and no prior check",
-			task: NewCheckTask(repoRelativeCron, "_system_", false),
+			task: NewScheduledCheckTask(repoRelativeCron, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -480,7 +480,7 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name: "forget schedule relative cron with backup and no prior forget",
-			task: NewScheduledForgetTask(repoRelativeCron, "_system_", false),
+			task: NewScheduledForgetTask(repoRelativeCron, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -498,13 +498,13 @@ func TestScheduling(t *testing.T) {
 		},
 		{
 			name:     "prune schedule relative cron no backup yet",
-			task:     NewPruneTask(repoRelativeCron, "_system_", false),
+			task:     NewScheduledPruneTask(repoRelativeCron, "_system_"),
 			ops:      nil,
 			wantTime: mustParseTime(t, "1970-02-01T00:00:00-08:00"),
 		},
 		{
 			name: "prune schedule relative interval with backup and no prior prune",
-			task: NewPruneTask(repoRelative, "_system_", false),
+			task: NewScheduledPruneTask(repoRelative, "_system_"),
 			ops: []*v1.Operation{
 				{
 					InstanceId: "instance1",
@@ -544,16 +544,231 @@ func TestScheduling(t *testing.T) {
 
 			runner := newTestTaskRunner(t, cfg, log)
 
-			st, err := tc.task.Next(now, runner)
+			runAt, err := tc.task.NextRun(now, runner)
 			if err != nil {
 				t.Fatalf("failed to get next task: %v", err)
 			}
 
-			if !st.RunAt.Equal(tc.wantTime) {
-				t.Errorf("got run at %v, want %v", st.RunAt.Format(time.RFC3339), tc.wantTime.Format(time.RFC3339))
+			if !runAt.Equal(tc.wantTime) {
+				t.Errorf("got run at %v, want %v", runAt.Format(time.RFC3339), tc.wantTime.Format(time.RFC3339))
 			}
 		})
 	}
+}
+
+func TestScheduledBackupTaskNextRun(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2020, 3, 10, 10, 15, 0, 0, time.UTC)
+
+	t.Run("no prior backup uses now instead of wall clock and obeys PlanPausedUntil", func(t *testing.T) {
+		t.Parallel()
+
+		repo := &v1.Repo{Id: "repo1", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)}
+		plan := &v1.Plan{
+			Id:   "plan-interval",
+			Repo: repo.Id,
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2},
+			},
+		}
+		cfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo},
+			Plans:    []*v1.Plan{plan},
+		}
+		opstore, err := sqlitestore.NewMemorySqliteStore(t)
+		if err != nil {
+			t.Fatalf("NewMemorySqliteStore: %v", err)
+		}
+		log, err := oplog.NewOpLog(opstore)
+		if err != nil {
+			t.Fatalf("NewOpLog: %v", err)
+		}
+		runner := newTestTaskRunner(t, cfg, log)
+		task := NewScheduledBackupTask(repo, plan)
+
+		runAt, err := task.NextRun(now, runner)
+		if err != nil {
+			t.Fatalf("NextRun: %v", err)
+		}
+		want := now.Add(2 * time.Hour)
+		if !runAt.Equal(want) {
+			t.Fatalf("got runAt %v, want %v (derived from passed-in now, not wall clock)", runAt, want)
+		}
+
+		pausedUntil := now.Add(5 * time.Hour)
+		runner.planPausedUntil = map[string]time.Time{plan.Id: pausedUntil}
+		runAt, err = task.NextRun(now, runner)
+		if err != nil {
+			t.Fatalf("NextRun while paused: %v", err)
+		}
+		if !runAt.Equal(pausedUntil) {
+			t.Fatalf("got runAt %v while paused, want %v", runAt, pausedUntil)
+		}
+	})
+
+	t.Run("cron obeys PlanPausedUntil differently for wall-clock vs last-run clock", func(t *testing.T) {
+		t.Parallel()
+
+		repo := &v1.Repo{Id: "repo1", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)}
+		planDefaultClock := &v1.Plan{
+			Id:   "cron-default",
+			Repo: repo.Id,
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+				Clock:    v1.Schedule_CLOCK_DEFAULT,
+			},
+		}
+		planLastRunClock := &v1.Plan{
+			Id:   "cron-last-run",
+			Repo: repo.Id,
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+				Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+			},
+		}
+		cfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo},
+			Plans:    []*v1.Plan{planDefaultClock, planLastRunClock},
+		}
+		opstore, err := sqlitestore.NewMemorySqliteStore(t)
+		if err != nil {
+			t.Fatalf("NewMemorySqliteStore: %v", err)
+		}
+		log, err := oplog.NewOpLog(opstore)
+		if err != nil {
+			t.Fatalf("NewOpLog: %v", err)
+		}
+		runner := newTestTaskRunner(t, cfg, log)
+		pausedUntil := time.Date(2020, 3, 10, 12, 30, 0, 0, time.UTC)
+		runner.planPausedUntil = map[string]time.Time{
+			planDefaultClock.Id: pausedUntil,
+			planLastRunClock.Id: pausedUntil,
+		}
+
+		// CLOCK_DEFAULT skips to the next cron tick after pausedUntil (13:00).
+		gotDefault, err := NewScheduledBackupTask(repo, planDefaultClock).NextRun(now, runner)
+		if err != nil {
+			t.Fatalf("NextRun(default clock): %v", err)
+		}
+		wantDefault := time.Date(2020, 3, 10, 13, 0, 0, 0, time.UTC)
+		if !gotDefault.Equal(wantDefault) {
+			t.Fatalf("default clock paused runAt = %v, want %v", gotDefault, wantDefault)
+		}
+
+		// CLOCK_LAST_RUN_TIME runs immediately at pausedUntil when the missed tick became due.
+		gotLastRun, err := NewScheduledBackupTask(repo, planLastRunClock).NextRun(now, runner)
+		if err != nil {
+			t.Fatalf("NextRun(last run clock): %v", err)
+		}
+		if !gotLastRun.Equal(pausedUntil) {
+			t.Fatalf("last-run clock paused runAt = %v, want %v", gotLastRun, pausedUntil)
+		}
+	})
+}
+
+func TestRateLimitedStatsTaskNextRun(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{Id: "repo1", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)}
+	cfg := &v1.Config{Instance: "inst1", Repos: []*v1.Repo{repo}}
+
+	now := time.Date(2020, 6, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		lastEnd  time.Time
+		wantZero bool
+	}{
+		{
+			name:     "no prior stats runs now",
+			wantZero: false,
+		},
+		{
+			name:     "prior stats 12h ago relative to passed now is skipped",
+			lastEnd:  now.Add(-12 * time.Hour),
+			wantZero: true,
+		},
+		{
+			name:     "prior stats 24h ago relative to passed now runs",
+			lastEnd:  now.Add(-24 * time.Hour),
+			wantZero: false,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opstore, err := sqlitestore.NewMemorySqliteStore(t)
+			if err != nil {
+				t.Fatalf("NewMemorySqliteStore: %v", err)
+			}
+			if !tc.lastEnd.IsZero() {
+				if err := opstore.Add(&v1.Operation{
+					InstanceId:      "inst1",
+					RepoId:          repo.Id,
+					RepoGuid:        repo.Guid,
+					PlanId:          PlanForSystemTasks,
+					UnixTimeStartMs: tc.lastEnd.Add(-time.Minute).UnixMilli(),
+					UnixTimeEndMs:   tc.lastEnd.UnixMilli(),
+					Status:          v1.OperationStatus_STATUS_SUCCESS,
+					Op:              &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{}},
+				}); err != nil {
+					t.Fatalf("opstore.Add: %v", err)
+				}
+			}
+			log, err := oplog.NewOpLog(opstore)
+			if err != nil {
+				t.Fatalf("NewOpLog: %v", err)
+			}
+			runner := newTestTaskRunner(t, cfg, log)
+			task := NewRateLimitedStatsTask(repo, PlanForSystemTasks)
+
+			runAt, err := task.NextRun(now, runner)
+			if err != nil {
+				t.Fatalf("NextRun: %v", err)
+			}
+			if tc.wantZero && !runAt.IsZero() {
+				t.Fatalf("expected zero runAt, got %v", runAt)
+			}
+			if !tc.wantZero && !runAt.Equal(now) {
+				t.Fatalf("expected runAt %v, got %v", now, runAt)
+			}
+		})
+	}
+
+	t.Run("after Run returns zero without rescheduling", func(t *testing.T) {
+		t.Parallel()
+
+		opstore, err := sqlitestore.NewMemorySqliteStore(t)
+		if err != nil {
+			t.Fatalf("NewMemorySqliteStore: %v", err)
+		}
+		log, err := oplog.NewOpLog(opstore)
+		if err != nil {
+			t.Fatalf("NewOpLog: %v", err)
+		}
+		runner := newTestTaskRunner(t, cfg, log)
+		runner.orchestrator = &fakeRepoOrchestrator{}
+		task := NewRateLimitedStatsTask(repo, PlanForSystemTasks)
+
+		op := task.NewOperation()
+		if err := task.Run(t.Context(), op, runner); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+
+		// Even without writing the completed op back into oplog, NextRun returns zero.
+		nextAt, err := task.NextRun(now.Add(48*time.Hour), runner)
+		if err != nil {
+			t.Fatalf("NextRun after Run: %v", err)
+		}
+		if !nextAt.IsZero() {
+			t.Fatalf("expected zero runAt after Run, got %v", nextAt)
+		}
+	})
 }
 
 func mustParseTime(t *testing.T, s string) time.Time {
@@ -741,34 +956,34 @@ func TestSchedulingMatrix(t *testing.T) {
 	taskKinds := []struct {
 		name          string
 		isMaintenance bool
-		newTask       func(r *v1.Repo, p *v1.Plan) Task
+		newTask       func(r *v1.Repo, p *v1.Plan) RecurringTask
 	}{
 		{
 			name:          "backup",
 			isMaintenance: false,
-			newTask: func(r *v1.Repo, p *v1.Plan) Task {
+			newTask: func(r *v1.Repo, p *v1.Plan) RecurringTask {
 				return NewScheduledBackupTask(r, p)
 			},
 		},
 		{
 			name:          "prune",
 			isMaintenance: true,
-			newTask: func(r *v1.Repo, _ *v1.Plan) Task {
-				return NewPruneTask(r, PlanForSystemTasks, false)
+			newTask: func(r *v1.Repo, _ *v1.Plan) RecurringTask {
+				return NewScheduledPruneTask(r, PlanForSystemTasks)
 			},
 		},
 		{
 			name:          "check",
 			isMaintenance: true,
-			newTask: func(r *v1.Repo, _ *v1.Plan) Task {
-				return NewCheckTask(r, PlanForSystemTasks, false)
+			newTask: func(r *v1.Repo, _ *v1.Plan) RecurringTask {
+				return NewScheduledCheckTask(r, PlanForSystemTasks)
 			},
 		},
 		{
 			name:          "scheduled_forget",
 			isMaintenance: true,
-			newTask: func(r *v1.Repo, _ *v1.Plan) Task {
-				return NewScheduledForgetTask(r, PlanForSystemTasks, false)
+			newTask: func(r *v1.Repo, _ *v1.Plan) RecurringTask {
+				return NewScheduledForgetTask(r, PlanForSystemTasks)
 			},
 		},
 	}
@@ -824,32 +1039,30 @@ func TestSchedulingMatrix(t *testing.T) {
 						cellName := tk.name + "/" + sk.name + "/" + clock.String()
 						task := tk.newTask(repo, plan)
 
-						st, err := task.Next(now, runner)
+						runAt, err := task.NextRun(now, runner)
 						if err != nil {
-							t.Fatalf("%s: Next returned error: %v", cellName, err)
+							t.Fatalf("%s: NextRun returned error: %v", cellName, err)
 						}
 
 						if !sk.enabled {
-							if !st.Eq(NeverScheduledTask) {
-								t.Fatalf("%s: disabled schedule returned %+v, want NeverScheduledTask", cellName, st)
+							if !runAt.IsZero() {
+								t.Fatalf("%s: disabled schedule returned %v, want zero time", cellName, runAt)
 							}
 							continue
 						}
 
-						if st.Eq(NeverScheduledTask) {
-							t.Fatalf("%s: enabled schedule returned NeverScheduledTask", cellName)
+						if runAt.IsZero() {
+							t.Fatalf("%s: enabled schedule returned zero RunAt", cellName)
 						}
-						if st.RunAt.IsZero() {
-							t.Fatalf("%s: RunAt is zero", cellName)
+						if runAt.Year() < 2000 || runAt.Year() > 2100 {
+							t.Fatalf("%s: RunAt year %d out of bounds (%v)", cellName, runAt.Year(), runAt)
 						}
-						if st.RunAt.Year() < 2000 || st.RunAt.Year() > 2100 {
-							t.Fatalf("%s: RunAt year %d out of bounds (%v)", cellName, st.RunAt.Year(), st.RunAt)
-						}
-						if st.Op == nil {
-							t.Fatalf("%s: ScheduledTask.Op is nil", cellName)
+						protoOp := task.NewOperation()
+						if protoOp == nil {
+							t.Fatalf("%s: NewOperation() returned nil", cellName)
 						}
 
-						op := proto.Clone(st.Op).(*v1.Operation)
+						op := proto.Clone(protoOp).(*v1.Operation)
 						op.Id = 1
 						op.Modno = 1
 						op.FlowId = 1
@@ -858,14 +1071,14 @@ func TestSchedulingMatrix(t *testing.T) {
 						op.RepoId = repo.Id
 						op.RepoGuid = repo.Guid
 						op.Status = v1.OperationStatus_STATUS_PENDING
-						op.UnixTimeStartMs = st.RunAt.UnixMilli()
+						op.UnixTimeStartMs = runAt.UnixMilli()
 						if err := protoutil.ValidateOperation(op); err != nil {
 							t.Fatalf("%s: ValidateOperation failed: %v", cellName, err)
 						}
 
 						if clock != v1.Schedule_CLOCK_LAST_RUN_TIME {
-							if !st.RunAt.After(now) {
-								t.Errorf("%s: RunAt %v should be after now %v", cellName, st.RunAt, now)
+							if !runAt.After(now) {
+								t.Errorf("%s: RunAt %v should be after now %v", cellName, runAt, now)
 							}
 							continue
 						}
@@ -873,16 +1086,16 @@ func TestSchedulingMatrix(t *testing.T) {
 						if tk.isMaintenance {
 							switch state.name {
 							case "backup_only", "incomplete_zero_end":
-								if !st.RunAt.Equal(now) {
-									t.Errorf("%s: RunAt %v, want now %v", cellName, st.RunAt, now)
+								if !runAt.Equal(now) {
+									t.Errorf("%s: RunAt %v, want now %v", cellName, runAt, now)
 								}
 							case "empty", "maintenance_only", "backup_then_maintenance":
-								if !st.RunAt.After(now) {
-									t.Errorf("%s: RunAt %v should be after now %v", cellName, st.RunAt, now)
+								if !runAt.After(now) {
+									t.Errorf("%s: RunAt %v should be after now %v", cellName, runAt, now)
 								}
 							case "maintenance_then_backup":
-								if !st.RunAt.After(olderEnd) {
-									t.Errorf("%s: RunAt %v should be after olderEnd %v", cellName, st.RunAt, olderEnd)
+								if !runAt.After(olderEnd) {
+									t.Errorf("%s: RunAt %v should be after olderEnd %v", cellName, runAt, olderEnd)
 								}
 							}
 						}

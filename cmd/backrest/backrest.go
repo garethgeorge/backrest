@@ -260,7 +260,7 @@ func validateConfigOffline() error {
 		}
 		return err
 	}
-	if cfg.GetExternalConfigState() != nil {
+	if config.IsExternalOverlayConfig(cfg) {
 		return config.ErrExternalConfigRequired
 	}
 	if _, err := config.PopulateRequiredFields(cfg); err != nil {

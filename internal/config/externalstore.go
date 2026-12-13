@@ -13,9 +13,9 @@ import (
 
 // ExternalConfigStore composes an authoritative external declarative config file
 // as a pure read-time overlay over a mutable ConfigStore (e.g. JsonFileStore).
-// The mutable store persists only sparse runtime state (version, modno,
-// external_config_state, and unpinned pinnable fields such as discovered GUIDs,
-// generated multihost identity, and cached Docker paths). Declarative fields and
+// The mutable store persists only sparse local state (version, modno,
+// storage_mode, and unpinned pinnable or derived per-repo fields such as
+// discovered GUIDs, guid_uri_hash, generated multihost identity, and cached Docker paths). Declarative fields and
 // secrets from the external file are never written back into the mutable store.
 type ExternalConfigStore struct {
 	Mutable      ConfigStore
@@ -121,7 +121,7 @@ func (s *ExternalConfigStore) applyWriteLocked(next *v1.Config) error {
 	}
 
 	updated := proto.Clone(next).(*v1.Config)
-	syncRepoURIHashes(updated, s.external)
+	syncExternalOverlayMetadata(updated, s.external)
 	sparse := extractRuntimeState(updated, s.external)
 	if err := s.Mutable.Update(sparse); err != nil {
 		return err
@@ -129,7 +129,7 @@ func (s *ExternalConfigStore) applyWriteLocked(next *v1.Config) error {
 
 	s.effective = updated
 	s.persistedRuntime = proto.Clone(sparse).(*v1.Config)
-	next.ExternalConfigState = proto.Clone(updated.ExternalConfigState).(*v1.ExternalConfigState)
+	syncExternalOverlayMetadata(next, s.external)
 	return nil
 }
 
