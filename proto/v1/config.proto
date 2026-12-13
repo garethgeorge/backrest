@@ -11,9 +11,19 @@ import "v1/crypto.proto";
 
 // Config is the top level config object for restic UI.
 message Config {
+  // StorageMode records how this config.json file is managed on disk.
+  enum StorageMode {
+    // Standard mutable config.json storing the complete configuration.
+    STORAGE_MODE_STANDARD = 0;
+    // Sparse state file storing only Backrest-owned local state overlaid by an external
+    // config file (--external-config / BACKREST_EXTERNAL_CONFIG). Prevents booting without
+    // the external config file.
+    STORAGE_MODE_EXTERNAL_OVERLAY = 1;
+  }
+
   // modification number, used for read-modify-write consistency in the UI. Incremented on every write.
-  int32 modno = 1 [json_name="modno", (v1.field_meta).external_config = EXTERNAL_CONFIG_RUNTIME_ONLY];
-  int32 version = 6 [json_name="version", (v1.field_meta).external_config = EXTERNAL_CONFIG_RUNTIME_ONLY]; // version of the config file format. Used to determine when to run migrations.
+  int32 modno = 1 [json_name="modno", (v1.field_meta).external_config = EXTERNAL_CONFIG_LOCAL_STATE];
+  int32 version = 6 [json_name="version", (v1.field_meta).external_config = EXTERNAL_CONFIG_LOCAL_STATE]; // version of the config file format. Used to determine when to run migrations.
 
   // The instance name for the Backrest installation. 
   // This identifies backups created by this instance and is displayed in the UI. 
@@ -23,13 +33,22 @@ message Config {
   repeated Plan plans = 4 [json_name="plans"];
   Auth auth = 5 [json_name="auth"];
   Multihost multihost = 7 [json_name="sync"];
+  // Deprecated: replaced in config v8 by storage_mode and Repo.guid_uri_hash.
+  // Retained so existing v1.15.0 config.json files migrate cleanly.
   ExternalConfigState external_config_state = 8 [
+    deprecated = true,
     json_name="externalConfigState",
-    (v1.field_meta).external_config = EXTERNAL_CONFIG_RUNTIME_ONLY,
+    (v1.field_meta).external_config = EXTERNAL_CONFIG_LOCAL_STATE,
+    (v1.field_meta).redaction = NETWORK_REDACTION_STRIP
+  ];
+  StorageMode storage_mode = 9 [
+    json_name="storageMode",
+    (v1.field_meta).external_config = EXTERNAL_CONFIG_LOCAL_STATE,
     (v1.field_meta).redaction = NETWORK_REDACTION_STRIP
   ];
 }
 
+// Deprecated: replaced in config v8 by Config.storage_mode and Repo.guid_uri_hash.
 message ExternalConfigState {
   map<string, string> repo_uri_hashes = 1 [json_name="repoUriHashes"];
 }
@@ -118,6 +137,15 @@ message Repo {
   string id = 1 [json_name="id", (v1.field_meta).identity_key = true]; // unique but human readable ID for this repo.
   string uri = 2 [json_name="uri", (v1.field_meta).allow_secret_expansion = true]; // URI of the repo.
   string guid = 11 [json_name="guid", (v1.field_meta).external_config = EXTERNAL_CONFIG_PINNABLE]; // a globally unique ID for this repo. Should be derived as the 'id' field in `restic cat config --json`.
+  // SHA-256 hex digest of the URI for which Backrest discovered an unpinned guid in external config mode.
+  // Stored instead of the raw URI (which may contain credentials) so Backrest can detect across restarts
+  // if the external config changed a repo's URI without pinning guid and fail fast instead of reusing
+  // the old guid for a different repository.
+  string guid_uri_hash = 17 [
+    json_name="guidUriHash",
+    (v1.field_meta).external_config = EXTERNAL_CONFIG_LOCAL_STATE,
+    (v1.field_meta).redaction = NETWORK_REDACTION_STRIP
+  ];
   string password = 3 [json_name="password", (v1.field_meta).allow_secret_expansion = true]; // plaintext password
   repeated string env = 4 [json_name="env", (v1.field_meta).allow_secret_expansion = true]; // extra environment variables to set for restic.
   repeated string flags = 5 [json_name="flags", (v1.field_meta).allow_secret_expansion = true]; // extra flags set on the restic command.

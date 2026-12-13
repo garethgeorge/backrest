@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file v1/annotations.proto.
  */
 export const file_v1_annotations: GenFile = /*@__PURE__*/
-  fileDesc("ChR2MS9hbm5vdGF0aW9ucy5wcm90bxICdjEimwEKCUZpZWxkTWV0YRIvCg9leHRlcm5hbF9jb25maWcYASABKA4yFi52MS5FeHRlcm5hbENvbmZpZ01vZGUSJwoJcmVkYWN0aW9uGAIgASgOMhQudjEuTmV0d29ya1JlZGFjdGlvbhIUCgxpZGVudGl0eV9rZXkYAyABKAgSHgoWYWxsb3dfc2VjcmV0X2V4cGFuc2lvbhgEIAEoCCqWAQoSRXh0ZXJuYWxDb25maWdNb2RlEiEKHUVYVEVSTkFMX0NPTkZJR19FWFRFUk5BTF9PTkxZEAASIAocRVhURVJOQUxfQ09ORklHX1JVTlRJTUVfT05MWRABEhwKGEVYVEVSTkFMX0NPTkZJR19QSU5OQUJMRRACEh0KGUVYVEVSTkFMX0NPTkZJR19GT1JCSURERU4QAypnChBOZXR3b3JrUmVkYWN0aW9uEhoKFk5FVFdPUktfUkVEQUNUSU9OX05PTkUQABIbChdORVRXT1JLX1JFREFDVElPTl9TVFJJUBABEhoKFk5FVFdPUktfUkVEQUNUSU9OX1NFQUwQAjpNCgpmaWVsZF9tZXRhEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxjRhgMgASgLMg0udjEuRmllbGRNZXRhUglmaWVsZE1ldGFCLFoqZ2l0aHViLmNvbS9nYXJldGhnZW9yZ2UvYmFja3Jlc3QvZ2VuL2dvL3YxYgZwcm90bzM", [file_google_protobuf_descriptor]);
+  fileDesc("ChR2MS9hbm5vdGF0aW9ucy5wcm90bxICdjEimwEKCUZpZWxkTWV0YRIvCg9leHRlcm5hbF9jb25maWcYASABKA4yFi52MS5FeHRlcm5hbENvbmZpZ01vZGUSJwoJcmVkYWN0aW9uGAIgASgOMhQudjEuTmV0d29ya1JlZGFjdGlvbhIUCgxpZGVudGl0eV9rZXkYAyABKAgSHgoWYWxsb3dfc2VjcmV0X2V4cGFuc2lvbhgEIAEoCCqVAQoSRXh0ZXJuYWxDb25maWdNb2RlEiEKHUVYVEVSTkFMX0NPTkZJR19FWFRFUk5BTF9PTkxZEAASHwobRVhURVJOQUxfQ09ORklHX0xPQ0FMX1NUQVRFEAESHAoYRVhURVJOQUxfQ09ORklHX1BJTk5BQkxFEAISHQoZRVhURVJOQUxfQ09ORklHX0ZPUkJJRERFThADKmcKEE5ldHdvcmtSZWRhY3Rpb24SGgoWTkVUV09SS19SRURBQ1RJT05fTk9ORRAAEhsKF05FVFdPUktfUkVEQUNUSU9OX1NUUklQEAESGgoWTkVUV09SS19SRURBQ1RJT05fU0VBTBACOk0KCmZpZWxkX21ldGESHS5nb29nbGUucHJvdG9idWYuRmllbGRPcHRpb25zGNGGAyABKAsyDS52MS5GaWVsZE1ldGFSCWZpZWxkTWV0YUIsWipnaXRodWIuY29tL2dhcmV0aGdlb3JnZS9iYWNrcmVzdC9nZW4vZ28vdjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
  * @generated from message v1.FieldMeta
@@ -68,16 +68,16 @@ export enum ExternalConfigMode {
   EXTERNAL_CONFIG_EXTERNAL_ONLY = 0,
 
   /**
-   * Owned exclusively by Backrest at runtime (e.g. modno, version,
-   * external_config_state). Rejected in external file; persisted in config.json.
+   * Owned and persisted by Backrest in config.json (e.g. modno, version,
+   * storage_mode, Repo.guid_uri_hash). Rejected if set in the external file.
    *
-   * @generated from enum value: EXTERNAL_CONFIG_RUNTIME_ONLY = 1;
+   * @generated from enum value: EXTERNAL_CONFIG_LOCAL_STATE = 1;
    */
-  EXTERNAL_CONFIG_RUNTIME_ONLY = 1,
+  EXTERNAL_CONFIG_LOCAL_STATE = 1,
 
   /**
    * Optional in external file; if set externally, pinned and read-only;
-   * if omitted, runtime populates and maintains it in config.json.
+   * if omitted, Backrest populates and persists it in config.json.
    *
    * @generated from enum value: EXTERNAL_CONFIG_PINNABLE = 2;
    */

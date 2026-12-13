@@ -111,19 +111,29 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			errContains: "unknown field",
 		},
 		{
-			name:        "rejects runtime-only modno",
+			name:        "rejects local-state modno",
 			json:        `{"instance": "prod", "modno": 5}`,
-			errContains: `"modno" is runtime-only`,
+			errContains: `"modno" is local state`,
 		},
 		{
-			name:        "rejects runtime-only version",
+			name:        "rejects local-state version",
 			json:        `{"instance": "prod", "version": 7}`,
-			errContains: `"version" is runtime-only`,
+			errContains: `"version" is local state`,
 		},
 		{
-			name:        "rejects runtime-only externalConfigState",
+			name:        "rejects local-state storageMode",
+			json:        `{"instance": "prod", "storageMode": "STORAGE_MODE_EXTERNAL_OVERLAY"}`,
+			errContains: `"storageMode" is local state`,
+		},
+		{
+			name:        "rejects local-state repo.guidUriHash",
+			json:        `{"instance": "prod", "repos": [{"id": "r1", "uri": "/tmp/r", "guidUriHash": "abc"}]}`,
+			errContains: `"repos[r1].guidUriHash" is local state`,
+		},
+		{
+			name:        "rejects deprecated local-state externalConfigState",
 			json:        `{"instance": "prod", "externalConfigState": {"repoUriHashes": {"r1": "abc"}}}`,
-			errContains: `"externalConfigState" is runtime-only`,
+			errContains: `"externalConfigState" is local state`,
 		},
 		{
 			name:        "rejects forbidden sync.pairingTokens",
@@ -855,7 +865,15 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			mutate: func(c *v1.Config) { FindPlan(c, "plan-docker").Docker.Containers[1].ComposeProject = "hijack" },
 		},
 		{
-			name:   "rejects direct externalConfigState mutation",
+			name:   "rejects direct storageMode mutation",
+			mutate: func(c *v1.Config) { c.StorageMode = v1.Config_STORAGE_MODE_STANDARD },
+		},
+		{
+			name:   "rejects direct repo guidUriHash mutation",
+			mutate: func(c *v1.Config) { FindRepo(c, "repo-unpinned").GuidUriHash = "tampered" },
+		},
+		{
+			name:   "rejects direct deprecated externalConfigState mutation",
 			mutate: func(c *v1.Config) { c.ExternalConfigState = &v1.ExternalConfigState{RepoUriHashes: map[string]string{"x": "y"}} },
 		},
 		{
@@ -906,5 +924,94 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 				t.Fatalf("config mutated on rejected write")
 			}
 		})
+	}
+}
+
+func TestExternalConfigStoreMigratesLegacyV7ExternalConfigState(t *testing.T) {
+	dir := t.TempDir()
+	extPath := filepath.Join(dir, "external.json")
+	cfgPath := filepath.Join(dir, "config.json")
+
+	guid := strings.Repeat("e", 64)
+	v7Sparse := &v1.Config{
+		Version: 7,
+		Modno:   2,
+		Repos: []*v1.Repo{
+			{Id: "r1", Guid: guid},
+		},
+		ExternalConfigState: &v1.ExternalConfigState{
+			RepoUriHashes: map[string]string{
+				"r1": hashRepoURI("/srv/v1"),
+			},
+		},
+	}
+	if err := (&JsonFileStore{Path: cfgPath}).Update(v7Sparse); err != nil {
+		t.Fatal(err)
+	}
+
+	writeExt := func(uri string) {
+		t.Helper()
+		if err := os.WriteFile(extPath, []byte(fmt.Sprintf(`{
+			"instance": "ext-box",
+			"repos": [{"id": "r1", "uri": %q}]
+		}`, uri)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExt("/srv/v1")
+
+	// Opening without external config before migration must still fail with ErrExternalConfigRequired.
+	plainMgr := &ConfigManager{Store: &JsonFileStore{Path: cfgPath}}
+	if _, err := plainMgr.Get(); !errors.Is(err, ErrExternalConfigRequired) {
+		t.Fatalf("plain ConfigManager.Get() on v7 external config = %v, want ErrExternalConfigRequired", err)
+	}
+
+	mgr := &ConfigManager{
+		Store: NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath),
+	}
+	cfg, err := mgr.Get()
+	if err != nil {
+		t.Fatalf("mgr.Get() after v7 migration failed: %v", err)
+	}
+	if cfg.Version != migrations.CurrentVersion || cfg.StorageMode != v1.Config_STORAGE_MODE_EXTERNAL_OVERLAY {
+		t.Fatalf("unexpected version/storageMode after migration: version=%d mode=%v", cfg.Version, cfg.StorageMode)
+	}
+	if cfg.ExternalConfigState != nil {
+		t.Fatalf("expected deprecated ExternalConfigState cleared, got %+v", cfg.ExternalConfigState)
+	}
+	if cfg.Repos[0].Guid != guid || cfg.Repos[0].GuidUriHash != hashRepoURI("/srv/v1") {
+		t.Fatalf("unexpected migrated repo: %+v", cfg.Repos[0])
+	}
+
+	// Subsequent runtime writes must succeed cleanly without direct-mutation errors on metadata.
+	if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		c.Repos[0].Guid = strings.Repeat("f", 64)
+		c.Modno++
+		return c, nil
+	}); err != nil {
+		t.Fatalf("mgr.Transform after load failed: %v", err)
+	}
+
+	diskCfg, err := (&JsonFileStore{Path: cfgPath}).Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diskCfg.GetStorageMode() != v1.Config_STORAGE_MODE_EXTERNAL_OVERLAY || diskCfg.GetExternalConfigState() != nil {
+		t.Fatalf("expected sparse disk config migrated to StorageMode: %+v", diskCfg)
+	}
+	if got := FindRepo(diskCfg, "r1").GetGuidUriHash(); got != hashRepoURI("/srv/v1") {
+		t.Fatalf("disk repo r1 GuidUriHash = %q, want %q", got, hashRepoURI("/srv/v1"))
+	}
+
+	// Opening the migrated v8 config without external config must fail with ErrExternalConfigRequired.
+	plainAfter := &ConfigManager{Store: &JsonFileStore{Path: cfgPath}}
+	if _, err := plainAfter.Get(); !errors.Is(err, ErrExternalConfigRequired) {
+		t.Fatalf("plain ConfigManager.Get() on migrated v8 config = %v, want ErrExternalConfigRequired", err)
+	}
+
+	// Changing URI in external config after migration still fails fast.
+	writeExt("/srv/v2")
+	if _, err := mgr.Reload(); err == nil || !strings.Contains(err.Error(), "URI changed") {
+		t.Fatalf("expected fail-fast URI change error after migration, got %v", err)
 	}
 }

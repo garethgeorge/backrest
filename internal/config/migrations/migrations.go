@@ -16,6 +16,7 @@ var migrations = []*func(*v1.Config) error{
 	&migration005CheckRepoPasswords,
 	&migration006Ed25519Identity,
 	&migration007EscapeSecrets,
+	&migration008ExternalConfigState,
 }
 
 var CurrentVersion = int32(len(migrations))

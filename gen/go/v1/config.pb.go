@@ -22,6 +22,57 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// StorageMode records how this config.json file is managed on disk.
+type Config_StorageMode int32
+
+const (
+	// Standard mutable config.json storing the complete configuration.
+	Config_STORAGE_MODE_STANDARD Config_StorageMode = 0
+	// Sparse state file storing only Backrest-owned local state overlaid by an external
+	// config file (--external-config / BACKREST_EXTERNAL_CONFIG). Prevents booting without
+	// the external config file.
+	Config_STORAGE_MODE_EXTERNAL_OVERLAY Config_StorageMode = 1
+)
+
+// Enum value maps for Config_StorageMode.
+var (
+	Config_StorageMode_name = map[int32]string{
+		0: "STORAGE_MODE_STANDARD",
+		1: "STORAGE_MODE_EXTERNAL_OVERLAY",
+	}
+	Config_StorageMode_value = map[string]int32{
+		"STORAGE_MODE_STANDARD":         0,
+		"STORAGE_MODE_EXTERNAL_OVERLAY": 1,
+	}
+)
+
+func (x Config_StorageMode) Enum() *Config_StorageMode {
+	p := new(Config_StorageMode)
+	*p = x
+	return p
+}
+
+func (x Config_StorageMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Config_StorageMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[0].Descriptor()
+}
+
+func (Config_StorageMode) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[0]
+}
+
+func (x Config_StorageMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Config_StorageMode.Descriptor instead.
+func (Config_StorageMode) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{0, 0}
+}
+
 type Multihost_Permission_Type int32
 
 const (
@@ -98,11 +149,11 @@ func (x Multihost_Permission_Type) String() string {
 }
 
 func (Multihost_Permission_Type) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[0].Descriptor()
+	return file_v1_config_proto_enumTypes[1].Descriptor()
 }
 
 func (Multihost_Permission_Type) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[0]
+	return &file_v1_config_proto_enumTypes[1]
 }
 
 func (x Multihost_Permission_Type) Number() protoreflect.EnumNumber {
@@ -147,11 +198,11 @@ func (x Repo_Engine) String() string {
 }
 
 func (Repo_Engine) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[1].Descriptor()
+	return file_v1_config_proto_enumTypes[2].Descriptor()
 }
 
 func (Repo_Engine) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[1]
+	return &file_v1_config_proto_enumTypes[2]
 }
 
 func (x Repo_Engine) Number() protoreflect.EnumNumber {
@@ -199,11 +250,11 @@ func (x CommandPrefix_IONiceLevel) String() string {
 }
 
 func (CommandPrefix_IONiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[2].Descriptor()
+	return file_v1_config_proto_enumTypes[3].Descriptor()
 }
 
 func (CommandPrefix_IONiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[2]
+	return &file_v1_config_proto_enumTypes[3]
 }
 
 func (x CommandPrefix_IONiceLevel) Number() protoreflect.EnumNumber {
@@ -248,11 +299,11 @@ func (x CommandPrefix_CPUNiceLevel) String() string {
 }
 
 func (CommandPrefix_CPUNiceLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[3].Descriptor()
+	return file_v1_config_proto_enumTypes[4].Descriptor()
 }
 
 func (CommandPrefix_CPUNiceLevel) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[3]
+	return &file_v1_config_proto_enumTypes[4]
 }
 
 func (x CommandPrefix_CPUNiceLevel) Number() protoreflect.EnumNumber {
@@ -300,11 +351,11 @@ func (x Schedule_Clock) String() string {
 }
 
 func (Schedule_Clock) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[4].Descriptor()
+	return file_v1_config_proto_enumTypes[5].Descriptor()
 }
 
 func (Schedule_Clock) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[4]
+	return &file_v1_config_proto_enumTypes[5]
 }
 
 func (x Schedule_Clock) Number() protoreflect.EnumNumber {
@@ -394,11 +445,11 @@ func (x Hook_Condition) String() string {
 }
 
 func (Hook_Condition) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[5].Descriptor()
+	return file_v1_config_proto_enumTypes[6].Descriptor()
 }
 
 func (Hook_Condition) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[5]
+	return &file_v1_config_proto_enumTypes[6]
 }
 
 func (x Hook_Condition) Number() protoreflect.EnumNumber {
@@ -452,11 +503,11 @@ func (x Hook_OnError) String() string {
 }
 
 func (Hook_OnError) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[6].Descriptor()
+	return file_v1_config_proto_enumTypes[7].Descriptor()
 }
 
 func (Hook_OnError) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[6]
+	return &file_v1_config_proto_enumTypes[7]
 }
 
 func (x Hook_OnError) Number() protoreflect.EnumNumber {
@@ -501,11 +552,11 @@ func (x Hook_Webhook_Method) String() string {
 }
 
 func (Hook_Webhook_Method) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[7].Descriptor()
+	return file_v1_config_proto_enumTypes[8].Descriptor()
 }
 
 func (Hook_Webhook_Method) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[7]
+	return &file_v1_config_proto_enumTypes[8]
 }
 
 func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
@@ -556,11 +607,11 @@ func (x Hook_Docker_Action) String() string {
 }
 
 func (Hook_Docker_Action) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[8].Descriptor()
+	return file_v1_config_proto_enumTypes[9].Descriptor()
 }
 
 func (Hook_Docker_Action) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[8]
+	return &file_v1_config_proto_enumTypes[9]
 }
 
 func (x Hook_Docker_Action) Number() protoreflect.EnumNumber {
@@ -580,12 +631,17 @@ type Config struct {
 	Version int32 `protobuf:"varint,6,opt,name=version,proto3" json:"version,omitempty"` // version of the config file format. Used to determine when to run migrations.
 	// The instance name for the Backrest installation.
 	// This identifies backups created by this instance and is displayed in the UI.
-	Instance            string               `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
-	Repos               []*Repo              `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
-	Plans               []*Plan              `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
-	Auth                *Auth                `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
-	Multihost           *Multihost           `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
+	Instance  string     `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
+	Repos     []*Repo    `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
+	Plans     []*Plan    `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
+	Auth      *Auth      `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
+	Multihost *Multihost `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
+	// Deprecated: replaced in config v8 by storage_mode and Repo.guid_uri_hash.
+	// Retained so existing v1.15.0 config.json files migrate cleanly.
+	//
+	// Deprecated: Marked as deprecated in v1/config.proto.
 	ExternalConfigState *ExternalConfigState `protobuf:"bytes,8,opt,name=external_config_state,json=externalConfigState,proto3" json:"external_config_state,omitempty"`
+	StorageMode         Config_StorageMode   `protobuf:"varint,9,opt,name=storage_mode,json=storageMode,proto3,enum=v1.Config_StorageMode" json:"storage_mode,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -669,6 +725,7 @@ func (x *Config) GetMultihost() *Multihost {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in v1/config.proto.
 func (x *Config) GetExternalConfigState() *ExternalConfigState {
 	if x != nil {
 		return x.ExternalConfigState
@@ -676,6 +733,14 @@ func (x *Config) GetExternalConfigState() *ExternalConfigState {
 	return nil
 }
 
+func (x *Config) GetStorageMode() Config_StorageMode {
+	if x != nil {
+		return x.StorageMode
+	}
+	return Config_STORAGE_MODE_STANDARD
+}
+
+// Deprecated: replaced in config v8 by Config.storage_mode and Repo.guid_uri_hash.
 type ExternalConfigState struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RepoUriHashes map[string]string      `protobuf:"bytes,1,rep,name=repo_uri_hashes,json=repoUriHashes,proto3" json:"repo_uri_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -789,23 +854,28 @@ func (x *Multihost) GetPairingTokens() []*Multihost_PairingToken {
 }
 
 type Repo struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`                                                        // unique but human readable ID for this repo.
-	Uri              string                 `protobuf:"bytes,2,opt,name=uri,proto3" json:"uri,omitempty"`                                                      // URI of the repo.
-	Guid             string                 `protobuf:"bytes,11,opt,name=guid,proto3" json:"guid,omitempty"`                                                   // a globally unique ID for this repo. Should be derived as the 'id' field in `restic cat config --json`.
-	Password         string                 `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"`                                            // plaintext password
-	Env              []string               `protobuf:"bytes,4,rep,name=env,proto3" json:"env,omitempty"`                                                      // extra environment variables to set for restic.
-	Flags            []string               `protobuf:"bytes,5,rep,name=flags,proto3" json:"flags,omitempty"`                                                  // extra flags set on the restic command.
-	PrunePolicy      *PrunePolicy           `protobuf:"bytes,6,opt,name=prune_policy,json=prunePolicy,proto3" json:"prune_policy,omitempty"`                   // policy for when to run prune.
-	CheckPolicy      *CheckPolicy           `protobuf:"bytes,9,opt,name=check_policy,json=checkPolicy,proto3" json:"check_policy,omitempty"`                   // policy for when to run check.
-	Hooks            []*Hook                `protobuf:"bytes,7,rep,name=hooks,proto3" json:"hooks,omitempty"`                                                  // hooks to run on events for this repo.
-	AutoUnlock       bool                   `protobuf:"varint,8,opt,name=auto_unlock,json=autoUnlock,proto3" json:"auto_unlock,omitempty"`                     // automatically unlock the repo when needed.
-	AutoInitialize   bool                   `protobuf:"varint,12,opt,name=auto_initialize,json=autoInitialize,proto3" json:"auto_initialize,omitempty"`        // whether the repo should be auto-initialized if not found.
-	CommandPrefix    *CommandPrefix         `protobuf:"bytes,10,opt,name=command_prefix,json=commandPrefix,proto3" json:"command_prefix,omitempty"`            // modifiers for the restic commands
-	Shared           bool                   `protobuf:"varint,13,opt,name=shared,proto3" json:"shared,omitempty"`                                              // if true, this repo is pushed to all authorized clients with read-config permission
-	OriginInstanceId string                 `protobuf:"bytes,14,opt,name=origin_instance_id,json=originInstanceId,proto3" json:"origin_instance_id,omitempty"` // set when this repo was pushed from a remote instance; marks it as non-editable
-	ForgetPolicy     *ForgetPolicy          `protobuf:"bytes,15,opt,name=forget_policy,json=forgetPolicy,proto3" json:"forget_policy,omitempty"`               // optional repo-level forget policy. If set, overrides per-plan retention policies.
-	Engine           Repo_Engine            `protobuf:"varint,16,opt,name=engine,proto3,enum=v1.Repo_Engine" json:"engine,omitempty"`                          // backup engine used for this repo (defaults to restic if unspecified).
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`      // unique but human readable ID for this repo.
+	Uri   string                 `protobuf:"bytes,2,opt,name=uri,proto3" json:"uri,omitempty"`    // URI of the repo.
+	Guid  string                 `protobuf:"bytes,11,opt,name=guid,proto3" json:"guid,omitempty"` // a globally unique ID for this repo. Should be derived as the 'id' field in `restic cat config --json`.
+	// SHA-256 hex digest of the URI for which Backrest discovered an unpinned guid in external config mode.
+	// Stored instead of the raw URI (which may contain credentials) so Backrest can detect across restarts
+	// if the external config changed a repo's URI without pinning guid and fail fast instead of reusing
+	// the old guid for a different repository.
+	GuidUriHash      string         `protobuf:"bytes,17,opt,name=guid_uri_hash,json=guidUriHash,proto3" json:"guid_uri_hash,omitempty"`
+	Password         string         `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"`                                            // plaintext password
+	Env              []string       `protobuf:"bytes,4,rep,name=env,proto3" json:"env,omitempty"`                                                      // extra environment variables to set for restic.
+	Flags            []string       `protobuf:"bytes,5,rep,name=flags,proto3" json:"flags,omitempty"`                                                  // extra flags set on the restic command.
+	PrunePolicy      *PrunePolicy   `protobuf:"bytes,6,opt,name=prune_policy,json=prunePolicy,proto3" json:"prune_policy,omitempty"`                   // policy for when to run prune.
+	CheckPolicy      *CheckPolicy   `protobuf:"bytes,9,opt,name=check_policy,json=checkPolicy,proto3" json:"check_policy,omitempty"`                   // policy for when to run check.
+	Hooks            []*Hook        `protobuf:"bytes,7,rep,name=hooks,proto3" json:"hooks,omitempty"`                                                  // hooks to run on events for this repo.
+	AutoUnlock       bool           `protobuf:"varint,8,opt,name=auto_unlock,json=autoUnlock,proto3" json:"auto_unlock,omitempty"`                     // automatically unlock the repo when needed.
+	AutoInitialize   bool           `protobuf:"varint,12,opt,name=auto_initialize,json=autoInitialize,proto3" json:"auto_initialize,omitempty"`        // whether the repo should be auto-initialized if not found.
+	CommandPrefix    *CommandPrefix `protobuf:"bytes,10,opt,name=command_prefix,json=commandPrefix,proto3" json:"command_prefix,omitempty"`            // modifiers for the restic commands
+	Shared           bool           `protobuf:"varint,13,opt,name=shared,proto3" json:"shared,omitempty"`                                              // if true, this repo is pushed to all authorized clients with read-config permission
+	OriginInstanceId string         `protobuf:"bytes,14,opt,name=origin_instance_id,json=originInstanceId,proto3" json:"origin_instance_id,omitempty"` // set when this repo was pushed from a remote instance; marks it as non-editable
+	ForgetPolicy     *ForgetPolicy  `protobuf:"bytes,15,opt,name=forget_policy,json=forgetPolicy,proto3" json:"forget_policy,omitempty"`               // optional repo-level forget policy. If set, overrides per-plan retention policies.
+	Engine           Repo_Engine    `protobuf:"varint,16,opt,name=engine,proto3,enum=v1.Repo_Engine" json:"engine,omitempty"`                          // backup engine used for this repo (defaults to restic if unspecified).
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -857,6 +927,13 @@ func (x *Repo) GetUri() string {
 func (x *Repo) GetGuid() string {
 	if x != nil {
 		return x.Guid
+	}
+	return ""
+}
+
+func (x *Repo) GetGuidUriHash() string {
+	if x != nil {
+		return x.GuidUriHash
 	}
 	return ""
 }
@@ -2850,7 +2927,7 @@ var File_v1_config_proto protoreflect.FileDescriptor
 
 const file_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x14v1/annotations.proto\x1a\x0fv1/crypto.proto\"\xc1\x02\n" +
+	"\x0fv1/config.proto\x12\x02v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x14v1/annotations.proto\x1a\x0fv1/crypto.proto\"\xd5\x03\n" +
 	"\x06Config\x12\x1c\n" +
 	"\x05modno\x18\x01 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\x05modno\x12 \n" +
 	"\aversion\x18\x06 \x01(\x05B\x06\x8a\xb5\x18\x02\b\x01R\aversion\x12\x1a\n" +
@@ -2858,8 +2935,13 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x05repos\x18\x03 \x03(\v2\b.v1.RepoR\x05repos\x12\x1e\n" +
 	"\x05plans\x18\x04 \x03(\v2\b.v1.PlanR\x05plans\x12\x1c\n" +
 	"\x04auth\x18\x05 \x01(\v2\b.v1.AuthR\x04auth\x12&\n" +
-	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\x12U\n" +
-	"\x15external_config_state\x18\b \x01(\v2\x17.v1.ExternalConfigStateB\b\x8a\xb5\x18\x04\b\x01\x10\x01R\x13externalConfigState\"\xab\x01\n" +
+	"\tmultihost\x18\a \x01(\v2\r.v1.MultihostR\x04sync\x12W\n" +
+	"\x15external_config_state\x18\b \x01(\v2\x17.v1.ExternalConfigStateB\n" +
+	"\x8a\xb5\x18\x04\b\x01\x10\x01\x18\x01R\x13externalConfigState\x12C\n" +
+	"\fstorage_mode\x18\t \x01(\x0e2\x16.v1.Config.StorageModeB\b\x8a\xb5\x18\x04\b\x01\x10\x01R\vstorageMode\"K\n" +
+	"\vStorageMode\x12\x19\n" +
+	"\x15STORAGE_MODE_STANDARD\x10\x00\x12!\n" +
+	"\x1dSTORAGE_MODE_EXTERNAL_OVERLAY\x10\x01\"\xab\x01\n" +
 	"\x13ExternalConfigState\x12R\n" +
 	"\x0frepo_uri_hashes\x18\x01 \x03(\v2*.v1.ExternalConfigState.RepoUriHashesEntryR\rrepoUriHashes\x1a@\n" +
 	"\x12RepoUriHashesEntry\x12\x10\n" +
@@ -2895,11 +2977,12 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x1aPERMISSION_READ_OPERATIONS\x10\x01\x12\x1a\n" +
 	"\x16PERMISSION_READ_CONFIG\x10\x02\x12 \n" +
 	"\x1cPERMISSION_READ_WRITE_CONFIG\x10\x03\x12#\n" +
-	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xb2\x05\n" +
+	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xe0\x05\n" +
 	"\x04Repo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x18\n" +
 	"\x03uri\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x03uri\x12\x1a\n" +
-	"\x04guid\x18\v \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x04guid\x12\"\n" +
+	"\x04guid\x18\v \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\x04guid\x12,\n" +
+	"\rguid_uri_hash\x18\x11 \x01(\tB\b\x8a\xb5\x18\x04\b\x01\x10\x01R\vguidUriHash\x12\"\n" +
 	"\bpassword\x18\x03 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bpassword\x12\x18\n" +
 	"\x03env\x18\x04 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x03env\x12\x1c\n" +
 	"\x05flags\x18\x05 \x03(\tB\x06\x8a\xb5\x18\x02 \x01R\x05flags\x122\n" +
@@ -3105,102 +3188,104 @@ func file_v1_config_proto_rawDescGZIP() []byte {
 	return file_v1_config_proto_rawDescData
 }
 
-var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
 var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_v1_config_proto_goTypes = []any{
-	(Multihost_Permission_Type)(0),             // 0: v1.Multihost.Permission.Type
-	(Repo_Engine)(0),                           // 1: v1.Repo.Engine
-	(CommandPrefix_IONiceLevel)(0),             // 2: v1.CommandPrefix.IONiceLevel
-	(CommandPrefix_CPUNiceLevel)(0),            // 3: v1.CommandPrefix.CPUNiceLevel
-	(Schedule_Clock)(0),                        // 4: v1.Schedule.Clock
-	(Hook_Condition)(0),                        // 5: v1.Hook.Condition
-	(Hook_OnError)(0),                          // 6: v1.Hook.OnError
-	(Hook_Webhook_Method)(0),                   // 7: v1.Hook.Webhook.Method
-	(Hook_Docker_Action)(0),                    // 8: v1.Hook.Docker.Action
-	(*Config)(nil),                             // 9: v1.Config
-	(*ExternalConfigState)(nil),                // 10: v1.ExternalConfigState
-	(*Multihost)(nil),                          // 11: v1.Multihost
-	(*Repo)(nil),                               // 12: v1.Repo
-	(*Plan)(nil),                               // 13: v1.Plan
-	(*DockerPlanConfig)(nil),                   // 14: v1.DockerPlanConfig
-	(*DockerContainerTarget)(nil),              // 15: v1.DockerContainerTarget
-	(*CommandPrefix)(nil),                      // 16: v1.CommandPrefix
-	(*RetentionPolicy)(nil),                    // 17: v1.RetentionPolicy
-	(*ForgetPolicy)(nil),                       // 18: v1.ForgetPolicy
-	(*PrunePolicy)(nil),                        // 19: v1.PrunePolicy
-	(*CheckPolicy)(nil),                        // 20: v1.CheckPolicy
-	(*Schedule)(nil),                           // 21: v1.Schedule
-	(*Hook)(nil),                               // 22: v1.Hook
-	(*Auth)(nil),                               // 23: v1.Auth
-	(*User)(nil),                               // 24: v1.User
-	nil,                                        // 25: v1.ExternalConfigState.RepoUriHashesEntry
-	(*Multihost_Peer)(nil),                     // 26: v1.Multihost.Peer
-	(*Multihost_PairingToken)(nil),             // 27: v1.Multihost.PairingToken
-	(*Multihost_Permission)(nil),               // 28: v1.Multihost.Permission
-	(*RetentionPolicy_TimeBucketedCounts)(nil), // 29: v1.RetentionPolicy.TimeBucketedCounts
-	(*Hook_Command)(nil),                       // 30: v1.Hook.Command
-	(*Hook_Webhook)(nil),                       // 31: v1.Hook.Webhook
-	(*Hook_Discord)(nil),                       // 32: v1.Hook.Discord
-	(*Hook_Gotify)(nil),                        // 33: v1.Hook.Gotify
-	(*Hook_Slack)(nil),                         // 34: v1.Hook.Slack
-	(*Hook_Shoutrrr)(nil),                      // 35: v1.Hook.Shoutrrr
-	(*Hook_Healthchecks)(nil),                  // 36: v1.Hook.Healthchecks
-	(*Hook_Telegram)(nil),                      // 37: v1.Hook.Telegram
-	(*Hook_Docker)(nil),                        // 38: v1.Hook.Docker
-	(*PrivateKey)(nil),                         // 39: v1.PrivateKey
+	(Config_StorageMode)(0),                    // 0: v1.Config.StorageMode
+	(Multihost_Permission_Type)(0),             // 1: v1.Multihost.Permission.Type
+	(Repo_Engine)(0),                           // 2: v1.Repo.Engine
+	(CommandPrefix_IONiceLevel)(0),             // 3: v1.CommandPrefix.IONiceLevel
+	(CommandPrefix_CPUNiceLevel)(0),            // 4: v1.CommandPrefix.CPUNiceLevel
+	(Schedule_Clock)(0),                        // 5: v1.Schedule.Clock
+	(Hook_Condition)(0),                        // 6: v1.Hook.Condition
+	(Hook_OnError)(0),                          // 7: v1.Hook.OnError
+	(Hook_Webhook_Method)(0),                   // 8: v1.Hook.Webhook.Method
+	(Hook_Docker_Action)(0),                    // 9: v1.Hook.Docker.Action
+	(*Config)(nil),                             // 10: v1.Config
+	(*ExternalConfigState)(nil),                // 11: v1.ExternalConfigState
+	(*Multihost)(nil),                          // 12: v1.Multihost
+	(*Repo)(nil),                               // 13: v1.Repo
+	(*Plan)(nil),                               // 14: v1.Plan
+	(*DockerPlanConfig)(nil),                   // 15: v1.DockerPlanConfig
+	(*DockerContainerTarget)(nil),              // 16: v1.DockerContainerTarget
+	(*CommandPrefix)(nil),                      // 17: v1.CommandPrefix
+	(*RetentionPolicy)(nil),                    // 18: v1.RetentionPolicy
+	(*ForgetPolicy)(nil),                       // 19: v1.ForgetPolicy
+	(*PrunePolicy)(nil),                        // 20: v1.PrunePolicy
+	(*CheckPolicy)(nil),                        // 21: v1.CheckPolicy
+	(*Schedule)(nil),                           // 22: v1.Schedule
+	(*Hook)(nil),                               // 23: v1.Hook
+	(*Auth)(nil),                               // 24: v1.Auth
+	(*User)(nil),                               // 25: v1.User
+	nil,                                        // 26: v1.ExternalConfigState.RepoUriHashesEntry
+	(*Multihost_Peer)(nil),                     // 27: v1.Multihost.Peer
+	(*Multihost_PairingToken)(nil),             // 28: v1.Multihost.PairingToken
+	(*Multihost_Permission)(nil),               // 29: v1.Multihost.Permission
+	(*RetentionPolicy_TimeBucketedCounts)(nil), // 30: v1.RetentionPolicy.TimeBucketedCounts
+	(*Hook_Command)(nil),                       // 31: v1.Hook.Command
+	(*Hook_Webhook)(nil),                       // 32: v1.Hook.Webhook
+	(*Hook_Discord)(nil),                       // 33: v1.Hook.Discord
+	(*Hook_Gotify)(nil),                        // 34: v1.Hook.Gotify
+	(*Hook_Slack)(nil),                         // 35: v1.Hook.Slack
+	(*Hook_Shoutrrr)(nil),                      // 36: v1.Hook.Shoutrrr
+	(*Hook_Healthchecks)(nil),                  // 37: v1.Hook.Healthchecks
+	(*Hook_Telegram)(nil),                      // 38: v1.Hook.Telegram
+	(*Hook_Docker)(nil),                        // 39: v1.Hook.Docker
+	(*PrivateKey)(nil),                         // 40: v1.PrivateKey
 }
 var file_v1_config_proto_depIdxs = []int32{
-	12, // 0: v1.Config.repos:type_name -> v1.Repo
-	13, // 1: v1.Config.plans:type_name -> v1.Plan
-	23, // 2: v1.Config.auth:type_name -> v1.Auth
-	11, // 3: v1.Config.multihost:type_name -> v1.Multihost
-	10, // 4: v1.Config.external_config_state:type_name -> v1.ExternalConfigState
-	25, // 5: v1.ExternalConfigState.repo_uri_hashes:type_name -> v1.ExternalConfigState.RepoUriHashesEntry
-	39, // 6: v1.Multihost.identity:type_name -> v1.PrivateKey
-	26, // 7: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
-	26, // 8: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
-	27, // 9: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
-	19, // 10: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
-	20, // 11: v1.Repo.check_policy:type_name -> v1.CheckPolicy
-	22, // 12: v1.Repo.hooks:type_name -> v1.Hook
-	16, // 13: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
-	18, // 14: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
-	1,  // 15: v1.Repo.engine:type_name -> v1.Repo.Engine
-	21, // 16: v1.Plan.schedule:type_name -> v1.Schedule
-	17, // 17: v1.Plan.retention:type_name -> v1.RetentionPolicy
-	22, // 18: v1.Plan.hooks:type_name -> v1.Hook
-	14, // 19: v1.Plan.docker:type_name -> v1.DockerPlanConfig
-	15, // 20: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
-	2,  // 21: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
-	3,  // 22: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
-	29, // 23: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
-	21, // 24: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
-	17, // 25: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
-	21, // 26: v1.PrunePolicy.schedule:type_name -> v1.Schedule
-	21, // 27: v1.CheckPolicy.schedule:type_name -> v1.Schedule
-	4,  // 28: v1.Schedule.clock:type_name -> v1.Schedule.Clock
-	5,  // 29: v1.Hook.conditions:type_name -> v1.Hook.Condition
-	6,  // 30: v1.Hook.on_error:type_name -> v1.Hook.OnError
-	30, // 31: v1.Hook.action_command:type_name -> v1.Hook.Command
-	31, // 32: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
-	32, // 33: v1.Hook.action_discord:type_name -> v1.Hook.Discord
-	33, // 34: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
-	34, // 35: v1.Hook.action_slack:type_name -> v1.Hook.Slack
-	35, // 36: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
-	36, // 37: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
-	37, // 38: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
-	38, // 39: v1.Hook.action_docker:type_name -> v1.Hook.Docker
-	24, // 40: v1.Auth.users:type_name -> v1.User
-	28, // 41: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
-	28, // 42: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
-	0,  // 43: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
-	7,  // 44: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
-	8,  // 45: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
-	46, // [46:46] is the sub-list for method output_type
-	46, // [46:46] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	13, // 0: v1.Config.repos:type_name -> v1.Repo
+	14, // 1: v1.Config.plans:type_name -> v1.Plan
+	24, // 2: v1.Config.auth:type_name -> v1.Auth
+	12, // 3: v1.Config.multihost:type_name -> v1.Multihost
+	11, // 4: v1.Config.external_config_state:type_name -> v1.ExternalConfigState
+	0,  // 5: v1.Config.storage_mode:type_name -> v1.Config.StorageMode
+	26, // 6: v1.ExternalConfigState.repo_uri_hashes:type_name -> v1.ExternalConfigState.RepoUriHashesEntry
+	40, // 7: v1.Multihost.identity:type_name -> v1.PrivateKey
+	27, // 8: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
+	27, // 9: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
+	28, // 10: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
+	20, // 11: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
+	21, // 12: v1.Repo.check_policy:type_name -> v1.CheckPolicy
+	23, // 13: v1.Repo.hooks:type_name -> v1.Hook
+	17, // 14: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
+	19, // 15: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
+	2,  // 16: v1.Repo.engine:type_name -> v1.Repo.Engine
+	22, // 17: v1.Plan.schedule:type_name -> v1.Schedule
+	18, // 18: v1.Plan.retention:type_name -> v1.RetentionPolicy
+	23, // 19: v1.Plan.hooks:type_name -> v1.Hook
+	15, // 20: v1.Plan.docker:type_name -> v1.DockerPlanConfig
+	16, // 21: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
+	3,  // 22: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
+	4,  // 23: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
+	30, // 24: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
+	22, // 25: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
+	18, // 26: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
+	22, // 27: v1.PrunePolicy.schedule:type_name -> v1.Schedule
+	22, // 28: v1.CheckPolicy.schedule:type_name -> v1.Schedule
+	5,  // 29: v1.Schedule.clock:type_name -> v1.Schedule.Clock
+	6,  // 30: v1.Hook.conditions:type_name -> v1.Hook.Condition
+	7,  // 31: v1.Hook.on_error:type_name -> v1.Hook.OnError
+	31, // 32: v1.Hook.action_command:type_name -> v1.Hook.Command
+	32, // 33: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
+	33, // 34: v1.Hook.action_discord:type_name -> v1.Hook.Discord
+	34, // 35: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
+	35, // 36: v1.Hook.action_slack:type_name -> v1.Hook.Slack
+	36, // 37: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
+	37, // 38: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
+	38, // 39: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
+	39, // 40: v1.Hook.action_docker:type_name -> v1.Hook.Docker
+	25, // 41: v1.Auth.users:type_name -> v1.User
+	29, // 42: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
+	29, // 43: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
+	1,  // 44: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
+	8,  // 45: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
+	9,  // 46: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
+	47, // [47:47] is the sub-list for method output_type
+	47, // [47:47] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_v1_config_proto_init() }
@@ -3244,7 +3329,7 @@ func file_v1_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_config_proto_rawDesc), len(file_v1_config_proto_rawDesc)),
-			NumEnums:      9,
+			NumEnums:      10,
 			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,

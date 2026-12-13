@@ -309,12 +309,16 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("validateConfigOffline mutated standard config file")
 		}
 
-		extModeSparse := `{"modno":1,"version":7,"externalConfigState":{}}`
-		if err := os.WriteFile(cfgPath, []byte(extModeSparse), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := validateConfigOffline(); !errors.Is(err, config.ErrExternalConfigRequired) {
-			t.Fatalf("validateConfigOffline(ext-state without flag) error = %v, want ErrExternalConfigRequired", err)
+		for _, rawSparse := range []string{
+			`{"modno":1,"version":7,"externalConfigState":{}}`,
+			`{"modno":1,"version":8,"storageMode":"STORAGE_MODE_EXTERNAL_OVERLAY"}`,
+		} {
+			if err := os.WriteFile(cfgPath, []byte(rawSparse), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateConfigOffline(); !errors.Is(err, config.ErrExternalConfigRequired) {
+				t.Fatalf("validateConfigOffline(%s without flag) error = %v, want ErrExternalConfigRequired", rawSparse, err)
+			}
 		}
 	})
 
@@ -350,13 +354,13 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("expected updated instance app-2, got %+v", got)
 		}
 
-		// Persisted config.json stays sparse (runtime state + externalConfigState only, no declarative instance).
+		// Persisted config.json stays sparse (local state + storageMode only, no declarative instance).
 		diskCfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
 		if err != nil {
 			t.Fatalf("read disk config.json: %v", err)
 		}
-		if diskCfg.Instance != "" || diskCfg.GetExternalConfigState() == nil {
-			t.Fatalf("expected sparse runtime-only disk config without declarative instance, got %+v", diskCfg)
+		if diskCfg.Instance != "" || diskCfg.GetStorageMode() != v1.Config_STORAGE_MODE_EXTERNAL_OVERLAY || diskCfg.GetExternalConfigState() != nil {
+			t.Fatalf("expected sparse local-state disk config without declarative instance, got %+v", diskCfg)
 		}
 
 		// Restarting without BACKREST_EXTERNAL_CONFIG against an external-mode config.json must fail.
