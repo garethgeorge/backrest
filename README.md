@@ -111,19 +111,19 @@ The service runs as your user by default (so config and data live under your `$H
 > [!TIP]
 > Review [install.sh](./install.sh) before piping it into a shell. You can also clone the repo and run `./install.sh` locally; it accepts the same flags.
 
-### macOS — Homebrew (alternative)
+### macOS / Linux — Homebrew (alternative)
 
 [Homebrew tap](https://github.com/garethgeorge/homebrew-backrest-tap):
 
 ```sh
-brew tap garethgeorge/homebrew-backrest-tap
-brew trust garethgeorge/backrest-tap
-brew install backrest
-brew services start backrest
+brew install --cask garethgeorge/backrest-tap/backrest
+backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
+> Homebrew casks do not support `brew services`. To run Backrest as a background service (LaunchAgent on macOS or systemd/OpenRC on Linux), use [install.sh](./install.sh) above, or download the signed `Backrest.app` bundle from [GitHub Releases](https://github.com/garethgeorge/backrest/releases) on macOS.
+>
+> On macOS, you may need to grant Full Disk Access to Backrest. Go to `System Settings > Privacy & Security > Full Disk Access` and add the `backrest` binary (e.g. `$(which backrest)`).
 
 ### Arch Linux (AUR)
 
@@ -133,6 +133,16 @@ brew services start backrest
 paru -Sy backrest  # or: yay -Sy backrest
 sudo systemctl enable --now backrest@$USER.service
 ```
+
+### Nix / NixOS
+
+Backrest is packaged in nixpkgs (`pkgs.backrest`) and directly via this repository's flake:
+
+```sh
+nix run github:garethgeorge/backrest
+```
+
+For declarative NixOS deployments using `--external-config` and systemd `LoadCredential`, import `nixosModules.default` from this flake and configure `services.backrest`. See the [Declarative External Configuration cookbook](./docs/src/cookbooks/declarative-config.md) for a full example.
 
 ## Docker
 
