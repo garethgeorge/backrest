@@ -12,6 +12,7 @@ import {
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
+  CapabilitiesResponse_SecurityInfoSchema,
 } from "../../gen/ts/v1/service_pb";
 
 /** A configured instance: shouldShowSettings(makeConfig()) === false. */
@@ -56,12 +57,14 @@ export const makeCapabilities = ({
   resticVersion = "",
   rusticVersion = "",
   configReadOnly = false,
+  security,
 }: {
   resticAvailable?: boolean;
   rusticAvailable?: boolean;
   resticVersion?: string;
   rusticVersion?: string;
   configReadOnly?: boolean;
+  security?: MessageInitShape<typeof CapabilitiesResponse_SecurityInfoSchema>;
 } = {}): CapabilitiesResponse =>
   create(CapabilitiesResponseSchema, {
     engines: [
@@ -77,6 +80,7 @@ export const makeCapabilities = ({
       },
     ],
     configReadOnly,
+    security,
   });
 
 /**

@@ -13,7 +13,7 @@ import {
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import * as m from "../../paraglide/messages";
-import { makeConfig, makePlan, makeRepo } from "../../test/proto";
+import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
 import { resetDockerContainersStore } from "../containers/useDockerContainers";
 import { RestoreModal, SnapshotBrowser } from "./SnapshotBrowser";
@@ -673,5 +673,22 @@ describe("RestoreModal & SnapshotBrowser", () => {
     expect(screen.getByText("/srv/pg/data")).toBeInTheDocument();
     expect(screen.getByText(m.snapshot_browser_other_paths())).toBeInTheDocument();
     expect(screen.getByText("/srv/unmapped")).toBeInTheDocument();
+  });
+
+  it("shows writable restore destinations hint when security writablePaths is configured", async () => {
+    renderWithProviders(
+      <RestoreModal repoId="repo1" snapshotId="snap1" path="/userdata/docs" />,
+      {
+        capabilities: makeCapabilities({
+          security: {
+            profile: "hardened",
+            writablePaths: ["/restore", "/tmp/restores"],
+          },
+        }),
+      },
+    );
+
+    const hint = await screen.findByTestId("restore-writable-paths-hint");
+    expect(hint).toHaveTextContent("/restore, /tmp/restores");
   });
 });

@@ -11,6 +11,7 @@ import {
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import {
+  hasSecurityCapability,
   isEngineAvailable,
   useCapabilities,
   useConfig,
@@ -230,16 +231,18 @@ export const RepoView = ({
         }
         menuItems={
           <>
-            <MenuItem
-              value="run-command"
-              onClick={async () => {
-                const { RunCommandModal } =
-                  await import("../operations/RunCommandModal");
-                showModal(<RunCommandModal repo={repo} />);
-              }}
-            >
-              {m.op_type_run_command()}
-            </MenuItem>
+            {hasSecurityCapability(capabilities, "run_command") && (
+              <MenuItem
+                value="run-command"
+                onClick={async () => {
+                  const { RunCommandModal } =
+                    await import("../operations/RunCommandModal");
+                  showModal(<RunCommandModal repo={repo} />);
+                }}
+              >
+                {m.op_type_run_command()}
+              </MenuItem>
+            )}
             {!isRustic && (
               <MenuItem value="unlock" onClick={handleUnlockNow}>
                 {m.repo_button_unlock()}
