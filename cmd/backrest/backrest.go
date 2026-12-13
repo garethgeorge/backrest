@@ -125,7 +125,9 @@ func runApp() {
 	secret.SetFilePathValidator(secPolicy.CheckSecretFilePath)
 	zap.L().Info("security policy active",
 		zap.String("profile", string(secPolicy.Profile())),
-		zap.Bool("seccomp_nofork_active", len(secPolicy.SandboxPrefix()) > 0),
+		zap.Bool("seccomp_nofork_active", secPolicy.SeccompActive()),
+		zap.Bool("landlock_active", secPolicy.LandlockActive()),
+		zap.Int("landlock_abi", security.LandlockABIVersion()),
 		zap.Strings("allowed_capabilities", secPolicy.AllowedCapabilities()),
 		zap.Strings("allowed_paths", secPolicy.AllowedPaths()),
 		zap.Strings("writable_paths", secPolicy.WritablePaths()),

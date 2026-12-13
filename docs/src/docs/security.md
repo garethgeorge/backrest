@@ -4,25 +4,16 @@ Backrest orchestrates `restic` (and optionally `rustic`) on your files and repos
 
 This guide documents Backrest's built-in security profiles, capability gates, flag/environment allowlists, Linux process sandboxing, operator-only path controls, Docker deployment hardening, and backend storage protections.
 
-## Security Architecture
+## How Security Policy Works
 
-Security policy in Backrest is controlled exclusively by the operator at startup via CLI flags or environment variables — it cannot be weakened or edited from the Web UI or stored in `config.json`.
+Security policy is set at startup via CLI flags or environment variables — it cannot be edited from the Web UI or weakened through `config.json`.
 
-Key layers of defense:
+At a high level, Backrest layers four protections:
 
-1. **Authentication & session binding:**
-   - Fresh installations default to requiring authentication in initial setup (`disabled: false`) until the operator explicitly chooses otherwise or creates user accounts.
-   - Password hashing (`HashPassword`) is rejected unless authentication is disabled, no users are configured yet, or the caller holds a valid session.
-   - Session JWTs are pinned to `HS256` and bind a password-hash fingerprint (`pwh` claim), so changing a user's password immediately invalidates all prior tokens for that user.
-2. **Download & multihost boundaries:**
-   - Download endpoints validate and symlink-resolve target paths so requests and archive entries cannot traverse outside the restore root or staging directory.
-   - Multihost peers granted only `PERMISSION_RECEIVE_SHARED_REPOS` have all `hooks` stripped from synced repository definitions on both sender and receiver, preventing an untrusted peer from injecting command or notification hooks.
-3. **Security profiles & unified policy enforcement:** Three built-in profiles (`permissive`, `hardened`, `strict`) govern 10 explicit capabilities. Policy checks are enforced consistently across:
-   - `ConfigStore` (`WriteGate` wrapping config updates, Web UI saves, and multihost sync mutations)
-   - Self-declaring hook handlers (`Handler.RequiredCapability()` enforced fail-closed at hook lookup)
-   - `RepoOrchestrator` / `EngineRegistry` right before engine construction, backup, restore, and `RunCommand` execution
-   - `${file:...}` secret expansion (`secret.SetFilePathValidator`)
-4. **OS no-fork sandbox & path confinement:** On Linux `amd64`/`arm64`, denying `unrestricted_flags` launches `restic`/`rustic` under a `seccomp-bpf` no-fork filter via `--sandbox-exec`. Combined with explicit allowlists/denylists, OS/Backrest exclusions, container mount auto-scoping, and pre-restore `os.Lstat` checks, this blocks arbitrary subprocess execution and out-of-scope file writes.
+1. **Authentication & sessions:** Fresh installations require authentication by default until you create users or explicitly disable it, and changing a user's password immediately invalidates their existing sessions.
+2. **Security profiles & capability gates:** Choose from three built-in profiles (`permissive`, `hardened`, or `strict`) and override individual capabilities as needed. Restrictions are enforced on both configuration changes (including Web UI saves and multihost sync) and execution time (backups, restores, hooks, and secret reads).
+3. **Path confinement & safe restores:** Restrict which directories can be backed up, browsed, or written to, with built-in exclusions for sensitive system and Backrest state directories. In Linux containers, Backrest automatically scopes access to your mounted volumes, and restores always require a new, non-existent target path so existing files cannot be overwritten.
+4. **Subprocess sandboxing & flag/env allowlists:** Under hardened profiles, custom engine flags and environment variables are restricted to safe allowlists. On Linux, `restic` and `rustic` run under Landlock filesystem confinement (read-only on backup sources, read-write only on cache, temporary storage, local repos, or a newly created empty restore target) and a kernel `seccomp-bpf` no-fork sandbox that blocks spawning child processes.
 
 ## Security Profiles
 
@@ -30,12 +21,14 @@ Configure the active profile with `--security-profile` or `BACKREST_SECURITY_PRO
 
 | Capability | `permissive` (default) | `hardened` (recommended) | `strict` | Controls |
 | --- | :---: | :---: | :---: | --- |
-| `command_hooks` | Allowed | **Denied** | **Denied** | Execution and Web UI creation of `Hook.ActionCommand` shell hooks |
+| `command_hooks` | Allowed | **Denied** | **Denied** | Execution and Web UI creation of command/shell hooks |
 | `notification_hooks` | Allowed | Allowed | **Denied** | Discord / Gotify / Slack / Shoutrrr / Healthchecks / Telegram hooks |
 | `docker_read` | Allowed | Allowed | **Denied** | Docker container discovery, `/events` watch, and container mount resolution |
-| `docker_write` | Allowed | **Denied** | **Denied** | `Hook.ActionDocker` container stop / start / pause / unpause lifecycle hooks |
-| `run_command` | Allowed | **Denied** | **Denied** | Arbitrary restic CLI subcommands via the `RunCommand` RPC and UI menu |
-| `unrestricted_flags` | Allowed | **Denied** | **Denied** | Arbitrary repo/backup CLI flags and external subprocess backends (`sftp:`, `rclone:`); also activates Linux `seccomp-bpf` no-fork sandbox when denied |
+| `docker_write` | Allowed | **Denied** | **Denied** | Docker container stop / start / pause / unpause lifecycle hooks |
+| `run_command` | Allowed | **Denied** | **Denied** | Arbitrary restic CLI subcommands via the Web UI "Run Command" menu and API |
+| `unrestricted_flags` | Allowed | **Denied** | **Denied** | Arbitrary repo/backup CLI flags and non-allowlisted OpenDAL backends |
+| `unsandboxed_exec` | Allowed | **Denied** | **Denied** | Disables Linux kernel sandboxing (`seccomp-bpf` no-fork filter and Landlock filesystem confinement) |
+| `subprocess_backends` | Allowed | **Denied** | **Denied** | Enables subprocess-spawning repository backends (`sftp:`, `rclone:`) while preserving Landlock filesystem confinement |
 | `unrestricted_env` | Allowed | **Denied** | **Denied** | Arbitrary repo environment variables (otherwise limited to allowlisted backend credentials & tuning variables) |
 | `file_secrets` | Allowed | **Denied** | **Denied** | Unrestricted `${file:...}` secret reads (restricted to `--secret-dirs` / `/run/secrets` / `$CREDENTIALS_DIRECTORY` when denied) |
 | `system_paths` | Allowed | **Denied** | **Denied** | Backing up `/proc`, `/sys`, `/dev`, `/etc/shadow`, Backrest state dirs, or filesystem root `/` |
@@ -64,12 +57,12 @@ All security settings follow Backrest's standard precedence: **CLI flag > enviro
 | `--denied-paths` | `BACKREST_DENIED_PATHS` | Comma-separated paths always denied (overrides `--allowed-paths` and `--writable-paths`) |
 | `--secret-dirs` | `BACKREST_SECRET_DIRS` | Extra directories permitted for `${file:...}` references when `file_secrets` is denied |
 
-Example: use `hardened` mode while opting in explicitly to `sftp:` / custom flags, and restrict backup/restore roots:
+Example: use `hardened` mode while opting in explicitly to `sftp:` with custom SSH flags (or omit `unrestricted_flags` if your `sftp:`/`rclone:` repo doesn't need custom CLI flags; Landlock filesystem confinement and no-fork on non-SFTP repos remain active), and restrict backup/restore roots:
 
 ```bash
 backrest \
   --security-profile=hardened \
-  --security-allow=unrestricted_flags \
+  --security-allow=subprocess_backends,unrestricted_flags \
   --allowed-paths=/srv/data,/restore \
   --writable-paths=/restore
 ```
@@ -77,26 +70,29 @@ backrest \
 ## Flag & Environment Allowlists and SFTP / Rclone
 
 When `unrestricted_flags` is denied (`hardened` and `strict` profiles):
-- Backrest parses `Repo.Flags` and `Plan.BackupFlags` with `shlex` and accepts only a safe allowlist of non-exec tuning/filtering flags (`--no-cache`, `--compression`, `--pack-size`, `--limit-upload`, `--limit-download`, `--one-file-system`, `--exclude-caches`, `--exclude`, `--iexclude`, `--glob`, `--iglob`, `--tag`, `--host`, `-o`/`--option` keys under `s3.`, `b2.`, `azure.`, `gs.`, `swift.`, `rest.`, `local.` excluding `.command`/`.program`/`.exec`/`.script`).
+- Backrest parses `Repo.Flags` and `Plan.BackupFlags` with `shlex` and accepts only a safe allowlist of non-exec tuning/filtering flags (`--no-cache`, `--compression`, `--pack-size`, `--limit-upload`, `--limit-download`, `--one-file-system`, `--exclude-caches`, `--exclude`, `--iexclude`, `--glob`, `--iglob`, `--tag`, `--host`, and single-pair `-o`/`--option` settings from an explicit allowlist of non-subprocess backend keys such as `s3.bucket-lookup`, `s3.connections`, `s3.region`, `s3.storage-class`, `azure.access-tier`, `b2.connections`, `gs.*`, `swift.connections`, `rest.connections`, and `local.connections` passed as separate `-o key=value` flags with scalar values). Space-separated value flags cannot take values starting with `-` (use `--flag=-value`).
 - Flags that read arbitrary files (`--password-file`, `--files-from`, `--exclude-file`, `--cacert`) or execute external commands (`--password-command`, `--key-command`, `-o sftp.args=...`, `-o sftp.command=...`, `-o rclone.program=...`) are rejected.
-- **`sftp:` and `rclone:` repositories** require `unrestricted_flags` because restic/rustic must spawn `ssh` or `rclone` subprocesses (which cannot run under the no-fork sandbox and expose OpenSSH option parsing such as `ProxyCommand`). Enable with `--security-allow=unrestricted_flags`.
+- **`sftp:` and `rclone:` repositories** require `subprocess_backends` (`--security-allow=subprocess_backends`) because `restic`/`rustic` must spawn `ssh` or `rclone` child processes. Only `sftp:` and `rclone:` repos omit the kernel no-fork filter (other repositories in the same instance keep it), and Linux Landlock filesystem confinement stays active and inherited by `ssh` and `rclone`. Adding custom flags like `-o sftp.args=...` or `-o rclone.program=...` also requires `unrestricted_flags`.
 - **`opendal:fs` / `opendal:local` repositories** (when rustic is enabled) require `OPENDAL_ROOT` to resolve inside `WritablePaths`.
 
 When `unrestricted_env` is denied:
 - Only allowlisted backend credential variables (such as `AWS_*` keys/endpoints/region, `B2_ACCOUNT_*`, `AZURE_ACCOUNT_*`, `GOOGLE_PROJECT_ID`, `GOOGLE_ACCESS_TOKEN`, `RESTIC_REST_*`, `OS_*`, safe `OPENDAL_*` except `OPENDAL_ROOT` on non-`fs` backends), `RESTIC_PASSWORD`/`RUSTIC_PASSWORD`, compression/concurrency/Go runtime tuning, proxy variables, and `TZ` are permitted. Dangerous overrides such as `RESTIC_PASSWORD_COMMAND`, `RESTIC_PASSWORD_FILE`, `RESTIC_REPOSITORY`, `LD_PRELOAD`, `PATH`, and `HOME` are rejected.
 
-## Linux `seccomp-bpf` No-Fork Sandbox
+## Linux Kernel Sandboxing (`seccomp-bpf` + Landlock)
 
-On Linux `amd64` and `arm64`, whenever `unrestricted_flags` is denied, Backrest launches every `restic` and `rustic` invocation through its built-in `--sandbox-exec` wrapper before `execve`:
+Whenever `unsandboxed_exec` is denied (the default under `hardened` and `strict`, even if `unrestricted_flags` or `subprocess_backends` is enabled), Backrest launches every `restic` and `rustic` invocation through its built-in `--sandbox-exec` wrapper before `execve`:
 
-1. Locks the wrapper OS thread (`runtime.LockOSThread()`).
-2. Sets `PR_SET_NO_NEW_PRIVS` so privileges can never be regained across `execve`.
-3. Installs a permanent `seccomp-bpf` syscall filter (`SECCOMP_MODE_FILTER`) that:
+1. **Locks the thread and sets `PR_SET_NO_NEW_PRIVS`:** Ensures privileges cannot be regained across `execve`.
+2. **Landlock filesystem confinement (Linux kernel ≥ 5.13, all architectures):** Applies a per-invocation, least-privilege filesystem ruleset before running the backup engine (skipped gracefully on older kernels where Landlock is unavailable):
+   - **Backups:** Backup source directories and files are mounted **read-only**; only an isolated per-invocation temp directory, the engine cache directory, and any local repository directory are writable. Backrest's own config/data directories are unreadable.
+   - **Restores:** Only an empty, newly created restore target directory (plus cache/temp) is writable — existing user files and backup source trees remain unreadable or strictly read-only.
+   - **Inherited by subprocesses:** Because Landlock rules cannot be dropped across `fork` or `execve`, `ssh` and `rclone` (for `subprocess_backends`) remain confined to the exact same read-only/restore-target filesystem boundary.
+3. **`seccomp-bpf` no-fork filter (Linux `amd64` and `arm64`, all non-`sftp:`/non-`rclone:` repos):** Installs a permanent syscall filter that:
    - Returns `ENOSYS` for `clone3` (forcing Go/libc to use `clone`)
    - Allows OS thread creation (`clone` with `CLONE_THREAD` set) so multi-threaded backup/prune operations run normally
    - Returns `EPERM` (`Operation not permitted`) for `fork`, `vfork`, `ptrace`, and any `clone` call without `CLONE_THREAD`
 
-Even if an allowlist bug or future engine flag attempts to spawn a child process, the Linux kernel refuses process creation.
+Even if an allowlist bug or external subprocess attempts to write outside the restore target or access Backrest internals, the Linux kernel refuses it.
 
 ## Path Controls & Container Auto-Scoping
 
@@ -109,7 +105,7 @@ When `system_paths` is denied (`hardened` and `strict` profiles), Backrest rejec
 
 Allowing a broad parent directory (for example `--allowed-paths=/etc`) grants subdirectories like `/etc/nginx` while keeping nested default exclusions such as `/etc/shadow` blocked unless `/etc/shadow` itself is explicitly listed.
 
-During restore, both the API layer (`Restore` RPC) and `RepoOrchestrator.Restore` right before invoking the backup binary verify `CheckWritablePath` and run `os.Lstat(target)` to ensure the destination is writable and does not already exist as a file, directory, or dangling symlink.
+During restore, Backrest verifies that the destination is inside a writable root and does not already exist as a file, directory, or symlink.
 
 ### Linux Container Mount Auto-Scoping
 When running inside a Linux container (`/.dockerenv`, `/run/.containerenv`, or container cgroup markers) with `unmounted_paths` denied:
@@ -122,7 +118,7 @@ When running inside a Linux container (`/.dockerenv`, `/run/.containerenv`, or c
 Combine `--security-profile=hardened` with container-level isolation:
 
 1. **Mount backup sources `:ro`:** Mount `/var/lib/docker/volumes` and host bind-mount trees read-only (`:ro`). Even if restic or a hook is compromised, it cannot modify your source data on disk.
-2. **Isolate restore destinations:** Provide a single writable mount such as `- ./restore:/restore` (ideally on a host filesystem mounted `nosuid,nodev`). Backrest never overwrites an existing file, directory, or symlink during restore (`os.Lstat` check).
+2. **Isolate restore destinations:** Provide a single writable mount such as `- ./restore:/restore` (ideally on a host filesystem mounted `nosuid,nodev`). Backrest never overwrites an existing file, directory, or symlink during restore.
 3. **Never mount `docker.sock:ro` expecting read-only safety:** Linux `:ro` bind mounts do not block `POST` calls over Unix domain sockets. Use a filtering socket proxy (`lscr.io/linuxserver/socket-proxy` or `tecnativa/docker-socket-proxy` with `CONTAINERS=1`, `EVENTS=1`, `INFO=1`, and `POST=0`), or switch to `--security-profile=strict` / omit `DOCKER_HOST` if you don't use container discovery. See [Docker Backups](/docs/docker-backups#recommended-docker-compose-setup) for a complete Compose template.
 4. **Bind to loopback or terminate TLS behind a reverse proxy:** Publish `"127.0.0.1:9898:9898"` rather than exposing Backrest directly on `0.0.0.0`. See [Reverse Proxy Examples](/cookbooks/reverse-proxy-examples).
 

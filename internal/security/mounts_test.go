@@ -74,3 +74,25 @@ func TestFilterUserMounts(t *testing.T) {
 		t.Fatalf("FilterUserMounts() = %#v, want %#v", got, want)
 	}
 }
+
+func TestDecodeMountinfoEscapes(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain", in: "/mnt/backups", want: "/mnt/backups"},
+		{name: "space", in: `/mnt/my\040backup`, want: "/mnt/my backup"},
+		{name: "tab and newline", in: `/mnt/a\011b\012c`, want: "/mnt/a\tb\nc"},
+		{name: "escaped backslash before 040", in: `/mnt/dir\134040name`, want: `/mnt/dir\040name`},
+		{name: "out of range octal stays literal", in: `/mnt/bad\400path`, want: `/mnt/bad\400path`},
+		{name: "short or non-octal stays literal", in: `/mnt/\12/\abc\08`, want: `/mnt/\12/\abc\08`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeMountinfoEscapes(tc.in); got != tc.want {
+				t.Fatalf("decodeMountinfoEscapes(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

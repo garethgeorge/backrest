@@ -15,8 +15,3 @@ func SeccompSupported() bool {
 func ApplyNoForkSeccomp() error {
 	return errSeccompUnsupported
 }
-
-// RunSandboxExec is unsupported on this platform.
-func RunSandboxExec(_ []string) error {
-	return errSeccompUnsupported
-}

@@ -4,8 +4,6 @@ package security
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"runtime"
 	"unsafe"
 
@@ -78,26 +76,4 @@ func ApplyNoForkSeccomp() error {
 		return fmt.Errorf("prctl PR_SET_SECCOMP: %w", err)
 	}
 	return nil
-}
-
-// RunSandboxExec locks the current OS thread, installs the seccomp no-fork filter,
-// and replaces the process image with args[0] (after optional "--" separator).
-func RunSandboxExec(args []string) error {
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
-	}
-	if len(args) == 0 || args[0] == "" {
-		return fmt.Errorf("usage: --sandbox-exec -- <command> [args...]")
-	}
-	targetPath, err := exec.LookPath(args[0])
-	if err != nil {
-		return fmt.Errorf("resolve target executable %q: %w", args[0], err)
-	}
-
-	runtime.LockOSThread()
-	if err := ApplyNoForkSeccomp(); err != nil {
-		runtime.UnlockOSThread()
-		return err
-	}
-	return unix.Exec(targetPath, args, os.Environ())
 }

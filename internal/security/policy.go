@@ -1,11 +1,11 @@
 package security
 
 import (
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -33,9 +33,11 @@ const (
 	CapNotificationHooks Capability = "notification_hooks"
 	CapDockerRead        Capability = "docker_read"
 	CapDockerWrite       Capability = "docker_write"
-	CapRunCommand        Capability = "run_command"
-	CapUnrestrictedFlags Capability = "unrestricted_flags"
-	CapUnrestrictedEnv   Capability = "unrestricted_env"
+	CapRunCommand         Capability = "run_command"
+	CapUnrestrictedFlags  Capability = "unrestricted_flags"
+	CapUnsandboxedExec    Capability = "unsandboxed_exec"
+	CapSubprocessBackends Capability = "subprocess_backends"
+	CapUnrestrictedEnv    Capability = "unrestricted_env"
 	CapFileSecrets       Capability = "file_secrets"
 	CapSystemPaths       Capability = "system_paths"
 	CapUnmountedPaths    Capability = "unmounted_paths"
@@ -48,6 +50,8 @@ var allCapabilities = []Capability{
 	CapDockerWrite,
 	CapRunCommand,
 	CapUnrestrictedFlags,
+	CapUnsandboxedExec,
+	CapSubprocessBackends,
 	CapUnrestrictedEnv,
 	CapFileSecrets,
 	CapSystemPaths,
@@ -68,9 +72,11 @@ var profileDefaults = map[Profile]map[Capability]bool{
 		CapNotificationHooks: true,
 		CapDockerRead:        true,
 		CapDockerWrite:       true,
-		CapRunCommand:        true,
-		CapUnrestrictedFlags: true,
-		CapUnrestrictedEnv:   true,
+		CapRunCommand:         true,
+		CapUnrestrictedFlags:  true,
+		CapUnsandboxedExec:    true,
+		CapSubprocessBackends: true,
+		CapUnrestrictedEnv:    true,
 		CapFileSecrets:       true,
 		CapSystemPaths:       true,
 		CapUnmountedPaths:    true,
@@ -80,9 +86,11 @@ var profileDefaults = map[Profile]map[Capability]bool{
 		CapNotificationHooks: true,
 		CapDockerRead:        true,
 		CapDockerWrite:       false,
-		CapRunCommand:        false,
-		CapUnrestrictedFlags: false,
-		CapUnrestrictedEnv:   false,
+		CapRunCommand:         false,
+		CapUnrestrictedFlags:  false,
+		CapUnsandboxedExec:    false,
+		CapSubprocessBackends: false,
+		CapUnrestrictedEnv:    false,
 		CapFileSecrets:       false,
 		CapSystemPaths:       false,
 		CapUnmountedPaths:    false,
@@ -92,9 +100,11 @@ var profileDefaults = map[Profile]map[Capability]bool{
 		CapNotificationHooks: false,
 		CapDockerRead:        false,
 		CapDockerWrite:       false,
-		CapRunCommand:        false,
-		CapUnrestrictedFlags: false,
-		CapUnrestrictedEnv:   false,
+		CapRunCommand:         false,
+		CapUnrestrictedFlags:  false,
+		CapUnsandboxedExec:    false,
+		CapSubprocessBackends: false,
+		CapUnrestrictedEnv:    false,
 		CapFileSecrets:       false,
 		CapSystemPaths:       false,
 		CapUnmountedPaths:    false,
@@ -361,14 +371,80 @@ func (p *Policy) WritablePaths() []string { return slices.Clone(p.writablePaths)
 func (p *Policy) DeniedPaths() []string   { return slices.Clone(p.explicitDenied) }
 func (p *Policy) SecretDirs() []string    { return slices.Clone(p.secretDirs) }
 
-// SandboxPrefix returns the command wrapper prefix for launching backup engines
-// inside the OS-level no-fork sandbox when CapUnrestrictedFlags is denied and the
-// platform supports seccomp-bpf filtering.
-func (p *Policy) SandboxPrefix() []string {
-	if p == nil || p.Allows(CapUnrestrictedFlags) || p.sandboxBinPath == "" || !SeccompSupported() {
+// SandboxSpec describes per-invocation kernel sandbox parameters for a repository engine process.
+type SandboxSpec struct {
+	AllowFork bool
+	ROPaths   []string
+	RWPaths   []string
+}
+
+// SeccompActive reports whether policy enables the Linux seccomp-bpf no-fork filter.
+func (p *Policy) SeccompActive() bool {
+	return p != nil && !p.Allows(CapUnsandboxedExec) && p.sandboxBinPath != "" && SeccompSupported()
+}
+
+// LandlockActive reports whether policy enables Linux Landlock filesystem confinement.
+func (p *Policy) LandlockActive() bool {
+	return p != nil && !p.Allows(CapUnsandboxedExec) && p.sandboxBinPath != "" && LandlockSupported()
+}
+
+func dedupNonEmptyPaths(paths []string) []string {
+	if len(paths) == 0 {
 		return nil
 	}
-	return []string{p.sandboxBinPath, "--sandbox-exec", "--"}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		cleaned := filepath.Clean(raw)
+		if _, ok := seen[cleaned]; ok {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		out = append(out, cleaned)
+	}
+	return out
+}
+
+// BuildSandboxPrefix returns the `--sandbox-exec` wrapper prefix for a single
+// repository command invocation, combining seccomp no-fork (unless AllowFork is true)
+// and Landlock filesystem confinement when supported and enabled by policy.
+func (p *Policy) BuildSandboxPrefix(spec SandboxSpec) []string {
+	if p == nil || p.Allows(CapUnsandboxedExec) || p.sandboxBinPath == "" {
+		return nil
+	}
+	useNoFork := !spec.AllowFork && SeccompSupported()
+	useLandlock := LandlockSupported()
+	if !useNoFork && !useLandlock {
+		return nil
+	}
+	args := []string{p.sandboxBinPath, "--sandbox-exec"}
+	if useNoFork {
+		args = append(args, "--no-fork")
+	}
+	if useLandlock {
+		args = append(args, "--landlock")
+		for _, rw := range dedupNonEmptyPaths(spec.RWPaths) {
+			args = append(args, "--rw", rw)
+		}
+		roAll := make([]string, 0, len(spec.ROPaths)+len(p.secretDirs))
+		roAll = append(roAll, spec.ROPaths...)
+		roAll = append(roAll, p.secretDirs...)
+		for _, ro := range dedupNonEmptyPaths(roAll) {
+			args = append(args, "--ro", ro)
+		}
+	}
+	args = append(args, "--")
+	return args
+}
+
+// SandboxPrefix returns the default `--sandbox-exec` command wrapper prefix when
+// CapUnsandboxedExec is denied and kernel sandboxing is supported.
+func (p *Policy) SandboxPrefix() []string {
+	return p.BuildSandboxPrefix(SandboxSpec{})
 }
 
 func (p *Policy) newViolation(cap Capability, msg, hint string) error {
@@ -550,6 +626,48 @@ func isOpenDALLocalURI(uri string) bool {
 	return ok && isOpenDALLocalService(svc)
 }
 
+// IsSubprocessBackendURI reports whether uri uses a repository backend (sftp: or rclone:)
+// that requires the backup engine binary to spawn helper subprocesses (ssh / rclone).
+func IsSubprocessBackendURI(uri string) bool {
+	lower := strings.ToLower(strings.TrimSpace(uri))
+	return strings.HasPrefix(lower, "sftp:") || strings.HasPrefix(lower, "rclone:")
+}
+
+// LocalRepoRoot returns the local filesystem root directory backing uri (or ""
+// if uri targets a remote backend such as s3:, rest:, or sftp:).
+func LocalRepoRoot(uri string, envVars []string) string {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" || IsSubprocessBackendURI(trimmed) {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if svc, isOpenDAL := parseOpenDALService(trimmed); isOpenDAL {
+		if !isOpenDALLocalService(svc) {
+			return ""
+		}
+		var root string
+		for _, e := range envVars {
+			k, v, ok := strings.Cut(e, "=")
+			if ok && strings.TrimSpace(k) == "OPENDAL_ROOT" {
+				root = strings.TrimSpace(v)
+			}
+		}
+		if root == "" {
+			root = strings.TrimSpace(os.Getenv("OPENDAL_ROOT"))
+		}
+		return root
+	}
+	if strings.HasPrefix(lower, "local:") {
+		return strings.TrimSpace(trimmed[len("local:"):])
+	}
+	for _, scheme := range remoteRepoSchemes {
+		if strings.HasPrefix(lower, scheme) {
+			return ""
+		}
+	}
+	return trimmed
+}
+
 func (p *Policy) checkRepoURI(uri string, envVars []string) error {
 	if p == nil {
 		return nil
@@ -560,12 +678,12 @@ func (p *Policy) checkRepoURI(uri string, envVars []string) error {
 	}
 	lower := strings.ToLower(trimmed)
 
-	if strings.HasPrefix(lower, "sftp:") || strings.HasPrefix(lower, "rclone:") {
-		if !p.Allows(CapUnrestrictedFlags) {
+	if IsSubprocessBackendURI(trimmed) {
+		if !p.Allows(CapSubprocessBackends) {
 			return p.newViolation(
-				CapUnrestrictedFlags,
-				fmt.Sprintf("repository URI %q requires external subprocess execution (ssh/rclone), which is disabled under security profile %q", trimmed, p.profile),
-				allowCapabilityHint(CapUnrestrictedFlags),
+				CapSubprocessBackends,
+				fmt.Sprintf("repository URI %q requires external subprocess backend (ssh/rclone), which is disabled under security profile %q", trimmed, p.profile),
+				allowCapabilityHint(CapSubprocessBackends),
 			)
 		}
 		return nil
@@ -679,69 +797,74 @@ var allowedValueFlags = map[string]bool{
 	"--keep-marked":         true,
 }
 
-var allowedOptionPrefixes = []string{
-	"s3.",
-	"b2.",
-	"azure.",
-	"gs.",
-	"swift.",
-	"rest.",
-	"local.",
+// allowedOptionKeys enumerates the non-subprocess backend keys from `restic options`
+// permitted under CapUnrestrictedFlags=false (explicitly excluding sftp.*, rclone.*,
+// and s3.unsafe-anonymous-auth).
+var allowedOptionKeys = map[string]bool{
+	// S3
+	"s3.bucket-lookup":     true,
+	"s3.connections":       true,
+	"s3.disable-dualstack": true,
+	"s3.enable-restore":    true,
+	"s3.layout":            true,
+	"s3.list-objects-v1":   true,
+	"s3.region":            true,
+	"s3.restore-days":      true,
+	"s3.restore-tier":      true,
+	"s3.restore-timeout":   true,
+	"s3.retries":           true,
+	"s3.storage-class":     true,
+
+	// Azure
+	"azure.access-tier": true,
+	"azure.connections": true,
+
+	// Backblaze B2
+	"b2.connections": true,
+
+	// Google Cloud Storage
+	"gs.connections": true,
+	"gs.region":      true,
+
+	// OpenStack Swift
+	"swift.connections": true,
+
+	// REST server & local
+	"rest.connections":  true,
+	"local.connections": true,
 }
 
-var dangerousOptionKeySuffixes = []string{
-	".command",
-	".program",
-	".exec",
-	".script",
+// safeOptionValueRe restricts -o/--option values to a single unquoted scalar token
+// (no commas, whitespace, quotes, or newlines), eliminating pflag CSV parser differentials.
+var safeOptionValueRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func (p *Policy) flagViolation(format string, args ...any) error {
+	return p.newViolation(CapUnrestrictedFlags, fmt.Sprintf(format, args...), allowCapabilityHint(CapUnrestrictedFlags))
 }
 
-func (p *Policy) checkOptionSegments(rawOpt string) error {
-	var segments []string
-	if rawOpt == "" {
-		return p.newViolation(CapUnrestrictedFlags, fmt.Sprintf("empty backend --option flag under security profile %q", p.profile), allowCapabilityHint(CapUnrestrictedFlags))
+func (p *Policy) checkOptionFlag(rawOpt string) error {
+	key, val, ok := strings.Cut(rawOpt, "=")
+	if !ok {
+		return p.flagViolation("backend option %q must be in key=value form under security profile %q", rawOpt, p.profile)
 	}
-	r := csv.NewReader(strings.NewReader(rawOpt))
-	r.FieldsPerRecord = -1
-	if fields, err := r.Read(); err == nil {
-		segments = fields
-	} else {
-		segments = strings.Split(rawOpt, ",")
+	key = strings.ToLower(key)
+	if !allowedOptionKeys[key] {
+		return p.flagViolation("backend option %q is not allowlisted under security profile %q", key, p.profile)
 	}
-	for _, seg := range segments {
-		seg = strings.TrimSpace(seg)
-		key, _, hasEq := strings.Cut(seg, "=")
-		key = strings.ToLower(strings.TrimSpace(key))
-		if !hasEq || key == "" {
-			return p.newViolation(
-				CapUnrestrictedFlags,
-				fmt.Sprintf("invalid backend option %q is denied under security profile %q", seg, p.profile),
-				allowCapabilityHint(CapUnrestrictedFlags),
-			)
-		}
-		prefixAllowed := false
-		for _, pref := range allowedOptionPrefixes {
-			if strings.HasPrefix(key, pref) {
-				prefixAllowed = true
-				break
-			}
-		}
-		suffixBlocked := false
-		for _, suf := range dangerousOptionKeySuffixes {
-			if strings.HasSuffix(key, suf) {
-				suffixBlocked = true
-				break
-			}
-		}
-		if !prefixAllowed || suffixBlocked {
-			return p.newViolation(
-				CapUnrestrictedFlags,
-				fmt.Sprintf("backend option %q is not allowlisted under security profile %q", key, p.profile),
-				allowCapabilityHint(CapUnrestrictedFlags),
-			)
-		}
+	if !safeOptionValueRe.MatchString(val) {
+		return p.flagViolation("backend option %q has disallowed value %q under security profile %q (pass each option as a separate -o key=value flag)", key, val, p.profile)
 	}
 	return nil
+}
+
+func extractInlineOption(tok string) (string, bool) {
+	if optVal, ok := strings.CutPrefix(tok, "--option="); ok {
+		return optVal, true
+	}
+	if optVal, ok := strings.CutPrefix(tok, "-o"); ok && optVal != "" {
+		return optVal, true
+	}
+	return "", false
 }
 
 func (p *Policy) checkFlags(rawFlags []string, kind string) error {
@@ -755,11 +878,7 @@ func (p *Policy) checkFlags(rawFlags []string, kind string) error {
 		}
 		args, err := shlex.Split(raw)
 		if err != nil {
-			return p.newViolation(
-				CapUnrestrictedFlags,
-				fmt.Sprintf("malformed %s flag %q (%v) rejected under security profile %q", kind, raw, err, p.profile),
-				allowCapabilityHint(CapUnrestrictedFlags),
-			)
+			return p.flagViolation("malformed %s flag %q (%v) rejected under security profile %q", kind, raw, err, p.profile)
 		}
 		tokens = append(tokens, args...)
 	}
@@ -769,61 +888,40 @@ func (p *Policy) checkFlags(rawFlags []string, kind string) error {
 		if allowedBoolFlags[tok] {
 			continue
 		}
-		if optVal, ok := strings.CutPrefix(tok, "--option="); ok {
-			if err := p.checkOptionSegments(optVal); err != nil {
+		if optVal, ok := extractInlineOption(tok); ok {
+			if err := p.checkOptionFlag(optVal); err != nil {
 				return err
 			}
 			continue
 		}
 		if tok == "--option" || tok == "-o" {
 			if i+1 >= len(tokens) {
-				return p.newViolation(
-					CapUnrestrictedFlags,
-					fmt.Sprintf("%s flag %q is missing a value under security profile %q", kind, tok, p.profile),
-					allowCapabilityHint(CapUnrestrictedFlags),
-				)
+				return p.flagViolation("%s flag %q is missing a value under security profile %q", kind, tok, p.profile)
 			}
 			i++
-			if err := p.checkOptionSegments(tokens[i]); err != nil {
+			if err := p.checkOptionFlag(tokens[i]); err != nil {
 				return err
 			}
 			continue
 		}
-		if optVal, ok := strings.CutPrefix(tok, "-o"); ok && optVal != "" {
-			if err := p.checkOptionSegments(optVal); err != nil {
-				return err
-			}
-			continue
-		}
-
-		// Check long/short value flags as "--flag=val" or "--flag val"
 		if name, _, hasEq := strings.Cut(tok, "="); hasEq {
-			if allowedValueFlags[name] {
-				continue
+			if !allowedValueFlags[name] {
+				return p.flagViolation("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile)
 			}
-			return p.newViolation(
-				CapUnrestrictedFlags,
-				fmt.Sprintf("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile),
-				allowCapabilityHint(CapUnrestrictedFlags),
-			)
+			continue
 		}
 		if allowedValueFlags[tok] {
 			if i+1 >= len(tokens) {
-				return p.newViolation(
-					CapUnrestrictedFlags,
-					fmt.Sprintf("%s flag %q is missing a value under security profile %q", kind, tok, p.profile),
-					allowCapabilityHint(CapUnrestrictedFlags),
-				)
+				return p.flagViolation("%s flag %q is missing a value under security profile %q", kind, tok, p.profile)
+			}
+			val := tokens[i+1]
+			if strings.HasPrefix(val, "-") {
+				return p.flagViolation("%s flag %q value %q cannot start with '-' under security profile %q (use %s=%s instead)", kind, tok, val, p.profile, tok, val)
 			}
 			i++
 			continue
 		}
-
-		return p.newViolation(
-			CapUnrestrictedFlags,
-			fmt.Sprintf("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile),
-			allowCapabilityHint(CapUnrestrictedFlags),
-		)
+		return p.flagViolation("%s flag %q is not allowlisted under security profile %q", kind, tok, p.profile)
 	}
 	return nil
 }

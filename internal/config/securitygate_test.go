@@ -106,7 +106,7 @@ func TestSecurityPolicyStore_WriteGate(t *testing.T) {
 			},
 		},
 		{
-			name: "disallow sftp repo without unrestricted_flags",
+			name: "disallow sftp repo without subprocess_backends",
 			mutate: func(c *v1.Config) {
 				c.Repos = append(c.Repos, &v1.Repo{
 					Id:       "sftp-repo",

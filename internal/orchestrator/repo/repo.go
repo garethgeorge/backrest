@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -222,17 +223,19 @@ func NewRepoOrchestratorWithPolicy(cfg *v1.Config, repoConfig *v1.Repo, engine E
 	}
 
 	var client RepoClient
-	sandboxPrefix := policy.SandboxPrefix()
 	switch engine {
 	case EngineRustic:
-		client, err = newRusticClient(expandedRepo, binPath, sandboxPrefix)
+		client, err = newRusticClient(expandedRepo, binPath)
 	case EngineRestic:
-		client, err = newResticClient(expandedRepo, binPath, sandboxPrefix)
+		client, err = newResticClient(expandedRepo, binPath)
 	default:
 		return nil, fmt.Errorf("unsupported repo engine %q", engine)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if policy != nil {
+		client = newSandboxedRepoClient(client, policy, engine, expandedRepo)
 	}
 
 	return &RepoOrchestrator{
@@ -270,7 +273,7 @@ func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) 
 		return "", nil
 	}
 	if r.securityPolicy != nil {
-		if err := r.securityPolicy.RequireCapability(security.CapUnrestrictedFlags, "SFTP probe requires unrestricted external subprocess execution"); err != nil {
+		if err := r.securityPolicy.RequireCapability(security.CapSubprocessBackends, "SFTP probe requires external SSH subprocess execution"); err != nil {
 			return "", err
 		}
 	}
@@ -640,6 +643,15 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 		if _, err := os.Lstat(target); err == nil {
 			return nil, fmt.Errorf("target directory %q already exists", target)
 		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return nil, fmt.Errorf("create restore parent directory for %q: %w", target, err)
+		}
+		if err := os.Mkdir(target, 0755); err != nil {
+			if os.IsExist(err) {
+				return nil, fmt.Errorf("target directory %q already exists", target)
+			}
+			return nil, fmt.Errorf("create restore target %q: %w", target, err)
+		}
 	}
 
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
@@ -654,6 +666,9 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 		}
 	}, opts...)
 	if err != nil {
+		if r.securityPolicy != nil {
+			_ = os.Remove(target)
+		}
 		return nil, fmt.Errorf("restore snapshot %q for repo %v: %w", snapshotId, r.repoConfig.Id, err)
 	}
 

@@ -46,6 +46,8 @@ func TestNewPolicy_ProfilesAndOverrides(t *testing.T) {
 			CapDockerWrite,
 			CapRunCommand,
 			CapUnrestrictedFlags,
+			CapUnsandboxedExec,
+			CapSubprocessBackends,
 			CapUnrestrictedEnv,
 			CapFileSecrets,
 			CapSystemPaths,
@@ -211,8 +213,8 @@ func TestPolicy_PathRestrictionsAndExclusions(t *testing.T) {
 	if err := p.CheckLocalRepoURI("rest:https://rest.example.com/repo"); err != nil {
 		t.Fatalf("expected remote rest URI allowed: %v", err)
 	}
-	if err := p.CheckLocalRepoURI("sftp:user@host:/etc/repo"); !errors.Is(err, ErrPolicyViolation) {
-		t.Fatalf("expected sftp URI rejected under hardened without unrestricted_flags, got: %v", err)
+	if err := p.CheckLocalRepoURI("sftp:user@host:/etc/repo"); !errors.Is(err, ErrPolicyViolation) || !strings.Contains(err.Error(), "subprocess_backends") {
+		t.Fatalf("expected sftp URI rejected under hardened without subprocess_backends, got: %v", err)
 	}
 	if err := p.CheckLocalRepoURI(filepath.Join(restoreDir, "repo")); err != nil {
 		t.Fatalf("expected local repo under writable root allowed: %v", err)
@@ -431,11 +433,15 @@ func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
 			"--compression max",
 			"--pack-size=64",
 			"-o s3.connections=8",
-			"--option=b2.connections=4,s3.layout=default",
+			"--option=b2.connections=4",
+			"-o s3.layout=default",
+			"-os3.bucket-lookup=path",
+			"--option=s3.storage-class=STANDARD_IA",
 			"-x",
 			"-vv",
 			"--exclude-caches",
 			`--exclude "*.tmp"`,
+			"--exclude=-leading-dash.tmp",
 		}
 		if err := pHardened.CheckRepoFlags(safeFlags); err != nil {
 			t.Fatalf("expected safe repo flags allowed: %v", err)
@@ -455,6 +461,16 @@ func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
 			"-o sftp.args='-o ProxyCommand=id'",
 			"-o sftp.command=sh",
 			"-o rclone.program=/bin/sh",
+			"--option=b2.connections=4,s3.layout=default",
+			"-o s3.unsafe-anonymous-auth=true",
+			"-o s3.unknown=1",
+			"-o s3.connections='8,sftp.command=sh'",
+			"-o s3.region='us east'",
+			"-o =8",
+			"--exclude --password-command=id",
+			"--tag -foo",
+			"--exclude",
+			"-o",
 			"-r /etc/repo",
 			"--unknown-flag",
 		}
@@ -510,11 +526,12 @@ func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
 		}
 	})
 
-	t.Run("CheckRepo handles sftp, rclone, opendal:s3, and opendal:fs", func(t *testing.T) {
+	t.Run("CheckRepo handles sftp, rclone, opendal:s3, and opendal:fs, and keeps unrestricted_flags, subprocess_backends, and unsandboxed_exec independent", func(t *testing.T) {
 		for _, uri := range []string{"sftp:user@host:/repo", "rclone:remote:path"} {
 			err := pHardened.CheckRepo(&v1.Repo{Id: "r", Uri: uri})
-			if !errors.Is(err, ErrPolicyViolation) {
-				t.Fatalf("expected %q denied without unrestricted_flags, got %v", uri, err)
+			var pe *PolicyError
+			if !errors.Is(err, ErrPolicyViolation) || !errors.As(err, &pe) || pe.Capability != CapSubprocessBackends {
+				t.Fatalf("expected %q denied without subprocess_backends, got %v", uri, err)
 			}
 		}
 
@@ -538,7 +555,26 @@ func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
 			t.Fatalf("expected opendal:fs inside writableDir allowed: %v", err)
 		}
 
-		pWithUnrestrictedFlags, err := NewPolicy(Config{
+		expectedDefaultSandboxPrefix := func(p *Policy) []string {
+			want := []string{"/usr/local/bin/backrest", "--sandbox-exec"}
+			if SeccompSupported() {
+				want = append(want, "--no-fork")
+			}
+			if LandlockSupported() {
+				want = append(want, "--landlock")
+				for _, sd := range p.SecretDirs() {
+					want = append(want, "--ro", sd)
+				}
+			}
+			if !SeccompSupported() && !LandlockSupported() {
+				return nil
+			}
+			return append(want, "--")
+		}
+
+		// With only unrestricted_flags enabled: custom CLI flags pass, kernel sandboxing remains active,
+		// and subprocess-spawning repos (sftp/rclone) are still rejected.
+		pFlagsOnly, err := NewPolicy(Config{
 			Profile:        "hardened",
 			Allow:          []string{string(CapUnrestrictedFlags)},
 			SandboxBinPath: "/usr/local/bin/backrest",
@@ -547,24 +583,101 @@ func TestPolicy_FlagsEnvRepoAndCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pWithUnrestrictedFlags.CheckRepo(&v1.Repo{Id: "sftp-ok", Uri: "sftp:user@host:/repo"}); err != nil {
-			t.Fatalf("expected sftp allowed when unrestricted_flags enabled: %v", err)
+		if err := pFlagsOnly.CheckRepoFlags([]string{"--cacert=/tmp/ca.pem"}); err != nil {
+			t.Fatalf("expected custom CLI flags allowed with unrestricted_flags: %v", err)
 		}
-		if pref := pWithUnrestrictedFlags.SandboxPrefix(); len(pref) != 0 {
-			t.Fatalf("expected nil SandboxPrefix when unrestricted_flags enabled (sftp/rclone need fork), got %v", pref)
+		if pref, want := pFlagsOnly.SandboxPrefix(), expectedDefaultSandboxPrefix(pFlagsOnly); !reflect.DeepEqual(pref, want) {
+			t.Fatalf("SandboxPrefix with unrestricted_flags only = %v, want %v", pref, want)
 		}
-		pSandboxed, err := NewPolicy(Config{
+		for _, uri := range []string{"sftp:user@host:/repo", "rclone:remote:path"} {
+			var pe *PolicyError
+			err := pFlagsOnly.CheckRepo(&v1.Repo{Id: "subproc-denied", Uri: uri})
+			if !errors.Is(err, ErrPolicyViolation) || !errors.As(err, &pe) || pe.Capability != CapSubprocessBackends {
+				t.Fatalf("expected %q denied with unrestricted_flags only, got %v", uri, err)
+			}
+		}
+
+		// With only subprocess_backends enabled: plain sftp/rclone pass, seccomp + Landlock remain active
+		// for normal commands, and AllowFork omits --no-fork while keeping Landlock active.
+		pSubprocOnly, err := NewPolicy(Config{
 			Profile:        "hardened",
+			Allow:          []string{string(CapSubprocessBackends)},
+			SecretDirs:     []string{"/run/secrets"},
 			SandboxBinPath: "/usr/local/bin/backrest",
 			DetectMounts:   noMounts,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if SeccompSupported() {
-			if pref := pSandboxed.SandboxPrefix(); !reflect.DeepEqual(pref, []string{"/usr/local/bin/backrest", "--sandbox-exec", "--"}) {
-				t.Fatalf("expected SandboxPrefix when seccomp supported and unrestricted_flags denied, got %v", pref)
+		for _, uri := range []string{"sftp:user@host:/repo", "rclone:remote:path"} {
+			if err := pSubprocOnly.CheckRepo(&v1.Repo{Id: "subproc-ok", Uri: uri}); err != nil {
+				t.Fatalf("expected plain %q allowed with subprocess_backends: %v", uri, err)
 			}
+		}
+		for _, bad := range [][]string{{"--password-command=id"}, {"-o sftp.args='-p 2222'"}} {
+			var pe *PolicyError
+			err := pSubprocOnly.CheckRepo(&v1.Repo{Id: "sftp-bad-flag", Uri: "sftp:user@host:/repo", Flags: bad})
+			if !errors.Is(err, ErrPolicyViolation) || !errors.As(err, &pe) || pe.Capability != CapUnrestrictedFlags {
+				t.Fatalf("expected flags %v rejected without unrestricted_flags, got %v", bad, err)
+			}
+		}
+		forkPref := pSubprocOnly.BuildSandboxPrefix(SandboxSpec{
+			AllowFork: true,
+			ROPaths:   []string{"/data", "/data"},
+			RWPaths:   []string{"/tmp/job"},
+		})
+		if LandlockSupported() {
+			wantForkPref := []string{
+				"/usr/local/bin/backrest", "--sandbox-exec", "--landlock",
+				"--rw", "/tmp/job",
+				"--ro", "/data",
+				"--ro", "/run/secrets",
+				"--",
+			}
+			if !reflect.DeepEqual(forkPref, wantForkPref) {
+				t.Fatalf("BuildSandboxPrefix(AllowFork=true) = %v, want %v", forkPref, wantForkPref)
+			}
+		} else if len(forkPref) != 0 {
+			t.Fatalf("expected empty forkPref without Landlock, got %v", forkPref)
+		}
+		noForkPref := pSubprocOnly.BuildSandboxPrefix(SandboxSpec{AllowFork: false})
+		if SeccompSupported() && !slices.Contains(noForkPref, "--no-fork") {
+			t.Fatalf("expected --no-fork when AllowFork=false, got %v", noForkPref)
+		}
+
+		// With unsandboxed_exec enabled: kernel sandbox is disabled, while subprocess_backends & flags remain gated.
+		pUnsandboxed, err := NewPolicy(Config{
+			Profile:        "hardened",
+			Allow:          []string{string(CapUnsandboxedExec)},
+			SandboxBinPath: "/usr/local/bin/backrest",
+			DetectMounts:   noMounts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pref := pUnsandboxed.SandboxPrefix(); len(pref) != 0 {
+			t.Fatalf("expected nil SandboxPrefix when unsandboxed_exec enabled, got %v", pref)
+		}
+		if err := pUnsandboxed.CheckRepo(&v1.Repo{Id: "sftp-still-gated", Uri: "sftp:user@host:/repo"}); !errors.Is(err, ErrPolicyViolation) {
+			t.Fatalf("expected sftp still denied without subprocess_backends, got %v", err)
+		}
+
+		// subprocess_backends + unrestricted_flags permits sftp with custom -o sftp.args flags.
+		pBoth, err := NewPolicy(Config{
+			Profile:        "hardened",
+			Allow:          []string{string(CapSubprocessBackends), string(CapUnrestrictedFlags)},
+			SandboxBinPath: "/usr/local/bin/backrest",
+			DetectMounts:   noMounts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pBoth.CheckRepo(&v1.Repo{
+			Id:    "sftp-custom",
+			Uri:   "sftp:user@host:/repo",
+			Flags: []string{"-o sftp.args='-p 2222'"},
+		}); err != nil {
+			t.Fatalf("expected sftp with custom flags allowed when both capabilities enabled: %v", err)
 		}
 	})
 

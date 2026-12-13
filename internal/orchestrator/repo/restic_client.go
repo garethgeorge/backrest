@@ -17,7 +17,7 @@ type resticClient struct {
 
 var _ RepoClient = &resticClient{}
 
-func newResticClient(repoConfig *v1.Repo, resticPath string, sandboxPrefix []string) (*resticClient, error) {
+func newResticClient(repoConfig *v1.Repo, resticPath string) (*resticClient, error) {
 	opts := []restic.GenericOption{restic.WithEnviron()}
 
 	if p := repoConfig.GetPassword(); p != "" {
@@ -51,9 +51,6 @@ func newResticClient(repoConfig *v1.Repo, resticPath string, sandboxPrefix []str
 		return nil, fmt.Errorf("resolve command prefix: %w", err)
 	}
 	opts = append(opts, extraOpts...)
-	if len(sandboxPrefix) > 0 {
-		opts = append(opts, restic.WithPrefixCommand(sandboxPrefix...))
-	}
 
 	return &resticClient{
 		repo: restic.NewRepo(resticPath, uri, opts...),
@@ -67,6 +64,9 @@ func passthroughGenericOpts(o CommandOpts) []restic.GenericOption {
 	}
 	if len(o.ExtraEnv) > 0 {
 		opts = append(opts, restic.WithEnv(o.ExtraEnv...))
+	}
+	if len(o.PrefixCmd) > 0 {
+		opts = append(opts, restic.WithPrefixCommand(o.PrefixCmd...))
 	}
 	return opts
 }

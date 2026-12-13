@@ -53,6 +53,7 @@ type CommandOpts struct {
 	SnapshotPath          string
 	ExtraFlags            []string
 	ExtraEnv              []string
+	PrefixCmd             []string
 }
 
 // Option configures CommandOpts for a RepoClient invocation.
@@ -158,6 +159,14 @@ func WithFlags(flags ...string) Option {
 func WithEnv(env ...string) Option {
 	return func(o *CommandOpts) {
 		o.ExtraEnv = append(o.ExtraEnv, env...)
+	}
+}
+
+// WithPrefixCommand prepends a wrapper executable and arguments (e.g. sandbox-exec)
+// before the underlying engine binary for an individual command invocation.
+func WithPrefixCommand(prefix ...string) Option {
+	return func(o *CommandOpts) {
+		o.PrefixCmd = append(o.PrefixCmd, prefix...)
 	}
 }
 

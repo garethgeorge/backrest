@@ -5,7 +5,9 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -145,20 +147,11 @@ func hasROOption(opts string) bool {
 	return false
 }
 
+var mountinfoEscapeRe = regexp.MustCompile(`\\[0-3][0-7]{2}`)
+
 func decodeMountinfoEscapes(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+3 < len(s) &&
-			s[i+1] >= '0' && s[i+1] <= '7' &&
-			s[i+2] >= '0' && s[i+2] <= '7' &&
-			s[i+3] >= '0' && s[i+3] <= '7' {
-			val := ((s[i+1] - '0') << 6) | ((s[i+2] - '0') << 3) | (s[i+3] - '0')
-			b.WriteByte(val)
-			i += 3
-			continue
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
+	return mountinfoEscapeRe.ReplaceAllStringFunc(s, func(m string) string {
+		v, _ := strconv.ParseUint(m[1:], 8, 8)
+		return string([]byte{byte(v)})
+	})
 }
