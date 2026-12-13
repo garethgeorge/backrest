@@ -2719,12 +2719,13 @@ func (x *Hook_Healthchecks) GetTemplate() string {
 }
 
 type Hook_Telegram struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BotToken      string                 `protobuf:"bytes,1,opt,name=bot_token,json=botToken,proto3" json:"bot_token,omitempty"`
-	ChatId        string                 `protobuf:"bytes,2,opt,name=chat_id,json=chatId,proto3" json:"chat_id,omitempty"`
-	Template      string                 `protobuf:"bytes,3,opt,name=template,proto3" json:"template,omitempty"` // template for the message text.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	BotToken            string                 `protobuf:"bytes,1,opt,name=bot_token,json=botToken,proto3" json:"bot_token,omitempty"`
+	ChatId              string                 `protobuf:"bytes,2,opt,name=chat_id,json=chatId,proto3" json:"chat_id,omitempty"`
+	Template            string                 `protobuf:"bytes,3,opt,name=template,proto3" json:"template,omitempty"`                                                   // template for the message text.
+	DisableNotification bool                   `protobuf:"varint,4,opt,name=disable_notification,json=disableNotification,proto3" json:"disable_notification,omitempty"` // send the message silently.
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Hook_Telegram) Reset() {
@@ -2776,6 +2777,13 @@ func (x *Hook_Telegram) GetTemplate() string {
 		return x.Template
 	}
 	return ""
+}
+
+func (x *Hook_Telegram) GetDisableNotification() bool {
+	if x != nil {
+		return x.DisableNotification
+	}
+	return false
 }
 
 type Hook_Docker struct {
@@ -2994,7 +3002,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xf9\x12\n" +
+	"\bschedule\"\xad\x13\n" +
 	"\x04Hook\x122\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionR\n" +
@@ -3040,11 +3048,12 @@ const file_v1_config_proto_rawDesc = "" +
 	"\fHealthchecks\x12'\n" +
 	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12\x1a\n" +
-	"\btemplate\x18\x02 \x01(\tR\btemplate\x1ad\n" +
+	"\btemplate\x18\x02 \x01(\tR\btemplate\x1a\x97\x01\n" +
 	"\bTelegram\x12#\n" +
 	"\tbot_token\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bbotToken\x12\x17\n" +
 	"\achat_id\x18\x02 \x01(\tR\x06chatId\x12\x1a\n" +
-	"\btemplate\x18\x03 \x01(\tR\btemplate\x1a\xa5\x02\n" +
+	"\btemplate\x18\x03 \x01(\tR\btemplate\x121\n" +
+	"\x14disable_notification\x18\x04 \x01(\bR\x13disableNotification\x1a\xa5\x02\n" +
 	"\x06Docker\x12.\n" +
 	"\x06action\x18\x01 \x01(\x0e2\x16.v1.Hook.Docker.ActionR\x06action\x12\x1e\n" +
 	"\n" +
