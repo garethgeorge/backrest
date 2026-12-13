@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -716,3 +717,451 @@ func TestValidateDockerPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRepoPolicyBounds(t *testing.T) {
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	tests := []struct {
+		name    string
+		cfg     *v1.Config
+		wantErr bool
+	}{
+		{
+			name: "prune policy maxUnusedPercent 0 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: 0,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "prune policy maxUnusedPercent 10 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: 10,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "prune policy maxUnusedPercent 100 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: 100,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "prune policy negative maxUnusedPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: -1,
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "prune policy maxUnusedPercent > 100 is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: 100.1,
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "prune policy NaN maxUnusedPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: math.NaN(),
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "prune policy +Inf maxUnusedPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedPercent: math.Inf(1),
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "prune policy maxUnusedBytes 0 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedBytes: 0,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "prune policy maxUnusedBytes 1024 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedBytes: 1024,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "prune policy negative maxUnusedBytes is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						PrunePolicy: &v1.PrunePolicy{
+							MaxUnusedBytes: -1,
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "check policy structureOnly true is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_StructureOnly{StructureOnly: true},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "check policy readDataSubsetPercent 0 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 0},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "check policy readDataSubsetPercent 25.5 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 25.5},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "check policy readDataSubsetPercent 100 is valid",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 100},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "check policy negative readDataSubsetPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: -0.1},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "check policy readDataSubsetPercent > 100 is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 101},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "check policy NaN readDataSubsetPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: math.NaN()},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "check policy -Inf readDataSubsetPercent is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						CheckPolicy: &v1.CheckPolicy{
+							Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: math.Inf(-1)},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "forget policy with negative time-bucketed count is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						ForgetPolicy: &v1.ForgetPolicy{
+							Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+							Retention: &v1.RetentionPolicy{
+								Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+									PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+										Hourly: -15,
+										Daily:  90,
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "forget policy with keepLastN 0 is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						ForgetPolicy: &v1.ForgetPolicy{
+							Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+							Retention: &v1.RetentionPolicy{
+								Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 0},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "forget policy with negative keepLastN is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:   "repo1",
+						Uri:  "file:///tmp/repo",
+						Guid: validGUID,
+						ForgetPolicy: &v1.ForgetPolicy{
+							Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 1}},
+							Retention: &v1.RetentionPolicy{
+								Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: -1},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "plan with negative time-bucketed count is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{
+						Id:    "plan1",
+						Repo:  "repo1",
+						Paths: []string{"/data"},
+						Retention: &v1.RetentionPolicy{
+							Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+								PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+									Hourly: -15,
+									Daily:  90,
+								},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "plan with keepLastN 0 is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{
+						Id:    "plan1",
+						Repo:  "repo1",
+						Paths: []string{"/data"},
+						Retention: &v1.RetentionPolicy{
+							Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 0},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "plan with negative keepLastN is rejected",
+			cfg: &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{
+						Id:    "plan1",
+						Repo:  "repo1",
+						Paths: []string{"/data"},
+						Retention: &v1.RetentionPolicy{
+							Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: -1},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateConfig(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+

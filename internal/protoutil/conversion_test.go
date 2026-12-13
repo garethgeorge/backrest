@@ -261,3 +261,173 @@ func TestRetentionPolicyConversionAndKeepAll(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRetentionPolicy(t *testing.T) {
+	cases := []struct {
+		name    string
+		policy  *v1.RetentionPolicy
+		wantErr bool
+	}{
+		{
+			name:    "nil policy",
+			policy:  nil,
+			wantErr: true,
+		},
+		{
+			name:    "empty policy",
+			policy:  &v1.RetentionPolicy{},
+			wantErr: true,
+		},
+		{
+			name: "keep all",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
+			},
+			wantErr: false,
+		},
+		{
+			name: "keep last n positive 1",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1},
+			},
+			wantErr: false,
+		},
+		{
+			name: "keep last n positive 5",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
+			},
+			wantErr: false,
+		},
+		{
+			name: "keep last n zero",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 0},
+			},
+			wantErr: true,
+		},
+		{
+			name: "keep last n negative -1",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: -1},
+			},
+			wantErr: true,
+		},
+		{
+			name: "keep last n negative -15",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: -15},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed nil counts",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{PolicyTimeBucketed: nil},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed all zero",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed valid",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Hourly:    24,
+						Daily:     7,
+						Weekly:    4,
+						Monthly:   12,
+						Yearly:    2,
+						KeepLastN: 3,
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "time bucketed negative hourly with positive daily",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Hourly: -15,
+						Daily:  90,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed negative daily",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Daily: -1,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed negative weekly",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Weekly: -1,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed negative monthly",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Monthly: -1,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed negative yearly",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						Yearly: -1,
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "time bucketed negative keep last n",
+			policy: &v1.RetentionPolicy{
+				Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+					PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+						KeepLastN: -1,
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := ValidateRetentionPolicy(c.policy)
+			if (err != nil) != c.wantErr {
+				t.Errorf("ValidateRetentionPolicy() error = %v, wantErr %v", err, c.wantErr)
+			}
+		})
+	}
+}
+

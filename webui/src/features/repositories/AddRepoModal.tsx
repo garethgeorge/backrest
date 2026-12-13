@@ -892,6 +892,8 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_max_unused()}
                   helperText={m.add_repo_modal_field_max_unused_tooltip()}
                   value={getField(["prunePolicy", "maxUnusedPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
@@ -922,6 +924,8 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_read_data()}
                   helperText={m.add_repo_modal_field_read_data_tooltip()}
                   value={getField(["checkPolicy", "readDataSubsetPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
