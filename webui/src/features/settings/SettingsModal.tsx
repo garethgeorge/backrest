@@ -1446,6 +1446,7 @@ const languageNames: Record<string, string> = {
   ja: "日本語",
   ko: "한국어",
   pl: "Polski",
+  hu: "Magyar",
 };
 
 const UserSettingsForm = () => {
