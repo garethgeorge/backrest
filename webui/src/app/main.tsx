@@ -5,9 +5,11 @@ import { ModalContextProvider } from "../components/common/ModalManager";
 import { Toaster } from "../components/ui/toaster";
 
 import "react-js-cron/dist/styles.css";
+import "../styles/themes.css";
 
 import { HashRouter } from "react-router";
 import { AppProvider } from "./provider";
+import { initializeTheme } from "../lib/theme";
 
 const Root = ({ children }: { children: React.ReactNode }) => {
   return (
@@ -18,7 +20,7 @@ const Root = ({ children }: { children: React.ReactNode }) => {
   );
 };
 
-const darkTheme = window.matchMedia("(prefers-color-scheme: dark)").matches;
+initializeTheme();
 
 const el = document.querySelector("#app");
 el &&
