@@ -916,11 +916,12 @@ export const App: React.FC = () => {
       {/* HEADER */}
       <Flex
         as="header"
+        className="backrest-header"
         align="center"
         px={4}
         h="60px"
-        bg="#1b232c" // Maintain original brand color
-        color="white"
+        bg="var(--backrest-header-bg, #1b232c)"
+        color="var(--backrest-header-fg, white)"
         flexShrink={0}
       >
         <Box display={{ base: "block", lg: "none" }} mr={2}>

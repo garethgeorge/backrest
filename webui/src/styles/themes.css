@@ -1,0 +1,221 @@
+/* Backrest CSS Theme System
+ *
+ * Built-in themes are activated by setting `data-theme="<id>"` on <html>.
+ * Users can override any of these variables (or add arbitrary CSS rules)
+ * via the Custom CSS theme editor in the header color mode menu.
+ */
+
+:root {
+  --backrest-header-bg: #1b232c;
+  --backrest-header-fg: #ffffff;
+}
+
+/* ==========================================================================
+ * Nord (Dark)
+ * https://www.nordtheme.com/
+ * ========================================================================== */
+html[data-theme="nord"],
+html.dark[data-theme="nord"] {
+  color-scheme: dark;
+  --backrest-header-bg: #242933;
+  --backrest-header-fg: #eceff4;
+
+  --chakra-colors-bg: #2e3440;
+  --chakra-colors-bg-canvas: #282d37;
+  --chakra-colors-bg-panel: #2e3440;
+  --chakra-colors-bg-subtle: #353c4a;
+  --chakra-colors-bg-muted: #3b4252;
+  --chakra-colors-bg-emphasized: #434c5e;
+  --chakra-colors-bg-inverted: #eceff4;
+
+  --chakra-colors-fg: #eceff4;
+  --chakra-colors-fg-muted: #d8dee9;
+  --chakra-colors-fg-subtle: #9aa5b8;
+  --chakra-colors-fg-inverted: #2e3440;
+
+  --chakra-colors-border: #434c5e;
+  --chakra-colors-border-subtle: #3b4252;
+  --chakra-colors-border-muted: #434c5e;
+  --chakra-colors-border-emphasized: #4c566a;
+  --chakra-colors-border-inverted: #d8dee9;
+
+  --chakra-colors-blue-400: #88c0d0;
+  --chakra-colors-blue-500: #81a1c1;
+  --chakra-colors-blue-600: #5e81ac;
+}
+
+/* ==========================================================================
+ * Dracula (Dark)
+ * https://draculatheme.com/
+ * ========================================================================== */
+html[data-theme="dracula"],
+html.dark[data-theme="dracula"] {
+  color-scheme: dark;
+  --backrest-header-bg: #191a21;
+  --backrest-header-fg: #f8f8f2;
+
+  --chakra-colors-bg: #282a36;
+  --chakra-colors-bg-canvas: #21222c;
+  --chakra-colors-bg-panel: #282a36;
+  --chakra-colors-bg-subtle: #2f3241;
+  --chakra-colors-bg-muted: #383b4d;
+  --chakra-colors-bg-emphasized: #44475a;
+  --chakra-colors-bg-inverted: #f8f8f2;
+
+  --chakra-colors-fg: #f8f8f2;
+  --chakra-colors-fg-muted: #c5c8dc;
+  --chakra-colors-fg-subtle: #8b94c0;
+  --chakra-colors-fg-inverted: #282a36;
+
+  --chakra-colors-border: #44475a;
+  --chakra-colors-border-subtle: #343746;
+  --chakra-colors-border-muted: #44475a;
+  --chakra-colors-border-emphasized: #6272a4;
+  --chakra-colors-border-inverted: #f8f8f2;
+
+  --chakra-colors-blue-400: #bd93f9;
+  --chakra-colors-blue-500: #a47cf5;
+  --chakra-colors-blue-600: #8b5cf6;
+}
+
+/* ==========================================================================
+ * Catppuccin Mocha (Dark)
+ * https://catppuccin.com/
+ * ========================================================================== */
+html[data-theme="catppuccin-mocha"],
+html.dark[data-theme="catppuccin-mocha"] {
+  color-scheme: dark;
+  --backrest-header-bg: #11111b;
+  --backrest-header-fg: #cdd6f4;
+
+  --chakra-colors-bg: #1e1e2e;
+  --chakra-colors-bg-canvas: #181825;
+  --chakra-colors-bg-panel: #1e1e2e;
+  --chakra-colors-bg-subtle: #262637;
+  --chakra-colors-bg-muted: #313244;
+  --chakra-colors-bg-emphasized: #45475a;
+  --chakra-colors-bg-inverted: #cdd6f4;
+
+  --chakra-colors-fg: #cdd6f4;
+  --chakra-colors-fg-muted: #bac2de;
+  --chakra-colors-fg-subtle: #9399b2;
+  --chakra-colors-fg-inverted: #1e1e2e;
+
+  --chakra-colors-border: #313244;
+  --chakra-colors-border-subtle: #2a2b3d;
+  --chakra-colors-border-muted: #313244;
+  --chakra-colors-border-emphasized: #585b70;
+  --chakra-colors-border-inverted: #cdd6f4;
+
+  --chakra-colors-blue-400: #89b4fa;
+  --chakra-colors-blue-500: #74c7ec;
+  --chakra-colors-blue-600: #5a8dee;
+}
+
+/* ==========================================================================
+ * Catppuccin Latte (Light)
+ * https://catppuccin.com/
+ * ========================================================================== */
+html[data-theme="catppuccin-latte"],
+html.light[data-theme="catppuccin-latte"] {
+  color-scheme: light;
+  --backrest-header-bg: #303446;
+  --backrest-header-fg: #eff1f5;
+
+  --chakra-colors-bg: #eff1f5;
+  --chakra-colors-bg-canvas: #e6e9ef;
+  --chakra-colors-bg-panel: #eff1f5;
+  --chakra-colors-bg-subtle: #e6e9ef;
+  --chakra-colors-bg-muted: #dce0e8;
+  --chakra-colors-bg-emphasized: #ccd0da;
+  --chakra-colors-bg-inverted: #4c4f69;
+
+  --chakra-colors-fg: #4c4f69;
+  --chakra-colors-fg-muted: #5c5f77;
+  --chakra-colors-fg-subtle: #6c6f85;
+  --chakra-colors-fg-inverted: #eff1f5;
+
+  --chakra-colors-border: #ccd0da;
+  --chakra-colors-border-subtle: #dce0e8;
+  --chakra-colors-border-muted: #ccd0da;
+  --chakra-colors-border-emphasized: #acb0be;
+  --chakra-colors-border-inverted: #4c4f69;
+
+  --chakra-colors-blue-400: #3d7cf7;
+  --chakra-colors-blue-500: #1e66f5;
+  --chakra-colors-blue-600: #1553cc;
+}
+
+/* ==========================================================================
+ * Solarized Dark
+ * https://ethanschoonover.com/solarized/
+ * ========================================================================== */
+html[data-theme="solarized-dark"],
+html.dark[data-theme="solarized-dark"] {
+  color-scheme: dark;
+  --backrest-header-bg: #00212b;
+  --backrest-header-fg: #eee8d5;
+
+  --chakra-colors-bg: #002b36;
+  --chakra-colors-bg-canvas: #00212b;
+  --chakra-colors-bg-panel: #073642;
+  --chakra-colors-bg-subtle: #093d4a;
+  --chakra-colors-bg-muted: #0d4756;
+  --chakra-colors-bg-emphasized: #175464;
+  --chakra-colors-bg-inverted: #fdf6e3;
+
+  --chakra-colors-fg: #eee8d5;
+  --chakra-colors-fg-muted: #93a1a1;
+  --chakra-colors-fg-subtle: #839496;
+  --chakra-colors-fg-inverted: #002b36;
+
+  --chakra-colors-border: #175464;
+  --chakra-colors-border-subtle: #0d4756;
+  --chakra-colors-border-muted: #175464;
+  --chakra-colors-border-emphasized: #586e75;
+  --chakra-colors-border-inverted: #eee8d5;
+
+  --chakra-colors-blue-400: #2aa198;
+  --chakra-colors-blue-500: #268bd2;
+  --chakra-colors-blue-600: #1f74b0;
+}
+
+/* ==========================================================================
+ * Solarized Light
+ * https://ethanschoonover.com/solarized/
+ * ========================================================================== */
+html[data-theme="solarized-light"],
+html.light[data-theme="solarized-light"] {
+  color-scheme: light;
+  --backrest-header-bg: #073642;
+  --backrest-header-fg: #fdf6e3;
+
+  --chakra-colors-bg: #fdf6e3;
+  --chakra-colors-bg-canvas: #eee8d5;
+  --chakra-colors-bg-panel: #fdf6e3;
+  --chakra-colors-bg-subtle: #f5eedb;
+  --chakra-colors-bg-muted: #eee8d5;
+  --chakra-colors-bg-emphasized: #e0d9c3;
+  --chakra-colors-bg-inverted: #002b36;
+
+  --chakra-colors-fg: #073642;
+  --chakra-colors-fg-muted: #586e75;
+  --chakra-colors-fg-subtle: #657b83;
+  --chakra-colors-fg-inverted: #fdf6e3;
+
+  --chakra-colors-border: #d5ceba;
+  --chakra-colors-border-subtle: #e5decb;
+  --chakra-colors-border-muted: #d5ceba;
+  --chakra-colors-border-emphasized: #93a1a1;
+  --chakra-colors-border-inverted: #073642;
+
+  --chakra-colors-blue-400: #2aa198;
+  --chakra-colors-blue-500: #268bd2;
+  --chakra-colors-blue-600: #1d6fa5;
+}
+
+/* Apply canvas background and foreground text globally when a CSS theme is active */
+html[data-theme] body {
+  background-color: var(--chakra-colors-bg-canvas);
+  color: var(--chakra-colors-fg);
+}
