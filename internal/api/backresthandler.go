@@ -705,9 +705,12 @@ func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.R
 }
 
 func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Request[v1.GetOperationsRequest]) (*connect.Response[v1.OperationList], error) {
+	if req.Msg.Selector == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(`selector is required (use {"selector":{}} to list all operations)`))
+	}
 	q, err := protoutil.OpSelectorToQuery(req.Msg.Selector)
 	if err != nil {
-		return nil, err
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	if req.Msg.LastN != 0 {
 		q.Reversed = true

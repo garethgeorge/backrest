@@ -30,6 +30,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
+	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
@@ -255,6 +256,55 @@ func TestBackup(t *testing.T) {
 		return errors.New("forget not indexed")
 	}); err != nil {
 		t.Fatalf("Couldn't find forget in oplog")
+	}
+}
+
+func TestGetOperationsSelector(t *testing.T) {
+	t.Parallel()
+
+	log, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := testutil.OperationsWithDefaults(&v1.Operation{
+		InstanceId: "test", RepoId: "repo", RepoGuid: "guid",
+	}, []*v1.Operation{
+		{PlanId: "daily", UnixTimeStartMs: 1000},
+		{PlanId: "weekly", UnixTimeStartMs: 2000},
+	})
+	if err := log.Add(ops...); err != nil {
+		t.Fatal(err)
+	}
+	handler := &BackrestHandler{oplog: log}
+
+	for _, tc := range []struct {
+		name     string
+		selector *v1.OpSelector
+		wantErr  bool
+		want     []*v1.Operation
+	}{
+		{name: "missing selector", wantErr: true},
+		{name: "IDs and plan", selector: &v1.OpSelector{Ids: []int64{ops[0].Id}, PlanId: proto.String("daily")}, wantErr: true},
+		{name: "empty selector", selector: &v1.OpSelector{}, want: ops},
+		{name: "by plan", selector: &v1.OpSelector{PlanId: proto.String("weekly")}, want: ops[1:]},
+		{name: "by ID", selector: &v1.OpSelector{Ids: []int64{ops[0].Id}}, want: ops[:1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := handler.GetOperations(t.Context(), connect.NewRequest(&v1.GetOperationsRequest{Selector: tc.selector}))
+			if tc.wantErr {
+				if code := connect.CodeOf(err); code != connect.CodeInvalidArgument {
+					t.Fatalf("GetOperations() code = %v, want invalid_argument (err: %v)", code, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := &v1.OperationList{Operations: tc.want}
+			if !proto.Equal(resp.Msg, want) {
+				t.Errorf("GetOperations() = %v, want %v", resp.Msg, want)
+			}
+		})
 	}
 }
 
