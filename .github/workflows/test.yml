@@ -201,8 +201,11 @@ jobs:
       - name: Resolve latest restic version
         shell: powershell
         id: restic-version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-           $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/restic/restic/releases/latest"
+           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; "User-Agent" = "backrest-ci" }
+           $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/restic/restic/releases/latest" -Headers $headers
            $tag = $latest.tag_name
            if ($tag.StartsWith("v")) {
              $tag = $tag.Substring(1)
