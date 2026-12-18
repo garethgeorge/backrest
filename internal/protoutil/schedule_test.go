@@ -271,6 +271,22 @@ func TestValidateSchedule(t *testing.T) {
 			errorContains: "never matches a real date",
 		},
 		{
+			name:        "Step larger than the hour range (accepted before v1.15.0)",
+			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "15 4/24 * * *"}},
+			expectError: false,
+		},
+		{
+			name:        "Wildcard step larger than the minute range",
+			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "*/60 1 * * *"}},
+			expectError: false,
+		},
+		{
+			name:          "Zero step is still rejected",
+			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 4/0 * * *"}},
+			expectError:   true,
+			errorContains: "invalid cron",
+		},
+		{
 			name:          "Empty cron",
 			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: ""}},
 			expectError:   true,
