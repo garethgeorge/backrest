@@ -16,6 +16,7 @@ import {
   FiServer,
   FiMenu,
   FiHome,
+  FiFolder,
   FiChevronRight,
 } from "react-icons/fi";
 
@@ -118,6 +119,12 @@ const RepoView = React.lazy(() =>
 const SelectorView = React.lazy(() =>
   import("../features/repositories/SelectorView").then((m) => ({
     default: m.SelectorView,
+  })),
+);
+
+const SnapshotExplorerView = React.lazy(() =>
+  import("../features/repositories/SnapshotExplorerView").then((m) => ({
+    default: m.SnapshotExplorerView,
   })),
 );
 
@@ -610,6 +617,42 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
             </Text>
           </chakra.button>
 
+          {/* SNAPSHOT EXPLORER */}
+          <chakra.button
+            type="button"
+            w="full"
+            display="flex"
+            alignItems="center"
+            gap={2}
+            textAlign="left"
+            border={0}
+            borderLeftWidth="3px"
+            borderLeftColor={isActive("/snapshots") ? "blue.500" : "transparent"}
+            cursor="pointer"
+            onClick={() => handleNav("/snapshots")}
+            aria-current={isActive("/snapshots") ? "page" : undefined}
+            px={3}
+            py={2}
+            bg={isActive("/snapshots") ? "bg.emphasized" : "transparent"}
+            fontSize="sm"
+            fontWeight={isActive("/snapshots") ? "semibold" : "normal"}
+            _hover={{
+              bg: isActive("/snapshots") ? "bg.emphasized" : "bg.muted",
+            }}
+            userSelect="none"
+            data-testid="sidebar-item-snapshot-explorer"
+          >
+            <SidebarIconSlot>
+              <FiFolder />
+            </SidebarIconSlot>
+            <Text
+              fontSize="sm"
+              fontWeight={isActive("/snapshots") ? "semibold" : "normal"}
+            >
+              {m.app_menu_snapshot_explorer()}
+            </Text>
+          </chakra.button>
+
           {/* PLANS SECTION */}
           <AccordionItem value="plans">
             <AccordionItemTrigger
@@ -1057,6 +1100,18 @@ export const App: React.FC = () => {
                       ]}
                     >
                       <GettingStartedGuide />
+                    </MainContentAreaTemplate>
+                  }
+                />
+                <Route
+                  path="/snapshots"
+                  element={
+                    <MainContentAreaTemplate
+                      breadcrumbs={[
+                        { title: m.app_breadcrumb_snapshot_explorer() },
+                      ]}
+                    >
+                      <SnapshotExplorerView />
                     </MainContentAreaTemplate>
                   }
                 />
