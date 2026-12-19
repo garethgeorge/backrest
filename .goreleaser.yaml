@@ -215,15 +215,19 @@ dockers_v2:
       - linux/arm/v7
       - linux/386
 
-brews:
+homebrew_casks:
   - name: backrest
+    directory: Casks
     skip_upload: auto
     ids:
       - default
     homepage: https://github.com/garethgeorge/backrest
-    description: "Backrest is a web UI and orchestrator for restic backup."
-
-    url_template: "https://github.com/garethgeorge/backrest/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
+    description: "Web UI and orchestrator for restic backup"
+    license: GPL-3.0-only
+    binaries:
+      - backrest
+    url:
+      template: "https://github.com/garethgeorge/backrest/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
 
     commit_author:
       name: goreleaserbot
@@ -235,11 +239,13 @@ brews:
       branch: main
       token: "{{ .Env.HOMEBREW_GITHUB_TOKEN }}"
 
-    service: |
-      run opt_bin/"backrest"
-      environment_variables PATH: std_service_path_env
-      error_log_path var/"log/backrest.log"
-      log_path var/"log/backrest.log"
+    caveats: |
+      Homebrew casks do not support `brew services`, so this cask installs the standalone `backrest` CLI binary only.
+      Run it directly with `backrest`, or if you want a managed background service (LaunchAgent/systemd/OpenRC),
+      uninstall this cask and use install.sh instead (install.sh installs its own binary to /usr/local/bin):
+        curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash
+      On macOS, signed Backrest.app bundles (with menu bar tray) are also available from GitHub Releases.
+      You may need to grant Full Disk Access to the backrest binary in System Settings > Privacy & Security > Full Disk Access.
 
 changelog:
   sort: asc
