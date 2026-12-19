@@ -84,19 +84,17 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
-	var plan *v1.Plan
-	if repo, err := t.GetRepo(repoID); err == nil && repo != nil {
+	if repo := config.FindRepo(cfg, repoID); repo != nil {
 		vars.Repo = repo
-	} else if repo := config.FindRepo(cfg, repoID); repo != nil {
-		vars.Repo = repo
+	} else if t.t.Repo() != nil {
+		vars.Repo = t.t.Repo()
 	}
 	if planID != "" {
-		plan, _ = t.GetPlan(planID)
-		vars.Plan = plan
+		vars.Plan = config.FindPlan(cfg, planID)
 	}
 	if vars.Plan == nil {
 		vars.Plan = &v1.Plan{
-			Id: t.t.PlanID(), // make a fake plan that conveys only the ID, e.g. for unassociated operations OR system plan.
+			Id: planID, // make a fake plan that conveys only the ID, e.g. for unassociated operations OR system plan.
 		}
 	}
 
@@ -106,7 +104,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	}
 
 	for _, task := range hookTasks {
-		st, err := t.orchestrator.CreateUnscheduledTask(task, tasks.TaskPriorityDefault, time.Now())
+		st, err := t.orchestrator.executor.CreateScheduledTask(task, t.orchestrator.curTime())
 		if err != nil {
 			return fmt.Errorf("creating task for hook: %w", err)
 		}

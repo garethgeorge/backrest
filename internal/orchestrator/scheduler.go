@@ -9,8 +9,10 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/queue"
+	"go.uber.org/multierr"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
@@ -18,7 +20,7 @@ import (
 type scheduledEntry struct {
 	tasks.ScheduledTask
 	priority   int
-	managedKey ManagedTaskKey // zero value indicates a one-off task
+	managedKey managedTaskKey // zero value indicates an unmanaged task
 	runID      uint64         // unique ID assigned when a managed entry is enqueued
 	retryCount int            // number of times this task has been retried
 	syncGen    uint64         // scheduler syncGen when enqueued or preserved across SyncManaged
@@ -26,7 +28,7 @@ type scheduledEntry struct {
 }
 
 func (e scheduledEntry) isManaged() bool {
-	return e.managedKey.TaskType != ""
+	return e.managedKey.taskType != ""
 }
 
 func (e scheduledEntry) Eq(other scheduledEntry) bool {
@@ -43,41 +45,47 @@ type discardedTask struct {
 }
 
 // taskScheduler owns the task queue, singleton managed repeating tasks,
-// one-off tasks, and retry scheduling.
+// unmanaged tasks, and retry scheduling.
 //
-// Lock ordering: taskScheduler.mu may call getConfig (which acquires
-// Orchestrator.mu) and executor methods (which may acquire cancelMu), but
-// neither Orchestrator.mu nor cancelMu may call back into taskScheduler.
+// Lock ordering: taskScheduler.mu may call onCommit / task.Next (which may
+// acquire Orchestrator.mu) and executor methods (which may acquire cancelMu),
+// but neither Orchestrator.mu nor cancelMu may call back into taskScheduler.
 type taskScheduler struct {
-	executor  *taskExecutor
-	getConfig func() *v1.Config
-	curTime   func() time.Time
+	executor *taskExecutor
+	curTime  func() time.Time
 
 	mu    sync.Mutex
 	queue *queue.TimePriorityQueue[scheduledEntry]
+	// cfg is the config snapshot synced atomically with desiredManaged and syncGen.
+	cfg *v1.Config
 	// desiredManaged holds the latest config-derived spec for each managed key.
-	desiredManaged map[ManagedTaskKey]ManagedTaskSpec
+	desiredManaged map[managedTaskKey]managedTaskSpec
 	// liveManaged maps each managed key with a queued, running, or retrying
 	// instance to that instance's runID, preventing duplicate runs across
 	// config reloads and clock-jump resets.
-	liveManaged map[ManagedTaskKey]uint64
-	nextRunID   atomic.Uint64
-	syncGen     uint64
-	stopped     bool
+	liveManaged map[managedTaskKey]uint64
+	// liveOps tracks non-zero operation IDs currently queued or dequeued and
+	// awaiting completion so CancelOperation can bridge the dequeue-to-run window.
+	liveOps   map[int64]struct{}
+	nextRunID atomic.Uint64
+	syncGen   uint64
+	stopped   bool
 }
 
 func newTaskScheduler(
 	executor *taskExecutor,
-	getConfig func() *v1.Config,
 	curTime func() time.Time,
 ) *taskScheduler {
+	if curTime == nil {
+		curTime = time.Now
+	}
 	return &taskScheduler{
 		executor:       executor,
-		getConfig:      getConfig,
 		curTime:        curTime,
 		queue:          queue.NewTimePriorityQueue[scheduledEntry](),
-		desiredManaged: make(map[ManagedTaskKey]ManagedTaskSpec),
-		liveManaged:    make(map[ManagedTaskKey]uint64),
+		desiredManaged: make(map[managedTaskKey]managedTaskSpec),
+		liveManaged:    make(map[managedTaskKey]uint64),
+		liveOps:        make(map[int64]struct{}),
 	}
 }
 
@@ -87,11 +95,11 @@ func (s *taskScheduler) SetStopped(stopped bool) {
 	s.mu.Unlock()
 }
 
-// Schedule enqueues a one-off task for execution and returns its assigned
+// Schedule enqueues an unmanaged task for execution and returns its assigned
 // operation ID (or 0 if the task produced no operation or was never scheduled).
 func (s *taskScheduler) Schedule(t tasks.Task, priority int, callbacks ...func(error)) (int64, error) {
 	s.mu.Lock()
-	opID, noSchedule, err := s.scheduleOneoffLocked(t, priority, s.curTime(), callbacks)
+	opID, noSchedule, err := s.enqueueLocked(t, priority, managedTaskKey{}, s.curTime(), callbacks)
 	s.mu.Unlock()
 	if noSchedule {
 		for _, cb := range callbacks {
@@ -101,7 +109,9 @@ func (s *taskScheduler) Schedule(t tasks.Task, priority int, callbacks ...func(e
 	return opID, err
 }
 
-func (s *taskScheduler) scheduleOneoffLocked(t tasks.Task, priority int, curTime time.Time, callbacks []func(error)) (int64, bool, error) {
+// enqueueLocked asks t for its next run at curTime and enqueues it. A non-zero
+// key tracks the entry as a singleton managed task in liveManaged.
+func (s *taskScheduler) enqueueLocked(t tasks.Task, priority int, key managedTaskKey, curTime time.Time, callbacks []func(error)) (int64, bool, error) {
 	if s.stopped {
 		return 0, false, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
 	}
@@ -115,55 +125,53 @@ func (s *taskScheduler) scheduleOneoffLocked(t tasks.Task, priority int, curTime
 	entry := scheduledEntry{
 		ScheduledTask: nextRun,
 		priority:      priority,
-		callbacks:     callbacks,
+		managedKey:    key,
 		syncGen:       s.syncGen,
+		callbacks:     callbacks,
+	}
+	if entry.isManaged() {
+		entry.runID = s.nextRunID.Add(1)
+		s.liveManaged[key] = entry.runID
+	}
+	if id := nextRun.Op.GetId(); id != 0 {
+		s.liveOps[id] = struct{}{}
 	}
 	s.queue.Enqueue(nextRun.RunAt, priority, entry)
 	zap.L().Info("scheduled task", zap.String("task", t.Name()), zap.String("runAt", nextRun.RunAt.Format(time.RFC3339)))
 	return nextRun.Op.GetId(), false, nil
 }
 
-func (s *taskScheduler) scheduleManagedLocked(spec ManagedTaskSpec, curTime time.Time) error {
-	if s.stopped {
-		return fmt.Errorf("schedule task %q: %w", spec.Task.Name(), ErrOrchestratorStopped)
-	}
-	nextRun, err := s.executor.CreateScheduledTask(spec.Task, curTime)
-	if err != nil {
-		return err
-	}
-	if nextRun.Eq(tasks.NeverScheduledTask) {
-		return nil
-	}
-	runID := s.nextRunID.Add(1)
-	entry := scheduledEntry{
-		ScheduledTask: nextRun,
-		priority:      spec.Priority,
-		managedKey:    spec.Key,
-		runID:         runID,
-		syncGen:       s.syncGen,
-	}
-	s.queue.Enqueue(nextRun.RunAt, spec.Priority, entry)
-	s.liveManaged[spec.Key] = runID
-	zap.L().Info("scheduled task", zap.String("task", spec.Task.Name()), zap.String("runAt", nextRun.RunAt.Format(time.RFC3339)))
-	return nil
-}
-
 // SyncManaged reconciles the queue against the given config-derived repeating
-// tasks. Queued managed tasks are replaced so they reflect the latest config
-// and clock; currently running/dequeued managed tasks stay live and are
-// rescheduled from desiredManaged when they finish. Queued one-off tasks are
-// preserved when they remain valid for cfg.
-func (s *taskScheduler) SyncManaged(specs []ManagedTaskSpec, cfg *v1.Config) error {
+// tasks and atomically commits cfg (via onCommit, if non-nil) alongside the
+// scheduler's config snapshot, desiredManaged, and syncGen. Queued managed tasks
+// are replaced so they reflect the latest config and clock; currently
+// running/dequeued managed tasks stay live and are rescheduled from
+// desiredManaged when they finish. Queued unmanaged tasks are preserved when
+// they remain valid for cfg.
+//
+// Returns applied=true when the managed queue sync executed (not skipped due to
+// nil cfg, stopped scheduler, or nil oplog).
+func (s *taskScheduler) SyncManaged(specs []managedTaskSpec, cfg *v1.Config, onCommit func()) (bool, error) {
 	s.mu.Lock()
-	if s.executor.opLog == nil || cfg == nil || s.stopped {
+	if cfg == nil || s.stopped {
 		s.mu.Unlock()
-		return nil
+		return false, nil
+	}
+
+	s.cfg = cfg
+	if onCommit != nil {
+		onCommit()
+	}
+
+	if !s.executor.hasOpLog() {
+		s.mu.Unlock()
+		return false, nil
 	}
 
 	zap.L().Info("scheduling default tasks, waiting for task queue reset.")
 	s.syncGen++
 
-	desired := make(map[ManagedTaskKey]ManagedTaskSpec, len(specs))
+	desired := make(map[managedTaskKey]managedTaskSpec, len(specs))
 	for _, spec := range specs {
 		desired[spec.Key] = spec
 	}
@@ -178,25 +186,28 @@ func (s *taskScheduler) SyncManaged(specs []ManagedTaskSpec, cfg *v1.Config) err
 			})
 			return false
 		}
-		if err := ValidateTaskForConfig(e.Task, cfg); err != nil {
+		if err := validateTaskForConfig(e.Task, cfg); err != nil {
 			discarded = append(discarded, discardedTask{
 				entry: *e,
 				err:   fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, err),
 			})
 			return false
 		}
-		// Refresh syncGen so a preserved one-off task is not treated as
+		// Refresh syncGen so a preserved unmanaged task is not treated as
 		// predating this sync if it completes or retries later.
 		e.syncGen = s.syncGen
 		return true
 	})
 
 	for _, d := range discarded {
+		if id := d.entry.Op.GetId(); id != 0 {
+			delete(s.liveOps, id)
+		}
 		if d.entry.isManaged() && s.liveManaged[d.entry.managedKey] == d.entry.runID {
 			delete(s.liveManaged, d.entry.managedKey)
 		}
 	}
-	s.executor.CleanupDiscardedOps(discarded)
+	s.cleanupDiscardedOps(discarded)
 
 	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", time.Now().Location().String()))
 
@@ -208,22 +219,21 @@ func (s *taskScheduler) SyncManaged(specs []ManagedTaskSpec, cfg *v1.Config) err
 			// handleCompletion will schedule the next run from desiredManaged.
 			continue
 		}
-		if err := s.scheduleManagedLocked(spec, now); err != nil {
-			scheduleErr = fmt.Errorf("schedule %s: %w", spec.Task.Name(), err)
-			break
+		if _, _, err := s.enqueueLocked(spec.Task, spec.Priority, spec.Key, now, nil); err != nil {
+			scheduleErr = multierr.Append(scheduleErr, fmt.Errorf("schedule %s: %w", spec.Task.Name(), err))
 		}
 	}
 	s.mu.Unlock()
 
 	notifyDiscardedTasks(discarded)
-	return scheduleErr
+	return true, scheduleErr
 }
 
 // RescheduleManaged drops any queued instance of key and, if no instance is
 // currently running, schedules its next run from the current desiredManaged spec.
-func (s *taskScheduler) RescheduleManaged(key ManagedTaskKey) error {
+func (s *taskScheduler) RescheduleManaged(key managedTaskKey) error {
 	s.mu.Lock()
-	if s.executor.opLog == nil || s.stopped {
+	if !s.executor.hasOpLog() || s.stopped {
 		s.mu.Unlock()
 		return nil
 	}
@@ -241,16 +251,19 @@ func (s *taskScheduler) RescheduleManaged(key ManagedTaskKey) error {
 	})
 
 	for _, d := range discarded {
+		if id := d.entry.Op.GetId(); id != 0 {
+			delete(s.liveOps, id)
+		}
 		if s.liveManaged[key] == d.entry.runID {
 			delete(s.liveManaged, key)
 		}
 	}
-	s.executor.CleanupDiscardedOps(discarded)
+	s.cleanupDiscardedOps(discarded)
 
 	var scheduleErr error
 	if _, live := s.liveManaged[key]; !live {
 		if spec, ok := s.desiredManaged[key]; ok {
-			scheduleErr = s.scheduleManagedLocked(spec, s.curTime())
+			_, _, scheduleErr = s.enqueueLocked(spec.Task, spec.Priority, spec.Key, s.curTime(), nil)
 		}
 	}
 	s.mu.Unlock()
@@ -260,24 +273,35 @@ func (s *taskScheduler) RescheduleManaged(key ManagedTaskKey) error {
 }
 
 // CancelOperation cancels opID if it is queued (rescheduling managed tasks
-// from desiredManaged) or delegates to executor.CancelRunning if in flight.
+// from desiredManaged) or cancels/pends cancellation if it is in flight.
 func (s *taskScheduler) CancelOperation(opID int64, status v1.OperationStatus) error {
+	if opID == 0 {
+		return nil
+	}
+
 	s.mu.Lock()
 	entry, removed := s.queue.RemoveFunc(func(e scheduledEntry) bool {
 		return e.Op != nil && e.Op.GetId() == opID
 	})
 	if !removed {
+		_, inFlight := s.liveOps[opID]
+		if inFlight {
+			s.executor.CancelInFlight(opID, status)
+		}
 		s.mu.Unlock()
-		s.executor.CancelRunning(opID, status)
+		if !inFlight {
+			s.executor.CancelRunning(opID, status)
+		}
 		return nil
 	}
 
+	delete(s.liveOps, opID)
 	if entry.isManaged() && s.liveManaged[entry.managedKey] == entry.runID {
 		delete(s.liveManaged, entry.managedKey)
 	}
 
 	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", tasks.TaskCancelledError{}, status)
-	if err := s.executor.MarkQueuedCancelled(entry.Op, status); err != nil {
+	if err := s.executor.CancelOp(entry.Op, status, nil); err != nil {
 		s.mu.Unlock()
 		notifyDiscardedTasks([]discardedTask{{entry: entry, err: cancelErr}})
 		return fmt.Errorf("cancel operation: update cancelled operation: %w", err)
@@ -287,12 +311,12 @@ func (s *taskScheduler) CancelOperation(opID int64, status v1.OperationStatus) e
 	if !s.stopped {
 		if entry.isManaged() {
 			if spec, ok := s.desiredManaged[entry.managedKey]; ok {
-				if err := s.scheduleManagedLocked(spec, entry.RunAt); err != nil {
+				if _, _, err := s.enqueueLocked(spec.Task, spec.Priority, spec.Key, entry.RunAt, nil); err != nil {
 					rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 				}
 			}
 		} else {
-			if _, _, err := s.scheduleOneoffLocked(entry.Task, entry.priority, entry.RunAt, nil); err != nil {
+			if _, _, err := s.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, entry.RunAt, nil); err != nil {
 				rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 			}
 		}
@@ -325,7 +349,7 @@ func (s *taskScheduler) RunLoop(ctx context.Context) {
 
 		err := s.executor.Run(ctx, entry.ScheduledTask)
 
-		if s.handleCompletion(&entry, err, originalOp) {
+		if s.handleCompletion(ctx, &entry, err, originalOp) {
 			continue // Skip callbacks for retried tasks
 		}
 
@@ -337,59 +361,71 @@ func (s *taskScheduler) RunLoop(ctx context.Context) {
 
 // handleCompletion handles retry backoff or next-run rescheduling after a task
 // attempt finishes. Returns true if the task was re-enqueued for retry.
-func (s *taskScheduler) handleCompletion(entry *scheduledEntry, err error, originalOp *v1.Operation) bool {
+func (s *taskScheduler) handleCompletion(ctx context.Context, entry *scheduledEntry, err error, originalOp *v1.Operation) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cfg := s.getConfig()
-	stopped := s.stopped
+	opID := entry.Op.GetId()
+	var pendingCancelStatus v1.OperationStatus
+	var hadPendingCancel bool
+	if opID != 0 {
+		pendingCancelStatus, hadPendingCancel = s.executor.TakePendingCancel(opID)
+		delete(s.liveOps, opID)
+	}
+
+	shuttingDown := s.stopped || (ctx != nil && ctx.Err() != nil)
 	wasReset := entry.syncGen != s.syncGen
 
-	if entry.isManaged() {
-		if s.liveManaged[entry.managedKey] != entry.runID {
-			// Superseded by a newer instance; do not mutate liveManaged or reschedule.
-			return false
-		}
+	if entry.isManaged() && s.liveManaged[entry.managedKey] != entry.runID {
+		// Superseded by a newer instance; do not mutate liveManaged or reschedule.
+		return false
+	}
 
-		var retryErr *tasks.TaskRetryError
-		if errors.As(err, &retryErr) && !stopped {
-			canRetry := !wasReset || (s.executor.opLog != nil && ValidateTaskForConfig(entry.Task, cfg) == nil)
+	var retryErr *tasks.TaskRetryError
+	if errors.As(err, &retryErr) {
+		if hadPendingCancel {
+			if cancelErr := s.executor.CancelOp(entry.Op, pendingCancelStatus, nil); cancelErr != nil && !errors.Is(cancelErr, oplog.ErrNotExist) {
+				zap.S().Warnf("failed to mark cancelled retry task %d in oplog: %v", opID, cancelErr)
+			}
+		} else {
+			canRetry := !shuttingDown
+			if canRetry && wasReset {
+				canRetry = s.executor.hasOpLog() && validateTaskForConfig(entry.Task, s.cfg) == nil
+				if canRetry && entry.isManaged() {
+					_, canRetry = s.desiredManaged[entry.managedKey]
+				}
+			}
 			if canRetry {
 				s.retryEntryLocked(entry, retryErr, originalOp)
 				return true
 			}
-			// Fall through to clear liveManaged and schedule the current
-			// desiredManaged spec (e.g. if a repo was renamed keeping its GUID).
 		}
+		if !entry.isManaged() {
+			return false
+		}
+		// Managed task cannot retry directly (e.g. cancelled, repo renamed keeping GUID,
+		// or key removed from desiredManaged); fall through to clear liveManaged
+		// and reschedule from desiredManaged if still present.
+	}
 
+	if entry.isManaged() {
 		delete(s.liveManaged, entry.managedKey)
-		if stopped {
+		if shuttingDown {
 			return false
 		}
 		if spec, ok := s.desiredManaged[entry.managedKey]; ok {
-			if scheduleErr := s.scheduleManagedLocked(spec, s.curTime()); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
+			if _, _, scheduleErr := s.enqueueLocked(spec.Task, spec.Priority, spec.Key, s.curTime(), nil); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
 				zap.L().Error("reschedule managed task", zap.String("key", entry.managedKey.String()), zap.Error(scheduleErr))
 			}
 		}
 		return false
 	}
 
-	// One-off task completion.
-	var retryErr *tasks.TaskRetryError
-	if errors.As(err, &retryErr) {
-		canRetry := !stopped && (!wasReset || (s.executor.opLog != nil && ValidateTaskForConfig(entry.Task, cfg) == nil))
-		if canRetry {
-			s.retryEntryLocked(entry, retryErr, originalOp)
-			return true
-		}
+	if shuttingDown || wasReset {
 		return false
 	}
 
-	if stopped || wasReset {
-		return false
-	}
-
-	if _, _, e := s.scheduleOneoffLocked(entry.Task, entry.priority, s.curTime(), nil); e != nil && !errors.Is(e, ErrOrchestratorStopped) {
+	if _, _, e := s.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, s.curTime(), nil); e != nil && !errors.Is(e, ErrOrchestratorStopped) {
 		zap.L().Error("reschedule task", zap.String("task", entry.Task.Name()), zap.Error(e))
 	}
 	return false
@@ -400,6 +436,9 @@ func (s *taskScheduler) retryEntryLocked(entry *scheduledEntry, retryErr *tasks.
 	delay := retryErr.Backoff(entry.retryCount)
 	entry.RunAt = s.curTime().Add(delay)
 	entry.Op = s.executor.ResetOpForRetry(originalOp, entry.RunAt, delay)
+	if id := entry.Op.GetId(); id != 0 {
+		s.liveOps[id] = struct{}{}
+	}
 	s.queue.Enqueue(entry.RunAt, entry.priority, *entry)
 
 	zap.L().Info("retrying task",
@@ -414,7 +453,12 @@ func (s *taskScheduler) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	s.stopped = true
 	removed := s.queue.Reset()
-	s.liveManaged = make(map[ManagedTaskKey]uint64)
+	for _, entry := range removed {
+		if id := entry.Op.GetId(); id != 0 {
+			delete(s.liveOps, id)
+		}
+	}
+	s.liveManaged = make(map[managedTaskKey]uint64)
 	s.mu.Unlock()
 
 	if len(removed) == 0 {
@@ -436,8 +480,35 @@ func (s *taskScheduler) Shutdown(ctx context.Context) {
 			err:   cancelErr,
 		})
 	}
-	s.executor.CleanupDiscardedOps(discarded)
+	s.cleanupDiscardedOps(discarded)
 	notifyDiscardedTasks(discarded)
+}
+
+// cleanupDiscardedOps deletes discarded managed task operations from the oplog
+// and marks discarded unmanaged operations as STATUS_SYSTEM_CANCELLED.
+func (s *taskScheduler) cleanupDiscardedOps(discarded []discardedTask) {
+	if !s.executor.hasOpLog() || len(discarded) == 0 {
+		return
+	}
+	var managedOpIDs []int64
+	for _, d := range discarded {
+		op := d.entry.Op
+		if op == nil || op.GetId() == 0 {
+			continue
+		}
+		if d.entry.isManaged() {
+			managedOpIDs = append(managedOpIDs, op.GetId())
+			continue
+		}
+		if err := s.executor.CancelOp(op, v1.OperationStatus_STATUS_SYSTEM_CANCELLED, d.err); err != nil && !errors.Is(err, oplog.ErrNotExist) {
+			zap.S().Warnf("failed to mark cancelled task %d in oplog: %v", op.GetId(), err)
+		}
+	}
+	if len(managedOpIDs) > 0 {
+		if err := s.executor.DeleteOps(managedOpIDs...); err != nil {
+			zap.S().Warnf("failed to delete cancelled tasks from oplog: %v", err)
+		}
+	}
 }
 
 func notifyDiscardedTasks(discarded []discardedTask) {

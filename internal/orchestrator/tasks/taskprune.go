@@ -19,10 +19,11 @@ type PruneTask struct {
 func NewPruneTask(repo *v1.Repo, planID string, force bool) Task {
 	return &PruneTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypePrune,
-			TaskName:   fmt.Sprintf("prune repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
+			TaskType:     TaskTypePrune,
+			TaskName:     fmt.Sprintf("prune repo %q", repo.Id),
+			TaskRepo:     repo,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		force: force,
 	}

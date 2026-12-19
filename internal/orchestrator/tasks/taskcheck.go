@@ -18,10 +18,11 @@ type CheckTask struct {
 func NewCheckTask(repo *v1.Repo, planID string, force bool) Task {
 	return &CheckTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeCheck,
-			TaskName:   fmt.Sprintf("check for repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeCheck,
+			TaskName:     fmt.Sprintf("check for repo %q", repo.Id),
+			TaskRepo:     repo,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		force: force,
 	}

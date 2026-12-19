@@ -6,72 +6,70 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
-	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 )
 
-// ManagedTaskKey uniquely identifies a config-derived repeating task.
-type ManagedTaskKey struct {
-	TaskType string
-	RepoID   string
-	PlanID   string
+// managedTaskKey uniquely identifies a config-derived repeating task.
+type managedTaskKey struct {
+	taskType string
+	targetID string
 }
 
-func (k ManagedTaskKey) String() string {
-	switch k.TaskType {
-	case tasks.TaskTypeCollectGarbage:
-		return tasks.TaskTypeCollectGarbage
-	case tasks.TaskTypeBackup:
-		return "backup:" + k.PlanID
-	default:
-		return k.TaskType + ":" + k.RepoID
+func (k managedTaskKey) String() string {
+	if k.targetID == "" {
+		return k.taskType
 	}
+	return k.taskType + ":" + k.targetID
 }
 
-// ManagedKeyCollectGarbage returns the canonical managed task key for garbage collection.
-func ManagedKeyCollectGarbage() ManagedTaskKey {
-	return ManagedTaskKey{TaskType: tasks.TaskTypeCollectGarbage}
+// managedKeyCollectGarbage returns the canonical managed task key for garbage collection.
+func managedKeyCollectGarbage() managedTaskKey {
+	return managedTaskKey{taskType: tasks.TaskTypeCollectGarbage}
 }
 
-// ManagedKeyBackup returns the canonical managed task key for a plan's scheduled backup.
-func ManagedKeyBackup(planID string) ManagedTaskKey {
-	return ManagedTaskKey{TaskType: tasks.TaskTypeBackup, PlanID: planID}
+// managedKeyBackup returns the canonical managed task key for a plan's scheduled backup.
+func managedKeyBackup(planID string) managedTaskKey {
+	return managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: planID}
 }
 
-// ManagedKeyPrune returns the canonical managed task key for a repo's prune task.
-func ManagedKeyPrune(repoID string) ManagedTaskKey {
-	return ManagedTaskKey{TaskType: tasks.TaskTypePrune, RepoID: repoID}
+// managedKeyPrune returns the canonical managed task key for a repo's prune task.
+func managedKeyPrune(repoID string) managedTaskKey {
+	return managedTaskKey{taskType: tasks.TaskTypePrune, targetID: repoID}
 }
 
-// ManagedKeyCheck returns the canonical managed task key for a repo's check task.
-func ManagedKeyCheck(repoID string) ManagedTaskKey {
-	return ManagedTaskKey{TaskType: tasks.TaskTypeCheck, RepoID: repoID}
+// managedKeyCheck returns the canonical managed task key for a repo's check task.
+func managedKeyCheck(repoID string) managedTaskKey {
+	return managedTaskKey{taskType: tasks.TaskTypeCheck, targetID: repoID}
 }
 
-// ManagedKeyScheduledForget returns the canonical managed task key for a repo's scheduled forget task.
-func ManagedKeyScheduledForget(repoID string) ManagedTaskKey {
-	return ManagedTaskKey{TaskType: tasks.TaskTypeScheduledForget, RepoID: repoID}
+// managedKeyScheduledForget returns the canonical managed task key for a repo's scheduled forget task.
+func managedKeyScheduledForget(repoID string) managedTaskKey {
+	return managedTaskKey{taskType: tasks.TaskTypeScheduledForget, targetID: repoID}
 }
 
-// ManagedTaskSpec describes a repeating task derived from configuration.
-type ManagedTaskSpec struct {
-	Key      ManagedTaskKey
+// managedTaskSpec describes a repeating task derived from configuration.
+type managedTaskSpec struct {
+	Key      managedTaskKey
 	Task     tasks.Task
 	Priority int
 }
 
-// BuildConfigTasks maps an active configuration (with pending repos already excluded)
+// buildConfigTasks maps an active configuration (with pending repos already excluded)
 // to the set of repeating tasks that the orchestrator should keep scheduled.
-func BuildConfigTasks(cfg *v1.Config, logStore *logstore.LogStore) ([]ManagedTaskSpec, error) {
+// gcTask is reused across reloads so CollectGarbageTask preserves its firstRun state.
+func buildConfigTasks(cfg *v1.Config, gcTask *tasks.CollectGarbageTask) ([]managedTaskSpec, error) {
 	if cfg == nil {
 		return nil, nil
 	}
+	if gcTask == nil {
+		gcTask = tasks.NewCollectGarbageTask(nil)
+	}
 
-	specs := []ManagedTaskSpec{
+	specs := []managedTaskSpec{
 		{
-			Key:      ManagedKeyCollectGarbage(),
-			Task:     tasks.NewCollectGarbageTask(logStore),
+			Key:      managedKeyCollectGarbage(),
+			Task:     gcTask,
 			Priority: tasks.TaskPriorityDefault,
 		},
 	}
@@ -86,8 +84,8 @@ func BuildConfigTasks(cfg *v1.Config, logStore *logstore.LogStore) ([]ManagedTas
 		if r == nil {
 			return nil, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
 		}
-		specs = append(specs, ManagedTaskSpec{
-			Key:      ManagedKeyBackup(plan.GetId()),
+		specs = append(specs, managedTaskSpec{
+			Key:      managedKeyBackup(plan.GetId()),
 			Task:     tasks.NewScheduledBackupTask(r, plan),
 			Priority: tasks.TaskPriorityDefault,
 		})
@@ -100,18 +98,18 @@ func BuildConfigTasks(cfg *v1.Config, logStore *logstore.LogStore) ([]ManagedTas
 			continue
 		}
 		specs = append(specs,
-			ManagedTaskSpec{
-				Key:      ManagedKeyPrune(r.GetId()),
+			managedTaskSpec{
+				Key:      managedKeyPrune(r.GetId()),
 				Task:     tasks.NewPruneTask(r, tasks.PlanForSystemTasks, false),
 				Priority: tasks.TaskPriorityPrune,
 			},
-			ManagedTaskSpec{
-				Key:      ManagedKeyCheck(r.GetId()),
+			managedTaskSpec{
+				Key:      managedKeyCheck(r.GetId()),
 				Task:     tasks.NewCheckTask(r, tasks.PlanForSystemTasks, false),
 				Priority: tasks.TaskPriorityCheck,
 			},
-			ManagedTaskSpec{
-				Key:      ManagedKeyScheduledForget(r.GetId()),
+			managedTaskSpec{
+				Key:      managedKeyScheduledForget(r.GetId()),
 				Task:     tasks.NewScheduledForgetTask(r, tasks.PlanForSystemTasks, false),
 				Priority: tasks.TaskPriorityForget,
 			},
@@ -121,9 +119,9 @@ func BuildConfigTasks(cfg *v1.Config, logStore *logstore.LogStore) ([]ManagedTas
 	return specs, nil
 }
 
-// ValidateTaskForConfig verifies that a queued or retried task's target repo
+// validateTaskForConfig verifies that a queued or retried task's target repo
 // and plan still exist and match the task's captured metadata.
-func ValidateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
+func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 	if t == nil {
 		return errors.New("nil task")
 	}
@@ -142,12 +140,8 @@ func ValidateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 		}
 	}
 
-	planID := t.PlanID()
-	needsPlan := !tasks.IsSyntheticPlanID(planID)
-	if pr, ok := t.(interface{ RequiresPlanInConfig() bool }); ok {
-		needsPlan = pr.RequiresPlanInConfig()
-	}
-	if needsPlan {
+	if t.RequiresPlanInConfig() {
+		planID := t.PlanID()
 		plan := config.FindPlan(cfg, planID)
 		if plan == nil {
 			return fmt.Errorf("%w: %q", ErrPlanNotFound, planID)
@@ -160,10 +154,10 @@ func ValidateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 	return nil
 }
 
-// SyncMetricSeries pre-registers metric series at zero for the tasks backrest
+// syncMetricSeries pre-registers metric series at zero for the tasks backrest
 // schedules automatically, so the first run after startup is observable by
 // rate()/increase() queries (#1341), and drops series for removed repos/plans.
-func SyncMetricSeries(cfg *v1.Config) {
+func syncMetricSeries(cfg *v1.Config) {
 	var repoIDs, planIDs []string
 	var expected []metric.TaskSeries
 	for _, plan := range cfg.GetPlans() {

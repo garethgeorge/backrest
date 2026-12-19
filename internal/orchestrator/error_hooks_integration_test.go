@@ -798,7 +798,7 @@ esac
 		priority:      tasks.TaskPriorityInteractive,
 		syncGen:       orch.scheduler.syncGen,
 	}
-	retried := orch.scheduler.handleCompletion(&entry, err, originalOp)
+	retried := orch.scheduler.handleCompletion(context.Background(), &entry, err, originalOp)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
 	for _, queued := range orch.scheduler.queue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")

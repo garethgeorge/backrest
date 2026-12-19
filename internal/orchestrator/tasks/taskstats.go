@@ -19,21 +19,23 @@ type StatsTask struct {
 func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 	return &StatsTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeStats,
-			TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeStats,
+			TaskName:     fmt.Sprintf("stats for repo %q", repo.Id),
+			TaskRepo:     repo,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		force: force,
 	}
 }
 
 func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+	if t.didRun {
+		return NeverScheduledTask, nil
+	}
+	t.didRun = true
+
 	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
 			Op: &v1.Operation{

@@ -109,9 +109,7 @@ func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interfa
 	}
 
 	logWriter := logging.WriterFromContext(ctx)
-	if logger == nil {
-		logger = zap.L()
-	}
+	logger = hookLogger(logger)
 	logf := func(format string, args ...any) {
 		msg := fmt.Sprintf("[docker-hook] "+format, args...)
 		if logWriter != nil {
