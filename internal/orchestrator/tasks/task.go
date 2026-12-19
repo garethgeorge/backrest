@@ -59,6 +59,12 @@ const (
 	TaskPriorityUnlock         = 1 << 7 // stale locks are removed before any other task runs.
 )
 
+// IsSyntheticPlanID reports whether planID is empty or one of Backrest's
+// built-in non-user plan sentinels (_system_, _unassociated_).
+func IsSyntheticPlanID(planID string) bool {
+	return planID == "" || planID == PlanForSystemTasks || planID == PlanForUnassociatedOperations
+}
+
 // Task type identifiers returned by Task.Type(). These are also used as the
 // task_type label on exported Prometheus metrics, so changing a value is a
 // breaking change for users' dashboards and alerts.
@@ -147,10 +153,11 @@ type Task interface {
 }
 
 type BaseTask struct {
-	TaskType   string
-	TaskName   string
-	TaskPlanID string
-	TaskRepo   *v1.Repo
+	TaskType     string
+	TaskName     string
+	TaskPlanID   string
+	TaskRepo     *v1.Repo
+	PlanOptional bool // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
 }
 
 func (b BaseTask) Type() string {
@@ -174,6 +181,13 @@ func (b BaseTask) RepoID() string {
 
 func (b BaseTask) Repo() *v1.Repo {
 	return b.TaskRepo
+}
+
+// RequiresPlanInConfig reports whether the task depends on its PlanID
+// remaining configured. Tasks with synthetic plan IDs or PlanOptional=true
+// return false.
+func (b BaseTask) RequiresPlanInConfig() bool {
+	return !b.PlanOptional && !IsSyntheticPlanID(b.TaskPlanID)
 }
 
 type GenericOneoffTask struct {
