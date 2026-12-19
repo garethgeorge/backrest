@@ -372,10 +372,11 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 	// and only be cancelled when repo1 itself is removed.
 	restoreOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   tasks.TaskTypeRestore,
-			TaskName:   "restore from plan1",
-			TaskRepo:   repo1,
-			TaskPlanID: plan1.Id,
+			TaskType:     tasks.TaskTypeRestore,
+			TaskName:     "restore from plan1",
+			TaskRepo:     repo1,
+			TaskPlanID:   plan1.Id,
+			PlanOptional: true,
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
@@ -387,10 +388,11 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 
 	forgetSnapOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   tasks.TaskTypeForgetSnapshot,
-			TaskName:   "forget snapshot from plan1",
-			TaskRepo:   repo1,
-			TaskPlanID: plan1.Id,
+			TaskType:     tasks.TaskTypeForgetSnapshot,
+			TaskName:     "forget snapshot from plan1",
+			TaskRepo:     repo1,
+			TaskPlanID:   plan1.Id,
+			PlanOptional: true,
 		},
 		RunAt:   time.Now(),
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},

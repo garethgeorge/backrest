@@ -449,7 +449,7 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			})
 			return false
 		}
-		if err := validateTaskForConfig(c.Task, config); err != nil {
+		if err := ValidateTaskForConfig(c.Task, config); err != nil {
 			discarded = append(discarded, discardedTask{
 				container: *c,
 				err:       fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, err),
@@ -481,89 +481,29 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", time.Now().Location().String()))
 
 	// Requeue tasks that are affected by the config change.
-	if _, err := o.scheduleTaskLocked(tasks.NewCollectGarbageTask(o.logStore), tasks.TaskPriorityDefault, true); err != nil {
-		return discarded, fmt.Errorf("schedule collect garbage task: %w", err)
+	specs, err := BuildConfigTasks(config, o.logStore)
+	if err != nil {
+		return discarded, err
 	}
-
-	var repoByID = map[string]*v1.Repo{}
-	for _, repo := range config.GetRepos() {
-		repoByID[repo.GetId()] = repo
-	}
-
-	for _, plan := range config.GetPlans() {
-		// Schedule a backup task for the plan
-		repo := repoByID[plan.Repo]
-		if repo == nil {
-			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
+	for _, spec := range specs {
+		if spec.Key.TaskType == tasks.TaskTypeBackup {
+			repo := spec.Task.Repo()
+			key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: spec.Key.PlanID}
+			if activeID := activeScheduledBackups[key]; activeID != 0 {
+				// The queue reset cannot remove a task that has already been dequeued.
+				// Let that task finish before scheduling the next backup.
+				o.pendingBackupAfterReset[key] = activeID
+				continue
+			}
 		}
-
-		key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
-		if activeID := activeScheduledBackups[key]; activeID != 0 {
-			// The queue reset cannot remove a task that has already been dequeued.
-			// Let that task finish before scheduling the next backup.
-			o.pendingBackupAfterReset[key] = activeID
-			continue
-		}
-
-		t := tasks.NewScheduledBackupTask(repo, plan)
-		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, true); err != nil {
-			return discarded, fmt.Errorf("schedule backup task for plan %q: %w", plan.Id, err)
+		if _, err := o.scheduleTaskLocked(spec.Task, spec.Priority, true); err != nil {
+			return discarded, fmt.Errorf("schedule %s: %w", spec.Task.Name(), err)
 		}
 	}
 
-	for _, repo := range config.GetRepos() {
-		// Skip repos managed by a remote instance; the remote instance's
-		// orchestrator owns prune/check scheduling for those.
-		if repo.GetOriginInstanceId() != "" {
-			continue
-		}
-
-		// Schedule a prune task for the repo
-		t := tasks.NewPruneTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityPrune, true); err != nil {
-			return discarded, fmt.Errorf("schedule prune task for repo %q: %w", repo.GetId(), err)
-		}
-
-		// Schedule a check task for the repo
-		t = tasks.NewCheckTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityCheck, true); err != nil {
-			return discarded, fmt.Errorf("schedule check task for repo %q: %w", repo.GetId(), err)
-		}
-
-		// Schedule a scheduled forget task for the repo
-		t = tasks.NewScheduledForgetTask(repo, tasks.PlanForSystemTasks, false)
-		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityForget, true); err != nil {
-			return discarded, fmt.Errorf("schedule scheduled forget task for repo %q: %w", repo.GetId(), err)
-		}
-	}
-
-	syncMetricSeries(config)
+	SyncMetricSeries(config)
 
 	return discarded, nil
-}
-
-// syncMetricSeries pre-registers metric series at zero for the tasks backrest
-// schedules automatically, so the first run after startup is observable by
-// rate()/increase() queries (#1341), and drops series for removed repos/plans.
-func syncMetricSeries(config *v1.Config) {
-	var repoIDs, planIDs []string
-	var expected []metric.TaskSeries
-	for _, plan := range config.GetPlans() {
-		planIDs = append(planIDs, plan.GetId())
-		for _, taskType := range []string{tasks.TaskTypeBackup, tasks.TaskTypeForget} {
-			expected = append(expected, metric.TaskSeries{RepoID: plan.GetRepo(), PlanID: plan.GetId(), TaskType: taskType})
-		}
-	}
-	for _, repo := range config.GetRepos() {
-		repoIDs = append(repoIDs, repo.GetId())
-		if repo.GetOriginInstanceId() != "" {
-			continue // prune/check/forget are scheduled by the origin instance.
-		}
-		for _, taskType := range []string{tasks.TaskTypePrune, tasks.TaskTypeCheck, tasks.TaskTypeScheduledForget} {
-			expected = append(expected, metric.TaskSeries{RepoID: repo.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: taskType})
-		}
-	}
-	metric.GetRegistry().SyncTaskSeries(repoIDs, planIDs, []string{tasks.PlanForSystemTasks}, expected)
 }
 
 func (o *Orchestrator) notifyDiscardedTasks(discarded []discardedTask) {
@@ -605,45 +545,6 @@ func (o *Orchestrator) cleanupDiscardedOps(discarded []discardedTask) {
 			zap.S().Warnf("failed to delete cancelled tasks from oplog: %v", err)
 		}
 	}
-}
-
-func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
-	if t == nil {
-		return errors.New("nil task")
-	}
-	if cfg == nil {
-		return errors.New("nil config")
-	}
-
-	repoID := t.RepoID()
-	if repoID != "" {
-		targetRepo := config.FindRepo(cfg, repoID)
-		if targetRepo == nil {
-			return fmt.Errorf("%w: %q", ErrRepoNotFound, repoID)
-		}
-		if taskRepo := t.Repo(); taskRepo != nil && taskRepo.GetGuid() != "" && targetRepo.GetGuid() != "" && taskRepo.GetGuid() != targetRepo.GetGuid() {
-			return fmt.Errorf("%w: repo %q guid changed", ErrRepoNotFound, repoID)
-		}
-	}
-
-	planID := t.PlanID()
-	if planID != "" && planID != tasks.PlanForSystemTasks && planID != tasks.PlanForUnassociatedOperations {
-		// restore and forget_snapshot only operate on an existing snapshot in the repo;
-		// they do not require the snapshot's historical plan to remain in config.
-		switch t.Type() {
-		case tasks.TaskTypeRestore, tasks.TaskTypeForgetSnapshot:
-		default:
-			plan := config.FindPlan(cfg, planID)
-			if plan == nil {
-				return fmt.Errorf("%w: %q", ErrPlanNotFound, planID)
-			}
-			if repoID != "" && plan.Repo != repoID {
-				return fmt.Errorf("%w: plan %q repo changed from %q to %q", ErrPlanNotFound, planID, repoID, plan.Repo)
-			}
-		}
-	}
-
-	return nil
 }
 
 func (o *Orchestrator) GetRepoOrchestrator(repoId string) (repoOrch *repo.RepoOrchestrator, err error) {
@@ -952,10 +853,10 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 		canRetry := !stopped && !wasReset
 		if !canRetry && !stopped && o.OpLog != nil {
 			if !t.isDefault {
-				canRetry = validateTaskForConfig(t.Task, cfg) == nil
+				canRetry = ValidateTaskForConfig(t.Task, cfg) == nil
 			} else if t.Op != nil && t.Op.GetId() != 0 &&
 				o.pendingBackupAfterReset[backupKeyForOp(t.Op)] == t.Op.GetId() &&
-				validateTaskForConfig(t.Task, cfg) == nil {
+				ValidateTaskForConfig(t.Task, cfg) == nil {
 				canRetry = true
 			}
 		}
