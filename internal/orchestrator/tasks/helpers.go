@@ -157,8 +157,8 @@ func runRepoLogrefTask(ctx context.Context, runner TaskRunner, spec repoLogrefTa
 // debouncedOpUpdater throttles asynchronous progress updates to the operation log
 // while synchronizing reads/writes of the shared operation proto.
 //
-// Callers must be single-producer and follow the sequence:
-// BeforeMutate() -> mutate op -> MaybeFlush(), ending with Wait().
+// Callers must be single-producer and perform all mutations through Update,
+// ending with Wait before reading or mutating the operation directly.
 type debouncedOpUpdater struct {
 	wg       sync.WaitGroup
 	lastSent time.Time
@@ -176,13 +176,14 @@ func newDebouncedOpUpdater(interval time.Duration, update func() error, onErr fu
 	}
 }
 
-// BeforeMutate waits for any in-flight asynchronous update to finish reading the operation.
-func (d *debouncedOpUpdater) BeforeMutate() {
+// Update waits for any in-flight asynchronous update to finish reading the
+// operation, invokes mutate, and triggers an asynchronous flush when mutate
+// returns true and at least interval has elapsed since the previous flush.
+func (d *debouncedOpUpdater) Update(mutate func() bool) {
 	d.wg.Wait()
-}
-
-// MaybeFlush triggers an asynchronous update if at least interval has elapsed since the last one.
-func (d *debouncedOpUpdater) MaybeFlush() {
+	if !mutate() {
+		return
+	}
 	if time.Since(d.lastSent) < d.interval {
 		return
 	}

@@ -60,9 +60,10 @@ func restoreHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner,
 		zap.S().Errorf("failed to update oplog with progress for restore: %v", err)
 	})
 	summary, err := repo.Restore(ctx, snapshotID, path, target, func(entry *v1.RestoreProgressEntry) {
-		updater.BeforeMutate()
-		restoreOp.LastStatus = entry
-		updater.MaybeFlush()
+		updater.Update(func() bool {
+			restoreOp.LastStatus = entry
+			return true
+		})
 	})
 	updater.Wait()
 

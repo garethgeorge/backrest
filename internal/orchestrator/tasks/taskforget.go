@@ -75,10 +75,11 @@ type ScheduledForgetTask struct {
 func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
 	return &ScheduledForgetTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeScheduledForget,
-			TaskName:   fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
-			TaskRepo:   repoProto,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeScheduledForget,
+			TaskName:     fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
+			TaskRepo:     repoProto,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		force: force,
 	}

@@ -370,34 +370,21 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 
 	// Restore and forget_snapshot for plan1 should survive plan1 removal (snapshot lives in repo1)
 	// and only be cancelled when repo1 itself is removed.
-	restoreOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:     tasks.TaskTypeRestore,
-			TaskName:     "restore from plan1",
-			TaskRepo:     repo1,
-			TaskPlanID:   plan1.Id,
-			PlanOptional: true,
-		},
-		RunAt:   time.Now(),
-		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
-	}, tasks.TaskPriorityInteractive, func(err error) { restoreRepo1Cb <- err })
+	snapID := strings.Repeat("a", 64)
+	restoreOpID, err := orch.ScheduleTask(
+		tasks.NewOneoffRestoreTask(repo1, plan1.Id, 0, time.Now(), snapID, "/", t.TempDir()),
+		tasks.TaskPriorityInteractive,
+		func(err error) { restoreRepo1Cb <- err },
+	)
 	if err != nil {
 		t.Fatalf("ScheduleTask(restore): %v", err)
 	}
 
-	forgetSnapOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:     tasks.TaskTypeForgetSnapshot,
-			TaskName:     "forget snapshot from plan1",
-			TaskRepo:     repo1,
-			TaskPlanID:   plan1.Id,
-			PlanOptional: true,
-		},
-		RunAt:   time.Now(),
-		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
-	}, tasks.TaskPriorityInteractive, func(err error) { forgetSnapRepo1Cb <- err })
+	forgetSnapOpID, err := orch.ScheduleTask(
+		tasks.NewOneoffForgetSnapshotTask(repo1, plan1.Id, 0, time.Now(), snapID),
+		tasks.TaskPriorityInteractive,
+		func(err error) { forgetSnapRepo1Cb <- err },
+	)
 	if err != nil {
 		t.Fatalf("ScheduleTask(forget_snapshot): %v", err)
 	}

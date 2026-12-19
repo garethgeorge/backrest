@@ -193,36 +193,37 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	var lastFiles []string
 	fileErrorCount := 0
 	summary, err := repo.Backup(ctx, plan, paths, t.dryRun, func(entry *restic.BackupProgressEntry) {
-		updater.BeforeMutate()
-		if entry.MessageType == "status" {
-			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
-			if len(entry.CurrentFiles) == 0 {
-				entry.CurrentFiles = lastFiles
-			} else {
-				lastFiles = entry.CurrentFiles
+		updater.Update(func() bool {
+			if entry.MessageType == "status" {
+				// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
+				if len(entry.CurrentFiles) == 0 {
+					entry.CurrentFiles = lastFiles
+				} else {
+					lastFiles = entry.CurrentFiles
+				}
+
+				backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(entry)
+			} else if entry.MessageType == "error" {
+				l.Warn("error processing item", zap.String("item", entry.Item), zap.Any("error", entry.Error))
+				fileErrorCount++
+				backupError, err := protoutil.BackupProgressEntryToBackupError(entry)
+				if err != nil {
+					l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
+					return false
+				}
+				if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
+					slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
+						return i.Item == backupError.Item
+					}) {
+					return false
+				}
+				backupOp.OperationBackup.Errors = append(backupOp.OperationBackup.Errors, backupError)
+			} else if entry.MessageType != "summary" && entry.MessageType != "verbose_status" {
+				zap.S().Warnf("unexpected message type %q in backup progress entry", entry.MessageType)
 			}
 
-			backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(entry)
-		} else if entry.MessageType == "error" {
-			l.Warn("error processing item", zap.String("item", entry.Item), zap.Any("error", entry.Error))
-			fileErrorCount++
-			backupError, err := protoutil.BackupProgressEntryToBackupError(entry)
-			if err != nil {
-				l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
-				return
-			}
-			if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
-				slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
-					return i.Item == backupError.Item
-				}) {
-				return
-			}
-			backupOp.OperationBackup.Errors = append(backupOp.OperationBackup.Errors, backupError)
-		} else if entry.MessageType != "summary" && entry.MessageType != "verbose_status" {
-			zap.S().Warnf("unexpected message type %q in backup progress entry", entry.MessageType)
-		}
-
-		updater.MaybeFlush()
+			return true
+		})
 	})
 	updater.Wait()
 

@@ -147,6 +147,7 @@ type Task interface {
 	PlanID() string                                                     // the ID of the plan this task is associated with.
 	RepoID() string                                                     // the ID of the repo this task is associated with.
 	Repo() *v1.Repo                                                     // the repo this task is associated with.
+	RequiresPlanInConfig() bool                                         // whether the task requires its PlanID to remain configured.
 }
 
 type BaseTask struct {

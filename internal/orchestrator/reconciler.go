@@ -10,7 +10,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
-	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/multierr"
 	"go.uber.org/zap"
@@ -23,12 +22,18 @@ const (
 	defaultReconcileMaxBackoff     = 15 * time.Minute
 )
 
+type repoProber interface {
+	Exists(ctx context.Context) error
+	Init(ctx context.Context) error
+	RepoGUID() (string, error)
+}
+
 // repoReconciler discovers GUIDs for existing pending repos, initializes pending
 // AutoInitialize repos, and retries unreachable repos in the background.
 type repoReconciler struct {
 	mu               sync.Mutex
 	configMgr        *config.ConfigManager
-	newRepoOrch      func(*v1.Config, *v1.Repo) (*repo.RepoOrchestrator, error)
+	newRepoProber    func(*v1.Config, *v1.Repo) (repoProber, error)
 	onReposActivated func([]*v1.Repo)
 	initialBackoff   time.Duration
 	maxBackoff       time.Duration
@@ -37,12 +42,12 @@ type repoReconciler struct {
 
 func newRepoReconciler(
 	cfgMgr *config.ConfigManager,
-	newRepoOrch func(*v1.Config, *v1.Repo) (*repo.RepoOrchestrator, error),
+	newRepoProber func(*v1.Config, *v1.Repo) (repoProber, error),
 	onReposActivated func([]*v1.Repo),
 ) *repoReconciler {
 	return &repoReconciler{
 		configMgr:        cfgMgr,
-		newRepoOrch:      newRepoOrch,
+		newRepoProber:    newRepoProber,
 		onReposActivated: onReposActivated,
 		initialBackoff:   defaultReconcileInitialBackoff,
 		maxBackoff:       defaultReconcileMaxBackoff,
@@ -82,11 +87,11 @@ func (r *repoReconciler) Reconcile(ctx context.Context) (hasPending bool, newlyA
 	var resolved []resolvedRepo
 
 	for _, rp := range cfg.Repos {
-		if rp.Guid != "" {
+		if !isPendingRepo(rp) {
 			continue
 		}
 
-		rorch, err := r.newRepoOrch(cfg, rp)
+		rorch, err := r.newRepoProber(cfg, rp)
 		if err != nil {
 			fullErr = multierr.Append(fullErr, fmt.Errorf("configure pending repo %q: %w", rp.Id, err))
 			hasPending = true
@@ -146,7 +151,7 @@ func (r *repoReconciler) Reconcile(ctx context.Context) (hasPending bool, newlyA
 			changed := false
 			for _, res := range resolved {
 				for _, rp := range c.Repos {
-					if rp.Id == res.repoID && rp.Guid == "" && rp.Uri == res.uri {
+					if rp.Id == res.repoID && isPendingRepo(rp) && rp.Uri == res.uri {
 						rp.Guid = res.guid
 						committed = append(committed, proto.Clone(rp).(*v1.Repo))
 						changed = true
@@ -180,7 +185,7 @@ func (r *repoReconciler) pendingSnapshot() string {
 	}
 	var parts []string
 	for _, rp := range cfg.Repos {
-		if rp.Guid == "" {
+		if isPendingRepo(rp) {
 			parts = append(parts, fmt.Sprintf("guid:%s=%s:%v", rp.Id, rp.Uri, rp.AutoInitialize))
 		}
 	}
@@ -259,6 +264,12 @@ func (r *repoReconciler) Watch(ctx context.Context) {
 	}
 }
 
+// isPendingRepo reports whether r is still waiting for GUID discovery or
+// auto-initialization.
+func isPendingRepo(r *v1.Repo) bool {
+	return r != nil && r.GetGuid() == ""
+}
+
 // withoutPendingRepos returns a copy of cfg without repos still waiting for
 // GUID discovery or auto-initialization, and the plans that use them.
 func withoutPendingRepos(cfg *v1.Config) *v1.Config {
@@ -267,7 +278,7 @@ func withoutPendingRepos(cfg *v1.Config) *v1.Config {
 	}
 	pending := map[string]bool{}
 	for _, r := range cfg.Repos {
-		if r.Guid == "" {
+		if isPendingRepo(r) {
 			pending[r.Id] = true
 		}
 	}

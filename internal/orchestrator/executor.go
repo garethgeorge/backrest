@@ -32,11 +32,13 @@ type taskExecutor struct {
 	logStore   *logstore.LogStore
 	instanceID func() string
 	newRunner  func(tasks.Task, *v1.Operation) tasks.TaskRunner
+	curTime    func() time.Time
 
-	// cancelMu is a leaf lock protecting cancels; it must not be held while
-	// calling into the oplog, scheduler, or task callbacks.
-	cancelMu sync.Mutex
-	cancels  map[int64]*runningCancel
+	// cancelMu is a leaf lock protecting cancels and pendingCancels; it must
+	// not be held while calling into the oplog, scheduler, or task callbacks.
+	cancelMu       sync.Mutex
+	cancels        map[int64]*runningCancel
+	pendingCancels map[int64]v1.OperationStatus
 }
 
 func newTaskExecutor(
@@ -44,14 +46,57 @@ func newTaskExecutor(
 	logStore *logstore.LogStore,
 	instanceID func() string,
 	newRunner func(tasks.Task, *v1.Operation) tasks.TaskRunner,
+	curTime func() time.Time,
 ) *taskExecutor {
-	return &taskExecutor{
-		opLog:      opLog,
-		logStore:   logStore,
-		instanceID: instanceID,
-		newRunner:  newRunner,
-		cancels:    make(map[int64]*runningCancel),
+	if curTime == nil {
+		curTime = time.Now
 	}
+	return &taskExecutor{
+		opLog:          opLog,
+		logStore:       logStore,
+		instanceID:     instanceID,
+		newRunner:      newRunner,
+		curTime:        curTime,
+		cancels:        make(map[int64]*runningCancel),
+		pendingCancels: make(map[int64]v1.OperationStatus),
+	}
+}
+
+func (e *taskExecutor) now() time.Time {
+	if e.curTime != nil {
+		return e.curTime()
+	}
+	return time.Now()
+}
+
+func (e *taskExecutor) hasOpLog() bool {
+	return e.opLog != nil
+}
+
+// DeleteOps deletes operation records from the oplog.
+func (e *taskExecutor) DeleteOps(ids ...int64) error {
+	if e.opLog == nil || len(ids) == 0 {
+		return nil
+	}
+	return e.opLog.Delete(ids...)
+}
+
+// CancelOp marks op with status, stamps its end time using the executor's clock,
+// prepends reason (if non-nil) to DisplayMessage, and persists the update.
+func (e *taskExecutor) CancelOp(op *v1.Operation, status v1.OperationStatus, reason error) error {
+	if op == nil || e.opLog == nil {
+		return nil
+	}
+	op.Status = status
+	op.UnixTimeEndMs = e.now().UnixMilli()
+	if reason != nil {
+		if op.DisplayMessage != "" {
+			op.DisplayMessage = reason.Error() + "\n\n" + op.DisplayMessage
+		} else {
+			op.DisplayMessage = reason.Error()
+		}
+	}
+	return e.opLog.Update(op)
 }
 
 // CreateScheduledTask asks t for its next scheduled execution at curTime and,
@@ -67,15 +112,19 @@ func (e *taskExecutor) CreateScheduledTask(t tasks.Task, curTime time.Time) (tas
 	nextRun.Task = t
 
 	if nextRun.Op != nil {
-		nextRun.Op.InstanceId = e.instanceID()
+		if e.instanceID != nil {
+			nextRun.Op.InstanceId = e.instanceID()
+		}
 		nextRun.Op.PlanId = t.PlanID()
 		nextRun.Op.RepoId = t.Repo().GetId()
 		nextRun.Op.RepoGuid = t.Repo().GetGuid()
 		nextRun.Op.Status = v1.OperationStatus_STATUS_PENDING
 		nextRun.Op.UnixTimeStartMs = nextRun.RunAt.UnixMilli()
 
-		if err := e.opLog.Add(nextRun.Op); err != nil {
-			return tasks.NeverScheduledTask, fmt.Errorf("add operation to oplog: %w", err)
+		if e.opLog != nil {
+			if err := e.opLog.Add(nextRun.Op); err != nil {
+				return tasks.NeverScheduledTask, fmt.Errorf("add operation to oplog: %w", err)
+			}
 		}
 	}
 	return nextRun, nil
@@ -85,6 +134,9 @@ func (e *taskExecutor) CreateScheduledTask(t tasks.Task, curTime time.Time) (tas
 // the requested terminal status so finalizeOp can distinguish an explicit
 // cancellation from instance-shutdown teardown.
 func (e *taskExecutor) CancelRunning(opID int64, status v1.OperationStatus) bool {
+	if opID == 0 {
+		return false
+	}
 	e.cancelMu.Lock()
 	defer e.cancelMu.Unlock()
 	rc, ok := e.cancels[opID]
@@ -97,7 +149,42 @@ func (e *taskExecutor) CancelRunning(opID int64, status v1.OperationStatus) bool
 	return true
 }
 
+// CancelInFlight cancels an operation that has already been dequeued by the
+// scheduler: if Run has registered its cancel func it cancels immediately;
+// otherwise it records a pending cancel that Run observes upon registration.
+func (e *taskExecutor) CancelInFlight(opID int64, status v1.OperationStatus) {
+	if opID == 0 {
+		return
+	}
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	if rc, ok := e.cancels[opID]; ok {
+		rc.requested = true
+		rc.terminalState = status
+		rc.cancel()
+		return
+	}
+	e.pendingCancels[opID] = status
+}
+
+// TakePendingCancel removes and returns any pending cancel recorded for opID.
+func (e *taskExecutor) TakePendingCancel(opID int64) (v1.OperationStatus, bool) {
+	if opID == 0 {
+		return v1.OperationStatus_STATUS_UNKNOWN, false
+	}
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	status, ok := e.pendingCancels[opID]
+	if ok {
+		delete(e.pendingCancels, opID)
+	}
+	return status, ok
+}
+
 func (e *taskExecutor) cancelRequestedStatus(opID int64) (v1.OperationStatus, bool) {
+	if opID == 0 {
+		return v1.OperationStatus_STATUS_UNKNOWN, false
+	}
 	e.cancelMu.Lock()
 	defer e.cancelMu.Unlock()
 	rc, ok := e.cancels[opID]
@@ -117,40 +204,72 @@ func (e *taskExecutor) Run(parentCtx context.Context, st tasks.ScheduledTask) er
 	defer cancel()
 
 	var logWriter io.WriteCloser
+	var registeredOpID int64
 	if op != nil {
-		e.cancelMu.Lock()
-		e.cancels[op.Id] = &runningCancel{cancel: cancel}
-		e.cancelMu.Unlock()
-
-		logID := "t-" + uuid.New().String()
-		var err error
-		logWriter, err = e.logStore.Create(logID, op.Id, defaultTaskLogDuration)
-		if err != nil {
-			zap.S().Errorf("failed to create live log writer: %v", err)
-		}
-		ctx = logging.ContextWithWriter(ctx, logWriter)
-
-		op.Logref = logID
-		op.UnixTimeStartMs = time.Now().UnixMilli()
+		op.UnixTimeStartMs = e.now().UnixMilli()
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
 			op.Status = v1.OperationStatus_STATUS_INPROGRESS
 		}
-		if op.Id != 0 {
-			err = e.opLog.Update(op)
-		} else {
-			err = e.opLog.Add(op)
+
+		// Persist unpersisted operations before registering cancellation or
+		// attaching live logs so both are keyed by the assigned op.Id.
+		added := false
+		if op.Id == 0 && e.opLog != nil {
+			if err := e.opLog.Add(op); err != nil {
+				zap.S().Errorf("failed to add operation to oplog: %v", err)
+			} else {
+				added = true
+			}
 		}
-		if err != nil {
-			zap.S().Errorf("failed to update operation in oplog: %v", err)
+
+		if op.Id != 0 {
+			registeredOpID = op.Id
+			rc := &runningCancel{cancel: cancel}
+			alreadyCancelled := false
+			e.cancelMu.Lock()
+			if pendingStatus, pending := e.pendingCancels[registeredOpID]; pending {
+				delete(e.pendingCancels, registeredOpID)
+				rc.requested = true
+				rc.terminalState = pendingStatus
+				alreadyCancelled = true
+			}
+			e.cancels[registeredOpID] = rc
+			e.cancelMu.Unlock()
+			if alreadyCancelled {
+				cancel()
+			}
+		}
+
+		if e.logStore != nil {
+			logID := "t-" + uuid.New().String()
+			var err error
+			logWriter, err = e.logStore.Create(logID, op.Id, defaultTaskLogDuration)
+			if err != nil {
+				zap.S().Errorf("failed to create live log writer: %v", err)
+			} else {
+				op.Logref = logID
+			}
+		}
+		if logWriter != nil {
+			ctx = logging.ContextWithWriter(ctx, logWriter)
+		} else {
+			ctx = logging.ContextWithWriter(ctx, io.Discard)
+		}
+
+		if e.opLog != nil && op.Id != 0 && (!added || op.Logref != "") {
+			if err := e.opLog.Update(op); err != nil {
+				zap.S().Errorf("failed to update operation in oplog: %v", err)
+			}
 		}
 	} else {
 		ctx = logging.ContextWithWriter(ctx, io.Discard)
 	}
 
 	defer func() {
-		if op != nil {
+		if registeredOpID != 0 {
 			e.cancelMu.Lock()
-			delete(e.cancels, op.Id)
+			delete(e.cancels, registeredOpID)
+			delete(e.pendingCancels, registeredOpID)
 			e.cancelMu.Unlock()
 		}
 		if logWriter != nil {
@@ -226,51 +345,6 @@ func (e *taskExecutor) ResetOpForRetry(original *v1.Operation, nextRunAt time.Ti
 	return original
 }
 
-// MarkQueuedCancelled marks a queued operation with status and updates the oplog.
-func (e *taskExecutor) MarkQueuedCancelled(op *v1.Operation, status v1.OperationStatus) error {
-	if op == nil || e.opLog == nil {
-		return nil
-	}
-	op.Status = status
-	op.UnixTimeEndMs = time.Now().UnixMilli()
-	return e.opLog.Update(op)
-}
-
-// CleanupDiscardedOps removes cancelled managed task operations from the oplog
-// and marks cancelled one-off operations as STATUS_SYSTEM_CANCELLED.
-func (e *taskExecutor) CleanupDiscardedOps(discarded []discardedTask) {
-	if e.opLog == nil || len(discarded) == 0 {
-		return
-	}
-	var managedOpIDs []int64
-	nowMs := time.Now().UnixMilli()
-	for _, d := range discarded {
-		op := d.entry.Op
-		if op == nil || op.GetId() == 0 {
-			continue
-		}
-		if d.entry.isManaged() {
-			managedOpIDs = append(managedOpIDs, op.GetId())
-			continue
-		}
-		op.Status = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
-		op.UnixTimeEndMs = nowMs
-		if op.DisplayMessage != "" {
-			op.DisplayMessage = d.err.Error() + "\n\n" + op.DisplayMessage
-		} else {
-			op.DisplayMessage = d.err.Error()
-		}
-		if err := e.opLog.Update(op); err != nil && !errors.Is(err, oplog.ErrNotExist) {
-			zap.S().Warnf("failed to mark cancelled task %d in oplog: %v", op.GetId(), err)
-		}
-	}
-	if len(managedOpIDs) > 0 {
-		if err := e.opLog.Delete(managedOpIDs...); err != nil {
-			zap.S().Warnf("failed to delete cancelled tasks from oplog: %v", err)
-		}
-	}
-}
-
 func (e *taskExecutor) finalizeOp(ctx context.Context, op *v1.Operation, err error) {
 	if err != nil {
 		cancelStatus, cancelRequested := e.cancelRequestedStatus(op.Id)
@@ -300,11 +374,14 @@ func (e *taskExecutor) finalizeOp(ctx context.Context, op *v1.Operation, err err
 		}
 	}
 
-	op.UnixTimeEndMs = time.Now().UnixMilli()
+	op.UnixTimeEndMs = e.now().UnixMilli()
 	if op.Status == v1.OperationStatus_STATUS_INPROGRESS {
 		op.Status = v1.OperationStatus_STATUS_SUCCESS
 	}
 
+	if e.opLog == nil {
+		return
+	}
 	// Ignore ErrNotExist when a task (e.g. forgetSnapshotHelper) intentionally
 	// deleted its own operation.
 	if updateErr := e.opLog.Update(op); updateErr != nil && !errors.Is(updateErr, oplog.ErrNotExist) {
