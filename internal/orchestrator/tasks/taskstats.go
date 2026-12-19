@@ -43,20 +43,12 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	}
 
 	// check last stats time
-	var lastRan time.Time
-	if err := runner.QueryOperations(oplog.Query{}.
+	lastRan, err := findLastCompletedOpTime(runner, oplog.Query{}.
 		SetInstanceID(runner.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
-		SetRepoGUID(t.Repo().GetGuid()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-			return nil
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationStats); ok && op.UnixTimeEndMs != 0 {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		return nil
-	}); err != nil {
+		SetRepoGUID(t.Repo().GetGuid()),
+		func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationStats); return ok },
+	)
+	if err != nil {
 		return NeverScheduledTask, fmt.Errorf("finding last stats run time: %w", err)
 	}
 
