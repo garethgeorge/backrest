@@ -298,11 +298,6 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, forceSync bool) (bool, 
 		return false, errors.New("config is nil")
 	}
 	cfg = withoutPendingRepos(cfg)
-	for _, r := range cfg.Repos {
-		if isPendingRepo(r) {
-			return false, errors.New("guid is required for all repos")
-		}
-	}
 
 	o.mu.Lock()
 	unchanged := o.config != nil && proto.Equal(o.config, cfg)
@@ -337,7 +332,7 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, forceSync bool) (bool, 
 	}
 
 	applied, err := o.scheduler.SyncManaged(specs, clonedCfg, onCommit)
-	if applied && err == nil {
+	if applied {
 		syncMetricSeries(clonedCfg)
 	}
 	return prunedPaused, err

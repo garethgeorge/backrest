@@ -274,11 +274,11 @@ func TestExecutorPendingCancelWindowBeforeRun(t *testing.T) {
 	}
 
 	err = exec.Run(context.Background(), st)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run error = %v, want context.Canceled", err)
+	if !errors.Is(err, tasks.TaskCancelledError{}) {
+		t.Fatalf("Run error = %v, want TaskCancelledError", err)
 	}
-	if !errors.Is(observedCtxErr, context.Canceled) {
-		t.Fatalf("expected task to observe cancelled ctx immediately, got %v", observedCtxErr)
+	if observedCtxErr != nil {
+		t.Fatalf("expected pre-cancelled task body not to execute, got ctx.Err()=%v", observedCtxErr)
 	}
 
 	stored, err := opLog.Get(st.Op.Id)
@@ -298,6 +298,66 @@ func TestExecutorPendingCancelWindowBeforeRun(t *testing.T) {
 	exec.cancelMu.Unlock()
 	if cancelsLen != 0 || pendingLen != 0 {
 		t.Fatalf("expected empty cancel maps after Run, got cancels=%d pending=%d", cancelsLen, pendingLen)
+	}
+}
+
+func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
+	t.Parallel()
+
+	exec, opLog, _ := newTestExecutor(t, false, nil)
+	started := make(chan struct{})
+	task := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{
+			TaskType:   tasks.TaskTypeBackup,
+			TaskName:   "cancelled retry task",
+			TaskRepo:   &v1.Repo{Id: "repo1", Guid: "guid1"},
+			TaskPlanID: "plan1",
+		},
+		RunAt:   time.Now(),
+		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do: func(ctx context.Context, _ tasks.ScheduledTask, _ tasks.TaskRunner) error {
+			close(started)
+			<-ctx.Done()
+			return &tasks.TaskRetryError{
+				Err:     ctx.Err(),
+				Backoff: func(int) time.Duration { return time.Minute },
+			}
+		},
+	}
+
+	st, err := exec.CreateScheduledTask(task, time.Now())
+	if err != nil {
+		t.Fatalf("CreateScheduledTask: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- exec.Run(context.Background(), st)
+	}()
+
+	<-started
+	if !exec.CancelRunning(st.Op.Id, v1.OperationStatus_STATUS_USER_CANCELLED) {
+		t.Fatal("CancelRunning returned false for running task")
+	}
+
+	runErr := <-done
+	var retryErr *tasks.TaskRetryError
+	if errors.As(runErr, &retryErr) {
+		t.Fatalf("expected TaskRetryError to be suppressed after cancel, got %v", runErr)
+	}
+	if !errors.Is(runErr, tasks.TaskCancelledError{}) {
+		t.Fatalf("Run error = %v, want TaskCancelledError", runErr)
+	}
+
+	stored, err := opLog.Get(st.Op.Id)
+	if err != nil {
+		t.Fatalf("opLog.Get: %v", err)
+	}
+	if stored.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+		t.Fatalf("status = %v, want STATUS_USER_CANCELLED", stored.Status)
+	}
+	if !strings.Contains(stored.DisplayMessage, "note: task was cancelled by user request") {
+		t.Fatalf("DisplayMessage = %q, want user cancellation note", stored.DisplayMessage)
 	}
 }
 

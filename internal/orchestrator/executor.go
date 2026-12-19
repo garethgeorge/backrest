@@ -205,6 +205,21 @@ func (e *taskExecutor) Run(parentCtx context.Context, st tasks.ScheduledTask) er
 
 	var logWriter io.WriteCloser
 	var registeredOpID int64
+	defer func() {
+		if registeredOpID != 0 {
+			e.cancelMu.Lock()
+			delete(e.cancels, registeredOpID)
+			delete(e.pendingCancels, registeredOpID)
+			e.cancelMu.Unlock()
+		}
+		if logWriter != nil {
+			if err := logWriter.Close(); err != nil {
+				zap.S().Warnf("failed to close log writer, logs may be partial: %v", err)
+			}
+		}
+	}()
+
+	alreadyCancelled := false
 	if op != nil {
 		op.UnixTimeStartMs = e.now().UnixMilli()
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
@@ -225,7 +240,6 @@ func (e *taskExecutor) Run(parentCtx context.Context, st tasks.ScheduledTask) er
 		if op.Id != 0 {
 			registeredOpID = op.Id
 			rc := &runningCancel{cancel: cancel}
-			alreadyCancelled := false
 			e.cancelMu.Lock()
 			if pendingStatus, pending := e.pendingCancels[registeredOpID]; pending {
 				delete(e.pendingCancels, registeredOpID)
@@ -237,6 +251,9 @@ func (e *taskExecutor) Run(parentCtx context.Context, st tasks.ScheduledTask) er
 			e.cancelMu.Unlock()
 			if alreadyCancelled {
 				cancel()
+				cancelErr := fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, context.Canceled)
+				e.finalizeOp(ctx, op, cancelErr)
+				return cancelErr
 			}
 		}
 
@@ -265,22 +282,18 @@ func (e *taskExecutor) Run(parentCtx context.Context, st tasks.ScheduledTask) er
 		ctx = logging.ContextWithWriter(ctx, io.Discard)
 	}
 
-	defer func() {
-		if registeredOpID != 0 {
-			e.cancelMu.Lock()
-			delete(e.cancels, registeredOpID)
-			delete(e.pendingCancels, registeredOpID)
-			e.cancelMu.Unlock()
-		}
-		if logWriter != nil {
-			if err := logWriter.Close(); err != nil {
-				zap.S().Warnf("failed to close log writer, logs may be partial: %v", err)
-			}
-		}
-	}()
-
 	err := e.executeAttempt(ctx, st)
 	if op != nil {
+		// Suppress retry errors after an explicit cancellation so handleCompletion
+		// never re-enqueues a cancelled operation.
+		if err != nil && ctx.Err() != nil {
+			if _, cancelRequested := e.cancelRequestedStatus(registeredOpID); cancelRequested {
+				var retryErr *tasks.TaskRetryError
+				if errors.As(err, &retryErr) {
+					err = fmt.Errorf("%w: %v", tasks.TaskCancelledError{}, err)
+				}
+			}
+		}
 		e.finalizeOp(ctx, op, err)
 	}
 	return err
@@ -351,13 +364,14 @@ func (e *taskExecutor) finalizeOp(ctx context.Context, op *v1.Operation, err err
 		cancelRequested = cancelRequested && ctx.Err() != nil
 
 		var taskRetryError *tasks.TaskRetryError
-		if errors.Is(err, tasks.TaskCancelledError{}) {
-			op.Status = v1.OperationStatus_STATUS_USER_CANCELLED
-		} else if errors.As(err, &taskRetryError) {
-			op.Status = v1.OperationStatus_STATUS_PENDING
-		} else if cancelRequested {
+		switch {
+		case cancelRequested:
 			op.Status = cancelStatus
-		} else {
+		case errors.Is(err, tasks.TaskCancelledError{}):
+			op.Status = v1.OperationStatus_STATUS_USER_CANCELLED
+		case errors.As(err, &taskRetryError):
+			op.Status = v1.OperationStatus_STATUS_PENDING
+		default:
 			op.Status = v1.OperationStatus_STATUS_ERROR
 		}
 
