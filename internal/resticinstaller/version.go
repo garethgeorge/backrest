@@ -8,6 +8,8 @@ import (
 	"regexp"
 
 	"go.uber.org/zap"
+
+	"github.com/garethgeorge/backrest/internal/platformutil"
 )
 
 // GetResticVersion returns the version reported by the restic binary at binary.
@@ -17,6 +19,7 @@ func GetResticVersion(binary string) (string, error) {
 
 func getResticVersion(binary string) (string, error) {
 	cmd := exec.Command(binary, "version")
+	platformutil.SetPlatformOptions(cmd)
 	out, err := cmd.Output()
 	// check if error is a binary not found error
 	if err != nil {
