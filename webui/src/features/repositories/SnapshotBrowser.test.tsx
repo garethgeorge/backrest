@@ -93,6 +93,48 @@ describe("RestoreModal & SnapshotBrowser", () => {
     );
   });
 
+  it("sends allowExistingTarget only when the checkbox is checked", async () => {
+    const restoreTo = async (check: boolean) => {
+      const { user, unmount } = renderWithProviders(
+        <RestoreModal
+          repoId="repo1"
+          planId="plan1"
+          snapshotId="abcdef1234567890"
+          path="/data"
+        />,
+      );
+      const dialog = await screen.findByRole("dialog");
+      const checkbox = within(dialog).getByRole("checkbox", {
+        name: m.snapshot_browser_allow_existing_target(),
+      });
+      expect(checkbox).not.toBeChecked();
+      if (check) {
+        await user.click(checkbox);
+        expect(checkbox).toBeChecked();
+      }
+      await user.click(
+        within(dialog).getByRole("button", { name: m.op_type_restore() }),
+      );
+      await user.click(
+        within(dialog).getByRole("button", {
+          name: m.snapshot_browser_confirm_restore(),
+        }),
+      );
+      await waitFor(() => expect(backrestService.restore).toHaveBeenCalled());
+      const request = vi.mocked(backrestService.restore).mock.calls[0][0];
+      vi.mocked(backrestService.restore).mockClear();
+      unmount();
+      return request;
+    };
+
+    expect(await restoreTo(false)).toEqual(
+      expect.objectContaining({ path: "/data", allowExistingTarget: false }),
+    );
+    expect(await restoreTo(true)).toEqual(
+      expect.objectContaining({ path: "/data", allowExistingTarget: true }),
+    );
+  });
+
   it("defaults root '/' and non-drive POSIX paths to empty (Downloads) on Windows", async () => {
     mockBuildCfg.isWindows = true;
     const { unmount } = renderWithProviders(

@@ -1139,8 +1139,10 @@ func TestShutdownCancellationRecordsError(t *testing.T) {
 	}
 }
 
-func TestRestore(t *testing.T) {
-	t.Parallel()
+// backupForRestoreTest backs up a directory containing findme.txt ("test data")
+// and returns the running system under test and the ID of the snapshot.
+func backupForRestoreTest(t *testing.T) (systemUnderTest, context.Context, string) {
+	t.Helper()
 
 	backupDataDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(backupDataDir, "findme.txt"), []byte("test data"), 0644); err != nil {
@@ -1178,7 +1180,7 @@ func TestRestore(t *testing.T) {
 	}))
 
 	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go func() {
 		sut.orch.Run(ctx)
 	}()
@@ -1222,10 +1224,18 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("snapshotId must be set")
 	}
 
+	return sut, ctx, snapshotOp.SnapshotId
+}
+
+func TestRestore(t *testing.T) {
+	t.Parallel()
+
+	sut, ctx, snapshotID := backupForRestoreTest(t)
+
 	restoreTarget := t.TempDir() + "/restore"
 
-	_, err = sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
-		SnapshotId: snapshotOp.SnapshotId,
+	_, err := sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+		SnapshotId: snapshotID,
 		PlanId:     "test",
 		RepoId:     "local",
 		Target:     restoreTarget,
@@ -1242,7 +1252,7 @@ func TestRestore(t *testing.T) {
 			return op.Status == v1.OperationStatus_STATUS_SUCCESS && ok
 		}); index != -1 {
 			op := operations[index]
-			if op.SnapshotId != snapshotOp.SnapshotId {
+			if op.SnapshotId != snapshotID {
 				t.Errorf("Snapshot ID mismatch on restore operation")
 			}
 			return nil
@@ -1267,6 +1277,110 @@ func TestRestore(t *testing.T) {
 	}) {
 		t.Fatalf("Expected file not found in restore target")
 	}
+}
+
+func TestRestoreExistingTarget(t *testing.T) {
+	t.Parallel()
+
+	sut, ctx, snapshotID := backupForRestoreTest(t)
+
+	// The snapshot contains <backupDataDir>/findme.txt, which restic restores
+	// to <target>/<backupDataDir>/findme.txt.
+	findRestored := func(target string) string {
+		var found string
+		filepath.Walk(target, func(path string, info fs.FileInfo, err error) error {
+			if err == nil && info.Name() == "findme.txt" {
+				found = path
+			}
+			return nil
+		})
+		return found
+	}
+
+	restore := func(target string, allowExisting bool) (*connect.Response[v1.ScheduleTaskResponse], error) {
+		return sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+			SnapshotId:          snapshotID,
+			PlanId:              "test",
+			RepoId:              "local",
+			Target:              target,
+			AllowExistingTarget: allowExisting,
+		}))
+	}
+
+	waitForRestore := func(opID int64) {
+		t.Helper()
+		if err := testutil.Retry(t, ctx, func() error {
+			op, err := sut.oplog.Get(opID)
+			if err != nil {
+				return err
+			}
+			if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+				return fmt.Errorf("restore status is %v", op.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("restore did not succeed: %v", err)
+		}
+	}
+
+	// A first restore into a new directory, to learn where findme.txt goes.
+	firstTarget := filepath.Join(t.TempDir(), "restore")
+	resp, err := restore(firstTarget, false)
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	waitForRestore(resp.Msg.OperationId)
+	restored := findRestored(firstTarget)
+	if restored == "" {
+		t.Fatalf("findme.txt not found in %q", firstTarget)
+	}
+	relPath, err := filepath.Rel(firstTarget, restored)
+	if err != nil {
+		t.Fatalf("Rel() error = %v", err)
+	}
+
+	// An existing directory with a stale copy of findme.txt and an unrelated file.
+	existing := t.TempDir()
+	stale := filepath.Join(existing, relPath)
+	if err := os.MkdirAll(filepath.Dir(stale), 0755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	unrelated := filepath.Join(existing, "unrelated.txt")
+	if err := os.WriteFile(unrelated, []byte("keep me"), 0644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	t.Run("rejected without allow_existing_target", func(t *testing.T) {
+		_, err := restore(existing, false)
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("Restore() error = %v, want code %v", err, connect.CodeFailedPrecondition)
+		}
+	})
+
+	t.Run("rejected when the target is a file", func(t *testing.T) {
+		_, err := restore(unrelated, true)
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("Restore() error = %v, want code %v", err, connect.CodeFailedPrecondition)
+		}
+	})
+
+	t.Run("restores into the directory with allow_existing_target", func(t *testing.T) {
+		resp, err := restore(existing, true)
+		if err != nil {
+			t.Fatalf("Restore() error = %v", err)
+		}
+		waitForRestore(resp.Msg.OperationId)
+
+		if got, err := os.ReadFile(stale); err != nil || string(got) != "test data" {
+			t.Errorf("restored findme.txt = %q, %v; want %q", got, err, "test data")
+		}
+		if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep me" {
+			t.Errorf("unrelated.txt = %q, %v; want it left as it was", got, err)
+		}
+	})
 }
 
 func TestResolveRestoreTarget(t *testing.T) {

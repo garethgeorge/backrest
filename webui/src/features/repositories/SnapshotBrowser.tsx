@@ -23,6 +23,7 @@ import {
   formatRestoreTargetPath,
 } from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import { Checkbox } from "../../components/ui/checkbox";
 import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
@@ -854,6 +855,7 @@ export const RestoreModal = ({
     return formatRestoreTargetPath(path, snapshotId, isWindows);
   }, [path, snapshotId, isWindows]);
   const [target, setTarget] = useState(defaultPath);
+  const [allowExistingTarget, setAllowExistingTarget] = useState(false);
 
   useEffect(() => {
     setTarget(defaultPath);
@@ -868,6 +870,7 @@ export const RestoreModal = ({
           snapshotId,
           path,
           target,
+          allowExistingTarget,
         }),
       );
       alerts.success(m.snapshot_browser_restore_started_successfully());
@@ -911,6 +914,16 @@ export const RestoreModal = ({
             onChange={(val: string) => setTarget(val || "")}
           />
         </Field>
+
+        <Checkbox
+          checked={allowExistingTarget}
+          onCheckedChange={(details) =>
+            setAllowExistingTarget(details.checked === true)
+          }
+          data-testid="restore-allow-existing-target"
+        >
+          {m.snapshot_browser_allow_existing_target()}
+        </Checkbox>
       </Stack>
     </FormModal>
   );

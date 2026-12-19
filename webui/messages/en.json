@@ -633,6 +633,7 @@
   "snapshot_browser_failed_to_restore_message": "Failed to restore: {message}",
   "snapshot_browser_restore_path": "Restore {path}",
   "snapshot_browser_confirm_restore": "Confirm Restore?",
+  "snapshot_browser_allow_existing_target": "Restore into the directory even if it already exists. Files in it with the same paths as files in the snapshot are overwritten.",
   "snapshot_browser_if_restoring_to_a_specific_path_ensure_that_the_path_does_no": "If restoring to a specific path, ensure that the path does not already exist or that you are comfortable overwriting the data at that location.",
   "snapshot_browser_you_may_set_the_path_to_an_empty_string_to_restore_to_your_d": "You may set the path to an empty string to restore to your Downloads folder.",
   "snapshot_browser_restoring_to_downloads": "Restoring to Downloads",
