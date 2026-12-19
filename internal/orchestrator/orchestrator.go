@@ -1512,6 +1512,13 @@ func (o *Orchestrator) Config() *v1.Config {
 	return proto.Clone(o.config).(*v1.Config)
 }
 
+// InstanceID returns the current instance ID without cloning the full config.
+func (o *Orchestrator) InstanceID() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.config.GetInstance()
+}
+
 // prunePausedPlansLocked deletes expired in-memory plan pauses. Caller must hold o.mu.
 func (o *Orchestrator) prunePausedPlansLocked(now time.Time) {
 	for id, until := range o.pausedPlans {

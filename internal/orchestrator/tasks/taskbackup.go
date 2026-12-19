@@ -25,6 +25,7 @@ type BackupTask struct {
 	force  bool
 	dryRun bool
 	didRun bool
+	runAt  time.Time
 }
 
 var _ Task = &BackupTask{}
@@ -50,6 +51,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 		},
 		force:  true,
 		dryRun: dryRun,
+		runAt:  at,
 	}
 }
 
@@ -59,8 +61,12 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 			return NeverScheduledTask, nil
 		}
 		t.didRun = true
+		runAt := t.runAt
+		if runAt.IsZero() {
+			runAt = now
+		}
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: runAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationBackup{
 					OperationBackup: &v1.OperationBackup{
@@ -97,7 +103,7 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 	}); err != nil {
 		return NeverScheduledTask, fmt.Errorf("finding last backup run time: %w", err)
 	} else if lastRan.IsZero() {
-		lastRan = time.Now()
+		lastRan = now
 	}
 
 	nextRun, err := protoutil.ResolveSchedule(plan.Schedule, lastRan, now)
