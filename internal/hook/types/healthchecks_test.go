@@ -16,14 +16,6 @@ import (
 	"go.uber.org/zap"
 )
 
-type fakeTaskRunner struct {
-	tasks.TaskRunner
-}
-
-func (fakeTaskRunner) Logger(ctx context.Context) *zap.Logger {
-	return zap.NewNop()
-}
-
 func newTestHookVars(event v1.Hook_Condition) tasks.HookVars {
 	return tasks.HookVars{
 		Task:    "test-backup",
@@ -85,7 +77,7 @@ func TestHealthchecksHandlerStatusCodes(t *testing.T) {
 				},
 			}
 
-			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for status %d, got nil", tc.statusCode)
 			}
@@ -302,7 +294,7 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 				},
 			}
 
-			if err := h.Execute(context.Background(), hook, newTestHookVars(tc.event), fakeTaskRunner{}, tc.event); err != nil {
+			if err := h.Execute(context.Background(), hook, newTestHookVars(tc.event), zap.NewNop(), tc.event); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
@@ -491,7 +483,7 @@ func TestHealthchecksHandlerInvalidWebhookURL(t *testing.T) {
 					},
 				},
 			}
-			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_START)
+			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_START)
 			if err == nil {
 				t.Fatalf("expected error for invalid webhook URL %q, got nil", rawURL)
 			}
@@ -526,7 +518,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -565,7 +557,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		defer cancel()
 
 		start := time.Now()
-		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -628,7 +620,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 			}))
 
 			for _, tc := range makeHooks(srv.URL) {
-				err := tc.handler.Execute(context.Background(), tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+				err := tc.handler.Execute(context.Background(), tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 				if status == http.StatusCreated && err != nil {
 					t.Errorf("%s: expected 201 to succeed, got %v", tc.name, err)
 				}
@@ -653,7 +645,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 
 		for _, tc := range makeHooks(srv.URL) {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			err := tc.handler.Execute(ctx, tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			err := tc.handler.Execute(ctx, tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 			cancel()
 
 			if !errors.Is(err, context.DeadlineExceeded) {
