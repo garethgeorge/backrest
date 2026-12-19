@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -54,26 +53,17 @@ func restoreHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner,
 		return fmt.Errorf("couldn't get repo %q: %w", t.RepoID(), err)
 	}
 
-	var sendWg sync.WaitGroup
-	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
-	summary, err := repo.Restore(ctx, snapshotID, path, target, func(entry *v1.RestoreProgressEntry) {
-		sendWg.Wait()
-		if time.Since(lastSent) < 1*time.Second {
-			return
-		}
-		lastSent = time.Now()
-
-		restoreOp.LastStatus = entry
-
-		sendWg.Add(1)
-		go func() {
-			if err := taskRunner.UpdateOperation(op); err != nil {
-				zap.S().Errorf("failed to update oplog with progress for restore: %v", err)
-			}
-			sendWg.Done()
-		}()
+	updater := newDebouncedOpUpdater(time.Second, func() error {
+		return taskRunner.UpdateOperation(op)
+	}, func(err error) {
+		zap.S().Errorf("failed to update oplog with progress for restore: %v", err)
 	})
-	sendWg.Wait()
+	summary, err := repo.Restore(ctx, snapshotID, path, target, func(entry *v1.RestoreProgressEntry) {
+		updater.BeforeMutate()
+		restoreOp.LastStatus = entry
+		updater.MaybeFlush()
+	})
+	updater.Wait()
 
 	if err != nil {
 		return err
