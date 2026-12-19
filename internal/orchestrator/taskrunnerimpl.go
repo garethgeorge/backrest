@@ -22,32 +22,20 @@ type taskRunnerImpl struct {
 	orchestrator *Orchestrator
 	t            tasks.Task
 	op           *v1.Operation
-	plan         *v1.Plan   // cache, populated on first call to Plan()
-	config       *v1.Config // cache, populated on first call to Config()
 }
 
 var _ tasks.TaskRunner = &taskRunnerImpl{}
 
 func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Operation) *taskRunnerImpl {
 	return &taskRunnerImpl{
-		config:       orchestrator.Config(),
 		orchestrator: orchestrator,
 		t:            task,
 		op:           op,
 	}
 }
 
-func (t *taskRunnerImpl) findPlan() (*v1.Plan, error) {
-	if t.plan != nil {
-		return t.plan, nil
-	}
-	var err error
-	t.plan, err = t.orchestrator.GetPlan(t.t.PlanID())
-	return t.plan, err
-}
-
 func (t *taskRunnerImpl) InstanceID() string {
-	return t.config.Instance
+	return t.orchestrator.InstanceID()
 }
 
 func (t *taskRunnerImpl) GetOperation(id int64) (*v1.Operation, error) {
@@ -55,21 +43,23 @@ func (t *taskRunnerImpl) GetOperation(id int64) (*v1.Operation, error) {
 }
 
 func (t *taskRunnerImpl) CreateOperation(op ...*v1.Operation) error {
+	instanceID := t.InstanceID()
 	for _, o := range op {
 		if o.InstanceId != "" {
 			continue
 		}
-		o.InstanceId = t.InstanceID()
+		o.InstanceId = instanceID
 	}
 	return t.orchestrator.OpLog.Add(op...)
 }
 
 func (t *taskRunnerImpl) UpdateOperation(op ...*v1.Operation) error {
+	instanceID := t.InstanceID()
 	for _, o := range op {
 		if o.InstanceId != "" {
 			continue
 		}
-		o.InstanceId = t.InstanceID()
+		o.InstanceId = instanceID
 	}
 	return t.orchestrator.OpLog.Update(op...)
 }
@@ -91,9 +81,6 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	vars.CurTime = time.Now()
 
 	cfg := t.orchestrator.Config()
-	if cfg == nil {
-		cfg = t.Config()
-	}
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
@@ -104,7 +91,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 		vars.Repo = repo
 	}
 	if planID != "" {
-		plan, _ = t.findPlan()
+		plan, _ = t.GetPlan(planID)
 		vars.Plan = plan
 	}
 	if vars.Plan == nil {
@@ -152,9 +139,6 @@ func (t *taskRunnerImpl) GetRepo(repoID string) (*v1.Repo, error) {
 }
 
 func (t *taskRunnerImpl) GetPlan(planID string) (*v1.Plan, error) {
-	if planID == t.t.PlanID() {
-		return t.findPlan() // optimization for the common case of the current plan
-	}
 	return t.orchestrator.GetPlan(planID)
 }
 
@@ -180,11 +164,7 @@ func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {
 }
 
 func (t *taskRunnerImpl) Config() *v1.Config {
-	if t.config != nil {
-		return t.config
-	}
-	t.config = t.orchestrator.Config()
-	return t.config
+	return t.orchestrator.Config()
 }
 
 func (t *taskRunnerImpl) Logger(ctx context.Context) *zap.Logger {

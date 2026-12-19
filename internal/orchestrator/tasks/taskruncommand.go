@@ -32,7 +32,7 @@ func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time
 			op := st.Op
 			rc := op.GetOperationRunCommand()
 			if rc == nil {
-				panic("run command task with non-forget operation")
+				panic("run command task without run_command operation")
 			}
 
 			return NotifyError(ctx, taskRunner, st.Task.Name(), runCommandHelper(ctx, st, taskRunner, command))

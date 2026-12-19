@@ -143,7 +143,7 @@ func (t *CheckTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_CHECK_SUCCESS,
 	}, HookVars{}); err != nil {
-		return fmt.Errorf("execute check success hooks: %w", err)
+		return PostCompletionHookError(runner.Logger(ctx), "execute check success hooks", err)
 	}
 
 	return nil

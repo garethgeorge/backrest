@@ -57,11 +57,11 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 		}
 		return nil
 	}); err != nil {
-		return NeverScheduledTask, fmt.Errorf("finding last check run time: %w", err)
+		return NeverScheduledTask, fmt.Errorf("finding last stats run time: %w", err)
 	}
 
 	// Runs at most once per day.
-	if time.Since(lastRan) < 24*time.Hour {
+	if !lastRan.IsZero() && now.Sub(lastRan) < 24*time.Hour {
 		return NeverScheduledTask, nil
 	}
 	return ScheduledTask{
