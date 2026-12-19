@@ -96,7 +96,7 @@ func newOneoffRunHookTask(registry *types.HandlerRegistry, title, instanceID str
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
 			ctx = types.ContextWithFlowID(ctx, st.Op.GetFlowId())
 			clonedVars := cloneVarsWithEvent(vars, event)
-			if err := h.Execute(ctx, hook, clonedVars, taskRunner, event); err != nil {
+			if err := h.Execute(ctx, hook, clonedVars, taskRunner.Logger(ctx), event); err != nil {
 				err = applyHookErrorPolicy(hook.OnError, err)
 				return err
 			}
