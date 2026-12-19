@@ -111,19 +111,19 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			errContains: "unknown field",
 		},
 		{
-			name:        "rejects runtime-only modno",
+			name:        "rejects local-state modno",
 			json:        `{"instance": "prod", "modno": 5}`,
-			errContains: `"modno" is runtime-only`,
+			errContains: `"modno" is local state`,
 		},
 		{
-			name:        "rejects runtime-only version",
+			name:        "rejects local-state version",
 			json:        `{"instance": "prod", "version": 7}`,
-			errContains: `"version" is runtime-only`,
+			errContains: `"version" is local state`,
 		},
 		{
-			name:        "rejects runtime-only externalConfigState",
+			name:        "rejects local-state externalConfigState",
 			json:        `{"instance": "prod", "externalConfigState": {"repoUriHashes": {"r1": "abc"}}}`,
-			errContains: `"externalConfigState" is runtime-only`,
+			errContains: `"externalConfigState" is local state`,
 		},
 		{
 			name:        "rejects forbidden sync.pairingTokens",
