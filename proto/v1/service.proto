@@ -179,6 +179,10 @@ message RestoreSnapshotRequest {
   string snapshot_id = 2;
   string path = 3;
   string target = 4;
+  // Restore into the target directory even if it already exists. Files in it
+  // with the same paths as files in the snapshot are overwritten; other files
+  // are left as they are.
+  bool allow_existing_target = 6;
 }
 
 message ListSnapshotFilesRequest {

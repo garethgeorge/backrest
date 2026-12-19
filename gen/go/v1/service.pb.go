@@ -943,14 +943,18 @@ func (x *GetOperationsRequest) GetLastN() int64 {
 }
 
 type RestoreSnapshotRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PlanId        string                 `protobuf:"bytes,1,opt,name=plan_id,json=planId,proto3" json:"plan_id,omitempty"`
-	RepoId        string                 `protobuf:"bytes,5,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
-	SnapshotId    string                 `protobuf:"bytes,2,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
-	Path          string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
-	Target        string                 `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	PlanId     string                 `protobuf:"bytes,1,opt,name=plan_id,json=planId,proto3" json:"plan_id,omitempty"`
+	RepoId     string                 `protobuf:"bytes,5,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	SnapshotId string                 `protobuf:"bytes,2,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	Path       string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	Target     string                 `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
+	// Restore into the target directory even if it already exists. Files in it
+	// with the same paths as files in the snapshot are overwritten; other files
+	// are left as they are.
+	AllowExistingTarget bool `protobuf:"varint,6,opt,name=allow_existing_target,json=allowExistingTarget,proto3" json:"allow_existing_target,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RestoreSnapshotRequest) Reset() {
@@ -1016,6 +1020,13 @@ func (x *RestoreSnapshotRequest) GetTarget() string {
 		return x.Target
 	}
 	return ""
+}
+
+func (x *RestoreSnapshotRequest) GetAllowExistingTarget() bool {
+	if x != nil {
+		return x.AllowExistingTarget
+	}
+	return false
 }
 
 type ListSnapshotFilesRequest struct {
@@ -2764,14 +2775,15 @@ const file_v1_service_proto_rawDesc = "" +
 	"\aplan_id\x18\x02 \x01(\tR\x06planId\"Y\n" +
 	"\x14GetOperationsRequest\x12*\n" +
 	"\bselector\x18\x01 \x01(\v2\x0e.v1.OpSelectorR\bselector\x12\x15\n" +
-	"\x06last_n\x18\x02 \x01(\x03R\x05lastN\"\x97\x01\n" +
+	"\x06last_n\x18\x02 \x01(\x03R\x05lastN\"\xcb\x01\n" +
 	"\x16RestoreSnapshotRequest\x12\x17\n" +
 	"\aplan_id\x18\x01 \x01(\tR\x06planId\x12\x17\n" +
 	"\arepo_id\x18\x05 \x01(\tR\x06repoId\x12\x1f\n" +
 	"\vsnapshot_id\x18\x02 \x01(\tR\n" +
 	"snapshotId\x12\x12\n" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x12\x16\n" +
-	"\x06target\x18\x04 \x01(\tR\x06target\"h\n" +
+	"\x06target\x18\x04 \x01(\tR\x06target\x122\n" +
+	"\x15allow_existing_target\x18\x06 \x01(\bR\x13allowExistingTarget\"h\n" +
 	"\x18ListSnapshotFilesRequest\x12\x17\n" +
 	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12\x1f\n" +
 	"\vsnapshot_id\x18\x02 \x01(\tR\n" +
