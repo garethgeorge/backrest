@@ -601,7 +601,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
-	orch.reconcileInitialBackoff = 50 * time.Millisecond
+	orch.reconciler.initialBackoff = 50 * time.Millisecond
 
 	if config.FindRepo(orch.Config(), "pending") != nil {
 		t.Fatal("expected pending repo to initially be excluded")

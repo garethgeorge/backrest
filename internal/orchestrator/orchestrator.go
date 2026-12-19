@@ -23,9 +23,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/queue"
-	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/google/uuid"
-	"go.uber.org/multierr"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
@@ -37,10 +35,6 @@ var ErrOrchestratorStopped = errors.New("orchestrator stopped")
 
 const (
 	defaultTaskLogDuration = 14 * 24 * time.Hour
-
-	defaultAutoInitTimeout        = 60 * time.Second
-	defaultReconcileInitialBackoff = 15 * time.Second
-	defaultReconcileMaxBackoff     = 15 * time.Minute
 )
 
 // Orchestrator is responsible for managing repos and backups.
@@ -79,9 +73,7 @@ type Orchestrator struct {
 	// now for the purpose of testing; used by Run() to get the current time.
 	now func() time.Time
 
-	reconcileMu             sync.Mutex
-	reconcileInitialBackoff time.Duration
-	reconcileTrigger        chan struct{}
+	reconciler *repoReconciler
 }
 
 var _ tasks.TaskExecutor = &Orchestrator{}
@@ -192,14 +184,18 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		engines:                 engines,
 		hookRegistry:            types.DefaultRegistry(),
 		pausedPlans:             make(map[string]time.Time),
-		reconcileInitialBackoff: defaultReconcileInitialBackoff,
-		reconcileTrigger:        make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
 		}
 	}
+	o.reconciler = newRepoReconciler(cfgMgr, o.NewRepoOrchestrator, func(newlyActive []*v1.Repo) {
+		if refreshErr := o.RefreshConfig(); refreshErr != nil {
+			zap.L().Error("orchestrator failed to refresh config after repo reconciliation", zap.Error(refreshErr))
+		}
+		o.scheduleSnapshotIndexForRepos(newlyActive)
+	})
 
 	// verify the operation log and mark any incomplete operations as failed.
 	if log != nil { // oplog may be nil for testing.
@@ -269,8 +265,8 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 
 	// Discover GUIDs for existing repos, initialize any pending AutoInitialize
 	// repos, and verify pending URI migrations. Unreachable or uninitialized repos
-	// stay pending and are retried in the background by watchPendingRepos.
-	_, resolvedStartup, err := o.reconcilePendingRepos(context.Background())
+	// stay pending and are retried in the background by reconciler.Watch.
+	_, resolvedStartup, err := o.reconciler.Reconcile(context.Background())
 	if err != nil {
 		zap.L().Error("failed to reconcile some repos on startup, will retry in background", zap.Error(err))
 	}
@@ -321,126 +317,6 @@ func (o *Orchestrator) scheduleSnapshotIndexForRepos(repos []*v1.Repo) {
 			zap.L().Warn("failed to schedule snapshot index for reconciled repo", zap.String("repo", r.Id), zap.Error(err))
 		}
 	}
-}
-
-func (o *Orchestrator) triggerReconcile() {
-	if o.reconcileTrigger == nil {
-		return
-	}
-	select {
-	case o.reconcileTrigger <- struct{}{}:
-	default:
-	}
-}
-
-func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bool, newlyActive []*v1.Repo, fullErr error) {
-	if o.configMgr == nil {
-		return false, nil, nil
-	}
-
-	o.reconcileMu.Lock()
-	defer o.reconcileMu.Unlock()
-
-	cfg, err := o.configMgr.Get()
-	if err != nil {
-		return true, nil, fmt.Errorf("get config: %w", err)
-	}
-
-	// Perform network/subprocess I/O outside the config lock, collecting results.
-	type resolvedRepo struct {
-		repoID string
-		uri    string
-		guid   string
-	}
-	var resolved []resolvedRepo
-
-	for _, r := range cfg.Repos {
-		if r.Guid != "" {
-			continue
-		}
-
-		rorch, err := o.NewRepoOrchestrator(cfg, r)
-		if err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("configure pending repo %q: %w", r.Id, err))
-			hasPending = true
-			continue
-		}
-
-		probeCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-		existsErr := rorch.Exists(probeCtx)
-		cancel()
-
-		if existsErr == nil {
-			zap.L().Info("discovered existing repo guid", zap.String("repo", r.Id))
-			guid, err := rorch.RepoGUID()
-			if err != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("get repo %q guid: %w", r.Id, err))
-				hasPending = true
-				continue
-			}
-			resolved = append(resolved, resolvedRepo{repoID: r.Id, uri: r.Uri, guid: guid})
-			continue
-		}
-
-		if errors.Is(existsErr, restic.ErrRepoNotFound) {
-			if !r.AutoInitialize {
-				zap.L().Warn("repository not found at URI and autoInitialize is false; keeping pending", zap.String("repo", r.Id), zap.String("uri", r.Uri))
-				hasPending = true
-				continue
-			}
-
-			zap.L().Info("auto-initializing repo", zap.String("repo", r.Id))
-			initCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-			initErr := rorch.Init(initCtx)
-			cancel()
-			if initErr != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("auto-initialize repo %q: %w", r.Id, initErr))
-				hasPending = true
-				continue
-			}
-
-			guid, err := rorch.RepoGUID()
-			if err != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("get repo %q guid: %w", r.Id, err))
-				hasPending = true
-				continue
-			}
-			resolved = append(resolved, resolvedRepo{repoID: r.Id, uri: r.Uri, guid: guid})
-			continue
-		}
-
-		fullErr = multierr.Append(fullErr, fmt.Errorf("probe pending repo %q: %w", r.Id, existsErr))
-		hasPending = true
-	}
-
-	if len(resolved) > 0 {
-		var committed []*v1.Repo
-		if err := o.configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
-			changed := false
-			for _, res := range resolved {
-				for _, r := range c.Repos {
-					if r.Id == res.repoID && r.Guid == "" && r.Uri == res.uri {
-						r.Guid = res.guid
-						committed = append(committed, proto.Clone(r).(*v1.Repo))
-						changed = true
-						break
-					}
-				}
-			}
-			if !changed {
-				return nil, nil
-			}
-			c.Modno++
-			return c, nil
-		}); err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("update config: %w", err))
-			hasPending = true
-		} else {
-			newlyActive = append(newlyActive, committed...)
-		}
-	}
-
-	return hasPending, newlyActive, fullErr
 }
 
 func (o *Orchestrator) curTime() time.Time {
@@ -515,33 +391,6 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool,
 
 	discarded, err := o.scheduleDefaultTasksLocked(cfg)
 	return discarded, prunedPaused, err
-}
-
-// withoutPendingRepos returns a copy of cfg without repos still waiting for
-// GUID discovery or auto-initialization, and the plans that use them.
-func withoutPendingRepos(cfg *v1.Config) *v1.Config {
-	if cfg == nil {
-		return nil
-	}
-	pending := map[string]bool{}
-	for _, r := range cfg.Repos {
-		if r.Guid == "" {
-			pending[r.Id] = true
-		}
-	}
-	if len(pending) == 0 {
-		return cfg
-	}
-	cfg = proto.Clone(cfg).(*v1.Config)
-	cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool { return pending[r.Id] })
-	cfg.Plans = slices.DeleteFunc(cfg.Plans, func(p *v1.Plan) bool {
-		if pending[p.Repo] {
-			zap.L().Warn("skipping plan until its repo is initialized", zap.String("plan", p.Id), zap.String("repo", p.Repo))
-			return true
-		}
-		return false
-	})
-	return cfg
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
@@ -935,7 +784,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	go o.watchConfigChanges(ctx, configCh)
 
 	// Start the background repo reconciler goroutine
-	go o.watchPendingRepos(ctx)
+	go o.reconciler.Watch(ctx)
 
 	// Start the clock jump detector goroutine
 	go o.watchForClockJumps(ctx)
@@ -1019,96 +868,8 @@ func (o *Orchestrator) watchConfigChanges(ctx context.Context, configCh <-chan s
 			if err := o.RefreshConfig(); err != nil {
 				zap.S().Errorf("orchestrator failed to apply config: %v", err)
 			}
-			o.triggerReconcile()
+			o.reconciler.Trigger()
 		}
-	}
-}
-
-func (o *Orchestrator) pendingSnapshot() string {
-	if o.configMgr == nil {
-		return ""
-	}
-	cfg, err := o.configMgr.Get()
-	if err != nil {
-		return ""
-	}
-	var parts []string
-	for _, r := range cfg.Repos {
-		if r.Guid == "" {
-			parts = append(parts, fmt.Sprintf("guid:%s=%s:%v", r.Id, r.Uri, r.AutoInitialize))
-		}
-	}
-	slices.Sort(parts)
-	return fmt.Sprint(parts)
-}
-
-func (o *Orchestrator) watchPendingRepos(ctx context.Context) {
-	if o.configMgr == nil {
-		return
-	}
-	initial := o.reconcileInitialBackoff
-	if initial <= 0 {
-		initial = defaultReconcileInitialBackoff
-	}
-	backoff := initial
-	lastSnap := o.pendingSnapshot()
-
-	for {
-		hasPending := o.pendingSnapshot() != ""
-		if hasPending {
-			var newlyActive []*v1.Repo
-			var err error
-			hasPending, newlyActive, err = o.reconcilePendingRepos(ctx)
-			if err != nil {
-				zap.L().Warn("background repo reconciliation incomplete, will retry", zap.Error(err), zap.Duration("retry_in", backoff))
-			}
-			if len(newlyActive) > 0 {
-				if refreshErr := o.RefreshConfig(); refreshErr != nil {
-					zap.L().Error("orchestrator failed to refresh config after repo reconciliation", zap.Error(refreshErr))
-				}
-				o.scheduleSnapshotIndexForRepos(newlyActive)
-			}
-			lastSnap = o.pendingSnapshot()
-		}
-
-		if !hasPending {
-			backoff = initial
-			select {
-			case <-ctx.Done():
-				return
-			case <-o.reconcileTrigger:
-				lastSnap = o.pendingSnapshot()
-			}
-			continue
-		}
-
-		timer := time.NewTimer(backoff)
-		backoff = min(backoff*2, defaultReconcileMaxBackoff)
-
-		for {
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				goto nextAttempt
-			case <-o.reconcileTrigger:
-				curSnap := o.pendingSnapshot()
-				if curSnap == "" {
-					timer.Stop()
-					backoff = initial
-					lastSnap = curSnap
-					goto nextAttempt
-				}
-				if curSnap != lastSnap {
-					timer.Stop()
-					backoff = initial
-					lastSnap = curSnap
-					goto nextAttempt
-				}
-			}
-		}
-	nextAttempt:
 	}
 }
 
