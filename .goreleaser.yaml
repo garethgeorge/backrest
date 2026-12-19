@@ -240,8 +240,9 @@ homebrew_casks:
       token: "{{ .Env.HOMEBREW_GITHUB_TOKEN }}"
 
     caveats: |
-      Homebrew casks do not support `brew services`.
-      Run Backrest directly with `backrest`, or install it as a background service using install.sh:
+      Homebrew casks do not support `brew services`, so this cask installs the standalone `backrest` CLI binary only.
+      Run it directly with `backrest`, or if you want a managed background service (LaunchAgent/systemd/OpenRC),
+      uninstall this cask and use install.sh instead (install.sh installs its own binary to /usr/local/bin):
         curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash
       On macOS, signed Backrest.app bundles (with menu bar tray) are also available from GitHub Releases.
       You may need to grant Full Disk Access to the backrest binary in System Settings > Privacy & Security > Full Disk Access.

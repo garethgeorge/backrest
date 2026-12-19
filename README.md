@@ -121,7 +121,7 @@ backrest
 ```
 
 > [!NOTE]
-> Homebrew casks do not support `brew services`. To run Backrest as a background service (LaunchAgent on macOS or systemd/OpenRC on Linux), use [install.sh](./install.sh) above, or download the signed `Backrest.app` bundle from [GitHub Releases](https://github.com/garethgeorge/backrest/releases) on macOS.
+> The Homebrew cask installs the standalone `backrest` CLI binary only — Homebrew casks do not support `brew services`. If you want Backrest managed as a background service (LaunchAgent on macOS or systemd/OpenRC on Linux), **use [install.sh](#linux--macos-recommended) instead** (don't install both, as `install.sh` downloads its own binary into `/usr/local/bin`). On macOS, you can also download the signed `Backrest.app` bundle (with menu bar tray) from [GitHub Releases](https://github.com/garethgeorge/backrest/releases).
 >
 > On macOS, you may need to grant Full Disk Access to Backrest. Go to `System Settings > Privacy & Security > Full Disk Access` and add the `backrest` binary (e.g. `$(which backrest)`).
 
