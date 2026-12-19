@@ -162,6 +162,13 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 			if retried := orch.scheduler.handleCompletion(context.Background(), &running, retryErr, original); retried {
 				t.Fatalf("managed %s task must not retry after repo becomes remote-managed", taskType)
 			}
+			stored, err := orch.OpLog.Get(running.Op.Id)
+			if err != nil {
+				t.Fatalf("OpLog.Get(%d): %v", running.Op.Id, err)
+			}
+			if stored.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+				t.Fatalf("unretried %s op status = %v, want STATUS_SYSTEM_CANCELLED", taskType, stored.Status)
+			}
 
 			for _, e := range orch.scheduler.queue.GetAll() {
 				if e.Task.Type() == taskType {
@@ -372,33 +379,59 @@ func TestSyncMetricSeriesSkippedWhenStoppedOrError(t *testing.T) {
 		}
 	})
 
-	t.Run("skipped when SyncManaged returns error", func(t *testing.T) {
-		repo1 := makeTestRepo(t, "metrics-base-err")
+	t.Run("skipped when buildConfigTasks fails", func(t *testing.T) {
+		repo1 := makeTestRepo(t, "metrics-base-builderr")
 		cfg := &v1.Config{
 			Instance: "inst1",
 			Repos:    []*v1.Repo{repo1},
 		}
 		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
 
-		errRepo := makeTestRepo(t, "metrics-error-never-sync")
+		orphanRepo := makeTestRepo(t, "metrics-builderr-never-sync")
+		errCfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{orphanRepo},
+			Plans: []*v1.Plan{{
+				Id:    "orphan-plan",
+				Repo:  "missing-repo",
+				Paths: []string{"/tmp/dummy"},
+			}},
+		}
+		if err := orch.applyConfig(errCfg); err == nil {
+			t.Fatal("expected applyConfig to fail on missing repo")
+		}
+		if body := scrapeMetrics(); strings.Contains(body, "metrics-builderr-never-sync") {
+			t.Fatal("syncMetricSeries should not register series when buildConfigTasks fails")
+		}
+	})
+
+	t.Run("synced when SyncManaged commits with partial schedule error", func(t *testing.T) {
+		repo1 := makeTestRepo(t, "metrics-base-partial")
+		cfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo1},
+		}
+		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+
+		partialRepo := makeTestRepo(t, "metrics-partial-synced")
 		badPlan := &v1.Plan{
 			Id:    "bad-cron-plan",
-			Repo:  errRepo.Id,
+			Repo:  partialRepo.Id,
 			Paths: []string{"/tmp/dummy"},
 			Schedule: &v1.Schedule{
 				Schedule: &v1.Schedule_Cron{Cron: "not a valid cron"},
 			},
 		}
-		errCfg := &v1.Config{
+		partialCfg := &v1.Config{
 			Instance: "inst1",
-			Repos:    []*v1.Repo{errRepo},
+			Repos:    []*v1.Repo{partialRepo},
 			Plans:    []*v1.Plan{badPlan},
 		}
-		if err := orch.applyConfig(errCfg); err == nil {
+		if err := orch.applyConfig(partialCfg); err == nil {
 			t.Fatal("expected applyConfig to fail on invalid cron schedule")
 		}
-		if body := scrapeMetrics(); strings.Contains(body, "metrics-error-never-sync") {
-			t.Fatal("syncMetricSeries should not register series when SyncManaged fails")
+		if body := scrapeMetrics(); !strings.Contains(body, "metrics-partial-synced") {
+			t.Fatal("expected syncMetricSeries to sync committed partial config")
 		}
 	})
 }
@@ -431,7 +464,25 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		t.Fatalf("expected initial GC to run shortly after startup, got %v", initialGC.RunAt)
 	}
 
-	// Subsequent config reload must reuse o.gcTask (firstRun=true -> +24h, not +1s).
+	// Config reload before initial GC has actually executed keeps the 1s startup delay.
+	earlyReloadTime := time.Date(2026, 6, 1, 11, 59, 0, 0, time.UTC)
+	orch.now = func() time.Time { return earlyReloadTime }
+	earlyCfg := proto.Clone(cfg).(*v1.Config)
+	earlyCfg.Plans = []*v1.Plan{makeTestPlan("plan0", repo1.Id)}
+	if err := orch.applyConfig(earlyCfg); err != nil {
+		t.Fatalf("applyConfig(early): %v", err)
+	}
+	earlyGC := findGC()
+	if want := earlyReloadTime.Add(time.Second); !earlyGC.RunAt.Equal(want) {
+		t.Fatalf("GC reloaded before first run RunAt = %v, want %v", earlyGC.RunAt, want)
+	}
+
+	// Run GC once so ranOnce flips to true.
+	if err := orch.RunTask(context.Background(), earlyGC.ScheduledTask); err != nil {
+		t.Fatalf("RunTask(gc): %v", err)
+	}
+
+	// Subsequent config reload must reuse o.gcTask (ranOnce=true -> +24h, not +1s).
 	reloadTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	orch.now = func() time.Time { return reloadTime }
 
@@ -445,7 +496,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		t.Fatalf("GC after config reload RunAt = %v, want %v", reloadedGC.RunAt, want)
 	}
 
-	// Clock jump reschedule must also preserve firstRun=true (+24h).
+	// Clock jump reschedule must also preserve ranOnce=true (+24h).
 	jumpTime := reloadTime.Add(30 * time.Minute)
 	orch.now = func() time.Time { return jumpTime }
 	if err := orch.rescheduleOnClockJump(); err != nil {
@@ -560,8 +611,8 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 	runErr := orch.executor.Run(context.Background(), entry.ScheduledTask)
 	orch.scheduler.handleCompletion(context.Background(), &entry, runErr, origOp)
 
-	if !errors.Is(observedCtxErr, context.Canceled) {
-		t.Fatalf("expected dequeued task to observe cancelled ctx, got %v", observedCtxErr)
+	if observedCtxErr != nil {
+		t.Fatalf("expected dequeued pre-cancelled task body not to execute, got ctx.Err()=%v", observedCtxErr)
 	}
 	stored, err := opLog.Get(opID)
 	if err != nil {

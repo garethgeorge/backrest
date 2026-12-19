@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -71,7 +72,7 @@ var defaultGcSettings = gcSettingsForType{
 
 type CollectGarbageTask struct {
 	BaseTask
-	firstRun bool
+	ranOnce  atomic.Bool
 	logstore *logstore.LogStore
 }
 
@@ -88,21 +89,19 @@ func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 var _ Task = &CollectGarbageTask{}
 
 func (t *CollectGarbageTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if !t.firstRun {
-		t.firstRun = true
-		runAt := now.Add(gcStartupDelay)
+	if !t.ranOnce.Load() {
 		return ScheduledTask{
-			RunAt: runAt,
+			RunAt: now.Add(gcStartupDelay),
 		}, nil
 	}
 
-	runAt := now.Add(gcInterval)
 	return ScheduledTask{
-		RunAt: runAt,
+		RunAt: now.Add(gcInterval),
 	}, nil
 }
 
 func (t *CollectGarbageTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+	t.ranOnce.Store(true)
 	if err := t.gcOperations(runner); err != nil {
 		return fmt.Errorf("collecting garbage: %w", err)
 	}

@@ -21,7 +21,7 @@ func TestDebouncedOpUpdater(t *testing.T) {
 		var errCalls atomic.Int32
 		wantErr := errors.New("flush failed")
 
-		updater := newDebouncedOpUpdater(5*time.Millisecond, func() error {
+		updater := newDebouncedOpUpdater(50*time.Millisecond, func() error {
 			// Concurrent mutation without Update would trip -race.
 			_ = shared
 			calls.Add(1)
@@ -49,7 +49,6 @@ func TestDebouncedOpUpdater(t *testing.T) {
 				shared = val
 				return true
 			})
-			time.Sleep(time.Millisecond)
 		}
 		updater.Wait()
 

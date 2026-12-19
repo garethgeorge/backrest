@@ -301,10 +301,9 @@ func (s *taskScheduler) CancelOperation(opID int64, status v1.OperationStatus) e
 	}
 
 	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", tasks.TaskCancelledError{}, status)
+	var opUpdateErr error
 	if err := s.executor.CancelOp(entry.Op, status, nil); err != nil {
-		s.mu.Unlock()
-		notifyDiscardedTasks([]discardedTask{{entry: entry, err: cancelErr}})
-		return fmt.Errorf("cancel operation: update cancelled operation: %w", err)
+		opUpdateErr = fmt.Errorf("cancel operation: update cancelled operation: %w", err)
 	}
 
 	var rescheduleErr error
@@ -315,7 +314,7 @@ func (s *taskScheduler) CancelOperation(opID int64, status v1.OperationStatus) e
 					rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 				}
 			}
-		} else {
+		} else if opUpdateErr == nil {
 			if _, _, err := s.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, entry.RunAt, nil); err != nil {
 				rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 			}
@@ -324,6 +323,9 @@ func (s *taskScheduler) CancelOperation(opID int64, status v1.OperationStatus) e
 	s.mu.Unlock()
 
 	notifyDiscardedTasks([]discardedTask{{entry: entry, err: cancelErr}})
+	if opUpdateErr != nil {
+		return multierr.Append(opUpdateErr, rescheduleErr)
+	}
 	return rescheduleErr
 }
 
@@ -376,18 +378,29 @@ func (s *taskScheduler) handleCompletion(ctx context.Context, entry *scheduledEn
 	shuttingDown := s.stopped || (ctx != nil && ctx.Err() != nil)
 	wasReset := entry.syncGen != s.syncGen
 
+	var retryErr *tasks.TaskRetryError
+	isRetryErr := errors.As(err, &retryErr)
+	cancelUnretried := func() {
+		status := v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+		if hadPendingCancel {
+			status = pendingCancelStatus
+		}
+		if cancelErr := s.executor.CancelOp(entry.Op, status, nil); cancelErr != nil && !errors.Is(cancelErr, oplog.ErrNotExist) {
+			zap.S().Warnf("failed to finalize unretried task %d in oplog: %v", opID, cancelErr)
+		}
+	}
+
 	if entry.isManaged() && s.liveManaged[entry.managedKey] != entry.runID {
-		// Superseded by a newer instance; do not mutate liveManaged or reschedule.
+		// Superseded by a newer instance; do not mutate liveManaged or reschedule,
+		// but never strand a retryable op in STATUS_PENDING.
+		if isRetryErr {
+			cancelUnretried()
+		}
 		return false
 	}
 
-	var retryErr *tasks.TaskRetryError
-	if errors.As(err, &retryErr) {
-		if hadPendingCancel {
-			if cancelErr := s.executor.CancelOp(entry.Op, pendingCancelStatus, nil); cancelErr != nil && !errors.Is(cancelErr, oplog.ErrNotExist) {
-				zap.S().Warnf("failed to mark cancelled retry task %d in oplog: %v", opID, cancelErr)
-			}
-		} else {
+	if isRetryErr {
+		if !hadPendingCancel {
 			canRetry := !shuttingDown
 			if canRetry && wasReset {
 				canRetry = s.executor.hasOpLog() && validateTaskForConfig(entry.Task, s.cfg) == nil
@@ -400,6 +413,8 @@ func (s *taskScheduler) handleCompletion(ctx context.Context, entry *scheduledEn
 				return true
 			}
 		}
+		// Ensure declined/cancelled retries never remain stranded in STATUS_PENDING.
+		cancelUnretried()
 		if !entry.isManaged() {
 			return false
 		}
