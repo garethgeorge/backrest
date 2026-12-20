@@ -100,6 +100,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `CurTime`       | `time.Time`                  | Current timestamp           | <code v-pre>{{ .FormatTime .CurTime }}</code>      |
 | `Duration`      | `time.Duration`              | Operation duration          | <code v-pre>{{ .FormatDuration .Duration }}</code> |
 | `Error`         | `string`                     | Error message if applicable | <code v-pre>{{ .Error }}</code>                    |
+| `Trigger`       | `string`                     | How a backup was triggered: `manual` (started by the user, e.g. "Backup Now") or `scheduled` (started by the plan schedule). Empty for non-backup tasks. | <code v-pre>{{ if eq .Trigger "manual" }}...{{ end }}</code> |
 
 ### Helper Functions
 
