@@ -461,7 +461,12 @@ const SidebarPlanItem = React.memo(
     const planPath = `/plan/${plan.id}`;
     return (
       <SidebarNavRow
-        icon={<IconForResource selector={sel} />}
+        icon={
+          <IconForResource
+            selector={sel}
+            manualOnly={plan.schedule?.schedule.case === "disabled"}
+          />
+        }
         label={plan.id}
         tooltipContent={plan.id}
         active={active}
