@@ -70,8 +70,42 @@ func (v HookVars) FormatTime(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-func (v HookVars) FormatDuration(d time.Duration) string {
-	return d.Truncate(time.Millisecond).String()
+// FormatDuration formats a duration as a compact human-readable string such as
+// "1.235s", "45s", "3m30s", or "1h23m45s". Durations shorter than 10 seconds are
+// rounded to the nearest millisecond so that very short run times remain visible;
+// durations of 10 seconds or more are rounded to the nearest second.
+//
+// val may be a time.Duration or a number of seconds (e.g. SnapshotStats.TotalDuration,
+// which is a float64). Values of any other type render as an empty string.
+func (v HookVars) FormatDuration(val any) string {
+	var d time.Duration
+	switch n := val.(type) {
+	case time.Duration:
+		d = n
+	case float64:
+		d = time.Duration(n * float64(time.Second))
+	case float32:
+		d = time.Duration(float64(n) * float64(time.Second))
+	case int:
+		d = time.Duration(n) * time.Second
+	case int32:
+		d = time.Duration(n) * time.Second
+	case int64:
+		d = time.Duration(n) * time.Second
+	default:
+		return ""
+	}
+
+	abs := d
+	if abs < 0 {
+		abs = -abs
+	}
+	if abs < 10*time.Second {
+		d = d.Round(time.Millisecond)
+	} else {
+		d = d.Round(time.Second)
+	}
+	return d.String()
 }
 
 func (v HookVars) number(n any) int {
@@ -177,7 +211,7 @@ Backup Statistics:
 - Dirs unmodified: {{ .SnapshotStats.DirsUnmodified }}
 - Data blobs: {{ .SnapshotStats.DataBlobs }}
 - Tree blobs: {{ .SnapshotStats.TreeBlobs }}
-- Total duration: {{ .SnapshotStats.TotalDuration }}s
+- Total duration: {{ .FormatDuration .SnapshotStats.TotalDuration }}
 {{ end }}
 {{ end }}`
 
