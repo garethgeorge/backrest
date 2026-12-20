@@ -168,6 +168,25 @@ services:
     restart: unless-stopped
 ```
 
+Docker secrets can be mounted as files and referenced directly in repository
+credentials with Backrest's `${file:...}` secret expansion. For example, add a
+secret mount and use its path in the repository configuration:
+
+```yaml
+services:
+  backrest:
+    secrets:
+      - repo_password
+secrets:
+  repo_password:
+    file: ./repo_password.txt
+```
+
+Then set the repository password to `${file:/run/secrets/repo_password}`. The
+same syntax works for other supported secret fields and on non-Docker installs;
+see [Secret Indirection](docs/src/cookbooks/declarative-config.md#secret-indirection--password-hashes)
+for details.
+
 ## Windows
 
 Download the Windows installer for your architecture from the [releases page](https://github.com/garethgeorge/backrest/releases). The installer, named `Backrest-setup-[arch].exe`, places Backrest and a GUI tray application in `%localappdata%\Programs\Backrest\`. The tray application, set to start on login, monitors Backrest.
