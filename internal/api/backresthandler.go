@@ -892,9 +892,15 @@ func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.R
 	if req.Msg.Path == "" {
 		req.Msg.Path = "/"
 	}
-	// prevent restoring to a directory that already exists
-	if _, err := os.Stat(req.Msg.Target); err == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("target directory %q already exists", req.Msg.Target))
+	// prevent restoring to a directory that already exists, unless the
+	// caller opted in to restoring into it
+	if info, err := os.Stat(req.Msg.Target); err == nil {
+		if !req.Msg.AllowExistingTarget {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("target directory %q already exists", req.Msg.Target))
+		}
+		if !info.IsDir() {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("target %q exists and is not a directory", req.Msg.Target))
+		}
 	}
 
 	repo, err := s.orchestrator.GetRepo(req.Msg.RepoId)
