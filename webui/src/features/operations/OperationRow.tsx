@@ -706,6 +706,7 @@ const BackupOperationStatus = ({
               borderRadius="md"
               fontSize="xs"
               whiteSpace="pre"
+              overflowX="auto"
             >
               {st.currentFile.join("\n")}
             </Code>
