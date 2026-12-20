@@ -823,4 +823,26 @@ func TestPostCompletionHooksDisallowRetry(t *testing.T) {
 		assert.False(t, errors.As(err, &retryErr), "post-completion prune hook must not return TaskRetryError")
 		assert.ErrorIs(t, err, underlying)
 	})
+
+	t.Run("check CHECK_SUCCESS disallows retry and does not trigger CHECK_ERROR", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+		runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+			if slices.Contains(events, v1.Hook_CONDITION_CHECK_SUCCESS) {
+				return makeRetryErr()
+			}
+			return nil
+		}
+
+		task := NewCheckTask(repo, PlanForSystemTasks, true)
+		st := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), st, runner)
+		require.Error(t, err)
+		var retryErr *TaskRetryError
+		assert.False(t, errors.As(err, &retryErr), "post-completion check hook must not return TaskRetryError")
+		assert.ErrorIs(t, err, underlying)
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_CHECK_ERROR))
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
+	})
 }

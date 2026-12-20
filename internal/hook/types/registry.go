@@ -7,7 +7,7 @@ import (
 	"reflect"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"go.uber.org/zap"
 )
 
 var ErrHandlerNotFound = errors.New("handler not found")
@@ -51,6 +51,13 @@ func (r *HandlerRegistry) GetHandler(hook *v1.Hook) (Handler, error) {
 
 type Handler interface {
 	Name() string
-	Execute(ctx context.Context, hook *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error
+	Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error
 	ActionType() reflect.Type
+}
+
+func hookLogger(logger *zap.Logger) *zap.Logger {
+	if logger == nil {
+		return zap.NewNop()
+	}
+	return logger
 }

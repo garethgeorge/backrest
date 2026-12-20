@@ -42,8 +42,8 @@ func validateExternalFieldModes(msg protoreflect.Message, path string, errs *err
 	msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		fieldPath := joinFieldPath(path, fd.JSONName())
 		switch getFieldMeta(fd).GetExternalConfig() {
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
-			*errs = multierror.Append(*errs, fmt.Errorf("field %q is runtime-only and cannot be set in external config", fieldPath))
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_LOCAL_STATE:
+			*errs = multierror.Append(*errs, fmt.Errorf("field %q is local state and cannot be set in external config", fieldPath))
 			return true
 		case v1.ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN:
 			*errs = multierror.Append(*errs, fmt.Errorf("field %q is forbidden in external config mode", fieldPath))
@@ -94,7 +94,7 @@ func syncRepoURIHashes(cfg, external *v1.Config) {
 }
 
 // ReconcileExternalConfig overlays external over existing according to FieldMeta
-// external_config policies, preserving runtime-only and unpinned pinnable state,
+// external_config policies, preserving local state and unpinned pinnable fields,
 // and failing fast if an initialized repo's URI changes while external config omits guid.
 func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) {
 	if external == nil {
@@ -116,8 +116,8 @@ func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) 
 
 	merged := proto.Clone(external).(*v1.Config)
 
-	// Preserve EXTERNAL_CONFIG_RUNTIME_ONLY fields (e.g. modno, version, external_config_state).
-	copyRuntimeOnlyFields(merged.ProtoReflect(), existing.ProtoReflect())
+	// Preserve EXTERNAL_CONFIG_LOCAL_STATE fields (e.g. modno, version, external_config_state).
+	copyLocalStateFields(merged.ProtoReflect(), existing.ProtoReflect())
 
 	if merged.Version == 0 {
 		merged.Version = migrations.CurrentVersion
@@ -169,7 +169,7 @@ func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) 
 }
 
 // extractRuntimeState extracts only sparse runtime state from merged for persistence
-// in the mutable store (config.json): EXTERNAL_CONFIG_RUNTIME_ONLY fields and
+// in the mutable store (config.json): EXTERNAL_CONFIG_LOCAL_STATE fields and
 // EXTERNAL_CONFIG_PINNABLE fields omitted from external, keeping identity keys
 // for repeated containers that hold runtime state. Declarative external-only and
 // secret fields are never persisted into config.json.
@@ -198,7 +198,7 @@ func extractMessageRuntimeState(dst, src, ext protoreflect.Message) bool {
 		extHas := ext != nil && ext.IsValid() && ext.Has(fd)
 
 		switch mode {
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_LOCAL_STATE:
 			copyFieldValue(dst, src, fd)
 			copiedAny = true
 			continue
@@ -286,12 +286,12 @@ func copyFieldValue(dst, src protoreflect.Message, fd protoreflect.FieldDescript
 	dst.Set(fd, cloneFieldValue(fd, src.Get(fd)))
 }
 
-func copyRuntimeOnlyFields(dst, src protoreflect.Message) bool {
+func copyLocalStateFields(dst, src protoreflect.Message) bool {
 	copiedAny := false
 	fields := dst.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY {
+		if getFieldMeta(fd).GetExternalConfig() == v1.ExternalConfigMode_EXTERNAL_CONFIG_LOCAL_STATE {
 			if src.Has(fd) {
 				copyFieldValue(dst, src, fd)
 				copiedAny = true
@@ -304,12 +304,12 @@ func copyRuntimeOnlyFields(dst, src protoreflect.Message) bool {
 			continue
 		}
 		if dst.Has(fd) {
-			if copyRuntimeOnlyFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
+			if copyLocalStateFields(dst.Mutable(fd).Message(), src.Get(fd).Message()) {
 				copiedAny = true
 			}
 		} else {
 			scratch := dst.NewField(fd).Message()
-			if copyRuntimeOnlyFields(scratch, src.Get(fd).Message()) {
+			if copyLocalStateFields(scratch, src.Get(fd).Message()) {
 				dst.Set(fd, protoreflect.ValueOfMessage(scratch))
 				copiedAny = true
 			}
@@ -428,7 +428,7 @@ type externalWriteTracker struct {
 
 // validateExternalWrite verifies that transitioning from before to after only mutates
 // fields permitted in external config mode (unpinned EXTERNAL_CONFIG_PINNABLE
-// fields and mutable EXTERNAL_CONFIG_RUNTIME_ONLY fields).
+// fields and mutable EXTERNAL_CONFIG_LOCAL_STATE fields).
 func validateExternalWrite(before, after, external *v1.Config) error {
 	if before == nil || after == nil {
 		return fmt.Errorf("%w: missing config state", ErrConfigReadOnly)
@@ -475,7 +475,7 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, path stri
 			}
 			continue
 
-		case v1.ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY:
+		case v1.ExternalConfigMode_EXTERNAL_CONFIG_LOCAL_STATE:
 			if bHas == aHas && (!bHas || fieldValuesEqual(fd, before.Get(fd), after.Get(fd))) {
 				continue
 			}

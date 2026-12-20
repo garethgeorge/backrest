@@ -565,6 +565,176 @@ func mustParseTime(t *testing.T, s string) time.Time {
 	return tm
 }
 
+func TestTaskNextUsesPassedClockAndSkipsSystemCancelled(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2020, 6, 1, 12, 0, 0, 0, time.UTC)
+	repo := &v1.Repo{
+		Id:   "repo1",
+		Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+		ForgetPolicy: &v1.ForgetPolicy{
+			Schedule: &v1.Schedule{
+				Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 4},
+				Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+			},
+		},
+	}
+	plan := &v1.Plan{
+		Id:   "plan1",
+		Repo: repo.Id,
+		Schedule: &v1.Schedule{
+			Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2},
+			Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+		},
+	}
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo},
+		Plans:    []*v1.Plan{plan},
+	}
+
+	newRunnerWithOps := func(t *testing.T, ops ...*v1.Operation) *testTaskRunner {
+		t.Helper()
+		opstore, err := sqlitestore.NewMemorySqliteStore(t)
+		if err != nil {
+			t.Fatalf("NewMemorySqliteStore: %v", err)
+		}
+		for _, op := range ops {
+			if err := opstore.Add(op); err != nil {
+				t.Fatalf("opstore.Add: %v", err)
+			}
+		}
+		log, err := oplog.NewOpLog(opstore)
+		if err != nil {
+			t.Fatalf("NewOpLog: %v", err)
+		}
+		return newTestTaskRunner(t, cfg, log)
+	}
+
+	t.Run("scheduled backup uses now instead of wall clock when no prior backup", func(t *testing.T) {
+		t.Parallel()
+		runner := newRunnerWithOps(t)
+		st, err := NewScheduledBackupTask(repo, plan).Next(now, runner)
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		want := now.Add(2 * time.Hour)
+		if !st.RunAt.Equal(want) {
+			t.Fatalf("RunAt = %v, want %v", st.RunAt, want)
+		}
+	})
+
+	t.Run("oneoff backup honors explicit at timestamp and falls back to now when zero", func(t *testing.T) {
+		t.Parallel()
+		runner := newRunnerWithOps(t)
+		explicit := now.Add(15 * time.Minute)
+		st, err := NewOneoffBackupTask(repo, plan, explicit, false).Next(now, runner)
+		if err != nil {
+			t.Fatalf("Next(explicit): %v", err)
+		}
+		if !st.RunAt.Equal(explicit) {
+			t.Fatalf("RunAt = %v, want %v", st.RunAt, explicit)
+		}
+
+		stZero, err := NewOneoffBackupTask(repo, plan, time.Time{}, false).Next(now, runner)
+		if err != nil {
+			t.Fatalf("Next(zero): %v", err)
+		}
+		if !stZero.RunAt.Equal(now) {
+			t.Fatalf("RunAt(zero) = %v, want %v", stZero.RunAt, now)
+		}
+	})
+
+	t.Run("scheduled forget skips STATUS_SYSTEM_CANCELLED", func(t *testing.T) {
+		t.Parallel()
+		oldSuccess := now.Add(-3 * time.Hour)
+		backupAt := now.Add(-2 * time.Hour)
+		cancelledAt := now.Add(-30 * time.Minute)
+		runner := newRunnerWithOps(t,
+			&v1.Operation{
+				InstanceId:      cfg.Instance,
+				RepoId:          repo.Id,
+				RepoGuid:        repo.Guid,
+				PlanId:          PlanForSystemTasks,
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: oldSuccess.Add(-time.Minute).UnixMilli(),
+				UnixTimeEndMs:   oldSuccess.UnixMilli(),
+				Op:              &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}},
+			},
+			&v1.Operation{
+				InstanceId:      cfg.Instance,
+				RepoId:          repo.Id,
+				RepoGuid:        repo.Guid,
+				PlanId:          plan.Id,
+				Status:          v1.OperationStatus_STATUS_SUCCESS,
+				UnixTimeStartMs: backupAt.Add(-time.Minute).UnixMilli(),
+				UnixTimeEndMs:   backupAt.UnixMilli(),
+				Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+			},
+			&v1.Operation{
+				InstanceId:      cfg.Instance,
+				RepoId:          repo.Id,
+				RepoGuid:        repo.Guid,
+				PlanId:          PlanForSystemTasks,
+				Status:          v1.OperationStatus_STATUS_SYSTEM_CANCELLED,
+				UnixTimeStartMs: cancelledAt.Add(-time.Minute).UnixMilli(),
+				UnixTimeEndMs:   cancelledAt.UnixMilli(),
+				Op:              &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}},
+			},
+		)
+
+		st, err := NewScheduledForgetTask(repo, PlanForSystemTasks, false).Next(now, runner)
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		want := oldSuccess.Add(4 * time.Hour)
+		if !st.RunAt.Equal(want) {
+			t.Fatalf("RunAt = %v, want %v (system-cancelled forget must be ignored)", st.RunAt, want)
+		}
+	})
+
+	t.Run("stats uses now.Sub(lastRan) instead of wall clock", func(t *testing.T) {
+		t.Parallel()
+		recent := now.Add(-12 * time.Hour)
+		runnerRecent := newRunnerWithOps(t, &v1.Operation{
+			InstanceId:      cfg.Instance,
+			RepoId:          repo.Id,
+			RepoGuid:        repo.Guid,
+			PlanId:          PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: recent.Add(-time.Minute).UnixMilli(),
+			UnixTimeEndMs:   recent.UnixMilli(),
+			Op:              &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{}},
+		})
+		st, err := NewStatsTask(repo, PlanForSystemTasks, false).Next(now, runnerRecent)
+		if err != nil {
+			t.Fatalf("Next(recent): %v", err)
+		}
+		if !st.Eq(NeverScheduledTask) {
+			t.Fatalf("expected NeverScheduledTask for stats 12h before passed now, got %+v", st)
+		}
+
+		old := now.Add(-24 * time.Hour)
+		runnerOld := newRunnerWithOps(t, &v1.Operation{
+			InstanceId:      cfg.Instance,
+			RepoId:          repo.Id,
+			RepoGuid:        repo.Guid,
+			PlanId:          PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: old.Add(-time.Minute).UnixMilli(),
+			UnixTimeEndMs:   old.UnixMilli(),
+			Op:              &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{}},
+		})
+		stOld, err := NewStatsTask(repo, PlanForSystemTasks, false).Next(now, runnerOld)
+		if err != nil {
+			t.Fatalf("Next(old): %v", err)
+		}
+		if !stOld.RunAt.Equal(now) {
+			t.Fatalf("RunAt = %v, want %v", stOld.RunAt, now)
+		}
+	})
+}
+
 func TestSchedulingMatrix(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	pastEnd := now.Add(-48 * time.Hour)

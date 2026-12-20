@@ -29,11 +29,11 @@ const (
 	// Authoritative value comes from the external file; read-only at runtime
 	// and never written back to config.json.
 	ExternalConfigMode_EXTERNAL_CONFIG_EXTERNAL_ONLY ExternalConfigMode = 0
-	// Owned exclusively by Backrest at runtime (e.g. modno, version,
-	// external_config_state). Rejected in external file; persisted in config.json.
-	ExternalConfigMode_EXTERNAL_CONFIG_RUNTIME_ONLY ExternalConfigMode = 1
+	// Owned and persisted by Backrest in config.json (e.g. modno, version,
+	// external_config_state). Rejected if set in the external file.
+	ExternalConfigMode_EXTERNAL_CONFIG_LOCAL_STATE ExternalConfigMode = 1
 	// Optional in external file; if set externally, pinned and read-only;
-	// if omitted, runtime populates and maintains it in config.json.
+	// if omitted, Backrest populates and persists it in config.json.
 	ExternalConfigMode_EXTERNAL_CONFIG_PINNABLE ExternalConfigMode = 2
 	// Rejected in external file, cleared on overlay, and rejected on runtime writes.
 	ExternalConfigMode_EXTERNAL_CONFIG_FORBIDDEN ExternalConfigMode = 3
@@ -43,13 +43,13 @@ const (
 var (
 	ExternalConfigMode_name = map[int32]string{
 		0: "EXTERNAL_CONFIG_EXTERNAL_ONLY",
-		1: "EXTERNAL_CONFIG_RUNTIME_ONLY",
+		1: "EXTERNAL_CONFIG_LOCAL_STATE",
 		2: "EXTERNAL_CONFIG_PINNABLE",
 		3: "EXTERNAL_CONFIG_FORBIDDEN",
 	}
 	ExternalConfigMode_value = map[string]int32{
 		"EXTERNAL_CONFIG_EXTERNAL_ONLY": 0,
-		"EXTERNAL_CONFIG_RUNTIME_ONLY":  1,
+		"EXTERNAL_CONFIG_LOCAL_STATE":   1,
 		"EXTERNAL_CONFIG_PINNABLE":      2,
 		"EXTERNAL_CONFIG_FORBIDDEN":     3,
 	}
@@ -231,10 +231,10 @@ const file_v1_annotations_proto_rawDesc = "" +
 	"\x0fexternal_config\x18\x01 \x01(\x0e2\x16.v1.ExternalConfigModeR\x0eexternalConfig\x122\n" +
 	"\tredaction\x18\x02 \x01(\x0e2\x14.v1.NetworkRedactionR\tredaction\x12!\n" +
 	"\fidentity_key\x18\x03 \x01(\bR\videntityKey\x124\n" +
-	"\x16allow_secret_expansion\x18\x04 \x01(\bR\x14allowSecretExpansion*\x96\x01\n" +
+	"\x16allow_secret_expansion\x18\x04 \x01(\bR\x14allowSecretExpansion*\x95\x01\n" +
 	"\x12ExternalConfigMode\x12!\n" +
-	"\x1dEXTERNAL_CONFIG_EXTERNAL_ONLY\x10\x00\x12 \n" +
-	"\x1cEXTERNAL_CONFIG_RUNTIME_ONLY\x10\x01\x12\x1c\n" +
+	"\x1dEXTERNAL_CONFIG_EXTERNAL_ONLY\x10\x00\x12\x1f\n" +
+	"\x1bEXTERNAL_CONFIG_LOCAL_STATE\x10\x01\x12\x1c\n" +
 	"\x18EXTERNAL_CONFIG_PINNABLE\x10\x02\x12\x1d\n" +
 	"\x19EXTERNAL_CONFIG_FORBIDDEN\x10\x03*g\n" +
 	"\x10NetworkRedaction\x12\x1a\n" +
