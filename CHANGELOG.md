@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.2](https://github.com/garethgeorge/backrest/compare/v1.15.1...v1.15.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* hide console window when checking Restic version on Windows ([#1528](https://github.com/garethgeorge/backrest/issues/1528)) ([8b009fc](https://github.com/garethgeorge/backrest/commit/8b009fc3debebc6873d30228ce83f97a1b546432))
+
 ## [1.15.1](https://github.com/garethgeorge/backrest/compare/v1.15.0...v1.15.1) (2026-12-11)
 
 
