@@ -420,7 +420,10 @@ func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bo
 			for _, res := range resolved {
 				for _, r := range c.Repos {
 					if r.Id == res.repoID && r.Guid == "" && r.Uri == res.uri {
-						r.Guid = res.guid
+						config.AssignRepoGUID(c, r, res.guid)
+						if r.CloneOf != "" {
+							zap.L().Warn("repo has the same repository ID as another configured repo; tracking it as a separate clone", zap.String("repo", r.Id), zap.String("repository_id", r.CloneOf))
+						}
 						committed = append(committed, proto.Clone(r).(*v1.Repo))
 						changed = true
 						break

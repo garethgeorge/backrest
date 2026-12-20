@@ -83,6 +83,7 @@ import {
 import { Field } from "../../components/ui/field";
 import { PasswordInput } from "../../components/ui/password-input";
 import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { cloneSiblings } from "./repoClones";
 import * as m from "../../paraglide/messages";
 import { isWindows } from "../../state/buildcfg";
 import {
@@ -349,13 +350,19 @@ export const AddRepoModal = ({
       }
 
       const req = create(AddRepoRequestSchema, { repo });
-      setConfig(await backrestService.addRepo(req));
+      const newConfig = await backrestService.addRepo(req);
+      setConfig(newConfig);
       showModal(null);
       alerts.success(
         template !== null
           ? m.add_repo_modal_success_updated({ uri: repo.uri })
           : m.add_repo_modal_success_added({ uri: repo.uri }),
       );
+      const saved = newConfig.repos.find((r) => r.id === repo.id);
+      const clones = saved ? cloneSiblings(newConfig.repos, saved) : [];
+      if (template === null && clones.length > 0) {
+        alerts.warning(m.repo_clone_notice({ repos: clones.join(", ") }));
+      }
 
       try {
         await backrestService.listSnapshots({ repoId: repo.id });

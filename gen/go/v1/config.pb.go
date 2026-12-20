@@ -806,8 +806,12 @@ type Repo struct {
 	OriginInstanceId string                 `protobuf:"bytes,14,opt,name=origin_instance_id,json=originInstanceId,proto3" json:"origin_instance_id,omitempty"` // set when this repo was pushed from a remote instance; marks it as non-editable
 	ForgetPolicy     *ForgetPolicy          `protobuf:"bytes,15,opt,name=forget_policy,json=forgetPolicy,proto3" json:"forget_policy,omitempty"`               // optional repo-level forget policy. If set, overrides per-plan retention policies.
 	Engine           Repo_Engine            `protobuf:"varint,16,opt,name=engine,proto3,enum=v1.Repo_Engine" json:"engine,omitempty"`                          // backup engine used for this repo (defaults to restic if unspecified).
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Set when this repo's underlying repository ID (restic `cat config` id) is also used by another
+	// configured repo, e.g. a byte-for-byte copy of a drive. Holds that shared ID; guid is then
+	// derived per repo so the copies keep separate snapshot indexes and operation history.
+	CloneOf       string `protobuf:"bytes,17,opt,name=clone_of,json=cloneOf,proto3" json:"clone_of,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Repo) Reset() {
@@ -950,6 +954,13 @@ func (x *Repo) GetEngine() Repo_Engine {
 		return x.Engine
 	}
 	return Repo_ENGINE_UNSPECIFIED
+}
+
+func (x *Repo) GetCloneOf() string {
+	if x != nil {
+		return x.CloneOf
+	}
+	return ""
 }
 
 type Plan struct {
@@ -2895,7 +2906,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x1aPERMISSION_READ_OPERATIONS\x10\x01\x12\x1a\n" +
 	"\x16PERMISSION_READ_CONFIG\x10\x02\x12 \n" +
 	"\x1cPERMISSION_READ_WRITE_CONFIG\x10\x03\x12#\n" +
-	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xb2\x05\n" +
+	"\x1fPERMISSION_RECEIVE_SHARED_REPOS\x10\x04\"\xd5\x05\n" +
 	"\x04Repo\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x18\n" +
 	"\x03uri\x18\x02 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\x03uri\x12\x1a\n" +
@@ -2914,7 +2925,8 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x06shared\x18\r \x01(\bR\x06shared\x124\n" +
 	"\x12origin_instance_id\x18\x0e \x01(\tB\x06\x8a\xb5\x18\x02\b\x03R\x10originInstanceId\x125\n" +
 	"\rforget_policy\x18\x0f \x01(\v2\x10.v1.ForgetPolicyR\fforgetPolicy\x12'\n" +
-	"\x06engine\x18\x10 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\"F\n" +
+	"\x06engine\x18\x10 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\x12!\n" +
+	"\bclone_of\x18\x11 \x01(\tB\x06\x8a\xb5\x18\x02\b\x02R\acloneOf\"F\n" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rENGINE_RESTIC\x10\x01\x12\x11\n" +

@@ -1,7 +1,8 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Code } from "@chakra-ui/react";
-import { FiAlertTriangle, FiEdit2 } from "react-icons/fi";
+import { FiAlertTriangle, FiCopy, FiEdit2 } from "react-icons/fi";
+import { cloneSiblings } from "./repoClones";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
   DoRepoTaskRequest_Task,
@@ -166,6 +167,7 @@ export const RepoView = ({
       ? formatScheduleSummary(repoInConfig.forgetPolicy.schedule)
       : null;
   const hookCount = repoInConfig.hooks?.length ?? 0;
+  const clones = cloneSiblings(config?.repos ?? [], repoInConfig);
 
   return (
     <Box>
@@ -278,6 +280,17 @@ export const RepoView = ({
           data-testid="repo-rustic-unavailable"
         >
           {m.add_repo_modal_warning_rustic_unavailable()}
+        </StatusBanner>
+      )}
+
+      {clones.length > 0 && (
+        <StatusBanner
+          status="info"
+          icon={<FiCopy />}
+          mb={4}
+          data-testid="repo-clone-notice"
+        >
+          {m.repo_clone_notice({ repos: clones.join(", ") })}
         </StatusBanner>
       )}
 

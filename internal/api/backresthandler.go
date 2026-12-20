@@ -392,17 +392,18 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		}
 	}
 
-	guid, err := r.RepoGUID()
-	zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
+	engineID, err := r.RepoGUID()
+	zap.S().Debugf("repository ID for repo %q is %q", newRepo.Id, engineID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repo config: %w", err)
 	}
 
-	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
+	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, engineID); err != nil {
 		return nil, err
 	}
 
-	newRepo.Guid = guid
+	// The final guid is assigned against the config inside the transform below, where a copy of
+	// an already-configured repository is detected and given its own guid.
 	newRepo.AutoInitialize = false
 
 	// Commit the config mutation atomically. Re-upsert the GUID-stamped repo into
@@ -419,12 +420,14 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 			if repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo) {
 				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
 			}
-			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, newRepo.Guid); err != nil {
+			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, engineID); err != nil {
 				return nil, err
 			}
+			config.AssignRepoGUID(cfg, newRepo, engineID)
 			cfg.Repos[idx] = newRepo
 		} else {
 			oldRepo = nil
+			config.AssignRepoGUID(cfg, newRepo, engineID)
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
 		return cfg, nil
@@ -473,14 +476,15 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 }
 
 // validateRepoGUIDOnURIChange verifies that updating an existing repo's URI
-// resolves to the same restic repository GUID rather than silently rebinding
-// history and plans to a different repository.
-func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newGUID string) error {
+// resolves to the same restic repository ID rather than silently rebinding
+// history and plans to a different repository. newEngineID is the repository ID
+// read from the new URI; for a clone it's compared with the ID the clone shares.
+func validateRepoGUIDOnURIChange(oldRepo *v1.Repo, newURI, newEngineID string) error {
 	if oldRepo == nil || oldRepo.Uri == newURI {
 		return nil
 	}
-	if oldRepo.Guid != "" && !config.IsLegacyPlaceholderGUID(oldRepo) && newGUID != oldRepo.Guid {
-		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repository at %q has GUID %s which does not match existing repo %q (GUID %s); updated URI must point to the same restic repository", newURI, newGUID, oldRepo.Id, oldRepo.Guid))
+	if oldID := config.RepoEngineID(oldRepo); oldID != "" && !config.IsLegacyPlaceholderGUID(oldRepo) && newEngineID != oldID {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repository at %q has GUID %s which does not match existing repo %q (GUID %s); updated URI must point to the same restic repository", newURI, newEngineID, oldRepo.Id, oldID))
 	}
 	return nil
 }
