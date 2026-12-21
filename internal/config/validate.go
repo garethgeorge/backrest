@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -102,15 +103,30 @@ func validateRepo(repo *v1.Repo) error {
 		err = multierror.Append(err, fmt.Errorf("unknown engine %v", repo.Engine))
 	}
 
-	if repo.PrunePolicy.GetSchedule() != nil {
-		if e := protoutil.ValidateSchedule(repo.PrunePolicy.GetSchedule()); e != nil {
-			err = multierror.Append(err, fmt.Errorf("prune policy schedule: %w", e))
+	if repo.PrunePolicy != nil {
+		if repo.PrunePolicy.GetSchedule() != nil {
+			if e := protoutil.ValidateSchedule(repo.PrunePolicy.GetSchedule()); e != nil {
+				err = multierror.Append(err, fmt.Errorf("prune policy schedule: %w", e))
+			}
+		}
+		if repo.PrunePolicy.MaxUnusedBytes < 0 {
+			err = multierror.Append(err, fmt.Errorf("prune policy max_unused_bytes must be >= 0, got %d", repo.PrunePolicy.MaxUnusedBytes))
+		}
+		if math.IsNaN(repo.PrunePolicy.MaxUnusedPercent) || math.IsInf(repo.PrunePolicy.MaxUnusedPercent, 0) || repo.PrunePolicy.MaxUnusedPercent < 0 || repo.PrunePolicy.MaxUnusedPercent > 100 {
+			err = multierror.Append(err, fmt.Errorf("prune policy max_unused_percent must be between 0 and 100, got %v", repo.PrunePolicy.MaxUnusedPercent))
 		}
 	}
 
-	if repo.CheckPolicy.GetSchedule() != nil {
-		if e := protoutil.ValidateSchedule(repo.CheckPolicy.GetSchedule()); e != nil {
-			err = multierror.Append(err, fmt.Errorf("check policy schedule: %w", e))
+	if repo.CheckPolicy != nil {
+		if repo.CheckPolicy.GetSchedule() != nil {
+			if e := protoutil.ValidateSchedule(repo.CheckPolicy.GetSchedule()); e != nil {
+				err = multierror.Append(err, fmt.Errorf("check policy schedule: %w", e))
+			}
+		}
+		if mode, ok := repo.CheckPolicy.GetMode().(*v1.CheckPolicy_ReadDataSubsetPercent); ok {
+			if math.IsNaN(mode.ReadDataSubsetPercent) || math.IsInf(mode.ReadDataSubsetPercent, 0) || mode.ReadDataSubsetPercent < 0 || mode.ReadDataSubsetPercent > 100 {
+				err = multierror.Append(err, fmt.Errorf("check policy read_data_subset_percent must be between 0 and 100, got %v", mode.ReadDataSubsetPercent))
+			}
 		}
 	}
 

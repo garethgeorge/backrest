@@ -1655,4 +1655,42 @@ describe("AddRepoModal SFTP behavior", () => {
       screen.getByTestId("add-repo-flags-secret-hint-0"),
     ).toHaveTextContent("Env: CREDS_DIR");
   });
+
+  it("enforces [0, 100] bounds and clamps out-of-range prune and check percentages on blur", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    const maxUnusedInput = await screen.findByRole("spinbutton", {
+      name: m.add_repo_modal_field_max_unused(),
+    });
+    const readDataInput = screen.getByRole("spinbutton", {
+      name: m.add_repo_modal_field_read_data(),
+    });
+
+    expect(maxUnusedInput).toHaveAttribute("aria-valuemin", "0");
+    expect(maxUnusedInput).toHaveAttribute("aria-valuemax", "100");
+    expect(readDataInput).toHaveAttribute("aria-valuemin", "0");
+    expect(readDataInput).toHaveAttribute("aria-valuemax", "100");
+
+    await user.clear(maxUnusedInput);
+    await user.type(maxUnusedInput, "-10");
+    await user.tab();
+    expect(maxUnusedInput).toHaveValue("0");
+
+    await user.clear(maxUnusedInput);
+    await user.type(maxUnusedInput, "150");
+    await user.tab();
+    expect(maxUnusedInput).toHaveValue("100");
+
+    await user.clear(readDataInput);
+    await user.type(readDataInput, "-5");
+    await user.tab();
+    expect(readDataInput).toHaveValue("0");
+
+    await user.clear(readDataInput);
+    await user.type(readDataInput, "150");
+    await user.tab();
+    expect(readDataInput).toHaveValue("100");
+  });
 });
