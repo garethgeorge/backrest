@@ -10,6 +10,8 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/garethgeorge/backrest/gen/go/types"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/config"
@@ -35,6 +38,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/internal/testutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/hashicorp/go-multierror"
@@ -2151,7 +2155,7 @@ func scheduleBlockingOrchestratorTask(t *testing.T, orch *orchestrator.Orchestra
 			TaskPlanID: tasks.PlanForSystemTasks,
 		},
 		RunAt: time.Now().Add(-time.Second),
-		Do: func(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
+		Do: func(ctx context.Context, _ *v1.Operation, _ tasks.TaskRunner) error {
 			close(startedCh)
 			select {
 			case <-releaseCh:
@@ -4662,4 +4666,324 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	if rs.NextBackupTimeMs >= pausedUntilMs {
 		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
 	}
+}
+
+func TestSecurityPolicyEnforcement(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix path layout test")
+	}
+	ctx := context.Background()
+
+	root := t.TempDir()
+	allowedDir := filepath.Join(root, "allowed")
+	deniedSubDir := filepath.Join(allowedDir, "secret_sub")
+	okSubDir := filepath.Join(allowedDir, "ok_sub")
+	forbiddenDir := filepath.Join(root, "forbidden")
+	writableDir := filepath.Join(root, "restore")
+	outsideDir := filepath.Join(root, "outside")
+	for _, d := range []string{allowedDir, deniedSubDir, okSubDir, forbiddenDir, writableDir, outsideDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	escapeDanglingLink := filepath.Join(writableDir, "escape-dangling")
+	if err := os.Symlink(filepath.Join(outsideDir, "does-not-exist"), escapeDanglingLink); err != nil {
+		t.Fatal(err)
+	}
+	insideDanglingLink := filepath.Join(writableDir, "inside-dangling")
+	if err := os.Symlink(filepath.Join(writableDir, "missing-target"), insideDanglingLink); err != nil {
+		t.Fatal(err)
+	}
+
+	noMounts := func() (bool, []security.MountRoot, error) { return false, nil, nil }
+	polHardened, err := security.NewPolicy(security.Config{
+		Profile:       "hardened",
+		AllowedPaths:  []string{allowedDir, writableDir},
+		WritablePaths: []string{writableDir},
+		DeniedPaths:   []string{deniedSubDir},
+		DetectMounts:  noMounts,
+	})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+
+	// Pre-populate legacy out-of-policy repo/plan to verify unchanged entries pass SetConfig.
+	repoDir := filepath.Join(root, "initrepo")
+	legacyURI := filepath.Join(outsideDir, "legacy-repo")
+	legacyData := filepath.Join(outsideDir, "legacy-data")
+	provider := &fakeDockerProvider{
+		resp: &v1.ListDockerContainersResponse{
+			Available:  true,
+			Containers: []*v1.DockerContainer{{Id: "c1", Name: "db"}},
+		},
+	}
+
+	makeCfg := func(modno int32) *v1.Config {
+		return &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Modno:    modno,
+			Instance: "sec-inst",
+			Repos: []*v1.Repo{
+				{
+					Id:       "init-repo",
+					Guid:     strings.Repeat("b", 64),
+					Uri:      repoDir,
+					Password: "pw",
+				},
+				{
+					Id:       "legacy-repo",
+					Guid:     strings.Repeat("c", 64),
+					Uri:      legacyURI,
+					Password: "pw",
+				},
+			},
+			Plans: []*v1.Plan{
+				{
+					Id:    "legacy-plan",
+					Repo:  "legacy-repo",
+					Paths: []string{legacyData},
+				},
+			},
+		}
+	}
+
+	// Only initialize init-repo in temp dir (avoid touching legacyURI via restic Init).
+	sutCfgMgr := createConfigManager(makeCfg(1))
+	// Build SUT manually without initializing legacy-repo against outsideDir, or point both URIs to valid restic dirs.
+	if err := os.MkdirAll(legacyURI, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sut := createSystemUnderTest(
+		t,
+		sutCfgMgr,
+		WithSecurityPolicy(polHardened),
+		WithDockerProvider(provider),
+	)
+
+	t.Run("GetCapabilities includes SecurityInfo", func(t *testing.T) {
+		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities: %v", err)
+		}
+		if caps.Msg.Security == nil || caps.Msg.Security.Profile != "hardened" {
+			t.Fatalf("unexpected SecurityInfo: %+v", caps.Msg.Security)
+		}
+		if slices.Contains(caps.Msg.Security.AllowedCapabilities, string(security.CapRunCommand)) {
+			t.Fatalf("expected run_command absent under hardened: %v", caps.Msg.Security.AllowedCapabilities)
+		}
+	})
+
+	t.Run("RunCommand denied under hardened", func(t *testing.T) {
+		_, err := sut.handler.RunCommand(ctx, connect.NewRequest(&v1.RunCommandRequest{
+			RepoId:  "init-repo",
+			Command: "snapshots",
+		}))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("RunCommand error code = %v (err=%v), want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+	})
+
+	t.Run("Restore enforces WritablePaths and Lstat symlink checks", func(t *testing.T) {
+		validSnapID := strings.Repeat("a", 64)
+		// Outside writable root -> CodePermissionDenied
+		_, err := sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+			RepoId:     "init-repo",
+			PlanId:     tasks.PlanForSystemTasks,
+			SnapshotId: validSnapID,
+			Target:     filepath.Join(allowedDir, "out"),
+		}))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("Restore to read-only allowedDir: code=%v err=%v, want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+
+		// Dangling symlink pointing outside writable root -> CodePermissionDenied
+		_, err = sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+			RepoId:     "init-repo",
+			PlanId:     tasks.PlanForSystemTasks,
+			SnapshotId: validSnapID,
+			Target:     escapeDanglingLink,
+		}))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("Restore via outside dangling symlink: code=%v err=%v, want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+
+		// Dangling symlink pointing inside writable root -> CodeFailedPrecondition (caught by os.Lstat)
+		_, err = sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+			RepoId:     "init-repo",
+			PlanId:     tasks.PlanForSystemTasks,
+			SnapshotId: validSnapID,
+			Target:     insideDanglingLink,
+		}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("Restore onto inside dangling symlink: code=%v err=%v, want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+
+		// Valid non-existent path under writableDir -> allowed and scheduled
+		resp, err := sut.handler.Restore(ctx, connect.NewRequest(&v1.RestoreSnapshotRequest{
+			RepoId:     "init-repo",
+			PlanId:     tasks.PlanForSystemTasks,
+			SnapshotId: validSnapID,
+			Target:     filepath.Join(writableDir, "clean-restore-target"),
+		}))
+		if err != nil || resp.Msg.OperationId == 0 {
+			t.Fatalf("expected valid restore inside writableDir to schedule, resp=%+v err=%v", resp, err)
+		}
+	})
+
+	t.Run("CheckRepoExists and AddRepo enforce CheckRepo policy rules", func(t *testing.T) {
+		for _, badRepo := range []*v1.Repo{
+			{Id: "bad-path", Uri: filepath.Join(outsideDir, "badrepo"), Password: "pw"},
+			{Id: "bad-local", Uri: "local:" + filepath.Join(outsideDir, "badrepo"), Password: "pw"},
+			{Id: "bad-sftp", Uri: "sftp:user@host:/repo", Password: "pw"},
+			{Id: "bad-opendal", Uri: "opendal:fs", Engine: v1.Repo_ENGINE_RUSTIC, Env: []string{"OPENDAL_ROOT=" + outsideDir}},
+			{Id: "bad-flag", Uri: "s3:https://s3.example.com/b", Password: "pw", Flags: []string{"--password-command=id"}},
+			{Id: "bad-env", Uri: "s3:https://s3.example.com/b", Password: "pw", Env: []string{"RESTIC_PASSWORD_COMMAND=id"}},
+		} {
+			_, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+				Repo: badRepo,
+			}))
+			if connect.CodeOf(err) != connect.CodePermissionDenied {
+				t.Fatalf("CheckRepoExists(%s): code=%v err=%v, want CodePermissionDenied", badRepo.Id, connect.CodeOf(err), err)
+			}
+
+			_, err = sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+				Repo: badRepo,
+			}))
+			if connect.CodeOf(err) != connect.CodePermissionDenied {
+				t.Fatalf("AddRepo(%s): code=%v err=%v, want CodePermissionDenied", badRepo.Id, connect.CodeOf(err), err)
+			}
+		}
+
+		// Remote URIs bypass local filesystem writable check (use fast local HTTP test server / short timeout)
+		srv := httptest.NewServer(http.NotFoundHandler())
+		defer srv.Close()
+		_, err := sut.handler.CheckRepoExists(ctx, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: &v1.Repo{Id: "remote", Uri: "rest:" + srv.URL + "/bucket", Password: "pw", Flags: []string{"--no-cache"}},
+		}))
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			t.Fatalf("expected remote rest repo URI not to fail with CodePermissionDenied: %v", err)
+		}
+
+		ctxShort, cancelShort := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancelShort()
+		_, err = sut.handler.CheckRepoExists(ctxShort, connect.NewRequest(&v1.CheckRepoExistsRequest{
+			Repo: &v1.Repo{Id: "remote-s3", Uri: "s3:" + srv.URL + "/bucket", Password: "pw", Flags: []string{"--no-cache"}},
+		}))
+		if connect.CodeOf(err) == connect.CodePermissionDenied {
+			t.Fatalf("expected remote s3 repo URI not to fail with CodePermissionDenied: %v", err)
+		}
+	})
+
+	t.Run("SetConfig validates newly added or changed plan paths and repo URIs", func(t *testing.T) {
+		// Unchanged legacy paths/repos + allowed change -> succeeds
+		reqOK := makeCfg(1)
+		reqOK.Plans = append(reqOK.Plans, &v1.Plan{
+			Id:    "allowed-plan",
+			Repo:  "init-repo",
+			Paths: []string{okSubDir},
+		})
+		reqOK.Repos = append(reqOK.Repos, &v1.Repo{
+			Id:       "remote-repo",
+			Guid:     strings.Repeat("d", 64),
+			Uri:      "s3:https://s3.example.com/bucket",
+			Password: "pw",
+		})
+		resOK, err := sut.handler.SetConfig(ctx, connect.NewRequest(reqOK))
+		if err != nil {
+			t.Fatalf("SetConfig with allowed new plan and remote repo failed: %v", err)
+		}
+		nextModno := resOK.Msg.Modno
+
+		// Adding denied subpath to plan -> CodePermissionDenied
+		reqBadPath := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadPath.Modno = nextModno
+		reqBadPath.Plans[0].Paths = append(reqBadPath.Plans[0].Paths, deniedSubDir)
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadPath))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("SetConfig adding denied plan path: code=%v err=%v, want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+
+		// Changing repo URI to outside writable paths -> CodePermissionDenied
+		reqBadRepo := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadRepo.Modno = nextModno
+		reqBadRepo.Repos[0].Uri = filepath.Join(outsideDir, "moved-repo")
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadRepo))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("SetConfig changing repo URI outside writable paths: code=%v err=%v, want CodePermissionDenied", connect.CodeOf(err), err)
+		}
+
+		// Adding disallowed flag on repo -> CodePermissionDenied with unrestricted_flags hint
+		reqBadFlag := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadFlag.Modno = nextModno
+		reqBadFlag.Repos[0].Flags = []string{"--password-command=id"}
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadFlag))
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "unrestricted_flags") {
+			t.Fatalf("SetConfig adding disallowed flag: code=%v err=%v, want CodePermissionDenied + unrestricted_flags hint", connect.CodeOf(err), err)
+		}
+
+		// Adding disallowed env var on repo -> CodePermissionDenied with unrestricted_env hint
+		reqBadEnv := proto.Clone(resOK.Msg).(*v1.Config)
+		reqBadEnv.Modno = nextModno
+		reqBadEnv.Repos[0].Env = []string{"RESTIC_PASSWORD_COMMAND=id"}
+		_, err = sut.handler.SetConfig(ctx, connect.NewRequest(reqBadEnv))
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "unrestricted_env") {
+			t.Fatalf("SetConfig adding disallowed env: code=%v err=%v, want CodePermissionDenied + unrestricted_env hint", connect.CodeOf(err), err)
+		}
+	})
+
+	t.Run("PathAutocomplete filters entries and denies browsing outside directories", func(t *testing.T) {
+		rootResp, err := sut.handler.PathAutocomplete(ctx, connect.NewRequest(&types.StringValue{Value: root}))
+		if err != nil {
+			t.Fatalf("PathAutocomplete(root): %v", err)
+		}
+		if slices.Contains(rootResp.Msg.Values, "forbidden") || slices.Contains(rootResp.Msg.Values, "outside") {
+			t.Fatalf("expected forbidden/outside hidden at root, got %v", rootResp.Msg.Values)
+		}
+		if !slices.Contains(rootResp.Msg.Values, "allowed") || !slices.Contains(rootResp.Msg.Values, "restore") {
+			t.Fatalf("expected allowed and restore visible at root, got %v", rootResp.Msg.Values)
+		}
+
+		allowedResp, err := sut.handler.PathAutocomplete(ctx, connect.NewRequest(&types.StringValue{Value: allowedDir}))
+		if err != nil {
+			t.Fatalf("PathAutocomplete(allowedDir): %v", err)
+		}
+		if slices.Contains(allowedResp.Msg.Values, "secret_sub") || !slices.Contains(allowedResp.Msg.Values, "ok_sub") {
+			t.Fatalf("expected only ok_sub under allowedDir, got %v", allowedResp.Msg.Values)
+		}
+
+		forbiddenResp, err := sut.handler.PathAutocomplete(ctx, connect.NewRequest(&types.StringValue{Value: forbiddenDir}))
+		if err != nil {
+			t.Fatalf("PathAutocomplete(forbiddenDir): %v", err)
+		}
+		if len(forbiddenResp.Msg.Values) != 0 {
+			t.Fatalf("expected empty list for forbidden dir, got %v", forbiddenResp.Msg.Values)
+		}
+	})
+
+	t.Run("ListDockerContainers respects docker_read capability", func(t *testing.T) {
+		respAllowed, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+		if err != nil || !respAllowed.Msg.Available {
+			t.Fatalf("expected docker available under hardened, resp=%+v err=%v", respAllowed, err)
+		}
+
+		polNoDocker, err := security.NewPolicy(security.Config{
+			Profile:      "hardened",
+			Deny:         []string{string(security.CapDockerRead)},
+			DetectMounts: noMounts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sutNoDocker := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "no-docker",
+		}), WithSecurityPolicy(polNoDocker), WithDockerProvider(provider))
+
+		respDenied, err := sutNoDocker.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+		if err != nil || respDenied.Msg.Available {
+			t.Fatalf("expected Available=false when docker_read denied, resp=%+v err=%v", respDenied, err)
+		}
+	})
 }

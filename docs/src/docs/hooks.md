@@ -54,8 +54,8 @@ The `Docker` hook type (`ActionDocker`) stops, starts, pauses, or unpauses Docke
 - **Stateful restore (`only_restore_affected`)**: Tracks which containers were actually stopped or paused earlier in the same operation flow so already-stopped containers are not unexpectedly started, restores affected containers in reverse order, and rolls back mid-batch stop/pause failures.
 - **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself.
 
-::: warning Docker Socket Permissions
-Docker lifecycle hooks require read-write access to the Docker socket (mount `/var/run/docker.sock:/var/run/docker.sock` without `:ro`). Read-only discovery and backups work with `:ro`.
+::: warning Docker Socket Permissions & Security
+Docker lifecycle hooks send `POST` requests to the Docker Engine API (and are disabled by default under `BACKREST_SECURITY_PROFILE=hardened` unless `docker_write` is allowed). For discovery-only backups, prefer a filtering Docker socket proxy with `POST=0` instead of exposing `/var/run/docker.sock` directly — note that mounting `/var/run/docker.sock:ro` does **not** restrict API `POST` calls or prevent container-escape escalation.
 :::
 
 ### Healthchecks.io Integration
@@ -115,6 +115,10 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 > **Command Hook Shell Escaping:** Command hook templates render raw field values by default without automatic shell quoting. Always wrap untrusted runtime fields (such as `.Error`, `.Task`, `.SnapshotId`, or `.Summary`) with <code v-pre>{{ .ShellEscape ... }}</code> when interpolating them into shell commands, and use <code v-pre>{{ .ShellEscape ... }}</code> **unquoted** (e.g., <code v-pre>echo {{ .ShellEscape .Error }}</code> or <code v-pre>echo {{ .ShellEscape .Summary }}</code>) rather than wrapping it in extra single or double quotes. `.ShellEscape` emits POSIX single-quoted tokens on Unix and PowerShell single-quoted tokens when running under `powershell` or `pwsh`.
 
 ### Command Hook Shells & Windows PowerShell
+
+::: info Security Profile Requirement
+Shell command hooks (`ActionCommand`) execute arbitrary commands on the host and are disabled under `--security-profile=hardened` and `--security-profile=strict` unless explicitly enabled with `--security-allow=command_hooks`.
+:::
 
 By default, command hooks run with `sh` on Unix/macOS and `powershell -NoLogo -NoProfile` on Windows. You can select another interpreter by starting the script with a `#!` shebang line (such as `#!/bin/bash`, `#!pwsh`, or `#!powershell`).
 

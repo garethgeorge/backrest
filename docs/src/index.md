@@ -82,16 +82,19 @@ services:
       - ./backrest/cache:/cache
       - ./backrest/tmp:/tmp
       - ./backrest/rclone:/root/.config/rclone # Mount for rclone config
-      - /path/to/backup/data:/userdata  # Mount local paths to backup
-      - /path/to/local/repos:/repos     # Mount local repos (optional)
+      - /path/to/backup/data:/userdata:ro  # Mount backup sources read-only
+      - /path/to/restore:/restore          # Dedicated writable restore target (consider nosuid,nodev on host)
+      - /path/to/local/repos:/repos        # Mount local repos (optional)
     environment:
       - BACKREST_DATA=/data
       - BACKREST_CONFIG=/config/config.json
       - XDG_CACHE_HOME=/cache
       - TMPDIR=/tmp
       - TZ=America/Los_Angeles
+      # - BACKREST_SECURITY_PROFILE=hardened  # Recommended: see docs/security
     ports:
-      - "9898:9898"
+      # Bind to localhost and terminate TLS in a reverse proxy when exposing beyond localhost
+      - "127.0.0.1:9898:9898"
     restart: unless-stopped
 ```
 :::

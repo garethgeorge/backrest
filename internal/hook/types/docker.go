@@ -12,6 +12,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
@@ -89,7 +90,11 @@ func (h *dockerHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionDocker{})
 }
 
-func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (h *dockerHandler) RequiredCapability() security.Capability {
+	return security.CapDockerWrite
+}
+
+func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	d := hook.GetActionDocker()
 	if d == nil {
 		return nil
@@ -109,10 +114,7 @@ func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interfa
 	}
 
 	logWriter := logging.WriterFromContext(ctx)
-	var logger *zap.Logger
-	if runner != nil {
-		logger = runner.Logger(ctx)
-	} else {
+	if logger == nil {
 		logger = zap.L()
 	}
 	logf := func(format string, args ...any) {

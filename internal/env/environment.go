@@ -23,6 +23,13 @@ var (
 	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL" // interval for multihost heartbeat messages
 	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                // timeout for the /readyz readiness check
+	EnvVarSecurityProfile            = "BACKREST_SECURITY_PROFILE"             // security posture profile (permissive, hardened, strict)
+	EnvVarSecurityAllow              = "BACKREST_SECURITY_ALLOW"               // comma-separated capabilities explicitly enabled
+	EnvVarSecurityDeny               = "BACKREST_SECURITY_DENY"                // comma-separated capabilities explicitly disabled
+	EnvVarAllowedPaths               = "BACKREST_ALLOWED_PATHS"                // comma-separated allowed backup/browse paths
+	EnvVarWritablePaths              = "BACKREST_WRITABLE_PATHS"               // comma-separated allowed restore/local-repo paths
+	EnvVarDeniedPaths                = "BACKREST_DENIED_PATHS"                 // comma-separated denied paths
+	EnvVarSecretDirs                 = "BACKREST_SECRET_DIRS"                  // comma-separated extra directories allowed for ${file:...}
 )
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
@@ -34,6 +41,13 @@ var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, de
 var flagEnableRustic = flag.Bool("enable-rustic", false, "experimental: enable rustic backup engine support and auto-install rustic if needed. Overrides BACKREST_ENABLE_RUSTIC environment variable.")
 var flagMultihostHeartbeatInterval = flag.Duration("multihost-heartbeat-interval", 600*time.Second, "interval in seconds to send heartbeat messages to other hosts in a multihost setup. Defaults to 600 seconds, but can be set lower to keep connections alive with reverse proxies that aggressively timeout idle connections.")
 var flagReadyTimeout = flag.Duration("ready-timeout", 0, "timeout for the /readyz readiness check to query the operation log. Defaults to 10 seconds. Overrides the BACKREST_READY_TIMEOUT environment variable.")
+var flagSecurityProfile = flag.String("security-profile", "", "security profile: permissive (default), hardened, or strict. Overrides BACKREST_SECURITY_PROFILE.")
+var flagSecurityAllow = flag.String("security-allow", "", "comma-separated security capabilities to explicitly enable. Overrides BACKREST_SECURITY_ALLOW.")
+var flagSecurityDeny = flag.String("security-deny", "", "comma-separated security capabilities to explicitly disable. Overrides BACKREST_SECURITY_DENY.")
+var flagAllowedPaths = flag.String("allowed-paths", "", "comma-separated directories allowed for backups and browsing. Overrides BACKREST_ALLOWED_PATHS.")
+var flagWritablePaths = flag.String("writable-paths", "", "comma-separated directories allowed for restores and local repositories. Overrides BACKREST_WRITABLE_PATHS.")
+var flagDeniedPaths = flag.String("denied-paths", "", "comma-separated paths explicitly denied for backups, restores, and browsing. Overrides BACKREST_DENIED_PATHS.")
+var flagSecretDirs = flag.String("secret-dirs", "", "comma-separated extra directories permitted for ${file:...} secret expansion. Overrides BACKREST_SECRET_DIRS.")
 
 // ConfigFilePath
 // - *nix systems use $XDG_CONFIG_HOME/backrest/config.json
@@ -214,4 +228,60 @@ func formatBindAddress(addr string) string {
 		return ":" + addr
 	}
 	return addr
+}
+
+func stringFlagOrEnv(flagVal *string, envVar string) string {
+	if flagVal != nil && *flagVal != "" {
+		return *flagVal
+	}
+	return os.Getenv(envVar)
+}
+
+func splitCommaList(val string) []string {
+	if strings.TrimSpace(val) == "" {
+		return nil
+	}
+	parts := strings.Split(val, ",")
+	var out []string
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// SecurityProfile returns the configured security profile from --security-profile or BACKREST_SECURITY_PROFILE.
+func SecurityProfile() string {
+	return strings.TrimSpace(stringFlagOrEnv(flagSecurityProfile, EnvVarSecurityProfile))
+}
+
+// SecurityAllow returns explicitly enabled security capabilities.
+func SecurityAllow() []string {
+	return splitCommaList(stringFlagOrEnv(flagSecurityAllow, EnvVarSecurityAllow))
+}
+
+// SecurityDeny returns explicitly disabled security capabilities.
+func SecurityDeny() []string {
+	return splitCommaList(stringFlagOrEnv(flagSecurityDeny, EnvVarSecurityDeny))
+}
+
+// AllowedPaths returns configured allowed backup/browse root paths.
+func AllowedPaths() []string {
+	return splitCommaList(stringFlagOrEnv(flagAllowedPaths, EnvVarAllowedPaths))
+}
+
+// WritablePaths returns configured writable restore/local-repo root paths.
+func WritablePaths() []string {
+	return splitCommaList(stringFlagOrEnv(flagWritablePaths, EnvVarWritablePaths))
+}
+
+// DeniedPaths returns configured denied filesystem paths.
+func DeniedPaths() []string {
+	return splitCommaList(stringFlagOrEnv(flagDeniedPaths, EnvVarDeniedPaths))
+}
+
+// SecretDirs returns extra configured directories allowed for ${file:...} secrets.
+func SecretDirs() []string {
+	return splitCommaList(stringFlagOrEnv(flagSecretDirs, EnvVarSecretDirs))
 }

@@ -65,6 +65,9 @@ func passthroughGenericOpts(o CommandOpts) []restic.GenericOption {
 	if len(o.ExtraEnv) > 0 {
 		opts = append(opts, restic.WithEnv(o.ExtraEnv...))
 	}
+	if len(o.PrefixCmd) > 0 {
+		opts = append(opts, restic.WithPrefixCommand(o.PrefixCmd...))
+	}
 	return opts
 }
 

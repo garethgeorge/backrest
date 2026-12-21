@@ -9,8 +9,8 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -20,7 +20,7 @@ func (telegramHandler) Name() string {
 	return "telegram"
 }
 
-func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	t := h.GetActionTelegram()
 
 	payload, err := hookutil.RenderTemplateOrDefault(t.GetTemplate(), hookutil.DefaultTemplate, vars)
@@ -28,7 +28,7 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 
 	message := struct {
 		ChatID    string `json:"chat_id"`
@@ -69,6 +69,10 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 
 func (telegramHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionTelegram{})
+}
+
+func (telegramHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

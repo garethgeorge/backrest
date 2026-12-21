@@ -552,6 +552,7 @@ func (h *syncSessionHandlerServer) sendSharedReposToClient(stream *bidiSyncComma
 		}
 		repoCopy := proto.Clone(repo).(*v1.Repo)
 		repoCopy.OriginInstanceId = config.Instance
+		repoCopy.Hooks = nil
 		sharedRepos = append(sharedRepos, repoCopy)
 	}
 
