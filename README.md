@@ -166,7 +166,32 @@ services:
     ports:
       - "9898:9898"
     restart: unless-stopped
+    # Optional security settings for Docker Compose v3.8+ (recommended)
+    cap_drop:
+      - ALL
+    cap_add:
+      # Replace with 'CAP_DAC_OVERRIDE' if you need to write to local repos from this instance
+      - CAP_DAC_READ_SEARCH
+    security_opt:
+      - no-new-privileges:true
+    # Resource constraints (optional)
+    deploy:
+      resources:
+        limits:
+          cpus: '0.15'
+          memory: 250M
+        reservations:
+          cpus: '0.001'
+          memory: 15M
 ```
+
+### Docker security
+
+By default, Backrest runs as the root user inside the container, which is desired for most "backup" use cases but gives way more privileges to the process than needed for the intended functions, increasing the attack surface to the maximum possible (i.e. grant all [Linux capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html)). 
+
+The `cap_drop` and `cap_add` sections strip the Backrest proccess of all  capabilities except for read-only access to any files and directories regardless of their ownership and permission settings. 
+
+The `security_opt` section causes the `no_new_privs` flag to be set for the Backrest process, reducing the risk of privilege escalation attacks.
 
 ## Windows
 
