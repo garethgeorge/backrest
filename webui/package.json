@@ -51,6 +51,8 @@
     "@google/generative-ai": "^0.24.1",
     "@inlang/cli": "^3.0.12",
     "@inlang/paraglide-js": "3.3.0",
+    "@inlang/plugin-m-function-matcher": "^2.4.6",
+    "@inlang/plugin-message-format": "^4.6.4",
     "@inlang/sdk": "^4.3.1",
     "@lix-js/client": "^2.2.1",
     "@playwright/test": "1.65.2",
