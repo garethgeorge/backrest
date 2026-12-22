@@ -152,8 +152,12 @@ func parseCron(expr string) (*cronexpr.Expression, error) {
 			mins = append([]int{0}, mins...)
 		}
 		changed := false
+		// The same expression with only the oversized steps removed, so that the
+		// parser still sees the range ends dropped by the rewrite below.
+		unstepped := make([]string, len(fields))
 		for i, field := range fields {
 			parts := strings.Split(field, ",")
+			unsteppedParts := strings.Split(field, ",")
 			for j, part := range parts {
 				m := cronStepPattern.FindStringSubmatch(part)
 				if m == nil {
@@ -163,6 +167,7 @@ func parseCron(expr string) (*cronexpr.Expression, error) {
 				if err != nil || step <= maxes[i] {
 					continue
 				}
+				unsteppedParts[j] = m[1] + m[2]
 				if m[1] == "*" {
 					parts[j] = strconv.Itoa(mins[i])
 				} else {
@@ -171,8 +176,12 @@ func parseCron(expr string) (*cronexpr.Expression, error) {
 				changed = true
 			}
 			fields[i] = strings.Join(parts, ",")
+			unstepped[i] = strings.Join(unsteppedParts, ",")
 		}
 		if changed {
+			if _, err := cronexpr.Parse(strings.Join(unstepped, " ")); err != nil {
+				return nil, err
+			}
 			expr = strings.Join(fields, " ")
 		}
 	}
