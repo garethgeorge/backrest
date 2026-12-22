@@ -271,6 +271,45 @@ func TestValidateSchedule(t *testing.T) {
 			errorContains: "never matches a real date",
 		},
 		{
+			name:        "Step larger than the hour range (accepted before v1.15.0)",
+			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "15 4/24 * * *"}},
+			expectError: false,
+		},
+		{
+			name:        "Wildcard step larger than the minute range",
+			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "*/60 1 * * *"}},
+			expectError: false,
+		},
+		{
+			name:        "Range with a step larger than the hour range",
+			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 2-23/24 * * *"}},
+			expectError: false,
+		},
+		{
+			name:          "Out-of-range end with an oversized step is rejected",
+			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 2-24/24 * * *"}},
+			expectError:   true,
+			errorContains: "invalid cron",
+		},
+		{
+			name:          "Out-of-range end in a list with an oversized step is rejected",
+			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 1,2-24/24 * * *"}},
+			expectError:   true,
+			errorContains: "invalid cron",
+		},
+		{
+			name:          "Out-of-range start with an oversized step is rejected",
+			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 24/24 * * *"}},
+			expectError:   true,
+			errorContains: "invalid cron",
+		},
+		{
+			name:          "Zero step is still rejected",
+			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 4/0 * * *"}},
+			expectError:   true,
+			errorContains: "invalid cron",
+		},
+		{
 			name:          "Empty cron",
 			schedule:      &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: ""}},
 			expectError:   true,

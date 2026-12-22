@@ -3,6 +3,9 @@ package protoutil
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -59,7 +62,7 @@ func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (
 		}
 		return t.Add(time.Duration(s.MaxFrequencyHours) * time.Hour), nil
 	case *v1.Schedule_Cron:
-		cron, err := cronexpr.Parse(s.Cron)
+		cron, err := parseCron(s.Cron)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("parse cron %q: %w", s.Cron, err)
 		}
@@ -101,7 +104,7 @@ func NominalPeriod(sched *v1.Schedule, from time.Time) (time.Duration, error) {
 	case *v1.Schedule_MaxFrequencyHours:
 		return time.Duration(s.MaxFrequencyHours) * time.Hour, nil
 	case *v1.Schedule_Cron:
-		cron, err := cronexpr.Parse(s.Cron)
+		cron, err := parseCron(s.Cron)
 		if err != nil {
 			return 0, fmt.Errorf("parse cron %q: %w", s.Cron, err)
 		}
@@ -123,6 +126,68 @@ func NominalPeriod(sched *v1.Schedule, from time.Time) (time.Duration, error) {
 	}
 }
 
+// cronStepPattern matches a "*/N", "A/N" or "A-B/N" field with a numeric step.
+var cronStepPattern = regexp.MustCompile(`^(\*|\d+)(-\d+)?/(\d+)$`)
+
+// parseCron parses a cron expression with hashicorp/cronexpr, after rewriting
+// steps larger than their field's range. Such steps were accepted by the parser
+// backrest used before v1.15.0 (e.g. "30 1/24 * * *" runs at 01:30 daily) but are
+// rejected by hashicorp/cronexpr with "invalid interval", which makes existing
+// configs fail to load. A step larger than the field's maximum can only ever
+// select the first value of the range, so the field is replaced with that value.
+func parseCron(expr string) (*cronexpr.Expression, error) {
+	fields := strings.Fields(expr)
+	var maxes []int
+	switch len(fields) {
+	case 5: // minute hour day-of-month month day-of-week
+		maxes = []int{59, 23, 31, 12, 6}
+	case 6: // minute hour day-of-month month day-of-week year
+		maxes = []int{59, 23, 31, 12, 6, 2099}
+	case 7: // second minute hour day-of-month month day-of-week year
+		maxes = []int{59, 59, 23, 31, 12, 6, 2099}
+	}
+	if maxes != nil {
+		mins := []int{0, 0, 1, 1, 0, 1970}
+		if len(fields) == 7 {
+			mins = append([]int{0}, mins...)
+		}
+		changed := false
+		// The same expression with only the oversized steps removed, so that the
+		// parser still sees the range ends dropped by the rewrite below.
+		unstepped := make([]string, len(fields))
+		for i, field := range fields {
+			parts := strings.Split(field, ",")
+			unsteppedParts := strings.Split(field, ",")
+			for j, part := range parts {
+				m := cronStepPattern.FindStringSubmatch(part)
+				if m == nil {
+					continue
+				}
+				step, err := strconv.Atoi(m[3])
+				if err != nil || step <= maxes[i] {
+					continue
+				}
+				unsteppedParts[j] = m[1] + m[2]
+				if m[1] == "*" {
+					parts[j] = strconv.Itoa(mins[i])
+				} else {
+					parts[j] = m[1]
+				}
+				changed = true
+			}
+			fields[i] = strings.Join(parts, ",")
+			unstepped[i] = strings.Join(unsteppedParts, ",")
+		}
+		if changed {
+			if _, err := cronexpr.Parse(strings.Join(unstepped, " ")); err != nil {
+				return nil, err
+			}
+			expr = strings.Join(fields, " ")
+		}
+	}
+	return cronexpr.Parse(expr)
+}
+
 func ValidateSchedule(sched *v1.Schedule) error {
 	switch s := sched.GetSchedule().(type) {
 	case *v1.Schedule_MaxFrequencyDays:
@@ -137,7 +202,7 @@ func ValidateSchedule(sched *v1.Schedule) error {
 		if s.Cron == "" {
 			return errors.New("empty cron expression")
 		}
-		cron, err := cronexpr.Parse(s.Cron)
+		cron, err := parseCron(s.Cron)
 		if err != nil {
 			return fmt.Errorf("invalid cron %q: %w", s.Cron, err)
 		}
