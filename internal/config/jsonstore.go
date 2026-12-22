@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -78,12 +79,17 @@ func (f *JsonFileStore) get() (*v1.Config, error) {
 
 // update writes the config to disk. Must be called with mu held.
 func (f *JsonFileStore) update(config *v1.Config) error {
-	data, err := protojson.MarshalOptions{
+	marshaled, err := protojson.MarshalOptions{
 		Indent:    "  ",
 		Multiline: true,
 	}.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
+	}
+
+	data, err := formatJSON(marshaled)
+	if err != nil {
+		return fmt.Errorf("format config: %w", err)
 	}
 
 	err = os.MkdirAll(filepath.Dir(f.Path), 0755)
@@ -107,6 +113,16 @@ func (f *JsonFileStore) update(config *v1.Config) error {
 	}
 
 	return nil
+}
+
+// formatJSON normalizes whitespace in src because protojson may write
+// one or two spaces after "key:" depending on the build.
+func formatJSON(src []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, src, "", "  "); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (f *JsonFileStore) makeBackup() error {
