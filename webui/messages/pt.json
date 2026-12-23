@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "Mantém os contêineres inalterados se já estivessem parados antes do início do backup.",
   "hooks_docker_only_restore_affected_label": "Restaurar apenas contêineres parados/pausados por este backup",
-  "hooks_docker_stop_timeout_label": "Tempo Limite de Parada (segundos)"
+  "hooks_docker_stop_timeout_label": "Tempo Limite de Parada (segundos)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

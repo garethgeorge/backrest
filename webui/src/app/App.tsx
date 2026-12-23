@@ -57,7 +57,7 @@ import {
   SidebarNavRow,
 } from "../components/layout/SidebarNavRow";
 import LogoSvg from "../../assets/logo.svg";
-import { keyBy } from "../lib/util";
+import { keyBy, nl2br } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
 import { backrestService, syncStateService, setAuthToken } from "../api/client";
@@ -463,7 +463,8 @@ const SidebarPlanItem = React.memo(
       <SidebarNavRow
         icon={<IconForResource selector={sel} />}
         label={plan.id}
-        tooltipContent={plan.id}
+        subtitle={plan.description ? plan.description.split("\n")[0] : undefined}
+        tooltipContent={nl2br(plan.description || plan.id)}
         active={active}
         onClick={() => onNav(planPath)}
         onEdit={() => onEdit(plan)}
@@ -504,8 +505,12 @@ const SidebarRepoItem = React.memo(
       <SidebarNavRow
         icon={<IconForResource selector={sel} />}
         label={repo.id}
-        subtitle={repo.originInstanceId || undefined}
-        tooltipContent={repo.uri}
+        subtitle={
+          [repo.description?.split("\n")[0], repo.originInstanceId]
+            .filter(Boolean)
+            .join(" · ") || undefined
+        }
+        tooltipContent={nl2br(repo.description || repo.uri)}
         active={active}
         onClick={() => onNav(repoPath)}
         onEdit={() => onEdit(repo)}

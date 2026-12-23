@@ -841,5 +841,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "如果在备份开始前容器已处于停止状态，则保持其状态不变。",
   "hooks_docker_only_restore_affected_label": "仅恢复由此备份停止/暂停的容器",
-  "hooks_docker_stop_timeout_label": "停止超时时间（秒）"
+  "hooks_docker_stop_timeout_label": "停止超时时间（秒）",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

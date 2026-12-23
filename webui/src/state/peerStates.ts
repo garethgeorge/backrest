@@ -11,6 +11,7 @@ export interface RepoProps {
   id: string;
   guid: string;
   engine?: Repo_Engine;
+  description?: string;
 }
 
 const peerStatesResource = createSyncedResource<PeerState[]>({

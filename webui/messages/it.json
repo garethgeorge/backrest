@@ -841,5 +841,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "Lascia invariati i container se erano già arrestati prima dell'inizio del backup.",
   "hooks_docker_only_restore_affected_label": "Ripristina solo i container arrestati o messi in pausa da questo backup",
-  "hooks_docker_stop_timeout_label": "Timeout di arresto (secondi)"
+  "hooks_docker_stop_timeout_label": "Timeout di arresto (secondi)",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }

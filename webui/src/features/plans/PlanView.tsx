@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Flex, Heading } from "@chakra-ui/react";
+import { Box, Flex, Heading, Text } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
 import { FiDatabase, FiEdit2, FiEye, FiPauseCircle, FiPlay } from "react-icons/fi";
 import {
@@ -38,6 +38,7 @@ import {
 import { MAX_OPERATION_HISTORY } from "../../constants";
 import { formatTime } from "../../lib/formatting";
 import * as m from "../../paraglide/messages";
+import { nl2br } from "../../lib/util";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
 import { DockerContainerBanner } from "../containers/DockerPlanControls";
@@ -410,6 +411,14 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           </>
         }
       />
+
+      {plan.description && (
+        <Box mb={4}>
+          <Text color="fg.muted" fontSize="sm">
+            {nl2br(plan.description)}
+          </Text>
+        </Box>
+      )}
 
       {plan.docker && (
         <Box mb={4}>

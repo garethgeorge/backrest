@@ -831,5 +831,11 @@
   "hooks_docker_label": "Docker",
   "hooks_docker_only_restore_affected_hint": "バックアップ開始前にすでに停止していたコンテナはそのままにします。",
   "hooks_docker_only_restore_affected_label": "このバックアップによって停止/一時停止されたコンテナのみを元の状態に戻す",
-  "hooks_docker_stop_timeout_label": "停止タイムアウト（秒）"
+  "hooks_docker_stop_timeout_label": "停止タイムアウト（秒）",
+  "add_plan_modal_field_description": "Description",
+  "add_plan_modal_field_description_tooltip": "Optional human-readable description of this plan. The sidebar shows only the first line.",
+  "add_plan_modal_field_description_placeholder": "Describe what this plan backs up",
+  "add_repo_modal_field_description": "Description",
+  "add_repo_modal_field_description_tooltip": "Optional human-readable description of this repo. The sidebar shows only the first line.",
+  "add_repo_modal_field_description_placeholder": "Describe what this repo stores"
 }
