@@ -623,6 +623,27 @@ func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Re
 	}), nil
 }
 
+func (s *BackrestHandler) DiffSnapshot(ctx context.Context, req *connect.Request[v1.DiffSnapshotRequest]) (*connect.Response[v1.DiffSnapshotResponse], error) {
+	query := req.Msg
+	if query.ParentId == "" || query.SnapshotId == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("parent_id and snapshot_id are required"))
+	}
+
+	repoOrch, err := s.orchestrator.GetRepoOrchestrator(query.RepoId)
+	if err != nil {
+		return nil, withLookupCode(fmt.Errorf("failed to get repo: %w", err))
+	}
+
+	entries, err := repoOrch.Diff(ctx, query.ParentId, query.SnapshotId)
+	if errors.Is(err, repo.ErrInvalidSnapshotID) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to diff snapshots: %w", err)
+	}
+
+	return connect.NewResponse(&v1.DiffSnapshotResponse{Entries: entries}), nil
+}
+
 // GetOperationEvents implements GET /v1/events/operations
 func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.Request[emptypb.Empty], resp *connect.ServerStream[v1.OperationEvent]) error {
 	errChan := make(chan error, 1)
