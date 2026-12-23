@@ -96,6 +96,9 @@ service Backrest {
   // unary state RPCs (config, runtime state, peer states, Docker containers) to re-fetch.
   // An empty `invalidated` list acts as a stream handshake / keep-alive.
   rpc GetStateEvents(google.protobuf.Empty) returns (stream StateEvent) {}
+
+  // TestHook sends a test message using the provided hook configuration.
+  rpc TestHook(Hook) returns (google.protobuf.Empty) {}
 }
 
 // OpSelector is a message that can be used to select operations e.g. by query.
