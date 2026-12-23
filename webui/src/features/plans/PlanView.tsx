@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
@@ -40,6 +40,13 @@ import { formatTime } from "../../lib/formatting";
 import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
+import {
+  DisplayType,
+  FlowDisplayInfo,
+  getTypeForDisplay,
+} from "../../api/flowDisplayAggregator";
+import { Operation } from "../../../gen/ts/v1/operations_pb";
+import { OperationFilter } from "../operations/OperationFilter";
 import { DockerContainerBanner } from "../containers/DockerPlanControls";
 import {
   normalizeContainerName,
@@ -125,11 +132,58 @@ export const formatRetentionSummary = (
   }
 };
 
+const FILTER_TYPES = [
+  DisplayType.BACKUP,
+  DisplayType.BACKUP_DRYRUN,
+  DisplayType.SNAPSHOT,
+  DisplayType.FORGET,
+  DisplayType.PRUNE,
+  DisplayType.CHECK,
+  DisplayType.RESTORE,
+  DisplayType.STATS,
+  DisplayType.RUNHOOK,
+  DisplayType.RUNCOMMAND,
+];
+
 export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const [config] = useConfig();
   const configMutable = canMutateConfig(useCapabilities());
   const showModal = useShowModal();
   const repo = config?.repos.find((r) => r.id === plan.repo);
+
+  const [activeTypes, setActiveTypes] = useState<Set<DisplayType>>(
+    new Set(FILTER_TYPES),
+  );
+
+  const toggleType = (type: DisplayType) => {
+    setActiveTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(type)) {
+        next.delete(type);
+      } else {
+        next.add(type);
+      }
+      return next;
+    });
+  };
+
+  const selectAll = () => {
+    setActiveTypes(new Set(FILTER_TYPES));
+  };
+
+  const selectNone = () => {
+    setActiveTypes(new Set());
+  };
+
+  const treeFilter = useCallback(
+    (flow: FlowDisplayInfo) => activeTypes.has(flow.type),
+    [activeTypes],
+  );
+
+  const listFilter = useCallback(
+    (op: Operation) => activeTypes.has(getTypeForDisplay(op)),
+    [activeTypes],
+  );
   const runtimeState = useRuntimeState();
   const pausedUntilMs = runtimeState.pausedPlansUntilMs[plan.id] ?? 0;
   const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
@@ -433,6 +487,15 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         </TabsList>
 
         <TabsContent value="tree">
+          <Box mb={2}>
+            <OperationFilter
+              types={FILTER_TYPES}
+              activeTypes={activeTypes}
+              onToggle={toggleType}
+              onSelectAll={selectAll}
+              onSelectNone={selectNone}
+            />
+          </Box>
           <OperationTreeView
             req={create(GetOperationsRequestSchema, {
               selector: {
@@ -443,10 +506,20 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               lastN: BigInt(MAX_OPERATION_HISTORY),
             })}
             isPlanView={true}
+            filter={treeFilter}
           />
         </TabsContent>
 
         <TabsContent value="list">
+          <Box mb={2}>
+            <OperationFilter
+              types={FILTER_TYPES}
+              activeTypes={activeTypes}
+              onToggle={toggleType}
+              onSelectAll={selectAll}
+              onSelectNone={selectNone}
+            />
+          </Box>
           <OperationListView
             req={create(GetOperationsRequestSchema, {
               selector: {
@@ -456,6 +529,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               },
               lastN: BigInt(MAX_OPERATION_HISTORY),
             })}
+            filter={listFilter}
             showDelete={true}
           />
         </TabsContent>
