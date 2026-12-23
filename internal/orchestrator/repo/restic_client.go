@@ -128,6 +128,13 @@ func (c *resticClient) ListDirectory(ctx context.Context, snapshotID, dirPath st
 	return entries, err
 }
 
+func (c *resticClient) Diff(ctx context.Context, snapshotA, snapshotB string, onChange func(restic.DiffChange), opts ...Option) error {
+	o := ResolveOptions(opts...)
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Diff(ctx, snapshotA, snapshotB, onChange, resticOpts...)
+}
+
 func (c *resticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error) {
 	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
+	"github.com/garethgeorge/backrest/internal/snapshotdiff"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -59,6 +61,7 @@ type BackrestHandler struct {
 	logStore         *logstore.LogStore
 	peerStateManager syncapi.PeerStateManager
 	dockerProvider   DockerProvider
+	diffCache        *snapshotdiff.Cache
 }
 
 var _ v1connect.BackrestHandler = &BackrestHandler{}
@@ -80,6 +83,7 @@ func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.Peer
 		oplog:            oplog,
 		logStore:         logStore,
 		peerStateManager: peerStateManager,
+		diffCache:        snapshotdiff.NewCache(diffCacheTTL),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -621,6 +625,45 @@ func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Re
 		Path:    query.Path,
 		Entries: entries,
 	}), nil
+}
+
+const (
+	diffCacheTTL      = 10 * time.Minute
+	diffPageSizeLimit = 1000
+)
+
+// snapshotIDRe matches a full or short snapshot ID. Checked before an ID reaches the engine's
+// command line, where anything starting with "-" would be read as a flag.
+var snapshotIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8,64}$`)
+
+func (s *BackrestHandler) DiffSnapshots(ctx context.Context, req *connect.Request[v1.DiffSnapshotsRequest]) (*connect.Response[v1.DiffSnapshotsResponse], error) {
+	query := req.Msg
+	for _, id := range []string{query.SnapshotA, query.SnapshotB} {
+		if !snapshotIDRe.MatchString(id) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid snapshot id %q", id))
+		}
+	}
+	limit := int(query.Limit)
+	if limit <= 0 || limit > diffPageSizeLimit {
+		limit = diffPageSizeLimit
+	}
+
+	repo, err := s.orchestrator.GetRepoOrchestrator(query.RepoId)
+	if err != nil {
+		return nil, withLookupCode(fmt.Errorf("failed to get repo: %w", err))
+	}
+
+	idx, err := s.diffCache.Get(query.RepoId+":"+query.SnapshotA+":"+query.SnapshotB, func() (*snapshotdiff.Index, error) {
+		var b snapshotdiff.Builder
+		if err := repo.Diff(ctx, query.SnapshotA, query.SnapshotB, b.Add); err != nil {
+			return nil, err
+		}
+		return b.Build(), nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to diff snapshots: %w", err)
+	}
+	return connect.NewResponse(idx.Listing(query.Path, int(query.Offset), limit)), nil
 }
 
 // GetOperationEvents implements GET /v1/events/operations

@@ -42,6 +42,11 @@ service Backrest {
 
   rpc ListSnapshotFiles(ListSnapshotFilesRequest) returns (ListSnapshotFilesResponse) {}
 
+  // DiffSnapshots returns one page of one directory's changes between two snapshots of a repo,
+  // plus the whole diff's totals. The diff is computed once per snapshot pair and cached briefly,
+  // so browsing further directories or pages doesn't re-run it.
+  rpc DiffSnapshots(DiffSnapshotsRequest) returns (DiffSnapshotsResponse) {}
+
   // Backup schedules a backup operation. It accepts a plan id and returns empty if the task is enqueued.
   rpc Backup(BackupRequest) returns (google.protobuf.Empty) {}
 
@@ -190,6 +195,37 @@ message ListSnapshotFilesRequest {
 message ListSnapshotFilesResponse {
   string path = 1;
   repeated LsEntry entries = 2;
+}
+
+message DiffSnapshotsRequest {
+  string repo_id = 1;
+  string snapshot_a = 2; // the base snapshot, normally the older one: "added" means only in snapshot_b
+  string snapshot_b = 3;
+  string path = 4; // directory whose direct children to return; "" or "/" is the root
+  int32 offset = 5;
+  int32 limit = 6; // 0 uses the server default
+}
+
+message DiffSnapshotsResponse {
+  int64 total_added = 1; // totals cover the whole diff, not just this page
+  int64 total_removed = 2;
+  int64 total_modified = 3;
+  repeated DiffEntry entries = 4;
+  int32 total_entries = 5; // direct children of path across all pages
+}
+
+message DiffEntry {
+  enum Change {
+    CHANGE_UNKNOWN = 0;
+    CHANGE_ADDED = 1;
+    CHANGE_REMOVED = 2;
+    CHANGE_MODIFIED = 3;
+    CHANGE_MIXED = 4; // a directory whose changed descendants don't all share one change type
+  }
+  string name = 1;
+  string path = 2;
+  bool is_dir = 3;
+  Change change = 4;
 }
 
 message LogDataRequest {

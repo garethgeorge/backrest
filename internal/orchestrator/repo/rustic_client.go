@@ -140,6 +140,11 @@ func (c *rusticClient) ListDirectory(ctx context.Context, snapshotID, dirPath st
 	return entries, err
 }
 
+func (c *rusticClient) Diff(ctx context.Context, snapshotA, snapshotB string, onChange func(restic.DiffChange), opts ...Option) error {
+	o := ResolveOptions(opts...)
+	return c.repo.Diff(ctx, snapshotA, snapshotB, onChange, passthroughGenericOpts(o)...)
+}
+
 func (c *rusticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error) {
 	o := ResolveOptions(opts...)
 	var rusticOpts []rustic.GenericOption
