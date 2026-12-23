@@ -175,6 +175,9 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error creating orchestrator", zap.Error(err))
 	}
+	if err := orch.SeparateClonedRepos(); err != nil {
+		zap.L().Error("failed to separate cloned repos sharing a guid", zap.Error(err))
+	}
 
 	kvdbPath := filepath.Join(env.DataDir(), "kvdb.sqlite")
 	sharedKvdb, err := kvstore.NewSqliteDbForKvStore(kvdbPath)

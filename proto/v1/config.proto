@@ -131,6 +131,10 @@ message Repo {
   string origin_instance_id = 14 [json_name="originInstanceId", (v1.field_meta).external_config = EXTERNAL_CONFIG_FORBIDDEN]; // set when this repo was pushed from a remote instance; marks it as non-editable
   ForgetPolicy forget_policy = 15 [json_name="forgetPolicy"]; // optional repo-level forget policy. If set, overrides per-plan retention policies.
   Engine engine = 16 [json_name="engine"]; // backup engine used for this repo (defaults to restic if unspecified).
+  // Set when this repo's underlying repository ID (restic `cat config` id) is also used by another
+  // configured repo, e.g. a byte-for-byte copy of a drive. Holds that shared ID; guid is then
+  // derived per repo so the copies keep separate snapshot indexes and operation history.
+  string clone_of = 17 [json_name="cloneOf", (v1.field_meta).external_config = EXTERNAL_CONFIG_PINNABLE];
 }
 
 message Plan {
