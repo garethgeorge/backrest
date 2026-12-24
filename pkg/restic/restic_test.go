@@ -355,6 +355,77 @@ func TestResticBackup(t *testing.T) {
 	}
 }
 
+func TestFilterExistingBackupPaths(t *testing.T) {
+	t.Parallel()
+	existingPath := t.TempDir()
+	missingPath := filepath.Join(existingPath, "moved-away")
+
+	var entries []*BackupProgressEntry
+	existing, skipped := FilterExistingBackupPaths(
+		[]string{existingPath, missingPath},
+		func(entry *BackupProgressEntry) { entries = append(entries, entry) },
+	)
+	if !slices.Equal(existing, []string{existingPath}) {
+		t.Errorf("expected existing paths [%s], got %v", existingPath, existing)
+	}
+	if !slices.Equal(skipped, []string{missingPath}) {
+		t.Errorf("expected skipped paths [%s], got %v", missingPath, skipped)
+	}
+	if len(entries) != 1 || entries[0].MessageType != "error" || entries[0].Item != missingPath {
+		t.Errorf("expected one error entry for the missing path, got %+v", entries)
+	}
+}
+
+func TestResticBackupAllPathsMissing(t *testing.T) {
+	t.Parallel()
+	r := NewRepo("restic", t.TempDir())
+	missingPath := filepath.Join(t.TempDir(), "moved-away")
+
+	var entries []*BackupProgressEntry
+	summary, err := r.Backup(context.Background(), []string{missingPath}, func(entry *BackupProgressEntry) {
+		entries = append(entries, entry)
+	})
+	if err == nil || !strings.Contains(err.Error(), "none of the backup paths exist") {
+		t.Fatalf("expected error when no backup path exists, got summary=%v err=%v", summary, err)
+	}
+	if len(entries) != 1 || entries[0].Item != missingPath {
+		t.Errorf("expected one error entry for the missing path, got %+v", entries)
+	}
+}
+
+// A configured path that was moved or deleted must not prevent the remaining
+// paths from being backed up; the result is a partial backup instead.
+func TestResticBackupSkipsMissingPath(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	r := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=backrest-test"))
+	if err := r.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	testData := helpers.CreateTestData(t)
+	missingPath := filepath.Join(t.TempDir(), "moved-away")
+
+	var entries []BackupProgressEntry
+	summary, err := r.Backup(context.Background(), []string{testData, missingPath}, func(entry *BackupProgressEntry) {
+		entries = append(entries, *entry)
+	})
+	if !errors.Is(err, ErrPartialBackup) {
+		t.Fatalf("wanted error to be partial backup, got: %v", err)
+	}
+	if summary == nil || summary.SnapshotId == "" {
+		t.Fatalf("wanted a created snapshot, got summary: %+v", summary)
+	}
+	if summary.TotalFilesProcessed != 100 {
+		t.Errorf("wanted 100 files processed, got: %d", summary.TotalFilesProcessed)
+	}
+	if !slices.ContainsFunc(entries, func(e BackupProgressEntry) bool {
+		return e.MessageType == "error" && e.Item == missingPath
+	}) {
+		t.Errorf("wanted entries to contain an error event for the missing path (%s)", missingPath)
+	}
+}
+
 func TestResticPartialBackup(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
