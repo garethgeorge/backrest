@@ -190,6 +190,7 @@ Download the Windows installer for your architecture from the [releases page](ht
 | `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                                                                      |
 | `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic at `$XDG_DATA_HOME/backrest/rustic` when enabled            |
 | `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                                               |
+| `BACKREST_STATUS_ENDPOINT` | Enable the unauthenticated `/statusz` endpoint | `false`                                                                                        |
 | `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                                                     |
 
 ## Environment Variables (Windows)
@@ -203,6 +204,7 @@ Download the Windows installer for your architecture from the [releases page](ht
 | `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                            |
 | `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic in `$BACKREST_DATA\rustic.exe` when enabled |
 | `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                  |
+| `BACKREST_STATUS_ENDPOINT` | Enable the unauthenticated `/statusz` endpoint | `false`                                                           |
 | `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                            |
 
 

@@ -22,6 +22,7 @@ import (
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api"
 	"github.com/garethgeorge/backrest/internal/api/health"
+	"github.com/garethgeorge/backrest/internal/api/status"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/auth"
 	"github.com/garethgeorge/backrest/internal/config"
@@ -377,10 +378,11 @@ func newServer(
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)
 	downloadHandler := api.NewDownloadHandler(opLog, orch)
+	statusHandler := status.NewHandler(env.StatusEndpointEnabled(), configMgr, opLog)
 
 	// Routing
 	readyHandler := health.ReadyHandler(opLog)
-	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator, readyHandler)
+	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, statusHandler, authenticator, readyHandler)
 
 	var handler http.Handler = rootMux
 	if version == "unknown" { // dev build, enable CORS for local development
@@ -399,6 +401,7 @@ func newRootMux(
 	syncHandler v1syncconnect.BackrestSyncServiceHandler,
 	syncStateHandler v1syncconnect.BackrestSyncStateServiceHandler,
 	downloadHandler http.Handler,
+	statusHandler http.Handler,
 	authenticator *auth.Authenticator,
 	readyHandler http.HandlerFunc,
 ) *http.ServeMux {
@@ -420,6 +423,7 @@ func newRootMux(
 	unauthedMux.HandleFunc("/healthz", health.LivenessHandler)
 	unauthedMux.HandleFunc("/readyz", readyHandler)
 	unauthedMux.Handle("/download/", http.StripPrefix("/download", downloadHandler))
+	unauthedMux.Handle("/statusz", statusHandler) // answers 404 unless enabled
 
 	// Root mux to dispatch to authenticated or unauthenticated handlers
 	rootMux := http.NewServeMux()
