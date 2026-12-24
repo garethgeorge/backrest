@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
@@ -337,18 +338,51 @@ func runCommandWithProgress[T ProgressEntryValidator](ctx context.Context, r *Re
 	return summary, nil
 }
 
-func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*BackupProgressEntry), opts ...GenericOption) (*BackupProgressEntry, error) {
+// FilterExistingBackupPaths partitions backup paths into those that exist and
+// those that do not. A path that no longer exists (for example because it was
+// moved or deleted after being added to a plan) is reported through
+// progressCallback as an error entry and skipped, so that it cannot prevent
+// the remaining paths from being backed up. Paths whose existence cannot be
+// determined for another reason (for example a permission error) are kept, so
+// the backup engine itself reports the problem.
+func FilterExistingBackupPaths(paths []string, progressCallback func(*BackupProgressEntry)) (existing []string, skipped []string) {
 	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("path %s does not exist: %w", p, err)
+		if _, err := os.Stat(p); err != nil && errors.Is(err, fs.ErrNotExist) {
+			skipped = append(skipped, p)
+			if progressCallback != nil {
+				progressCallback(&BackupProgressEntry{
+					MessageType: "error",
+					During:      "backup",
+					Item:        p,
+					Error: map[string]interface{}{
+						"message": fmt.Sprintf("backup path %s does not exist and was skipped", p),
+					},
+				})
+			}
+			continue
 		}
+		existing = append(existing, p)
+	}
+	return existing, skipped
+}
+
+func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*BackupProgressEntry), opts ...GenericOption) (*BackupProgressEntry, error) {
+	existing, skipped := FilterExistingBackupPaths(paths, progressCallback)
+	if len(paths) > 0 && len(existing) == 0 {
+		return nil, fmt.Errorf("none of the backup paths exist: %s", strings.Join(skipped, ", "))
 	}
 
 	args := []string{"backup", "--json"}
-	args = append(args, paths...)
+	args = append(args, existing...)
 	opts = append(slices.Clone(opts), WithEnv("RESTIC_PROGRESS_FPS=2"))
 
-	return runCommandWithProgress(ctx, r, args, progressCallback, ErrBackupFailed, opts...)
+	summary, err := runCommandWithProgress(ctx, r, args, progressCallback, ErrBackupFailed, opts...)
+	if err == nil && len(skipped) > 0 {
+		// The snapshot was created, but it does not cover every configured
+		// path, so report it the same way as a partial backup.
+		return summary, ErrPartialBackup
+	}
+	return summary, err
 }
 
 func (r *Repo) Restore(ctx context.Context, snapshot string, callback func(*RestoreProgressEntry), opts ...GenericOption) (*RestoreProgressEntry, error) {
