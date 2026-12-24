@@ -22,6 +22,7 @@ import {
   formatBytes,
   formatRestoreTargetPath,
 } from "../../lib/formatting";
+import { naturalCompare } from "../../lib/util";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
 import { backrestService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
@@ -368,7 +369,10 @@ export const SnapshotBrowser = ({
       prefixKeys: boolean,
     ): SnapshotNode[] => {
       const entries = loadedEntriesByPath[normalizePathKey(snapshotPath)] ?? [];
-      return entries.map((entry) => {
+      const sortedEntries = [...entries].sort((a, b) =>
+        naturalCompare(a.name ?? "", b.name ?? ""),
+      );
+      return sortedEntries.map((entry) => {
         const entryPath = entry.path!;
         const nodeKey = prefixKeys ? `${parentKey}::${entryPath}` : entryPath;
         const isLeaf = entry.type === "file";

@@ -289,6 +289,49 @@ describe("RestoreModal & SnapshotBrowser", () => {
     expect(backrestService.listDockerContainers).not.toHaveBeenCalled();
   });
 
+  it("lists entries in natural order so numbered names sort by value", async () => {
+    vi.mocked(backrestService.listSnapshotFiles).mockResolvedValue(
+      create(ListSnapshotFilesResponseSchema, {
+        path: "/",
+        entries: ["10", "2", "1"].map((name) =>
+          create(LsEntrySchema, {
+            name,
+            type: "dir",
+            path: `/${name}`,
+          }),
+        ),
+      }),
+    );
+
+    const cfg = makeConfig({
+      repos: [makeRepo({ id: "repo1", guid: "g1" })],
+      plans: [
+        makePlan({ id: "regular-plan", repo: "repo1", paths: ["/"] }),
+      ],
+    });
+
+    renderWithProviders(
+      <SnapshotBrowser
+        repoId="repo1"
+        planId="regular-plan"
+        snapshotId="snap123"
+        snapshotPaths={["/"]}
+      />,
+      { config: cfg },
+    );
+
+    await screen.findByText("10");
+    const nodes = ["1", "2", "10"].map((name) => screen.getByText(name));
+    expect(
+      nodes[0].compareDocumentPosition(nodes[1]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      nodes[1].compareDocumentPosition(nodes[2]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("groups Docker snapshots by container, shows skipped unreadable mounts and Other paths, expands mounts directly, and toggles to Filesystem", async () => {
     vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
