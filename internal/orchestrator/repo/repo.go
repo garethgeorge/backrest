@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -451,6 +452,10 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []st
 			return nil, fmt.Errorf("failed to parse backup flag %q for plan %q: %w", f, plan.Id, err)
 		}
 		opts = append(opts, WithFlags(args...))
+	}
+	// Don't repeat the flag if backup_flags already sets it, rustic rejects duplicates.
+	if plan.GetSkipIfUnchanged() && !slices.Contains(ResolveOptions(opts...).ExtraFlags, "--skip-if-unchanged") {
+		opts = append(opts, WithFlags("--skip-if-unchanged"))
 	}
 	if dryRun {
 		opts = append(opts, WithDryRun())
