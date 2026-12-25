@@ -210,6 +210,17 @@ func validateHooks(hooks []*v1.Hook) error {
 	return err
 }
 
+// trimPatterns removes the whitespace around exclude patterns, and patterns that are blank.
+func trimPatterns(patterns []string) []string {
+	var out []string
+	for _, p := range patterns {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 	var err error
 	if e := validationutil.ValidateID(plan.Id, 0); e != nil {
@@ -227,7 +238,12 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 	if len(plan.Paths) == 0 && len(plan.BackupFlags) == 0 && plan.GetDocker() == nil {
 		err = multierror.Append(err, fmt.Errorf("at least one path is required (unless backup_flags supplies paths, e.g. --files-from or --stdin-from-command)"))
 	}
+	// A space pasted along with a path or pattern is invisible in the UI, trim it.
+	plan.Excludes = trimPatterns(plan.Excludes)
+	plan.Iexcludes = trimPatterns(plan.Iexcludes)
 	for idx, p := range plan.Paths {
+		p = strings.TrimSpace(p)
+		plan.Paths[idx] = p
 		if p == "" {
 			err = multierror.Append(err, fmt.Errorf("path[%d] cannot be empty", idx))
 		}

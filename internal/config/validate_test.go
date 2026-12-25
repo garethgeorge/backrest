@@ -1,6 +1,8 @@
 package config
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -438,6 +440,39 @@ func TestValidateRepoWithoutInlinePassword(t *testing.T) {
 				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidatePlanTrimsWhitespace(t *testing.T) {
+	config := func(paths, excludes, iexcludes []string) *v1.Config {
+		return &v1.Config{
+			Instance: "test",
+			Repos: []*v1.Repo{
+				{Id: "repo", Uri: "file:///tmp/repo", Guid: strings.Repeat("a", 64)},
+			},
+			Plans: []*v1.Plan{
+				{Id: "plan", Repo: "repo", Paths: paths, Excludes: excludes, Iexcludes: iexcludes},
+			},
+		}
+	}
+
+	c := config([]string{"/data/compose.yml ", "\t/data/with space"}, []string{" *.tmp", " "}, []string{"*.LOG\n"})
+	if err := ValidateConfig(c); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	plan := c.Plans[0]
+	if want := []string{"/data/compose.yml", "/data/with space"}; !slices.Equal(plan.Paths, want) {
+		t.Errorf("paths = %q, want %q", plan.Paths, want)
+	}
+	if want := []string{"*.tmp"}; !slices.Equal(plan.Excludes, want) {
+		t.Errorf("excludes = %q, want %q", plan.Excludes, want)
+	}
+	if want := []string{"*.LOG"}; !slices.Equal(plan.Iexcludes, want) {
+		t.Errorf("iexcludes = %q, want %q", plan.Iexcludes, want)
+	}
+
+	if err := ValidateConfig(config([]string{" "}, nil, nil)); err == nil || !strings.Contains(err.Error(), "path[0] cannot be empty") {
+		t.Errorf("blank path: got error %v, want path[0] cannot be empty", err)
 	}
 }
 
