@@ -427,6 +427,7 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 			oldRepo = nil
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
+		cfg.Modno++
 		return cfg, nil
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
