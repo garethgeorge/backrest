@@ -1795,6 +1795,62 @@ func TestAddRepo_PreservesRepoFlags(t *testing.T) {
 	}
 }
 
+// TestAddRepo_BumpsModno verifies that AddRepo advances the config modno, both when
+// it adds a repo and when it edits one. Otherwise a SetConfig that still carries the
+// modno from before the AddRepo is accepted and silently drops the change.
+func TestAddRepo_BumpsModno(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+	ctx := context.Background()
+
+	// Another tab or API client loads the config before the repo is added.
+	stale, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig() error = %v", err)
+	}
+
+	repo := &v1.Repo{
+		Id:       "local",
+		Uri:      filepath.Join(t.TempDir(), "repo"),
+		Password: "test",
+	}
+	added, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: repo}))
+	if err != nil {
+		t.Fatalf("AddRepo() error = %v", err)
+	}
+	if added.Msg.Modno <= stale.Msg.Modno {
+		t.Errorf("AddRepo() modno = %d, want > %d", added.Msg.Modno, stale.Msg.Modno)
+	}
+
+	// Saving the stale copy must be rejected, like any other out-of-date SetConfig.
+	_, err = sut.handler.SetConfig(ctx, connect.NewRequest(stale.Msg))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("SetConfig() with the pre-AddRepo modno: error = %v, want code %v", err, connect.CodeFailedPrecondition)
+	}
+	got, err := sut.handler.GetConfig(ctx, connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetConfig() error = %v", err)
+	}
+	if len(got.Msg.Repos) != 1 {
+		t.Fatalf("config has %d repos after the stale SetConfig, want 1", len(got.Msg.Repos))
+	}
+
+	// Editing the repo goes through AddRepo too and must bump the modno as well.
+	edit := proto.Clone(repo).(*v1.Repo)
+	edit.Flags = []string{"--no-cache"}
+	edited, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: edit}))
+	if err != nil {
+		t.Fatalf("AddRepo() on the existing repo error = %v", err)
+	}
+	if edited.Msg.Modno <= got.Msg.Modno {
+		t.Errorf("AddRepo() on the existing repo modno = %d, want > %d", edited.Msg.Modno, got.Msg.Modno)
+	}
+}
+
 // TestGetSummaryDashboardOverdue verifies that day buckets are flagged overdue once the
 // gap since the last good backup exceeds the plan schedule's nominal period plus grace.
 func TestGetSummaryDashboardOverdue(t *testing.T) {
