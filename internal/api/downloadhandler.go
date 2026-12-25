@@ -4,12 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
+	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"go.uber.org/zap"
 )
 
@@ -79,11 +82,26 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 		return
 	}
 
+	snapshotID := indexOp.OperationIndexSnapshot.Snapshot.GetId()
+
+	type nodeTypeResult struct {
+		isRegularFile bool
+		err           error
+	}
+	nodeTypeCh := make(chan nodeTypeResult, 1)
+	go func() {
+		isFile, err := isSnapshotRegularFile(r.Context(), repo, snapshotID, filePath)
+		nodeTypeCh <- nodeTypeResult{isRegularFile: isFile, err: err}
+	}()
+
 	dumpErrCh := make(chan error, 1)
 	piper, pipew := io.Pipe()
+	defer func() {
+		_ = piper.Close()
+	}()
 
 	go func() {
-		dumpErrCh <- repo.Dump(r.Context(), indexOp.OperationIndexSnapshot.Snapshot.GetId(), filePath, pipew)
+		dumpErrCh <- repo.Dump(r.Context(), snapshotID, filePath, pipew)
 		pipew.Close()
 	}()
 
@@ -105,13 +123,12 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 	default:
 	}
 
-	if IsTarArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".tar" {
-		setContentDisposition(w, filePath+".tar")
-	} else if IsZipArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".zip" {
-		setContentDisposition(w, filePath+".zip")
-	} else {
-		setContentDisposition(w, filePath)
+	nodeType := <-nodeTypeCh
+	if nodeType.err != nil {
+		zap.S().Warnf("could not determine node type for %q in snapshot %s: %v", filePath, snapshotID, nodeType.err)
 	}
+
+	setContentDisposition(w, snapshotDownloadFilename(filePath, firstBytesBuffer.Bytes(), nodeType.isRegularFile))
 	w.Header().Set("Content-Transfer-Encoding", "binary")
 	w.WriteHeader(http.StatusOK)
 
@@ -219,4 +236,53 @@ func IsZipArchive(r io.Reader) bool {
 		return false
 	}
 	return bytes.Equal([]byte{0x50, 0x4B, 0x03, 0x04}, b[:])
+}
+
+func normalizeSnapshotPath(p string) string {
+	norm := strings.ReplaceAll(p, "\\", "/")
+	norm = strings.TrimLeft(norm, "/")
+	if len(norm) >= 2 && ((norm[0] >= 'A' && norm[0] <= 'Z') || (norm[0] >= 'a' && norm[0] <= 'z')) && norm[1] == ':' {
+		norm = norm[:1] + norm[2:]
+	}
+	return path.Clean("/" + norm)
+}
+
+// isSnapshotRegularFile reports whether filePath refers to a regular file in
+// snapshotID. On lookup failure it returns (false, err) so callers can fall
+// back to archive content sniffing.
+func isSnapshotRegularFile(ctx context.Context, r *repo.RepoOrchestrator, snapshotID, filePath string) (bool, error) {
+	cleanPath := normalizeSnapshotPath(filePath)
+	if cleanPath == "/" {
+		return false, nil
+	}
+
+	parentDir := path.Dir(cleanPath)
+	listPath := parentDir
+	if listPath != "/" {
+		listPath += "/"
+	}
+
+	entries, err := r.ListSnapshotFiles(ctx, snapshotID, listPath)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if normalizeSnapshotPath(entry.GetPath()) == cleanPath {
+			return entry.GetType() == "file", nil
+		}
+	}
+	return false, fmt.Errorf("path %q not found in snapshot %s", cleanPath, snapshotID)
+}
+
+func snapshotDownloadFilename(filePath string, firstBytes []byte, isRegularFile bool) string {
+	if isRegularFile {
+		return filePath
+	}
+	if IsTarArchive(bytes.NewReader(firstBytes)) && !strings.EqualFold(filepath.Ext(filePath), ".tar") {
+		return filePath + ".tar"
+	}
+	if IsZipArchive(bytes.NewReader(firstBytes)) && !strings.EqualFold(filepath.Ext(filePath), ".zip") {
+		return filePath + ".zip"
+	}
+	return filePath
 }
