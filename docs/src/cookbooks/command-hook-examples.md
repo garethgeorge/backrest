@@ -109,6 +109,22 @@ else
 fi
 ```
 
+#### AC Power Check (macOS)
+On macOS, use `pmset` instead of the Linux-only [Battery Level Check](#battery-level-check) below. This hook lets a backup start on AC power and retries every ten minutes while the Mac is on battery. Choose `ON_ERROR_CANCEL` to cancel the backup instead of waiting.
+
+**Event:** `CONDITION_SNAPSHOT_START`
+
+**Error Behavior:** `ON_ERROR_RETRY_10MINUTES`
+
+```bash
+#!/bin/bash
+power=$(pmset -g batt) || exit 1
+case "$power" in
+  "Now drawing from 'AC Power'"*) exit 0 ;;
+  *) echo "Waiting for AC power"; exit 1 ;;
+esac
+```
+
 #### Battery Level Check
 Verify sufficient battery level before backup.
 
