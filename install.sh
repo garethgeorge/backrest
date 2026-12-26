@@ -1,4 +1,10 @@
 #!/bin/bash
+{
+# The rest of this script is one group in braces. bash reads a group up to its
+# closing brace before it runs any of it. Piped in from curl, a download that
+# stops early is then a syntax error and nothing runs. Read line by line, bash
+# would run the part that arrived: it could remove the previous installation
+# and stop before the new one is in place.
 set -euo pipefail
 
 # Detect curl-piped invocation (e.g. `curl ... | bash` or `curl ... | sudo bash`).
@@ -1045,3 +1051,4 @@ if ! is_in_path "$BIN_DIR"; then
   echo "Add it to your shell profile (e.g. ~/.bashrc or ~/.zshrc) to invoke 'backrest' directly:"
   echo "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
+}
