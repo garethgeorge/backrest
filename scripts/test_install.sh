@@ -43,7 +43,11 @@ if ! grep -q '^# Main$' "$INSTALL_SH"; then
   echo "Error: expected '# Main' marker not found in $INSTALL_SH" >&2
   exit 1
 fi
-sed '/^# Main$/,$d' "$INSTALL_SH" > "$LIB_INSTALL"
+# install.sh is one brace group, so the extract ends inside it: close the group.
+{
+  sed '/^# Main$/,$d' "$INSTALL_SH"
+  echo '}'
+} > "$LIB_INSTALL"
 
 # =============================================================================
 # Lightweight mock binaries & safety wrappers
