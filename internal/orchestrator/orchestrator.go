@@ -202,8 +202,8 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 	}
 
 	// verify the operation log and mark any incomplete operations as failed.
+	incompleteRepos := []string{}
 	if log != nil { // oplog may be nil for testing.
-		incompleteRepos := []string{}
 		incompleteOps := []*v1.Operation{}
 		toDelete := []int64{}
 
@@ -237,29 +237,6 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 			return nil, fmt.Errorf("delete incomplete operations: %w", err)
 		}
 
-		if len(incompleteRepos) > 0 {
-			defer func() {
-				if o.Config() == nil {
-					return
-				}
-				for _, repoId := range incompleteRepos {
-					repo, err := o.GetRepoOrchestrator(repoId)
-					if err != nil {
-						if errors.Is(err, ErrRepoNotFound) {
-							zap.L().Warn("repo not found for incomplete operation. Possibly just deleted.", zap.String("repo", repoId))
-							continue
-						}
-						zap.L().Error("failed to unlock repo", zap.String("repo", repoId), zap.Error(err))
-						continue
-					}
-
-					if err := repo.Unlock(context.Background()); err != nil {
-						zap.L().Error("failed to unlock repo", zap.String("repo", repoId), zap.Error(err))
-					}
-				}
-			}()
-		}
-
 		zap.L().Info("scrubbed operation log for incomplete operations",
 			zap.Duration("duration", time.Since(startTime)),
 			zap.Int("incomplete_ops", len(incompleteOps)),
@@ -283,6 +260,7 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 	if err := o.applyConfig(cfg); err != nil {
 		return nil, fmt.Errorf("apply initial config: %w", err)
 	}
+	o.scheduleUnlockForRepos(incompleteRepos)
 	o.scheduleSnapshotIndexForRepos(resolvedStartup)
 
 	zap.L().Info("orchestrator created")
@@ -307,6 +285,20 @@ func (o *Orchestrator) Capabilities() *v1.CapabilitiesResponse {
 // configured engine binary.
 func (o *Orchestrator) NewRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo) (*repo.RepoOrchestrator, error) {
 	return o.engines.NewRepoOrchestrator(cfg, repoProto)
+}
+
+// scheduleUnlockForRepos queues the unlock ahead of every other task, so that none runs into a stale lock.
+func (o *Orchestrator) scheduleUnlockForRepos(repoIDs []string) {
+	for _, repoID := range repoIDs {
+		r, err := o.GetRepo(repoID)
+		if err != nil {
+			zap.L().Warn("repo not found for incomplete operation. Possibly just deleted.", zap.String("repo", repoID))
+			continue
+		}
+		if _, err := o.ScheduleTask(tasks.NewOneoffUnlockTask(r, o.curTime()), tasks.TaskPriorityUnlock); err != nil {
+			zap.L().Error("failed to schedule unlock for repo", zap.String("repo", repoID), zap.Error(err))
+		}
+	}
 }
 
 func (o *Orchestrator) scheduleSnapshotIndexForRepos(repos []*v1.Repo) {

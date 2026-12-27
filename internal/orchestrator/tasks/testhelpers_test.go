@@ -13,6 +13,7 @@ import (
 // Each method returns the corresponding configured result/error fields.
 type fakeRepoOrchestrator struct {
 	unlockErr error
+	onUnlock  func(ctx context.Context) error
 
 	backupResult *restic.BackupProgressEntry
 	backupErr    error
@@ -41,6 +42,13 @@ type fakeRepoOrchestrator struct {
 }
 
 var _ RepoOrchestrator = &fakeRepoOrchestrator{}
+
+func (f *fakeRepoOrchestrator) Unlock(ctx context.Context) error {
+	if f.onUnlock != nil {
+		return f.onUnlock(ctx)
+	}
+	return f.unlockErr
+}
 
 func (f *fakeRepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 	return f.unlockErr
