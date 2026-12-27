@@ -44,6 +44,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -253,12 +254,16 @@ func validateConfigOffline() error {
 	}
 
 	cfgPath := env.ConfigFilePath()
-	cfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	data, err := os.ReadFile(cfgPath)
 	if err != nil {
-		if errors.Is(err, config.ErrConfigNotFound) {
+		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("config file not found at %q", cfgPath)
 		}
-		return err
+		return fmt.Errorf("failed to read config file: %w", err)
+	}
+	cfg := new(v1.Config)
+	if err := protojson.Unmarshal(data, cfg); err != nil {
+		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	if cfg.GetExternalConfigState() != nil {
 		return config.ErrExternalConfigRequired

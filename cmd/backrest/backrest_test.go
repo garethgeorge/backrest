@@ -287,6 +287,43 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		}
 	})
 
+	const validConfig = `{"modno":1,"version":7,"instance":"test","repos":[{"id":"r1","uri":"/tmp/backrest-repro-repo","password":"test"}],"plans":[{"id":"p1","repo":"r1","paths":["/tmp/br/src"],"schedule":{"maxFrequencyHours":1}}]}`
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "rejects unknown top-level field in standard config",
+			raw:  strings.Replace(validConfig, `"modno":1`, `"modno":1,"thisFieldDoesNotExist":123`, 1),
+			want: "thisFieldDoesNotExist",
+		},
+		{
+			name: "rejects misspelled plan field in standard config",
+			raw:  strings.Replace(validConfig, `"schedule":`, `"backupFlags":["--one-file-system"],"schedule":`, 1),
+			want: "backupFlags",
+		},
+		{
+			name: "rejects unknown schedule clock in standard config",
+			raw:  strings.Replace(validConfig, `"maxFrequencyHours":1`, `"maxFrequencyHours":1,"clock":"CLOCK_LAST_RUNTIME"`, 1),
+			want: "CLOCK_LAST_RUNTIME",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(cfgPath, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Setenv(env.EnvVarExternalConfigPath, "")
+			t.Setenv(env.EnvVarConfigPath, cfgPath)
+
+			if err := validateConfigOffline(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validateConfigOffline() error = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+
 	t.Run("validates standard config offline without mutating file and rejects external-mode config without flag", func(t *testing.T) {
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.json")
