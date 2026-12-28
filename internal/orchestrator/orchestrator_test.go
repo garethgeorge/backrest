@@ -493,6 +493,55 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	}
 }
 
+func TestTaskRunnerExecuteHooksSetsInstance(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- string(body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inst1",
+		Repos: []*v1.Repo{
+			{
+				Id:   "repo1",
+				Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:  t.TempDir(),
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: srv.URL,
+								Template:   "instance={{ .Instance.Id }} repo={{ .Repo.Id }}",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+	runner := newTaskRunnerImpl(orch, tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true), nil)
+
+	if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START}, tasks.HookVars{}); err != nil {
+		t.Fatalf("ExecuteHooks: %v", err)
+	}
+	select {
+	case body := <-bodies:
+		if want := "instance=inst1 repo=repo1"; body != want {
+			t.Errorf("hook body = %q, want %q", body, want)
+		}
+	default:
+		t.Fatal("expected the hook to run")
+	}
+}
+
 func TestRescheduleOnClockJumpWithNilConfigIsNoop(t *testing.T) {
 	t.Parallel()
 
