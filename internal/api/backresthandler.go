@@ -607,6 +607,9 @@ func (s *BackrestHandler) ListSnapshots(ctx context.Context, req *connect.Reques
 
 func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Request[v1.ListSnapshotFilesRequest]) (*connect.Response[v1.ListSnapshotFilesResponse], error) {
 	query := req.Msg
+	if query.SnapshotId == "" || strings.HasPrefix(query.SnapshotId, "-") || (query.SnapshotId != "latest" && restic.ValidateSnapshotId(query.SnapshotId) != nil) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid snapshot ID %q", query.SnapshotId))
+	}
 
 	repo, err := s.orchestrator.GetRepoOrchestrator(query.RepoId)
 	if err != nil {

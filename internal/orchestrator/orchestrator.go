@@ -347,7 +347,7 @@ func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bo
 	var resolved []resolvedRepo
 
 	for _, r := range cfg.Repos {
-		if r.Guid != "" {
+		if r.Guid != "" || r.GetOriginInstanceId() != "" {
 			continue
 		}
 
@@ -1026,7 +1026,7 @@ func (o *Orchestrator) pendingSnapshot() string {
 	}
 	var parts []string
 	for _, r := range cfg.Repos {
-		if r.Guid == "" {
+		if r.Guid == "" && r.GetOriginInstanceId() == "" {
 			parts = append(parts, fmt.Sprintf("guid:%s=%s:%v", r.Id, r.Uri, r.AutoInitialize))
 		}
 	}

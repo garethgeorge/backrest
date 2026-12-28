@@ -70,6 +70,37 @@ func (r *Repo) commandWithContext(ctx context.Context, args []string, opts ...Ge
 	return cmd
 }
 
+func (r *Repo) commandWithPositionalArgs(ctx context.Context, subcommandArgs []string, positionalArgs []string, opts ...GenericOption) *exec.Cmd {
+	opt := &GenericOpts{}
+	resolveOpts(opt, r.opts)
+	resolveOpts(opt, opts)
+
+	var fullCmd []string
+	fullCmd = append(fullCmd, opt.prefixCmd...)
+	if r.cmd != "" {
+		fullCmd = append(fullCmd, r.cmd)
+	}
+	fullCmd = append(fullCmd, subcommandArgs...)
+	fullCmd = append(fullCmd, opt.extraArgs...)
+	if len(positionalArgs) > 0 {
+		fullCmd = append(fullCmd, "--")
+		fullCmd = append(fullCmd, positionalArgs...)
+	}
+
+	cmd := exec.CommandContext(ctx, fullCmd[0], fullCmd[1:]...)
+	platformutil.SetPlatformOptions(cmd)
+	cmd.Env = append(cmd.Env, opt.extraEnv...)
+
+	return cmd
+}
+
+func validateSnapshotArg(id string) error {
+	if id == "" || strings.HasPrefix(id, "-") {
+		return fmt.Errorf("invalid snapshot ID %q", id)
+	}
+	return nil
+}
+
 type outputOpts struct {
 	stdErrWriters []io.Writer
 	stdOutWriters []io.Writer
@@ -351,11 +382,59 @@ func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func
 	return runCommandWithProgress(ctx, r, args, progressCallback, ErrBackupFailed, opts...)
 }
 
-func (r *Repo) Restore(ctx context.Context, snapshot string, callback func(*RestoreProgressEntry), opts ...GenericOption) (*RestoreProgressEntry, error) {
-	opts = append(slices.Clone(opts), WithEnv("RESTIC_PROGRESS_FPS=2"))
-	args := []string{"restore", "--json", snapshot}
+func runCommandWithProgressPositional[T ProgressEntryValidator](ctx context.Context, r *Repo, subcommandArgs []string, positionalArgs []string, callback func(T), failureErr error, opts ...GenericOption) (T, error) {
+	logger := LoggerFromContext(ctx)
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmdCtx = ContextWithLogger(cmdCtx, nil) // ensure no logger is used
+	cmd := r.commandWithPositionalArgs(cmdCtx, subcommandArgs, positionalArgs, opts...)
 
-	return runCommandWithProgress(ctx, r, args, callback, ErrRestoreFailed, opts...)
+	// Ensure the command is logged since we're overriding the logger
+	if logger != nil {
+		fmt.Fprintf(logger, "command: %q\n", cmd)
+	} else {
+		logger = io.Discard
+	}
+
+	buf := buffer.New(8 * 1024) // 8KB IO buffer for the realtime event parsing
+	reader, writer := nio.Pipe(buf)
+	r.handleOutput(cmd, withAllTo(writer))
+
+	var readErr error
+	var summary T
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		result, err := processProgressOutput[T](reader, logger, callback)
+		summary = result
+		if err != nil {
+			readErr = fmt.Errorf("output processing: %w", err)
+		}
+	}()
+
+	cmdErr := cmd.Run()
+	writer.Close()
+	wg.Wait()
+
+	if cmdErr != nil || readErr != nil {
+		if cmdErr != nil {
+			cmdErr = handleResticExitError(cmdErr, failureErr)
+		}
+		return summary, newCmdError(cmd, errors.Join(cmdErr, readErr))
+	}
+
+	return summary, nil
+}
+
+func (r *Repo) Restore(ctx context.Context, snapshot string, callback func(*RestoreProgressEntry), opts ...GenericOption) (*RestoreProgressEntry, error) {
+	if err := validateSnapshotArg(snapshot); err != nil {
+		return nil, err
+	}
+	opts = append(slices.Clone(opts), WithEnv("RESTIC_PROGRESS_FPS=2"))
+
+	return runCommandWithProgressPositional(ctx, r, []string{"restore", "--json"}, []string{snapshot}, callback, ErrRestoreFailed, opts...)
 }
 
 func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*Snapshot, error) {
@@ -407,8 +486,10 @@ func (r *Repo) Forget(ctx context.Context, policy *RetentionPolicy, opts ...Gene
 
 
 func (r *Repo) ForgetSnapshot(ctx context.Context, snapshotId string, opts ...GenericOption) error {
-	args := []string{"forget", "--json", snapshotId}
-	cmd := r.commandWithContext(ctx, args, opts...)
+	if err := validateSnapshotArg(snapshotId); err != nil {
+		return err
+	}
+	cmd := r.commandWithPositionalArgs(ctx, []string{"forget", "--json"}, []string{snapshotId}, opts...)
 	errorCollector := errorMessageCollector{}
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -418,13 +499,16 @@ func (r *Repo) ForgetSnapshot(ctx context.Context, snapshotId string, opts ...Ge
 }
 
 func (r *Repo) Dump(ctx context.Context, snapshotID string, file string, dumpOutput io.Writer, opts ...GenericOption) error {
-	args := []string{"dump", snapshotID, file}
+	if err := validateSnapshotArg(snapshotID); err != nil {
+		return err
+	}
+	args := []string{"dump"}
 	if runtime.GOOS == "windows" {
 		args = append(args, "--archive", "zip")
 	} else {
 		args = append(args, "--archive", "tar")
 	}
-	cmd := r.commandWithContext(ctx, args, opts...)
+	cmd := r.commandWithPositionalArgs(ctx, args, []string{snapshotID, file}, opts...)
 	logWriter := LoggerFromContext(ctx)
 	if logWriter == nil {
 		logWriter = io.Discard
@@ -462,12 +546,15 @@ func (r *Repo) runSimpleCommand(ctx context.Context, args []string, outputWriter
 }
 
 func (r *Repo) ListDirectory(ctx context.Context, snapshot string, path string, opts ...GenericOption) (*Snapshot, []*LsEntry, error) {
+	if err := validateSnapshotArg(snapshot); err != nil {
+		return nil, nil, err
+	}
 	if path == "" {
 		// an empty path can trigger very expensive operations (e.g. iterates all files in the snapshot)
 		return nil, nil, errors.New("path must not be empty")
 	}
 
-	cmd := r.commandWithContext(ctx, []string{"ls", "--json", snapshot, path}, opts...)
+	cmd := r.commandWithPositionalArgs(ctx, []string{"ls", "--json"}, []string{snapshot, path}, opts...)
 	errorCollector := errorMessageCollector{}
 	output := bytes.NewBuffer(nil)
 	r.handleOutput(cmd, withStdOutTo(output), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
@@ -503,12 +590,15 @@ func (r *Repo) Stats(ctx context.Context, opts ...GenericOption) (*RepoStats, er
 
 // AddTags adds tags to the specified snapshots.
 func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string, opts ...GenericOption) error {
-	args := []string{"tag"}
-	args = append(args, "--add", strings.Join(tags, ","))
-	args = append(args, snapshotIDs...)
+	for _, id := range snapshotIDs {
+		if err := validateSnapshotArg(id); err != nil {
+			return err
+		}
+	}
+	args := []string{"tag", "--add", strings.Join(tags, ",")}
 
 	errorCollector := errorMessageCollector{}
-	cmd := r.commandWithContext(ctx, args, opts...)
+	cmd := r.commandWithPositionalArgs(ctx, args, snapshotIDs, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)

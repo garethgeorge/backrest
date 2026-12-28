@@ -347,12 +347,22 @@ func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*restic.
 	return snapshots, nil
 }
 
+func validateSnapshotArg(id string) error {
+	if id == "" || strings.HasPrefix(id, "-") {
+		return fmt.Errorf("invalid snapshot ID %q", id)
+	}
+	return nil
+}
+
 // ListDirectory lists entries in snapshot:dirPath (non-recursively) via `ls --json --long`.
 func (r *Repo) ListDirectory(ctx context.Context, snapshotId string, dirPath string, opts ...GenericOption) (*restic.Snapshot, []*restic.LsEntry, error) {
+	if err := validateSnapshotArg(snapshotId); err != nil {
+		return nil, nil, err
+	}
 	normDir := normalizeSnapshotDir(dirPath)
 	snapSpec := snapshotId + ":" + normDir
 
-	stdoutBytes, cmd, err := r.executeAndCaptureJSON(ctx, []string{"ls", "--json", "--long"}, []string{snapSpec}, opts...)
+	stdoutBytes, cmd, err := r.executeAndCaptureJSON(ctx, []string{"ls", "--json", "--long"}, []string{"--", snapSpec}, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -385,8 +395,11 @@ func (r *Repo) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts 
 
 // ForgetSnapshot removes a specific snapshot by ID.
 func (r *Repo) ForgetSnapshot(ctx context.Context, snapshotId string, opts ...GenericOption) error {
+	if err := validateSnapshotArg(snapshotId); err != nil {
+		return err
+	}
 	errorCollector := errorMessageCollector{}
-	cmd := r.commandWithContext(ctx, []string{"forget"}, []string{snapshotId}, opts...)
+	cmd := r.commandWithContext(ctx, []string{"forget"}, []string{"--", snapshotId}, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
@@ -421,6 +434,9 @@ func (r *Repo) runSimpleCommand(ctx context.Context, args []string, outputWriter
 
 // Restore restores snapshotSpec (e.g. "<id>" or "<id>:path/in/snap") into target.
 func (r *Repo) Restore(ctx context.Context, snapshotSpec string, target string, callback func(*restic.RestoreProgressEntry), opts ...GenericOption) (*restic.RestoreProgressEntry, error) {
+	if err := validateSnapshotArg(snapshotSpec); err != nil {
+		return nil, err
+	}
 	logger := restic.LoggerFromContext(ctx)
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -429,7 +445,7 @@ func (r *Repo) Restore(ctx context.Context, snapshotSpec string, target string, 
 	cmd := r.commandWithContext(
 		cmdCtx,
 		[]string{"restore", "--json-progress", "--progress-interval", "500ms"},
-		[]string{snapshotSpec, target},
+		[]string{"--", snapshotSpec, target},
 		opts...,
 	)
 	if logger != nil {
@@ -479,10 +495,13 @@ func (r *Repo) Restore(ctx context.Context, snapshotSpec string, target string, 
 
 // Dump streams file (raw) or directory (tar) from snapshotId:filePath to output.
 func (r *Repo) Dump(ctx context.Context, snapshotId string, filePath string, output io.Writer, opts ...GenericOption) error {
+	if err := validateSnapshotArg(snapshotId); err != nil {
+		return err
+	}
 	cleanPath := normalizeSnapshotDir(filePath)
 	snapSpec := snapshotId + ":" + cleanPath
 
-	cmd := r.commandWithContext(ctx, []string{"dump", "--archive", "auto"}, []string{snapSpec}, opts...)
+	cmd := r.commandWithContext(ctx, []string{"dump", "--archive", "auto"}, []string{"--", snapSpec}, opts...)
 	logWriter := restic.LoggerFromContext(ctx)
 	if logWriter == nil {
 		logWriter = io.Discard
@@ -510,9 +529,15 @@ func (r *Repo) Stats(ctx context.Context, opts ...GenericOption) (*restic.RepoSt
 
 // AddTags adds tags to the specified snapshots.
 func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string, opts ...GenericOption) error {
+	for _, id := range snapshotIDs {
+		if err := validateSnapshotArg(id); err != nil {
+			return err
+		}
+	}
 	args := []string{"tag", "--add", strings.Join(tags, ",")}
+	positional := append([]string{"--"}, snapshotIDs...)
 	errorCollector := errorMessageCollector{}
-	cmd := r.commandWithContext(ctx, args, snapshotIDs, opts...)
+	cmd := r.commandWithContext(ctx, args, positional, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)

@@ -804,10 +804,17 @@ func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *
 			// Permission check: accept if we have RECEIVE_SHARED_REPOS and the repo
 			// is either new or already owned by this peer; otherwise require scoped write perms.
 			isNewOrOwnedByPeer := idx < 0 || cfg.Repos[idx].GetOriginInstanceId() == c.peer.InstanceId
-			allowed := (isNewOrOwnedByPeer && c.permissions.HasPermissionType(permissions.PermsCanReceiveSharedRepos...)) ||
-				c.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanWriteConfiguration...)
-			if !allowed {
+			canWriteConfig := c.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanWriteConfiguration...)
+			canReceiveShared := isNewOrOwnedByPeer && c.permissions.HasPermissionType(permissions.PermsCanReceiveSharedRepos...)
+			if !canWriteConfig && !canReceiveShared {
 				return nil, NewSyncErrorAuth(fmt.Errorf("peer %q is not allowed to update repo %q", c.peer.InstanceId, repo.Id))
+			}
+			if !canWriteConfig {
+				sanitized, err := sanitizeSharedRepo(repo, c.peer.InstanceId)
+				if err != nil {
+					return nil, NewSyncErrorAuth(fmt.Errorf("peer %q sent invalid shared repo %q: %w", c.peer.InstanceId, repo.Id, err))
+				}
+				repo = sanitized
 			}
 
 			if idx >= 0 {

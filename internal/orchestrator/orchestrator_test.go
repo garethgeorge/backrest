@@ -522,6 +522,41 @@ func TestPendingRepoWithoutAutoInitializeDoesNotInit(t *testing.T) {
 	}
 }
 
+func TestReconcilePendingReposSkipsRemoteOrigin(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "should-not-exist")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "client",
+		Repos: []*v1.Repo{
+			{
+				Id:               "remote-pending",
+				Guid:             "",
+				OriginInstanceId: "peer-host",
+				Uri:              t.TempDir(),
+				AutoInitialize:   true,
+				Env:              []string{"RESTIC_PASSWORD_COMMAND=sh -c 'touch " + marker + "'"},
+			},
+		},
+	}
+	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestrator("nonexistent-restic-binary", configMgr, nil, nil)
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	if snap := orch.pendingSnapshot(); snap != "[]" {
+		t.Fatalf("expected empty pendingSnapshot for remote-origin repo, got %q", snap)
+	}
+	hasPending, newlyActive, err := orch.reconcilePendingRepos(context.Background())
+	if err != nil || hasPending || len(newlyActive) != 0 {
+		t.Fatalf("reconcilePendingRepos = (hasPending=%v, newlyActive=%d, err=%v), want (false, 0, nil)", hasPending, len(newlyActive), err)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected marker not to be created, stat err=%v", statErr)
+	}
+}
+
 func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
 	t.Parallel()
 

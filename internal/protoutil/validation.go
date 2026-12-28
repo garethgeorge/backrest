@@ -50,6 +50,11 @@ func ValidateOperation(op *v1.Operation) error {
 			return fmt.Errorf("operation.snapshot_id is invalid: %w", err)
 		}
 	}
+	if snap := op.GetOperationIndexSnapshot().GetSnapshot(); snap != nil && snap.GetId() != "" {
+		if err := restic.ValidateSnapshotId(snap.GetId()); err != nil {
+			return fmt.Errorf("operation_index_snapshot.snapshot.id is invalid: %w", err)
+		}
+	}
 	return nil
 }
 

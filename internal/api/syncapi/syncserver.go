@@ -542,9 +542,12 @@ func (h *syncSessionHandlerServer) sendConfigToClient(stream *bidiSyncCommandStr
 // permission on its known_host entry before accepting the push, but does so
 // scope-lessly — see syncclient.go HandleSetConfig.
 func (h *syncSessionHandlerServer) sendSharedReposToClient(stream *bidiSyncCommandStream, config *v1.Config) int {
+	if config.Instance == "" {
+		return 0
+	}
 	var sharedRepos []*v1.Repo
 	for _, repo := range config.Repos {
-		if !repo.GetShared() {
+		if !repo.GetShared() || repo.GetGuid() == "" {
 			continue
 		}
 		if !h.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanReceiveSharedRepos...) {
@@ -552,6 +555,13 @@ func (h *syncSessionHandlerServer) sendSharedReposToClient(stream *bidiSyncComma
 		}
 		repoCopy := proto.Clone(repo).(*v1.Repo)
 		repoCopy.OriginInstanceId = config.Instance
+		repoCopy.Hooks = nil
+		repoCopy.PrunePolicy = nil
+		repoCopy.CheckPolicy = nil
+		repoCopy.ForgetPolicy = nil
+		repoCopy.AutoUnlock = false
+		repoCopy.AutoInitialize = false
+		repoCopy.CommandPrefix = nil
 		sharedRepos = append(sharedRepos, repoCopy)
 	}
 

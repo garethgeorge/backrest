@@ -94,6 +94,52 @@ func TestReadLs(t *testing.T) {
 	}
 }
 
+func TestValidateSnapshotId(t *testing.T) {
+	t.Parallel()
+	if err := ValidateSnapshotId(strings.Repeat("0123456789abcdef", 4)); err != nil {
+		t.Fatalf("valid lowercase hex failed: %v", err)
+	}
+	if err := ValidateSnapshotId(strings.Repeat("0123456789ABCDEF", 4)); err != nil {
+		t.Fatalf("valid uppercase hex failed: %v", err)
+	}
+	for _, bad := range []string{
+		"",
+		"abc",
+		"--password-command=" + strings.Repeat("a", 45),
+		strings.Repeat("g", 64),
+	} {
+		if err := ValidateSnapshotId(bad); err == nil {
+			t.Errorf("expected ValidateSnapshotId(%q) to fail", bad)
+		}
+	}
+}
+
+func TestCommandWithPositionalArgsAndSnapshotValidation(t *testing.T) {
+	t.Parallel()
+	r := NewRepo("restic", "/tmp/repo", WithFlags("--no-lock"))
+	cmd := r.commandWithPositionalArgs(t.Context(), []string{"ls", "--json"}, []string{"deadbeef", "/"}, WithFlags("--quiet"))
+	got := strings.Join(cmd.Args, " ")
+	want := "restic ls --json --no-lock --quiet -- deadbeef /"
+	if got != want {
+		t.Fatalf("cmd.Args = %q, want %q", got, want)
+	}
+	if err := r.ForgetSnapshot(t.Context(), "--password-command=id"); err == nil {
+		t.Fatal("expected ForgetSnapshot to reject flag-like snapshot ID")
+	}
+	if _, _, err := r.ListDirectory(t.Context(), "--password-command=id", "/"); err == nil {
+		t.Fatal("expected ListDirectory to reject flag-like snapshot ID")
+	}
+	if err := r.Dump(t.Context(), "-x", "/file", &bytes.Buffer{}); err == nil {
+		t.Fatal("expected Dump to reject flag-like snapshot ID")
+	}
+	if _, err := r.Restore(t.Context(), "-x", nil); err == nil {
+		t.Fatal("expected Restore to reject flag-like snapshot ID")
+	}
+	if err := r.AddTags(t.Context(), []string{"-x"}, []string{"tag1"}); err == nil {
+		t.Fatal("expected AddTags to reject flag-like snapshot ID")
+	}
+}
+
 func TestReadLsLargeSnapshotLine(t *testing.T) {
 	t.Parallel()
 
