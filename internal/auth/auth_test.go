@@ -124,7 +124,7 @@ func TestLoginRawBcryptAndSecretExpansion(t *testing.T) {
 	}
 }
 
-func TestCreateJWTSessionLifetime(t *testing.T) {
+func TestCreateJWTSessionDuration(t *testing.T) {
 	user := &v1.User{Name: "test"}
 	key := []byte("key")
 	a := NewAuthenticator(key, &config.MemoryStore{
@@ -132,16 +132,16 @@ func TestCreateJWTSessionLifetime(t *testing.T) {
 	})
 
 	tests := []struct {
-		name  string
-		hours string
-		want  time.Duration
+		name string
+		env  string
+		want time.Duration
 	}{
 		{"default", "", 7 * 24 * time.Hour},
-		{"configured", "720", 720 * time.Hour},
+		{"configured", "720h", 720 * time.Hour},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(env.EnvVarAuthSessionHours, tt.hours)
+			t.Setenv(env.EnvVarAuthSessionDuration, tt.env)
 
 			// The expiry is stored in whole seconds.
 			before := time.Now().Truncate(time.Second)

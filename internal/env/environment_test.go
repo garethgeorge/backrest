@@ -263,7 +263,7 @@ func TestExternalConfigPathEnv(t *testing.T) {
 	})
 }
 
-func TestAuthSessionLifetime(t *testing.T) {
+func TestAuthSessionDuration(t *testing.T) {
 	const week = 7 * 24 * time.Hour
 	tests := []struct {
 		name     string
@@ -272,21 +272,20 @@ func TestAuthSessionLifetime(t *testing.T) {
 		wantWarn bool
 	}{
 		{"unset", "", week, false},
-		{"one hour", "1", time.Hour, false},
-		{"one year", "8760", 8760 * time.Hour, false},
-		{"longest", "2562047", 2562047 * time.Hour, false},
-		{"zero", "0", week, true},
-		{"negative", "-5", week, true},
-		{"not a number", "30d", week, true},
-		{"too long for a duration", "2562048", week, true},
+		{"hours", "720h", 720 * time.Hour, false},
+		{"mixed units", "1h30m", 90 * time.Minute, false},
+		{"zero", "0s", week, true},
+		{"negative", "-5h", week, true},
+		{"no unit", "720", week, true},
+		{"unknown unit", "30d", week, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(EnvVarAuthSessionHours, tt.env)
+			t.Setenv(EnvVarAuthSessionDuration, tt.env)
 			logs := captureZapWarnings(t)
 
-			if got := AuthSessionLifetime(); got != tt.want {
-				t.Errorf("AuthSessionLifetime() = %v, want %v", got, tt.want)
+			if got := AuthSessionDuration(); got != tt.want {
+				t.Errorf("AuthSessionDuration() = %v, want %v", got, tt.want)
 			}
 			if gotWarn := logs.Len() > 0; gotWarn != tt.wantWarn {
 				t.Errorf("warned = %v, want %v", gotWarn, tt.wantWarn)

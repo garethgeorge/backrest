@@ -96,7 +96,7 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 
 func (a *Authenticator) CreateJWT(user *v1.User) (string, error) {
 	claims := &jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(env.AuthSessionLifetime())),
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(env.AuthSessionDuration())),
 		Subject:   user.Name,
 	}
 
