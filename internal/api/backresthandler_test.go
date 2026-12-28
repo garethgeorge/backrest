@@ -4720,6 +4720,62 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	}
 }
 
+// TestAddRepo_EditWhileOffline verifies that edits which do not touch connectivity
+// can be saved while the repo is unreachable, and that connectivity changes are
+// still validated against the repo.
+func TestAddRepo_EditWhileOffline(t *testing.T) {
+	t.Parallel()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+	ctx := context.Background()
+
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	repo := &v1.Repo{Id: "local", Uri: repoDir, Password: "test"}
+	added, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: repo}))
+	if err != nil {
+		t.Fatalf("AddRepo() error = %v", err)
+	}
+	guid := added.Msg.Repos[0].Guid
+	if guid == "" {
+		t.Fatal("expected repo GUID to be set")
+	}
+
+	// Take the repo offline.
+	offlineDir := repoDir + ".offline"
+	if err := os.Rename(repoDir, offlineDir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("non-connectivity edit saves", func(t *testing.T) {
+		edit := proto.Clone(repo).(*v1.Repo)
+		edit.AutoUnlock = true
+		edit.PrunePolicy = &v1.PrunePolicy{Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}}
+		resp, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: edit}))
+		if err != nil {
+			t.Fatalf("AddRepo() while offline error = %v", err)
+		}
+		got := resp.Msg.Repos[0]
+		if !got.AutoUnlock || got.Guid != guid {
+			t.Errorf("saved repo = %+v, want AutoUnlock and GUID %q preserved", got, guid)
+		}
+	})
+
+	t.Run("changing URI still validates", func(t *testing.T) {
+		edit := proto.Clone(repo).(*v1.Repo)
+		edit.Uri = filepath.Join(t.TempDir(), "does-not-exist")
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{Repo: edit})); err == nil {
+			t.Fatal("AddRepo() with an unreachable new URI succeeded, want error")
+		}
+	})
+
+	if _, err := os.Stat(repoDir); !os.IsNotExist(err) {
+		t.Errorf("offline repo path %q was touched by a save, stat err = %v", repoDir, err)
+	}
+}
+
 func TestDoRepoTask_UnlockQueuesOperationAndRecordsOutput(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
