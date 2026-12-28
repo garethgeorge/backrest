@@ -1,7 +1,35 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
 import { Input, Box } from "@chakra-ui/react";
-import { backrestService } from "../../api/client";
-import { StringList } from "../../../gen/ts/types/value_pb";
+import { useConfig } from "../../app/provider";
+import type { Config } from "../../../gen/ts/v1/config_pb";
+
+/**
+ * Collects the distinct, non-empty values of `field` for hooks of type
+ * `action` (e.g. "actionTelegram" / "botToken") across all repos and plans in
+ * the loaded config. Purely client-side; relies on the config as served by
+ * the backend (so any redaction applied there is respected).
+ */
+export const collectHookFieldValues = (
+  config: Config | null | undefined,
+  action: string,
+  field: string,
+): string[] => {
+  const values = new Set<string>();
+  const hookLists = [
+    ...(config?.repos ?? []).map((r) => r.hooks),
+    ...(config?.plans ?? []).map((p) => p.hooks),
+  ];
+  for (const hooks of hookLists) {
+    for (const hook of hooks ?? []) {
+      if (hook.action?.case !== action) continue;
+      const v = (hook.action.value as unknown as Record<string, unknown>)[
+        field
+      ];
+      if (typeof v === "string" && v !== "") values.add(v);
+    }
+  }
+  return Array.from(values).sort();
+};
 
 interface HookAutocompleteInputProps {
   value: string;
@@ -22,7 +50,11 @@ export const HookAutocompleteInput = ({
   inputProps,
   allHooks,
 }: HookAutocompleteInputProps) => {
-  const [items, setItems] = useState<string[]>([]);
+  const [config] = useConfig();
+  const items = useMemo(
+    () => collectHookFieldValues(config, action, field),
+    [config, action, field],
+  );
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -44,13 +76,6 @@ export const HookAutocompleteInput = ({
       .filter((i) => i !== value && i.toLowerCase().startsWith(prefix));
   }, [items, unsavedValues, value]);
 
-  const doFetch = () => {
-    backrestService
-      .hookAutocomplete({ action, field })
-      .then((res: StringList) => setItems(res.values || []))
-      .catch((e) => console.error("Hook autocomplete error:", e));
-  };
-
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     onChange(e.target.value);
     setOpen(true);
@@ -58,7 +83,6 @@ export const HookAutocompleteInput = ({
 
   const handleFocus = () => {
     setOpen(true);
-    doFetch();
   };
 
   const selectItem = (item: string) => {
