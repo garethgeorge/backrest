@@ -57,9 +57,15 @@
           };
           moduleChecks =
             if builtins.elem system linuxSystems then
-              import ./nix/tests/module-check.nix {
+              (import ./nix/tests/module-check.nix {
                 inherit pkgs nixpkgs system;
                 backrestModule = self.nixosModules.default;
+              })
+              // {
+                nixos-vm = import ./nix/tests/vm.nix {
+                  inherit pkgs;
+                  backrestModule = self.nixosModules.default;
+                };
               }
             else
               { };
