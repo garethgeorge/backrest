@@ -13,4 +13,7 @@ func SetPlatformOptions(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
+	if cmd.Cancel != nil && cmd.WaitDelay == 0 {
+		cmd.WaitDelay = GracefulCancelTimeout
+	}
 }

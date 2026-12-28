@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
@@ -388,8 +389,15 @@ func newServer(
 	}
 
 	return &http.Server{
-		Addr:    env.BindAddress(),
-		Handler: h2c.NewHandler(handler, &http2.Server{}),
+		Addr: env.BindAddress(),
+		Handler: h2c.NewHandler(handler, &http2.Server{
+			// Ping HTTP/2 peers that have been silent for a while and drop the
+			// connection if they do not answer. Without this, a multihost sync
+			// client that vanishes without closing its connection (sleep, power
+			// loss, network drop) stays "connected" until TCP gives up, which
+			// takes many minutes. The sync client sets the same timeout.
+			ReadIdleTimeout: 60 * time.Second,
+		}),
 	}
 }
 

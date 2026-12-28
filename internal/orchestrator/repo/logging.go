@@ -1,7 +1,6 @@
 package repo
 
 import (
-	"bufio"
 	"context"
 	"io"
 
@@ -21,7 +20,7 @@ func forwardResticLogs(ctx context.Context) (context.Context, func()) {
 	pr, pw := io.Pipe()
 
 	go func() {
-		scanner := bufio.NewScanner(pr)
+		scanner := restic.NewLineScanner(pr)
 		for scanner.Scan() {
 			logger.Sugar().Debugf("%s", scanner.Text())
 		}
