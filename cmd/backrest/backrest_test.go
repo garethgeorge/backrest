@@ -1,9 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -18,8 +15,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver"
-	"google.golang.org/protobuf/proto"
 )
 
 func testOperation(msg string) *v1.Operation {
@@ -51,10 +46,9 @@ func queryAllOpMessages(t *testing.T, log *oplog.OpLog) []string {
 func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
 	// Step 1: Create initial valid DB with op1 and take a clean backup b1.
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("initial openOpLog: %v", err)
 	}
@@ -76,7 +70,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 2: Add op2 to main DB so migration detects SQLITE_CORRUPT on main DB only.
-	log2, store2, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log2, store2, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("second openOpLog: %v", err)
 	}
@@ -104,7 +98,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 3: openOpLog quarantines main DB on SQLITE_CORRUPT and restores b1.
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, applyWithCorrupt)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, applyWithCorrupt)
 	if err != nil {
 		t.Fatalf("expected recovery after SQLITE_CORRUPT migration failure, got error: %v", err)
 	}
@@ -123,9 +117,8 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +139,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		return fmt.Errorf("couldn't apply migration 5: transform: rows err: %w", sqlite3.IOERR)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, applyWithIOErr)
+	_, _, err = openOpLog(oplogFile, applyWithIOErr)
 	if !errors.Is(err, sqlite3.IOERR) {
 		t.Fatalf("expected sqlite3.IOERR error, got %v", err)
 	}
@@ -157,7 +150,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		t.Fatalf("IOERR must not quarantine DB, got %v", q)
 	}
 
-	reopenedLog, reopenedStore, err := openOpLog(oplogFile, cfg, nil)
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen after IOERR failed: %v", err)
 	}
@@ -170,9 +163,8 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +178,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	_, _, err = openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err == nil {
 		t.Fatal("expected error for newer oplog spec version")
 	}
@@ -198,7 +190,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	}
 
 	// Ensure lock was released and DB can still be opened without migration check.
-	_, store2, err := openOpLog(oplogFile, cfg, nil)
+	_, store2, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen without migrations: %v", err)
 	}
@@ -208,9 +200,8 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +234,7 @@ func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("expected recovery from corrupt header, got: %v", err)
 	}
@@ -371,13 +362,11 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 	})
 }
 
-func TestMigratePopulateGuids_SkipsPendingOperationInitialize(t *testing.T) {
+func TestOpenOpLog_PreservesPendingOperationInitializeEmptyGUID(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
 
-	// Seed an oplog containing pending OperationInitialize rows (empty RepoGuid)
-	// alongside backup operations that we then downgrade to pre-GUID empty-GUID rows.
-	log1, store1, err := openOpLog(oplogFile, &v1.Config{}, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("initial openOpLog: %v", err)
 	}
@@ -402,28 +391,8 @@ func TestMigratePopulateGuids_SkipsPendingOperationInitialize(t *testing.T) {
 		DisplayMessage:  "orphan pending init",
 		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
 	}
-	legacyConfigured := &v1.Operation{
-		InstanceId:      "test-instance",
-		RepoId:          "legacy-repo",
-		RepoGuid:        "placeholder-1",
-		PlanId:          "plan-1",
-		UnixTimeStartMs: 1_200,
-		Status:          v1.OperationStatus_STATUS_SUCCESS,
-		DisplayMessage:  "legacy configured backup",
-		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
-	}
-	legacyOrphan := &v1.Operation{
-		InstanceId:      "test-instance",
-		RepoId:          "legacy-orphan",
-		RepoGuid:        "placeholder-2",
-		PlanId:          "plan-1",
-		UnixTimeStartMs: 1_300,
-		Status:          v1.OperationStatus_STATUS_SUCCESS,
-		DisplayMessage:  "legacy orphan backup",
-		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
-	}
 
-	for _, op := range []*v1.Operation{pendingConfigured, pendingUnconfigured, legacyConfigured, legacyOrphan} {
+	for _, op := range []*v1.Operation{pendingConfigured, pendingUnconfigured} {
 		if err := log1.Add(op); err != nil {
 			t.Fatalf("add op %q: %v", op.DisplayMessage, err)
 		}
@@ -432,51 +401,12 @@ func TestMigratePopulateGuids_SkipsPendingOperationInitialize(t *testing.T) {
 		t.Fatalf("close store1: %v", err)
 	}
 
-	// Simulate pre-GUID legacy rows by clearing RepoGuid on the two backup operations
-	// directly in SQLite (bypassing current ValidateOperation rules).
-	rawDB, err := sql.Open("sqlite3", oplogFile)
-	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
-	}
-	for _, opID := range []int64{legacyConfigured.Id, legacyOrphan.Id} {
-		var opBytes []byte
-		if err := rawDB.QueryRow("SELECT operation FROM operations WHERE id = ?", opID).Scan(&opBytes); err != nil {
-			t.Fatalf("read op %d: %v", opID, err)
-		}
-		var op v1.Operation
-		if err := proto.Unmarshal(opBytes, &op); err != nil {
-			t.Fatalf("unmarshal op %d: %v", opID, err)
-		}
-		op.RepoGuid = ""
-		updatedBytes, err := proto.Marshal(&op)
-		if err != nil {
-			t.Fatalf("marshal op %d: %v", opID, err)
-		}
-		if _, err := rawDB.Exec("UPDATE operations SET operation = ? WHERE id = ?", updatedBytes, opID); err != nil {
-			t.Fatalf("update op %d: %v", opID, err)
-		}
-	}
-	if _, err := rawDB.Exec("UPDATE operation_groups SET repo_guid = '' WHERE repo_id IN ('legacy-repo', 'legacy-orphan')"); err != nil {
-		t.Fatalf("clear legacy operation_groups repo_guid: %v", err)
-	}
-	if err := rawDB.Close(); err != nil {
-		t.Fatalf("close raw sqlite: %v", err)
-	}
-
-	// Reopen via openOpLog (runs migratePopulateGuids on startup).
-	restartCfg := &v1.Config{
-		Repos: []*v1.Repo{
-			{Id: "pending-repo", Guid: ""},
-			{Id: "legacy-repo", Guid: "real-configured-guid"},
-		},
-	}
-	reopenedLog, reopenedStore, err := openOpLog(oplogFile, restartCfg, oplog.ApplyMigrations)
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("reopen openOpLog: %v", err)
 	}
 	defer reopenedStore.Close()
 
-	// Pending OperationInitialize rows must keep RepoGuid == "".
 	for _, tc := range []struct {
 		name string
 		id   int64
@@ -491,24 +421,5 @@ func TestMigratePopulateGuids_SkipsPendingOperationInitialize(t *testing.T) {
 		if got.RepoGuid != "" {
 			t.Errorf("%s: got RepoGuid = %q, want empty string", tc.name, got.RepoGuid)
 		}
-	}
-
-	// Legacy non-initialize rows must still be populated.
-	gotConfigured, err := reopenedLog.Get(legacyConfigured.Id)
-	if err != nil {
-		t.Fatalf("get legacy configured op: %v", err)
-	}
-	if gotConfigured.RepoGuid != "real-configured-guid" {
-		t.Errorf("legacy configured op: got RepoGuid = %q, want %q", gotConfigured.RepoGuid, "real-configured-guid")
-	}
-
-	sum := sha256.Sum256([]byte("legacy-orphan"))
-	wantOrphanGUID := hex.EncodeToString(sum[:])
-	gotOrphan, err := reopenedLog.Get(legacyOrphan.Id)
-	if err != nil {
-		t.Fatalf("get legacy orphan op: %v", err)
-	}
-	if gotOrphan.RepoGuid != wantOrphanGUID {
-		t.Errorf("legacy orphan op: got RepoGuid = %q, want %q", gotOrphan.RepoGuid, wantOrphanGUID)
 	}
 }

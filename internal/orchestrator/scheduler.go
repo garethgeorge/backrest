@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/multierr"
@@ -58,12 +59,14 @@ func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origUR
 
 	var committed *v1.Repo
 	var alreadyMatched bool
+	var wasPending bool
 	if err := o.configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 		for _, r := range c.Repos {
 			if r.Id != repoID {
 				continue
 			}
-			if r.Guid == "" && r.Uri == origURI {
+			if (r.Guid == "" || config.IsLegacyPlaceholderGUID(r)) && r.Uri == origURI {
+				wasPending = r.Guid == ""
 				r.Guid = guid
 				committed = proto.Clone(r).(*v1.Repo)
 				c.Modno++
@@ -76,6 +79,9 @@ func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origUR
 		}
 		return nil, nil
 	}); err != nil {
+		if errors.Is(err, config.ErrConfigReadOnly) {
+			return fmt.Errorf("%w: %v", tasks.TaskCancelledError{}, err)
+		}
 		return fmt.Errorf("commit guid for repo %q: %w", repoID, err)
 	}
 
@@ -90,7 +96,7 @@ func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origUR
 
 	if err := o.RefreshConfig(); err != nil {
 		zap.L().Error("orchestrator failed to refresh config after resolving pending repo", zap.String("repo", repoID), zap.Error(err))
-	} else {
+	} else if wasPending {
 		o.scheduleSnapshotIndexForRepos([]*v1.Repo{committed})
 	}
 	return nil
@@ -331,7 +337,7 @@ func (o *Orchestrator) syncQueueLocked(cfg *v1.Config, pendingRepos []*v1.Repo, 
 	discarded := o.pruneQueueLocked(func(e *scheduledEntry) error {
 		if e.isManaged() {
 			m := o.managed[e.managedKey]
-			if m != nil && m.spec.Task == e.Task && m.runID == e.runID && (!resetClock || e.retryCount > 0 || isPendingInitializeTask(e.Task)) {
+			if m != nil && m.spec.Task == e.Task && m.runID == e.runID && (!resetClock || e.retryCount > 0 || e.Task.Type() == tasks.TaskTypeInitialize) {
 				return nil
 			}
 			return fmt.Errorf("%w: task queue reset", tasks.TaskCancelledError{})

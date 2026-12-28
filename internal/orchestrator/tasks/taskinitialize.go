@@ -286,7 +286,8 @@ func (t *pendingInitializeTask) Next(now time.Time, runner TaskRunner) (Schedule
 
 func (t *pendingInitializeTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 	err := t.runPendingInitialize(ctx, st, runner)
-	if err != nil && st.Op != nil && st.Op.GetRepoGuid() != "" {
+	var retryErr *TaskRetryError
+	if err != nil && !errors.As(err, &retryErr) && st.Op != nil && st.Op.GetRepoGuid() != "" {
 		return NotifyError(ctx, runner, t.Name(), err)
 	}
 	return err

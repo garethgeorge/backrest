@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http/httptest"
@@ -1463,4 +1465,104 @@ func TestSchedulePendingInitializeValidation(t *testing.T) {
 	if err := orch.SchedulePendingInitialize(&v1.Repo{Id: "peer", OriginInstanceId: "peer-1"}); err == nil {
 		t.Fatal("expected error for remote repo")
 	}
+}
+
+func TestLegacyPlaceholderGUIDAutoUpgradesOnStartup(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	const wantGUID = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	dir := t.TempDir()
+	fakeRestic := filepath.Join(dir, "restic")
+	script := `#!/bin/sh
+cmd="$1"
+case "$cmd" in
+  cat)
+    echo '{"id":"` + wantGUID + `","version":2}'
+    exit 0
+    ;;
+  init)
+    echo "init must never be called for legacy placeholder repo" >&2
+    exit 99
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256([]byte("legacy-repo"))
+	placeholderGUID := hex.EncodeToString(sum[:])
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "legacy-upgrade-inst",
+		Repos: []*v1.Repo{
+			{Id: "legacy-repo", Guid: placeholderGUID, Uri: t.TempDir(), Password: "pw", AutoInitialize: true},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupOp := &v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          "legacy-repo",
+		RepoGuid:        placeholderGUID,
+		PlanId:          "legacy-plan",
+		FlowId:          1,
+		UnixTimeStartMs: 1_000,
+		UnixTimeEndMs:   2_000,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+	if err := opLog.Add(backupOp); err != nil {
+		t.Fatalf("opLog.Add(backupOp): %v", err)
+	}
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, nil, withTestInitBackoff(40*time.Millisecond, 200*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	ctx := startTestOrchestrator(t, orch)
+
+	testutil.Try(t, ctx, func() error {
+		r := config.FindRepo(orch.Config(), "legacy-repo")
+		if r == nil || r.Guid != wantGUID {
+			return errors.New("waiting for legacy-repo GUID upgrade")
+		}
+		gotBackup, err := opLog.Get(backupOp.Id)
+		if err != nil {
+			return err
+		}
+		if gotBackup.RepoGuid != wantGUID {
+			return errors.New("waiting for historical backup op GUID migration")
+		}
+		var foundInit bool
+		if err := opLog.Query(oplog.Query{}.SetRepoGUID(wantGUID), func(op *v1.Operation) error {
+			initOp := op.GetOperationInitialize()
+			if initOp != nil &&
+				op.Status == v1.OperationStatus_STATUS_SUCCESS &&
+				initOp.Action == v1.OperationInitialize_ACTION_CONNECTED_EXISTING &&
+				initOp.RepositoryId == wantGUID {
+				foundInit = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !foundInit {
+			return errors.New("waiting for completed ACTION_CONNECTED_EXISTING OperationInitialize")
+		}
+		if got := len(queuedInitTasks(orch, "legacy-repo")); got != 0 {
+			return errors.New("waiting for InitializeTask removal after upgrade")
+		}
+		return nil
+	})
 }

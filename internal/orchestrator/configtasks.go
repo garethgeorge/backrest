@@ -194,6 +194,27 @@ func buildConfigTasks(
 				repo:     r,
 			},
 		)
+		if config.IsLegacyPlaceholderGUID(r) {
+			var task tasks.Task
+			if newPendingInit != nil {
+				task = newPendingInit(r, false)
+			} else {
+				task = tasks.NewPendingInitializeTask(
+					r,
+					false,
+					tasks.DefaultInitializeRetryBackoff,
+					tasks.DefaultInitializeMaxBackoff,
+					nil,
+				)
+			}
+			specs = append(specs, managedTaskSpec{
+				Key:      managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: r.GetId()},
+				Task:     task,
+				Priority: tasks.TaskPriorityDefault,
+				instance: instance,
+				repo:     r,
+			})
+		}
 	}
 
 	for _, pendingRepo := range pendingRepos {
@@ -289,6 +310,9 @@ func syncMetricSeries(cfg *v1.Config, pendingRepos []*v1.Repo) {
 		}
 		for _, taskType := range []string{tasks.TaskTypePrune, tasks.TaskTypeCheck, tasks.TaskTypeScheduledForget} {
 			expected = append(expected, metric.TaskSeries{RepoID: r.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: taskType})
+		}
+		if config.IsLegacyPlaceholderGUID(r) {
+			expected = append(expected, metric.TaskSeries{RepoID: r.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: tasks.TaskTypeInitialize})
 		}
 	}
 	for _, r := range pendingRepos {

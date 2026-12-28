@@ -503,3 +503,24 @@ func TestPendingInitializeTaskAttemptTimeoutReturnsRetryError(t *testing.T) {
 		assert.Empty(t, runner.hookCalls)
 	})
 }
+
+func TestPendingInitializeTaskSkipsNotifyErrorOnRetryWithNonEmptyGUID(t *testing.T) {
+	t.Parallel()
+
+	repo := &v1.Repo{Id: "legacy-repo", Guid: "placeholder-guid", Uri: "/srv/offline"}
+	fake := &fakeRepoOrchestrator{
+		onExists: func(ctx context.Context) error {
+			return errors.New("backend offline")
+		},
+	}
+	runner := setupTestRunner(t, newTestConfig(repo), fake)
+
+	task := NewPendingInitializeTask(repo, false, 15*time.Second, 15*time.Minute, nil)
+	st := nextAndCreate(t, task, runner)
+
+	err := task.Run(context.Background(), st, runner)
+	var retryErr *TaskRetryError
+	require.ErrorAs(t, err, &retryErr)
+	assert.Equal(t, "placeholder-guid", st.Op.GetRepoGuid())
+	assert.Empty(t, runner.hookCalls, "retry backoff must not trigger NotifyError hooks even when RepoGuid is non-empty")
+}

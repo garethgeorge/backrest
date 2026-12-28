@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -366,5 +368,55 @@ func TestValidateTaskForConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuildConfigTasks_LegacyPlaceholderGUIDSchedulesDiscoveryOnlyInit(t *testing.T) {
+	t.Parallel()
+
+	placeholderFor := func(id string) string {
+		sum := sha256.Sum256([]byte(id))
+		return hex.EncodeToString(sum[:])
+	}
+
+	localLegacy := &v1.Repo{Id: "local-legacy", Guid: placeholderFor("local-legacy"), Uri: "/tmp/legacy", AutoInitialize: true}
+	remoteLegacy := &v1.Repo{Id: "remote-legacy", Guid: placeholderFor("remote-legacy"), Uri: "/tmp/remote", OriginInstanceId: "peer-1"}
+	normalRepo := &v1.Repo{Id: "normal", Guid: "real-guid-1234", Uri: "/tmp/normal"}
+
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{localLegacy, remoteLegacy, normalRepo},
+	}
+
+	allowInitByRepo := make(map[string]bool)
+	specs, err := buildConfigTasks(cfg, nil, nil, func(repo *v1.Repo, allowInit bool) tasks.Task {
+		allowInitByRepo[repo.GetId()] = allowInit
+		return tasks.NewPendingInitializeTask(repo, allowInit, time.Second, time.Minute, nil)
+	})
+	if err != nil {
+		t.Fatalf("buildConfigTasks: %v", err)
+	}
+
+	keys := make(map[managedTaskKey]bool, len(specs))
+	for _, sp := range specs {
+		keys[sp.Key] = true
+	}
+
+	if !keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "local-legacy"}] {
+		t.Fatalf("expected TaskTypeInitialize spec for local legacy placeholder repo")
+	}
+	if !keys[managedTaskKey{taskType: tasks.TaskTypePrune, targetID: "local-legacy"}] ||
+		!keys[managedTaskKey{taskType: tasks.TaskTypeCheck, targetID: "local-legacy"}] ||
+		!keys[managedTaskKey{taskType: tasks.TaskTypeScheduledForget, targetID: "local-legacy"}] {
+		t.Fatalf("expected local legacy placeholder repo to remain active with prune/check/forget specs")
+	}
+	if allowInit, ok := allowInitByRepo["local-legacy"]; !ok || allowInit {
+		t.Fatalf("expected local-legacy init task created with allowInit=false, got ok=%v allowInit=%v", ok, allowInit)
+	}
+	if keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "remote-legacy"}] {
+		t.Fatalf("did not expect TaskTypeInitialize spec for remote legacy placeholder repo")
+	}
+	if keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "normal"}] {
+		t.Fatalf("did not expect TaskTypeInitialize spec for repo with real GUID")
 	}
 }
