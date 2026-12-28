@@ -11,6 +11,8 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func shoutrrrGenericURL(srvURL string) string {
@@ -249,6 +251,60 @@ func TestShoutrrrHandlerContextCancellation(t *testing.T) {
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("expected cancellation to return promptly, took %v", elapsed)
+		}
+	})
+}
+
+func TestShoutrrrRedactsLiteralCredentials(t *testing.T) {
+	t.Parallel()
+
+	t.Run("redactShoutrrrURL masks userinfo password and sensitive query params", func(t *testing.T) {
+		raw := "smtp://alice:supersecretpass@127.0.0.1:1/?from=a@b.com&to=c@d.com&auth=Plain"
+		redacted, scrub := redactShoutrrrURL(raw, raw)
+		if strings.Contains(redacted, "supersecretpass") {
+			t.Fatalf("redacted URL leaked password: %q", redacted)
+		}
+		if strings.Contains(redacted, "Plain") {
+			t.Fatalf("redacted URL leaked auth param: %q", redacted)
+		}
+		if len(scrub) < 2 {
+			t.Fatalf("expected password and auth param in scrub list, got %v", scrub)
+		}
+
+		genRaw := "generic+https://hooks.example.com/path?token=mysecrettoken&ok=1"
+		genRedacted, genScrub := redactShoutrrrURL(genRaw, genRaw)
+		if strings.Contains(genRedacted, "mysecrettoken") || !strings.HasPrefix(genRedacted, "generic+https://") {
+			t.Fatalf("unexpected generic redacted URL: %q", genRedacted)
+		}
+		if len(genScrub) != 1 || genScrub[0] != "mysecrettoken" {
+			t.Fatalf("unexpected scrub list: %v", genScrub)
+		}
+	})
+
+	t.Run("smtp URL password does not leak to logs or error", func(t *testing.T) {
+		const secretPass = "smtp-literal-secret-pw"
+		core, logs := observer.New(zap.InfoLevel)
+		runner := recordingTaskRunner{logger: zap.New(core)}
+		h := shoutrrrHandler{timeout: 500 * time.Millisecond}
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionShoutrrr{
+				ActionShoutrrr: &v1.Hook_Shoutrrr{
+					ShoutrrrUrl: "smtp://user:" + secretPass + "@127.0.0.1:1/?from=a@example.com&to=b@example.com",
+					Template:    "hello",
+				},
+			},
+		}
+		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), runner, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		if err == nil {
+			t.Fatal("expected error contacting closed SMTP port")
+		}
+		if strings.Contains(err.Error(), secretPass) {
+			t.Fatalf("error leaked literal SMTP password: %v", err)
+		}
+		for _, entry := range logs.All() {
+			if strings.Contains(entry.Message, secretPass) {
+				t.Fatalf("log leaked literal SMTP password: %q", entry.Message)
+			}
 		}
 	})
 }

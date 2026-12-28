@@ -75,6 +75,9 @@ func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, 
 
 	if err != nil {
 		redactedToken := secret.RedactForLog(rawToken, token)
+		if redactedToken == token {
+			redactedToken = "[REDACTED]"
+		}
 		err = secret.SanitizeError(err, escapedToken, redactedToken)
 		err = secret.SanitizeError(err, token, redactedToken)
 		return fmt.Errorf("send gotify message: %w", err)

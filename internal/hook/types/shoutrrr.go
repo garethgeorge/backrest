@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
+	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -43,7 +45,14 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 	if err != nil {
 		return fmt.Errorf("expanding shoutrrr URL: %w", err)
 	}
-	redactedURL := secret.RedactForLog(rawURL, expandedURL)
+	redactedURL, secretsToScrub := redactShoutrrrURL(rawURL, expandedURL)
+	sanitize := func(err error) error {
+		err = secret.SanitizeError(err, expandedURL, redactedURL)
+		for _, s := range secretsToScrub {
+			err = secret.SanitizeError(err, s, "[REDACTED]")
+		}
+		return err
+	}
 
 	l.Sugar().Infof("Sending shoutrrr message to %s", redactedURL)
 	l.Debug("Sending shoutrrr message", zap.String("payload", payload))
@@ -58,7 +67,7 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 		Timeout:    timeout,
 	}, expandedURL)
 	if err != nil {
-		return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, secret.SanitizeError(err, expandedURL, redactedURL))
+		return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, sanitize(err))
 	}
 
 	errCh := sender.SendAsync(payload, nil)
@@ -73,7 +82,7 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 					if ctx.Err() != nil {
 						return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, ctx.Err())
 					}
-					return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, secret.SanitizeError(err, expandedURL, redactedURL))
+					return fmt.Errorf("sending shoutrrr message to %q: %w", redactedURL, sanitize(err))
 				}
 				return nil
 			}
@@ -82,6 +91,75 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 			}
 		}
 	}
+}
+
+func isSensitiveQueryKey(k string) bool {
+	lk := strings.ToLower(k)
+	for _, needle := range []string{"password", "pass", "token", "secret", "apikey", "api_key", "auth", "key"} {
+		if strings.Contains(lk, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactShoutrrrURL(rawTemplate, expanded string) (string, []string) {
+	base := secret.RedactForLog(rawTemplate, expanded)
+	if base != expanded {
+		return base, nil
+	}
+	schemeSep := strings.Index(expanded, "://")
+	if schemeSep <= 0 {
+		return base, nil
+	}
+	prefix := expanded[:schemeSep]
+	// Handle shoutrrr composite schemes such as generic+http://...
+	parseTarget := expanded
+	restorePrefix := ""
+	if plusIdx := strings.LastIndex(prefix, "+"); plusIdx != -1 {
+		restorePrefix = prefix[:plusIdx+1]
+		parseTarget = expanded[plusIdx+1:]
+	}
+	u, err := url.Parse(parseTarget)
+	if err != nil {
+		return base, nil
+	}
+	var scrub []string
+	changed := false
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			scrub = append(scrub, pw)
+			changed = true
+		}
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		qChanged := false
+		for k, vals := range q {
+			if !isSensitiveQueryKey(k) {
+				continue
+			}
+			for i, v := range vals {
+				if v != "" {
+					scrub = append(scrub, v)
+					vals[i] = "REDACTED"
+					qChanged = true
+				}
+			}
+			if qChanged {
+				q[k] = vals
+			}
+		}
+		if qChanged {
+			u.RawQuery = q.Encode()
+			changed = true
+		}
+	}
+	if !changed {
+		return base, nil
+	}
+	redacted := restorePrefix + u.Redacted()
+	return redacted, scrub
 }
 
 func clientWithContext(ctx context.Context, client *http.Client, timeout time.Duration) *http.Client {

@@ -366,3 +366,70 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadOrCreateJWTSecret(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates 64-byte secret when missing", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "nested", "jwt-secret")
+		got, err := loadOrCreateJWTSecret(p)
+		if err != nil {
+			t.Fatalf("loadOrCreateJWTSecret: %v", err)
+		}
+		if len(got) != 64 {
+			t.Fatalf("len(secret) = %d, want 64", len(got))
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("perms = %o, want 0600", info.Mode().Perm())
+		}
+	})
+
+	t.Run("regenerates empty or short secret file", func(t *testing.T) {
+		for _, size := range []int{0, 16, minJWTSecretBytes - 1} {
+			p := filepath.Join(t.TempDir(), "jwt-secret")
+			if err := os.WriteFile(p, make([]byte, size), 0644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := loadOrCreateJWTSecret(p)
+			if err != nil {
+				t.Fatalf("size=%d: loadOrCreateJWTSecret: %v", size, err)
+			}
+			if len(got) != 64 {
+				t.Fatalf("size=%d: len(secret) = %d, want 64", size, len(got))
+			}
+			disk, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(disk) != string(got) {
+				t.Fatalf("size=%d: disk secret does not match returned secret", size)
+			}
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Fatalf("size=%d: perms = %o, want 0600", size, info.Mode().Perm())
+			}
+		}
+	})
+
+	t.Run("preserves existing valid secret", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "jwt-secret")
+		want := []byte(strings.Repeat("k", 64))
+		if err := os.WriteFile(p, want, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := loadOrCreateJWTSecret(p)
+		if err != nil {
+			t.Fatalf("loadOrCreateJWTSecret: %v", err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("existing valid secret was modified")
+		}
+	})
+}

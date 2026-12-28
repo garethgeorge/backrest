@@ -59,6 +59,9 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 	body, err := hookutil.PostRequestContext(ctx, postUrl, "application/json", bytes.NewReader(b))
 	if err != nil {
 		redactedToken := secret.RedactForLog(rawToken, botToken)
+		if redactedToken == botToken {
+			redactedToken = "[REDACTED]"
+		}
 		return fmt.Errorf("send telegram message: %w", secret.SanitizeError(err, botToken, redactedToken))
 	}
 

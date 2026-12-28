@@ -45,7 +45,7 @@ func NewDownloadHandler(oplog *oplog.OpLog, orchestrator *orchestrator.Orchestra
 		case *v1.Operation_OperationIndexSnapshot:
 			handleIndexSnapshotDownload(w, r, orchestrator, op, typedOp, filePath)
 		case *v1.Operation_OperationRestore:
-			handleRestoreDownload(w, r, typedOp, filePath)
+			handleRestoreDownload(w, r, op, typedOp, filePath)
 		default:
 			http.Error(w, "restore not found", http.StatusNotFound)
 		}
@@ -79,11 +79,17 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 		return
 	}
 
+	snapshotID := indexOp.OperationIndexSnapshot.Snapshot.GetId()
+	if snapshotID == "" || strings.HasPrefix(snapshotID, "-") {
+		http.Error(w, "invalid snapshot ID", http.StatusBadRequest)
+		return
+	}
+
 	dumpErrCh := make(chan error, 1)
 	piper, pipew := io.Pipe()
 
 	go func() {
-		dumpErrCh <- repo.Dump(r.Context(), indexOp.OperationIndexSnapshot.Snapshot.GetId(), filePath, pipew)
+		dumpErrCh <- repo.Dump(r.Context(), snapshotID, filePath, pipew)
 		pipew.Close()
 	}()
 
@@ -124,13 +130,65 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 	}
 }
 
-func handleRestoreDownload(w http.ResponseWriter, r *http.Request, op *v1.Operation_OperationRestore, filePath string) {
-	targetPath := op.OperationRestore.GetTarget()
+var errPathEscapesTarget = errors.New("path escapes restore target")
+
+func isRelWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func resolveConfinedPath(root, rel string) (string, error) {
+	resolvedRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
+	if err != nil {
+		return "", err
+	}
+	candidate := filepath.Join(resolvedRoot, filepath.Clean(string(filepath.Separator)+rel))
+	if !isRelWithin(resolvedRoot, candidate) {
+		return "", errPathEscapesTarget
+	}
+	rawCandidate := filepath.Join(resolvedRoot, rel)
+	if !isRelWithin(resolvedRoot, rawCandidate) {
+		return "", errPathEscapesTarget
+	}
+	resolvedCandidate, err := filepath.EvalSymlinks(rawCandidate)
+	if err != nil {
+		return "", err
+	}
+	if !isRelWithin(resolvedRoot, resolvedCandidate) {
+		return "", errPathEscapesTarget
+	}
+	return resolvedCandidate, nil
+}
+
+func handleRestoreDownload(w http.ResponseWriter, r *http.Request, op *v1.Operation, restoreOp *v1.Operation_OperationRestore, filePath string) {
+	if op.GetOriginalInstanceKeyid() != "" {
+		http.Error(w, "cannot download files for a remote restore operation", http.StatusForbidden)
+		return
+	}
+	targetPath := restoreOp.OperationRestore.GetTarget()
 	if targetPath == "" {
 		http.Error(w, "restore target not found", http.StatusNotFound)
 		return
 	}
-	fullPath := filepath.Join(targetPath, filePath)
+	fullPath, err := resolveConfinedPath(targetPath, filePath)
+	if err != nil {
+		if errors.Is(err, errPathEscapesTarget) {
+			http.Error(w, "invalid file path", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, fmt.Sprintf("error resolving restore path: %v", err), http.StatusInternalServerError)
+		return
+	}
 
 	setContentDisposition(w, fmt.Sprintf("archive-%v.tar.gz", time.Now().Format("2006-01-02-15-04-05")))
 	w.Header().Set("Content-Type", "application/gzip")
@@ -156,10 +214,15 @@ func setContentDisposition(w http.ResponseWriter, filename string) {
 }
 
 func tarDirectory(w io.Writer, dirpath string) error {
+	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dirpath))
+	if err != nil {
+		return err
+	}
+
 	tw := tar.NewWriter(w)
 	defer tw.Close()
 
-	return filepath.Walk(dirpath, func(path string, info os.FileInfo, err error) error {
+	return filepath.Walk(resolvedDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -167,14 +230,35 @@ func tarDirectory(w io.Writer, dirpath string) error {
 			return nil
 		}
 
+		openPath := path
+		headerInfo := info
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolvedTarget, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			if !isRelWithin(resolvedDir, resolvedTarget) {
+				return fmt.Errorf("%w: symlink %q points outside target", errPathEscapesTarget, path)
+			}
+			targetInfo, err := os.Stat(resolvedTarget)
+			if err != nil {
+				return err
+			}
+			if targetInfo.IsDir() {
+				return nil
+			}
+			openPath = resolvedTarget
+			headerInfo = targetInfo
+		}
+
 		// Create a new tar header
-		header, err := tar.FileInfoHeader(info, info.Name())
+		header, err := tar.FileInfoHeader(headerInfo, headerInfo.Name())
 		if err != nil {
 			return fmt.Errorf("creating tar header for %s: %w", path, err)
 		}
 
 		// Update the name to be relative to the directory we're archiving
-		relPath, err := filepath.Rel(dirpath, path)
+		relPath, err := filepath.Rel(resolvedDir, path)
 		if err != nil {
 			return fmt.Errorf("getting relative path for %s: %w", path, err)
 		}
@@ -186,15 +270,15 @@ func tarDirectory(w io.Writer, dirpath string) error {
 		}
 
 		// Open the file
-		file, err := os.Open(path)
+		file, err := os.Open(openPath)
 		if err != nil {
-			return fmt.Errorf("opening file %s: %w", path, err)
+			return fmt.Errorf("opening file %s: %w", openPath, err)
 		}
 		defer file.Close()
 
 		// Copy the file contents
 		if _, err := io.Copy(tw, file); err != nil {
-			return fmt.Errorf("copying file %s to tar archive: %w", path, err)
+			return fmt.Errorf("copying file %s to tar archive: %w", openPath, err)
 		}
 
 		return nil

@@ -340,24 +340,73 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 	return logStore, unsubscribe, nil
 }
 
+const minJWTSecretBytes = 32
+
+func loadOrCreateJWTSecret(secretFile string) ([]byte, error) {
+	data, err := os.ReadFile(secretFile)
+	if err == nil && len(data) >= minJWTSecretBytes {
+		zap.L().Debug("loading auth secret from file")
+		return data, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read auth secret: %w", err)
+	}
+	if err == nil {
+		zap.L().Warn("existing auth secret is shorter than minimum length; regenerating",
+			zap.Int("bytes", len(data)),
+			zap.Int("minBytes", minJWTSecretBytes))
+	} else {
+		zap.L().Info("generating new auth secret")
+	}
+
+	secret := make([]byte, 64)
+	if n, err := rand.Read(secret); err != nil || n != 64 {
+		return nil, fmt.Errorf("generate secret: %w", err)
+	}
+	dir := filepath.Dir(secretFile)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".jwt-secret-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp secret file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0600); err != nil {
+			_ = tmp.Close()
+			return nil, fmt.Errorf("chmod temp secret file: %w", err)
+		}
+	}
+	if _, err := tmp.Write(secret); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("write temp secret file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("sync temp secret file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp secret file: %w", err)
+	}
+	if err := os.Rename(tmpName, secretFile); err != nil {
+		return nil, fmt.Errorf("replace secret file: %w", err)
+	}
+	cleanup = false
+	return secret, nil
+}
+
 func newAuthenticator(configMgr *config.ConfigManager) *auth.Authenticator {
 	secretFile := filepath.Join(env.DataDir(), "jwt-secret")
-	data, err := os.ReadFile(secretFile)
+	data, err := loadOrCreateJWTSecret(secretFile)
 	if err != nil {
-		zap.L().Info("generating new auth secret")
-		secret := make([]byte, 64)
-		if n, err := rand.Read(secret); err != nil || n != 64 {
-			zap.L().Fatal("error generating secret", zap.Error(err))
-		}
-		if err := os.MkdirAll(env.DataDir(), 0700); err != nil {
-			zap.L().Fatal("error creating data directory", zap.Error(err))
-		}
-		if err := os.WriteFile(secretFile, secret, 0600); err != nil {
-			zap.L().Fatal("error writing secret to file", zap.Error(err))
-		}
-		data = secret
-	} else {
-		zap.L().Debug("loading auth secret from file")
+		zap.L().Fatal("error loading auth secret", zap.Error(err))
 	}
 	return auth.NewAuthenticator(data, configMgr)
 }

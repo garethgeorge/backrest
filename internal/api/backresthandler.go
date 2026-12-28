@@ -1077,6 +1077,12 @@ func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Reque
 	case *v1.Operation_OperationIndexSnapshot:
 		opType = "snapshot"
 	case *v1.Operation_OperationRestore:
+		if op.GetOriginalInstanceKeyid() != "" {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot download files for a restore operation synced from a remote instance"))
+		}
+		if err := validateRestoreDownloadFilePath(req.Msg.FilePath); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
 		opType = "restore"
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("operation %v is not a restore or snapshot operation", req.Msg.OpId))
@@ -1093,6 +1099,18 @@ func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Reque
 	return connect.NewResponse(&types.StringValue{
 		Value: fmt.Sprintf("./download/%s/", token),
 	}), nil
+}
+
+func validateRestoreDownloadFilePath(p string) error {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return fmt.Errorf("invalid restore file path %q: must be relative", p)
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("invalid restore file path %q: path traversal is not allowed", p)
+		}
+	}
+	return nil
 }
 
 func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
