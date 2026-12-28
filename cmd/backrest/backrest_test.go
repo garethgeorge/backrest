@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -271,7 +273,7 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		t.Setenv(env.EnvVarExternalConfigPath, extPath)
 		t.Setenv(env.EnvVarConfigPath, filepath.Join(dir, "config.json"))
 
-		if err := validateConfigOffline(); err != nil {
+		if err := validateConfigOffline(false, io.Discard); err != nil {
 			t.Fatalf("validateConfigOffline(valid) unexpected error: %v", err)
 		}
 		// Must not touch config.json during validation.
@@ -282,44 +284,45 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		if err := os.WriteFile(extPath, []byte(`{"instance":"nix-box","unknownField":true}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateConfigOffline(); err == nil {
+		if err := validateConfigOffline(false, io.Discard); err == nil {
 			t.Fatal("expected validateConfigOffline to fail on unknown field")
 		}
 	})
 
-	const validConfig = `{"modno":1,"version":7,"instance":"test","repos":[{"id":"r1","uri":"/tmp/backrest-repro-repo","password":"test"}],"plans":[{"id":"p1","repo":"r1","paths":["/tmp/br/src"],"schedule":{"maxFrequencyHours":1}}]}`
+	const planConfig = `{"version":7,"instance":"test","repos":[{"id":"r1","uri":"/tmp/backrest-repro-repo","password":"test"}],"plans":[{"id":"p1","repo":"r1","paths":["/tmp/br/src"],"schedule":{"maxFrequencyHours":1}}]}`
 	for _, tc := range []struct {
-		name string
-		raw  string
-		want string
+		name, raw, want string
+		strictErr       bool
 	}{
-		{
-			name: "rejects unknown top-level field in standard config",
-			raw:  strings.Replace(validConfig, `"modno":1`, `"modno":1,"thisFieldDoesNotExist":123`, 1),
-			want: "thisFieldDoesNotExist",
-		},
-		{
-			name: "rejects misspelled plan field in standard config",
-			raw:  strings.Replace(validConfig, `"schedule":`, `"backupFlags":["--one-file-system"],"schedule":`, 1),
-			want: "backupFlags",
-		},
-		{
-			name: "rejects unknown schedule clock in standard config",
-			raw:  strings.Replace(validConfig, `"maxFrequencyHours":1`, `"maxFrequencyHours":1,"clock":"CLOCK_LAST_RUNTIME"`, 1),
-			want: "CLOCK_LAST_RUNTIME",
-		},
+		{"unknown top-level field", `{"version":7,"instance":"test","unknownField":true}`, "unknownField", true},
+		{"misspelled plan field", strings.Replace(planConfig, `"schedule":`, `"backupFlags":["--one-file-system"],"schedule":`, 1), "backupFlags", true},
+		{"unknown schedule clock", strings.Replace(planConfig, `"maxFrequencyHours":1`, `"maxFrequencyHours":1,"clock":"CLOCK_LAST_RUNTIME"`, 1), "CLOCK_LAST_RUNTIME", true},
+		{"legacy sync identity", `{"version":5,"instance":"test","sync":{"identity":{"keyId":"ecdsa.old","ecdsaPriv":"obsolete"}}}`, "ecdsaPriv", true},
+		{"empty instance", `{"version":7}`, "instance ID is empty", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfgPath := filepath.Join(t.TempDir(), "config.json")
 			if err := os.WriteFile(cfgPath, []byte(tc.raw), 0600); err != nil {
 				t.Fatal(err)
 			}
-
 			t.Setenv(env.EnvVarExternalConfigPath, "")
 			t.Setenv(env.EnvVarConfigPath, cfgPath)
 
-			if err := validateConfigOffline(); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("validateConfigOffline() error = %v, want error containing %q", err, tc.want)
+			for _, strict := range []bool{false, true} {
+				var stderr bytes.Buffer
+				err := validateConfigOffline(strict, &stderr)
+				if strict && tc.strictErr {
+					if err == nil || !strings.Contains(err.Error(), tc.want) {
+						t.Errorf("strict validation error = %v, want error containing %q", err, tc.want)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("strict=%t: unexpected error: %v", strict, err)
+				}
+				if got := stderr.String(); !strings.Contains(got, "WARNING:") || !strings.Contains(got, tc.want) {
+					t.Errorf("strict=%t: stderr = %q, want warning containing %q", strict, got, tc.want)
+				}
 			}
 		})
 	}
@@ -335,7 +338,7 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		t.Setenv(env.EnvVarExternalConfigPath, "")
 		t.Setenv(env.EnvVarConfigPath, cfgPath)
 
-		if err := validateConfigOffline(); err != nil {
+		if err := validateConfigOffline(false, io.Discard); err != nil {
 			t.Fatalf("validateConfigOffline(standard) error: %v", err)
 		}
 		got, err := os.ReadFile(cfgPath)
@@ -350,7 +353,7 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 		if err := os.WriteFile(cfgPath, []byte(extModeSparse), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateConfigOffline(); !errors.Is(err, config.ErrExternalConfigRequired) {
+		if err := validateConfigOffline(false, io.Discard); !errors.Is(err, config.ErrExternalConfigRequired) {
 			t.Fatalf("validateConfigOffline(ext-state without flag) error = %v, want ErrExternalConfigRequired", err)
 		}
 	})
