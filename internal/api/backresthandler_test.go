@@ -161,6 +161,41 @@ func TestRemoveRepo(t *testing.T) {
 	}
 }
 
+func TestBackupWithPendingRepo(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "missing-password")
+	cfg := createConfigManager(&v1.Config{
+		Instance: "test",
+		Repos: []*v1.Repo{{
+			Id:             "pending",
+			Uri:            filepath.Join(dir, "repo"),
+			Password:       "${file:" + secretPath + "}",
+			AutoInitialize: true,
+		}},
+		Plans: []*v1.Plan{{Id: "backup", Repo: "pending", Paths: []string{dir}}},
+	})
+	orch, err := orchestrator.NewOrchestrator("restic", cfg, nil, nil)
+	if err != nil {
+		t.Fatalf("NewOrchestrator() error = %v", err)
+	}
+	handler := NewBackrestHandler(cfg, nil, orch, nil, nil)
+
+	_, err = handler.Backup(t.Context(), connect.NewRequest(&v1.BackupRequest{Value: "backup"}))
+	if code := connect.CodeOf(err); code != connect.CodeFailedPrecondition {
+		t.Fatalf("Backup() code = %v (err = %v), want failed_precondition", code, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, `repo "pending"`) || strings.Contains(msg, secretPath) {
+		t.Errorf("Backup() error should identify the pending repo without exposing the secret path, got %q", msg)
+	}
+
+	_, err = handler.Backup(t.Context(), connect.NewRequest(&v1.BackupRequest{Value: "missing-plan"}))
+	if code := connect.CodeOf(err); code != connect.CodeNotFound {
+		t.Errorf("Backup() code = %v (err = %v), want not_found for a missing plan", code, err)
+	}
+}
+
 func TestBackup(t *testing.T) {
 	t.Parallel()
 

@@ -739,6 +739,16 @@ func (s *BackrestHandler) scheduleTaskAndWait(ctx context.Context, t tasks.Task,
 func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.BackupRequest]) (*connect.Response[emptypb.Empty], error) {
 	plan, err := s.orchestrator.GetPlan(req.Msg.Value)
 	if err != nil {
+		if errors.Is(err, orchestrator.ErrPlanNotFound) {
+			// The scheduler omits plans whose repositories are still pending.
+			if cfg, cfgErr := s.config.Get(); cfgErr == nil {
+				if configuredPlan := config.FindPlan(cfg, req.Msg.Value); configuredPlan != nil {
+					if pendingRepo := config.FindRepo(cfg, configuredPlan.Repo); pendingRepo != nil && pendingRepo.Guid == "" {
+						return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repo %q for plan %q is still pending initialization; see the server logs for details", pendingRepo.Id, configuredPlan.Id))
+					}
+				}
+			}
+		}
 		return nil, withLookupCode(err)
 	}
 	repo, err := s.orchestrator.GetRepo(plan.Repo)
