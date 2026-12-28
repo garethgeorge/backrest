@@ -243,12 +243,12 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	}, originalOp)
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {

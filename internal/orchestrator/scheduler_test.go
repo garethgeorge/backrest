@@ -55,11 +55,9 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 			t.Fatalf("ScheduleDefaultTasks: %v", err)
 		}
 		reschedule := func(k managedTaskKey) error {
-			orch.schedMu.Lock()
-			discarded, err := orch.rescheduleManagedLocked(k)
-			orch.schedMu.Unlock()
-			notifyDiscardedTasks(discarded)
-			return err
+			orch.mu.Lock()
+			defer orch.mu.Unlock()
+			return orch.rescheduleManagedLocked(k)
 		}
 		return orch, opLog, setNow, reschedule
 	}
@@ -117,9 +115,9 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 		if err := reschedule(managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "does-not-exist"}); err != nil {
 			t.Fatalf("rescheduleManaged(absent): %v", err)
 		}
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		delete(orch.managed, plan1Key)
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 
 		if err := reschedule(plan1Key); err != nil {
 			t.Fatalf("rescheduleManaged(removed): %v", err)
@@ -238,9 +236,9 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		Task:     opManagedTask,
 		Priority: tasks.TaskPriorityInteractive,
 	}
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.reconcileManagedLocked([]managedTaskSpec{spec})
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if err := orch.resyncClock(); err != nil {
 		t.Fatalf("resyncClock: %v", err)
 	}
@@ -378,9 +376,9 @@ func TestSyncMetricSeriesSkippedWhenStoppedOrError(t *testing.T) {
 			Repos:    []*v1.Repo{repo1},
 		}
 		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		orch.stopped = true
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 
 		stoppedRepo := makeTestRepo(t, "metrics-stopped-never-sync")
 		stoppedCfg := &v1.Config{
@@ -660,10 +658,10 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("DisplayMessage = %q, want user cancellation note", stored.DisplayMessage)
 	}
 
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, stillActive := orch.activeOps[opID]
 	_, unknownLeaked := orch.activeOps[999999]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if stillActive || unknownLeaked {
 		t.Fatalf("expected opID %d and unknown opID removed from activeOps (stillActive=%v unknownLeaked=%v)", opID, stillActive, unknownLeaked)
 	}
@@ -800,12 +798,12 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 			origOp := proto.Clone(stale.Op).(*v1.Operation)
 
 			// Supersede the managed runID and optionally record a pending cancel.
-			orch.schedMu.Lock()
+			orch.mu.Lock()
 			orch.managed[stale.managedKey].runID = stale.runID + 10
 			if tc.pendingStatus != v1.OperationStatus_STATUS_UNKNOWN {
 				orch.activeOps[stale.Op.GetId()] = &activeOp{cancelStatus: tc.pendingStatus, fromQueue: true}
 			}
-			orch.schedMu.Unlock()
+			orch.mu.Unlock()
 
 			retryErr := &tasks.TaskRetryError{
 				Err:     errors.New("transient"),
@@ -845,17 +843,17 @@ func TestReconcileManagedTombstones(t *testing.T) {
 		}
 
 		plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		m := orch.managed[plan1Key]
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 		if m == nil || m.spec.Task != nil || m.runID != running.runID {
 			t.Fatalf("expected tombstone with runID=%d, got %+v", running.runID, m)
 		}
 
 		orch.handleCompletion(context.Background(), &running, nil, nil)
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		_, stillPresent := orch.managed[plan1Key]
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 		if stillPresent {
 			t.Fatal("expected tombstone to be deleted after in-flight run completed")
 		}
@@ -904,18 +902,18 @@ func TestShutdownQueueTombstonesAndUnscheduledActiveOps(t *testing.T) {
 	}
 
 	// Simulate an active unscheduled RunTask entry in activeOps (fromQueue: false).
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.activeOps[777] = &activeOp{fromQueue: false}
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 
 	// Call shutdownQueue with a non-cancelled ctx to exercise the cause fallback.
 	orch.shutdownQueue(context.Background())
 
 	plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, tombstonePresent := orch.managed[plan1Key]
 	_, unscheduledPreserved := orch.activeOps[777]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if tombstonePresent {
 		t.Fatal("expected shutdownQueue to delete tombstones")
 	}

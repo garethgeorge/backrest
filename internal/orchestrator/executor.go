@@ -23,7 +23,16 @@ func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, priority int, curTime
 }
 
 func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
-	nextRun, err := t.Next(curTime, newTaskRunnerImpl(o, t, nil))
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.createScheduledTaskLocked(t, curTime)
+}
+
+// createScheduledTaskLocked computes t's next run and persists its pending
+// operation. Caller must hold o.mu; t.Next reads o.config and o.pausedPlans
+// directly via lockedTaskRunner without cloning o.config or re-acquiring o.mu.
+func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
+	nextRun, err := t.Next(curTime, lockedTaskRunner{newTaskRunnerImpl(o, t, nil)})
 	if err != nil {
 		return tasks.NeverScheduledTask, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
 	}
@@ -33,7 +42,7 @@ func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tas
 	nextRun.Task = t
 
 	if nextRun.Op != nil {
-		cfg, err := o.effectiveConfig()
+		cfg, err := o.effectiveConfigLocked()
 		if err != nil {
 			return tasks.NeverScheduledTask, fmt.Errorf("get config for task %q: %w", t.Name(), err)
 		}
@@ -70,14 +79,14 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 	var registeredOpID int64
 	defer func() {
 		if registeredOpID != 0 {
-			o.schedMu.Lock()
+			o.mu.Lock()
 			if ao := o.activeOps[registeredOpID]; ao != nil {
 				ao.cancel = nil
 				if !ao.fromQueue {
 					delete(o.activeOps, registeredOpID)
 				}
 			}
-			o.schedMu.Unlock()
+			o.mu.Unlock()
 		}
 		if logWriter != nil {
 			if err := logWriter.Close(); err != nil {
@@ -105,7 +114,7 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 
 		if op.Id != 0 {
 			registeredOpID = op.Id
-			o.schedMu.Lock()
+			o.mu.Lock()
 			if o.activeOps == nil {
 				o.activeOps = make(map[int64]*activeOp)
 			}
@@ -116,14 +125,14 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 			}
 			if ao.cancelStatus != v1.OperationStatus_STATUS_UNKNOWN {
 				cancelStatus := ao.cancelStatus
-				o.schedMu.Unlock()
+				o.mu.Unlock()
 				cancel()
 				cancelErr := fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, context.Canceled)
 				o.finalizeOp(ctx, op, cancelErr, cancelStatus)
 				return cancelErr
 			}
 			ao.cancel = cancel
-			o.schedMu.Unlock()
+			o.mu.Unlock()
 		}
 
 		o.prepareRetryAttempt(op, retryCount)
@@ -157,11 +166,11 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 	if op != nil {
 		var cancelStatus v1.OperationStatus
 		if registeredOpID != 0 {
-			o.schedMu.Lock()
+			o.mu.Lock()
 			if ao := o.activeOps[registeredOpID]; ao != nil {
 				cancelStatus = ao.cancelStatus
 			}
-			o.schedMu.Unlock()
+			o.mu.Unlock()
 		}
 		// Suppress retry errors after an explicit cancellation so handleCompletion
 		// never re-enqueues a cancelled operation.

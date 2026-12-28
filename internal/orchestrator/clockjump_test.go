@@ -999,14 +999,14 @@ func TestClockJumpRenamedRepoRetryFallsThroughToReschedule(t *testing.T) {
 		t.Fatal("expected stale-repo task not to retry directly")
 	}
 
-	f.orch.schedMu.Lock()
+	f.orch.mu.Lock()
 	m := f.orch.managed[managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}]
 	var liveRunID uint64
 	if m != nil {
 		liveRunID = m.runID
 	}
 	oldRunID := f.running.runID
-	f.orch.schedMu.Unlock()
+	f.orch.mu.Unlock()
 	if liveRunID == 0 || liveRunID == oldRunID {
 		t.Fatalf("expected managed entry for plan1 to advance to rescheduled backup (liveRunID=%d, oldRunID=%d)", liveRunID, oldRunID)
 	}
@@ -1131,14 +1131,14 @@ func TestQueueResetCancelQueuedRetryClearsPendingBackup(t *testing.T) {
 		t.Fatalf("CancelOperation: %v", err)
 	}
 
-	f.orch.schedMu.Lock()
+	f.orch.mu.Lock()
 	m := f.orch.managed[managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}]
 	var liveRunID uint64
 	if m != nil {
 		liveRunID = m.runID
 	}
 	oldRunID := f.running.runID
-	f.orch.schedMu.Unlock()
+	f.orch.mu.Unlock()
 
 	if liveRunID == 0 || liveRunID == oldRunID {
 		t.Fatalf("expected only new rescheduled backup live (liveRunID=%d, oldRunID=%d)", liveRunID, oldRunID)

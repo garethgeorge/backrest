@@ -24,7 +24,51 @@ type taskRunnerImpl struct {
 	op           *v1.Operation
 }
 
-var _ tasks.TaskRunner = &taskRunnerImpl{}
+var (
+	_ tasks.TaskRunner        = &taskRunnerImpl{}
+	_ tasks.PlanPauseProvider = &taskRunnerImpl{}
+	_ tasks.TaskRunner        = lockedTaskRunner{}
+	_ tasks.PlanPauseProvider = lockedTaskRunner{}
+)
+
+// lockedTaskRunner is used exclusively during Task.Next while o.mu is already
+// held. It reads o.config and o.pausedPlans directly without cloning o.config
+// or re-acquiring o.mu.
+type lockedTaskRunner struct {
+	*taskRunnerImpl
+}
+
+func (r lockedTaskRunner) InstanceID() string {
+	if cfg, err := r.orchestrator.effectiveConfigLocked(); err == nil {
+		return cfg.GetInstance()
+	}
+	return ""
+}
+
+func (r lockedTaskRunner) GetRepo(repoID string) (*v1.Repo, error) {
+	if repo, err := r.orchestrator.getRepoLocked(repoID); err == nil {
+		return repo, nil
+	}
+	if repoID == r.t.RepoID() && r.t.Repo() != nil {
+		return r.t.Repo(), nil
+	}
+	return nil, fmt.Errorf("get repo %q: %w", repoID, ErrRepoNotFound)
+}
+
+func (r lockedTaskRunner) GetPlan(planID string) (*v1.Plan, error) {
+	return r.orchestrator.getPlanLocked(planID)
+}
+
+func (r lockedTaskRunner) PlanPausedUntil(planID string) time.Time {
+	return r.orchestrator.planPausedUntilLocked(planID)
+}
+
+func (r lockedTaskRunner) Config() *v1.Config {
+	if cfg, err := r.orchestrator.effectiveConfigLocked(); err == nil {
+		return cfg
+	}
+	return nil
+}
 
 func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Operation) *taskRunnerImpl {
 	return &taskRunnerImpl{

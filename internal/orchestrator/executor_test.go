@@ -73,10 +73,10 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 		t.Fatal("expected op.Id to be assigned before Task.Run started")
 	}
 
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, hasZero := orch.activeOps[0]
 	_, hasAssigned := orch.activeOps[assignedID]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if hasZero {
 		t.Fatal("activeOps map leaked key 0")
 	}
@@ -110,9 +110,9 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 		t.Fatal("timed out waiting for RunTask to finish")
 	}
 
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, stillActive := orch.activeOps[assignedID]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if stillActive {
 		t.Fatalf("expected activeOps[%d] to be cleaned up after unscheduled RunTask", assignedID)
 	}
@@ -537,9 +537,9 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		}
 
 		// Simulate user cancel arriving in the dequeue-to-run window.
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		orch.activeOps[parentOp.Id] = &activeOp{fromQueue: true, cancelStatus: v1.OperationStatus_STATUS_USER_CANCELLED}
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 
 		var ran bool
 		err := orch.runTask(context.Background(), tasks.ScheduledTask{
