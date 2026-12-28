@@ -89,11 +89,9 @@ const Providers = (props: {
         <ConfigContext.Provider value={ctxValue}>
           <CapabilitiesContext.Provider value={capsCtxValue}>
             <Toaster />
-            <ModalContextProvider>
-              <MemoryRouter initialEntries={[options.route ?? "/"]}>
-                {content}
-              </MemoryRouter>
-            </ModalContextProvider>
+            <MemoryRouter initialEntries={[options.route ?? "/"]}>
+              <ModalContextProvider>{content}</ModalContextProvider>
+            </MemoryRouter>
           </CapabilitiesContext.Provider>
         </ConfigContext.Provider>
       </ThemeProvider>

@@ -91,7 +91,9 @@ export const OperationRow = ({
   // different name. Resolve the current repoId from the stable repoGuid so that
   // actions (e.g. browsing files, restoring) target the repo as it exists now.
   const currentRepoId =
-    reposByGuid.get(operation.repoGuid)?.id ?? operation.repoId;
+    (operation.repoGuid
+      ? reposByGuid.get(operation.repoGuid)?.id
+      : undefined) ?? operation.repoId;
 
   useEffect(() => {
     if (operation.status === OperationStatus.STATUS_INPROGRESS) {

@@ -901,5 +901,16 @@
   "plan_paused_toast": "Scheduled backups paused until {time}",
   "plan_resumed_toast": "Scheduled backups resumed",
   "plan_error_pause": "Failed to pause plan: ",
-  "plan_error_resume": "Failed to resume plan: "
+  "plan_error_resume": "Failed to resume plan: ",
+  "add_repo_modal_init_failed_title": "Repository initialization failed",
+  "add_repo_modal_init_failed_hint": "Fix the repository settings and submit again, or save this repository as pending to retry initialization automatically in the background.",
+  "add_repo_modal_save_pending": "Save as pending anyway",
+  "add_repo_modal_success_saved_pending": "Saved repository {id} as pending. Initialization will retry automatically in the background.",
+  "repo_badge_pending_initialization": "Pending initialization",
+  "repo_pending_banner_title": "Repository pending initialization",
+  "repo_pending_banner_body_mutable": "Backrest has not connected to or initialized this repository yet and is retrying automatically in the background. Use Edit Repo to update the URI, password, or environment settings, or inspect the Initialize operation below for the latest error.",
+  "repo_pending_banner_body_readonly": "Backrest has not connected to or initialized this repository yet and is retrying automatically in the background. Configuration is externally managed and read-only; update your external config file if the URI or credentials need changes, or inspect the Initialize operation below for the latest error.",
+  "plan_repo_pending_banner": "Repository {repo} is pending initialization. Backups and repository actions are disabled until initialization completes.",
+  "plan_repo_pending_view_repo": "View repository",
+  "dashboard_hero_pending": "Waiting for repository initialization"
 }

@@ -9,6 +9,7 @@ import {
 } from "../../../gen/ts/v1/operations_pb";
 import { BytesValueSchema } from "../../../gen/ts/types/value_pb";
 import { backrestService } from "../../api/client";
+import { useReposByGuid } from "../../app/provider";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
@@ -231,5 +232,78 @@ describe("OperationRow", () => {
     expect(
       screen.queryByText(m.op_row_initialize_output()),
     ).not.toBeInTheDocument();
+  });
+
+  it("excludes empty-GUID pending repos from useReposByGuid so operations never misattribute across pending repos", async () => {
+    const ReposByGuidProbe = () => {
+      const byGuid = useReposByGuid();
+      return (
+        <div data-testid="repos-by-guid-probe">
+          <span data-testid="has-empty">{String(byGuid.has(""))}</span>
+          <span data-testid="size">{String(byGuid.size)}</span>
+          <span data-testid="active-id">{byGuid.get("guid-active")?.id ?? ""}</span>
+        </div>
+      );
+    };
+
+    const config = makeConfig({
+      repos: [
+        makeRepo({ id: "pending-alpha", guid: "" }),
+        makeRepo({ id: "pending-beta", guid: "" }),
+        makeRepo({ id: "renamed-active", guid: "guid-active" }),
+      ],
+    });
+
+    vi.mocked(backrestService.listSnapshotFiles).mockResolvedValue({
+      path: "/",
+      entries: [],
+    } as any);
+
+    const snapshotOp = create(OperationSchema, {
+      id: 201n,
+      flowId: 201n,
+      repoId: "pending-alpha",
+      repoGuid: "",
+      planId: "plan-alpha",
+      instanceId: "host1",
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_001_000n,
+      status: OperationStatus.STATUS_SUCCESS,
+      op: {
+        case: "operationIndexSnapshot",
+        value: {
+          snapshot: {
+            id: "abcdef1234567890",
+            paths: ["/data"],
+            hostname: "host1",
+            username: "root",
+          },
+        },
+      },
+    });
+
+    const { user } = renderWithProviders(
+      <>
+        <ReposByGuidProbe />
+        <OperationRow operation={snapshotOp} />
+      </>,
+      { config },
+    );
+
+    // Empty-GUID pending repos are excluded from useReposByGuid map.
+    expect(screen.getByTestId("has-empty")).toHaveTextContent("false");
+    expect(screen.getByTestId("size")).toHaveTextContent("1");
+    expect(screen.getByTestId("active-id")).toHaveTextContent("renamed-active");
+
+    // Expanding SnapshotBrowser on the empty-GUID op targets "pending-alpha",
+    // NOT "pending-beta" (which would have overwritten "" in an unfiltered map).
+    await user.click(screen.getByText(m.op_row_snapshot_browser()));
+    await waitFor(() =>
+      expect(backrestService.listSnapshotFiles).toHaveBeenCalledWith(
+        expect.objectContaining({
+          repoId: "pending-alpha",
+        }),
+      ),
+    );
   });
 });

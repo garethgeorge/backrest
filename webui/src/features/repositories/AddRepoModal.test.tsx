@@ -1,8 +1,12 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { create } from "@bufbuild/protobuf";
+import React, { useEffect } from "react";
+import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
+import { useShowModal } from "../../components/common/ModalManager";
+import type { Repo } from "../../../gen/ts/v1/config_pb";
 
 const mockBuildCfg = vi.hoisted(() => ({ isWindows: false }));
 vi.mock("../../state/buildcfg", async (importOriginal) => {
@@ -1654,5 +1658,294 @@ describe("AddRepoModal SFTP behavior", () => {
     expect(
       screen.getByTestId("add-repo-flags-secret-hint-0"),
     ).toHaveTextContent("Env: CREDS_DIR");
+  });
+});
+
+const LocationProbe = () => {
+  const loc = useLocation();
+  return <div data-testid="location-probe">{loc.pathname}</div>;
+};
+
+const RepoModalHarness = ({
+  template,
+  onSaveOverride,
+}: {
+  template: Repo | null;
+  onSaveOverride?: (repo: Repo) => Promise<void>;
+}) => {
+  const showModal = useShowModal();
+  useEffect(() => {
+    showModal(
+      <AddRepoModal template={template} onSaveOverride={onSaveOverride} />,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <LocationProbe />;
+};
+
+describe("AddRepoModal pending repo creation and editing", () => {
+  beforeEach(() => {
+    mockBuildCfg.isWindows = false;
+    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+      create(StringListSchema, { values: [] }),
+    );
+    vi.mocked(backrestService.listSnapshots).mockResolvedValue(
+      create(ResticSnapshotListSchema, {}),
+    );
+  });
+
+  it("shows inline error + 'Save as pending anyway' on init failure, clears on field edit, and saves pending skipping listSnapshots + navigating to /repo/:id", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const successSpy = vi.spyOn(alerts, "success");
+    const pendingRepo = makeRepo({
+      id: "offline-nas",
+      guid: "",
+      uri: "sftp:nas:/backups",
+      password: "secret",
+    });
+    const savedConfig = makeConfig({ repos: [pendingRepo] });
+
+    vi.mocked(backrestService.addRepo)
+      .mockRejectedValueOnce(
+        connectError(
+          Code.Unknown,
+          'failed to initialize repo "offline-nas": dial tcp: connection refused',
+        ),
+      )
+      .mockRejectedValueOnce(
+        connectError(
+          Code.Unknown,
+          'failed to initialize repo "offline-nas": dial tcp: connection refused',
+        ),
+      )
+      .mockResolvedValueOnce(savedConfig);
+
+    const { user, setConfig } = renderWithProviders(
+      <RepoModalHarness template={null} />,
+      { config: makeConfig(), route: "/" },
+    );
+
+    await fillCreateForm(user, {
+      id: "offline-nas",
+      uri: "sftp:nas:/backups",
+      password: "secret",
+    });
+
+    await user.click(screen.getByTestId("add-repo-submit"));
+
+    // Both toast and inline error banner appear; inline banner strips the redundant
+    // "failed to initialize repo ..." wrapper while keeping the underlying error.
+    const banner = await screen.findByTestId("add-repo-init-error");
+    expect(banner).toHaveTextContent(m.add_repo_modal_init_failed_title());
+    expect(banner).toHaveTextContent("dial tcp: connection refused");
+    expect(banner).not.toHaveTextContent(/failed to initialize repo/i);
+    expect(errorSpy).toHaveBeenCalled();
+
+    const savePendingBtn = screen.getByTestId("add-repo-save-pending");
+    expect(savePendingBtn).toHaveTextContent(m.add_repo_modal_save_pending());
+
+    // Editing any form field clears the inline error and hides "Save as pending anyway".
+    await user.type(getPasswordInput(), "2");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("add-repo-init-error"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("add-repo-save-pending"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Resubmit -> fails again -> click "Save as pending anyway".
+    await user.click(screen.getByTestId("add-repo-submit"));
+    const savePendingAgain = await screen.findByTestId("add-repo-save-pending");
+    await user.click(savePendingAgain);
+
+    await waitFor(() =>
+      expect(backrestService.addRepo).toHaveBeenCalledTimes(3),
+    );
+    expect(backrestService.addRepo).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        skipInit: true,
+        repo: expect.objectContaining({
+          id: "offline-nas",
+          uri: "sftp:nas:/backups",
+        }),
+      }),
+    );
+    expect(setConfig).toHaveBeenCalledWith(savedConfig);
+    expect(backrestService.listSnapshots).not.toHaveBeenCalled();
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_success_saved_pending({ id: "offline-nas" }),
+    );
+    // Modal closes and navigates to /repo/offline-nas.
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      "/repo/offline-nas",
+    );
+  });
+
+  it("does NOT offer 'Save as pending anyway' for non-eligible RPC codes, client validation errors, onSaveOverride, or initialized repos", async () => {
+    const nonEligibleCodes = [
+      Code.InvalidArgument,
+      Code.FailedPrecondition,
+      Code.Unavailable,
+      Code.Unauthenticated,
+      Code.PermissionDenied,
+    ];
+
+    for (const code of nonEligibleCodes) {
+      vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
+        connectError(code, `rejected-${code}`),
+      );
+      const { user, unmount } = renderWithProviders(
+        <AddRepoModal template={null} />,
+        { config: makeConfig() },
+      );
+
+      await fillCreateForm(user, {
+        id: "r1",
+        uri: "/tmp/r1",
+        password: "secret",
+      });
+      await user.click(screen.getByTestId("add-repo-submit"));
+
+      await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("add-repo-save-pending"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("add-repo-init-error"),
+      ).not.toBeInTheDocument();
+      unmount();
+      vi.mocked(backrestService.addRepo).mockClear();
+    }
+
+    // Client-side validation error (blank form) must never show Save as pending.
+    {
+      const { user, unmount } = renderWithProviders(
+        <AddRepoModal template={null} />,
+        { config: makeConfig() },
+      );
+      await user.click(await screen.findByTestId("add-repo-submit"));
+      expect(
+        screen.queryByTestId("add-repo-save-pending"),
+      ).not.toBeInTheDocument();
+      unmount();
+    }
+
+    // onSaveOverride rejection must never show Save as pending.
+    {
+      const onSaveOverride = vi
+        .fn()
+        .mockRejectedValue(connectError(Code.Unknown, "remote failure"));
+      const { user, unmount } = renderWithProviders(
+        <AddRepoModal template={null} onSaveOverride={onSaveOverride} />,
+        { config: makeConfig() },
+      );
+      await fillCreateForm(user, {
+        id: "remote-r",
+        uri: "/tmp/r",
+        password: "secret",
+      });
+      await user.click(screen.getByTestId("add-repo-submit"));
+      await waitFor(() => expect(onSaveOverride).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("add-repo-save-pending"),
+      ).not.toBeInTheDocument();
+      unmount();
+    }
+
+    // Already-initialized repo edit must never show Save as pending.
+    {
+      const initialized = makeRepo({
+        id: "active-repo",
+        guid: "a".repeat(64),
+        uri: "/tmp/active",
+        password: "pw",
+      });
+      vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
+        connectError(Code.Unknown, "failed to access repo at new URI"),
+      );
+      const { user, unmount } = renderWithProviders(
+        <AddRepoModal template={initialized} />,
+        { config: makeConfig({ repos: [initialized] }) },
+      );
+      await user.click(await screen.findByTestId("add-repo-submit"));
+      await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("add-repo-save-pending"),
+      ).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("allows editing password (with Generate) and engine on a pending repo, suppresses URI-change warning and test not-found error", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    const errorSpy = vi.spyOn(alerts, "error");
+    const pendingTemplate = makeRepo({
+      id: "pending-repo",
+      guid: "",
+      uri: "/tmp/old-pending",
+      password: "wrong-password",
+      engine: Repo_Engine.RESTIC,
+    });
+
+    vi.mocked(backrestService.checkRepoExists).mockResolvedValue(
+      create(CheckRepoExistsResponseSchema, { exists: false }),
+    );
+    vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
+      connectError(Code.Unknown, 'failed to initialize repo "pending-repo": offline'),
+    );
+
+    renderWithProviders(<AddRepoModal template={pendingTemplate} />, {
+      config: makeConfig({ repos: [pendingTemplate] }),
+      capabilities: makeCapabilities({ rusticAvailable: true }),
+    });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    // Name stays disabled, while password, Generate, and engine are enabled!
+    expect(await screen.findByTestId("add-repo-name")).toBeDisabled();
+    expect(getPasswordInput()).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: m.add_repo_modal_button_generate() }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("combobox", { name: m.add_repo_modal_field_engine() }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText(m.add_repo_modal_field_uri_edit_hint()),
+    ).not.toBeInTheDocument();
+
+    // Changing URI on a pending repo does NOT show URI-change warning.
+    const uriInput = getUriInput();
+    await user.clear(uriInput);
+    await user.paste("/tmp/new-pending");
+    expect(
+      screen.queryByTestId("add-repo-uri-change-warning"),
+    ).not.toBeInTheDocument();
+
+    // Test Configuration with exists=false succeeds as new repo (not edit-mode error).
+    await user.click(screen.getByTestId("add-repo-test-config"));
+    await waitFor(() =>
+      expect(backrestService.checkRepoExists).toHaveBeenCalled(),
+    );
+    expect(successSpy).toHaveBeenCalledWith(
+      m.add_repo_modal_test_success_new({ uri: "/tmp/new-pending" }),
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Generate button updates password on pending repo.
+    await user.click(
+      screen.getByRole("button", { name: m.add_repo_modal_button_generate() }),
+    );
+    expect(getPasswordInput().value).toMatch(/^[A-Za-z0-9]{48}$/);
+
+    // Failed Submit on a pending repo also exposes "Save as pending anyway".
+    await user.click(screen.getByTestId("add-repo-submit"));
+    expect(
+      await screen.findByTestId("add-repo-save-pending"),
+    ).toBeInTheDocument();
   });
 });
