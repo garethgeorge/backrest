@@ -125,6 +125,7 @@
   "repo_tab_stats_blob": "Total Blob Count",
   "loading": "Loading...",
   "repo_tooltip_run_command": "Advanced users: open a restic shell to run commands on the repository. Re-index snapshots to reflect any changes in Backrest.",
+  "repo_clone_notice": "This is a copy of the same restic repository as {repos} (for example a cloned drive). Backrest tracks each copy's snapshots separately — a snapshot made on one copy isn't on the other unless you copy it there.",
   "repo_button_index": "Index Snapshots",
   "repo_tooltip_index": "Indexes the snapshots in the repository. Snapshots are also indexed automatically after each backup.",
   "repo_button_unlock": "Unlock Repo",

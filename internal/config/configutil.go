@@ -45,3 +45,60 @@ func IsLegacyPlaceholderGUID(r *v1.Repo) bool {
 	h.Write([]byte(r.Id))
 	return r.Guid == hex.EncodeToString(h.Sum(nil))
 }
+
+// RepoEngineID returns the underlying repository ID (restic `cat config` id) r was
+// identified by: its guid, or for a clone the ID it shares with another configured repo.
+func RepoEngineID(r *v1.Repo) string {
+	if r.GetCloneOf() != "" {
+		return r.CloneOf
+	}
+	return r.GetGuid()
+}
+
+// CloneGUID derives the guid for a configured repo whose underlying repository ID is already
+// used by another configured repo. Deterministic, so re-resolving the same clone is stable.
+func CloneGUID(engineID, repoID string) string {
+	h := sha256.Sum256([]byte("backrest-clone:" + engineID + ":" + repoID))
+	return hex.EncodeToString(h[:])
+}
+
+// AssignRepoGUID sets r's guid from the underlying repository ID engineID. The first
+// configured repo with a given ID keeps it as its guid; any other repo in cfg resolving to the
+// same ID — a copy of the same repository, e.g. a cloned drive — gets a derived guid and
+// CloneOf=engineID. Without this, copies whose snapshots have since diverged would share one
+// snapshot index and each repo's indexing would mark the other's snapshots forgotten.
+func AssignRepoGUID(cfg *v1.Config, r *v1.Repo, engineID string) {
+	for _, other := range cfg.GetRepos() {
+		if other.GetId() == r.GetId() || other.GetGuid() == "" {
+			continue
+		}
+		if RepoEngineID(other) == engineID && other.GetCloneOf() == "" {
+			r.Guid = CloneGUID(engineID, r.Id)
+			r.CloneOf = engineID
+			return
+		}
+	}
+	r.Guid = engineID
+	r.CloneOf = ""
+}
+
+// SeparateClonedRepoGUIDs gives every configured repo after the first that shares a guid with
+// an earlier one (configs written before AssignRepoGUID existed) its own derived guid. Returns
+// the repos it changed, as copies made before the change, so callers can migrate their history.
+func SeparateClonedRepoGUIDs(cfg *v1.Config) []*v1.Repo {
+	var changed []*v1.Repo
+	seen := map[string]bool{}
+	for _, r := range cfg.GetRepos() {
+		if r.GetGuid() == "" || r.GetCloneOf() != "" || IsLegacyPlaceholderGUID(r) {
+			continue
+		}
+		if !seen[r.Guid] {
+			seen[r.Guid] = true
+			continue
+		}
+		changed = append(changed, &v1.Repo{Id: r.Id, Guid: r.Guid})
+		r.CloneOf = r.Guid
+		r.Guid = CloneGUID(r.CloneOf, r.Id)
+	}
+	return changed
+}
