@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -255,7 +256,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("check fails on auto unlock and triggers repo check error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewCheckTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffCheckTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -272,7 +273,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("prune fails on auto unlock and triggers repo prune error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewPruneTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffPruneTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -289,7 +290,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("scheduled forget fails on auto unlock and triggers repo forget error and any error hooks", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewScheduledForgetTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffRepoForgetTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -320,7 +321,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 
 	t.Run("stats and index snapshots trigger repo any error hook on inaccessible repo", func(t *testing.T) {
 		resetPings(pings, mu)
-		op, err := runTask(tasks.NewStatsTask(repoProto, tasks.PlanForSystemTasks, true))
+		op, err := runTask(tasks.NewOneoffStatsTask(repoProto, tasks.PlanForSystemTasks))
 		require.Error(t, err)
 		storedOp, err := opLog.Get(op.Id)
 		require.NoError(t, err)
@@ -784,7 +785,7 @@ esac
 
 	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
 	// Clear default scheduled tasks so queue assertions check only our task.
-	orch.taskQueue.Reset()
+	orch.scheduler.ResetForTest()
 
 	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
 	require.NoError(t, err)
@@ -793,14 +794,17 @@ esac
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
 
-	stc := stContainer{
+	entry := scheduledEntry{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		resetGen:      orch.queueResetGen,
+		syncGen:       orch.scheduler.syncGen,
+		retry:         retryTracker{originalOp: originalOp},
 	}
-	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	var retryErr *tasks.TaskRetryError
+	_ = errors.As(err, &retryErr)
+	retried := orch.scheduler.completeEntry(&entry, attemptResult{}, err, retryErr)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
-	for _, queued := range orch.taskQueue.GetAll() {
+	for _, queued := range orch.scheduler.QueuedEntries() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
 	}
 

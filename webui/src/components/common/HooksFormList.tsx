@@ -43,6 +43,7 @@ import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
 import { SecretRefHint } from "./SecretRefHint";
+import { hasSecurityCapability, useCapabilities } from "../../app/provider";
 import * as m from "../../paraglide/messages";
 
 export interface DockerHookFields {
@@ -298,10 +299,21 @@ export const HooksFormList = ({
   defaultValue = [],
   onChange,
 }: HooksFormListProps) => {
+  const capabilities = useCapabilities();
   const [hooks, setHooks] = useControllableState({
     value,
     defaultValue,
     onChange,
+  });
+
+  const availableHookTypes = hookTypes.filter((type) => {
+    if (type.oneofKey === "actionCommand") {
+      return hasSecurityCapability(capabilities, "command_hooks");
+    }
+    if (type.oneofKey === "actionDocker") {
+      return hasSecurityCapability(capabilities, "docker_write");
+    }
+    return hasSecurityCapability(capabilities, "notification_hooks");
   });
 
   const addHook = (template: HookFields) => {
@@ -341,6 +353,7 @@ export const HooksFormList = ({
             borderStyle="dashed"
             size="sm"
             width="full"
+            disabled={availableHookTypes.length === 0}
             data-testid="hooks-add"
           >
             <FiPlus /> {m.add_plan_modal_field_add_hook()}
@@ -349,7 +362,7 @@ export const HooksFormList = ({
         {/* @ts-ignore */}
         <MenuContent zIndex={2000} minW="300px">
           <SimpleGrid columns={2} gap={1.5} p={2}>
-            {hookTypes.map((type) => (
+            {availableHookTypes.map((type) => (
               // @ts-ignore
               <MenuItem
                 key={type.name}
@@ -379,6 +392,11 @@ export const HooksFormList = ({
           </SimpleGrid>
         </MenuContent>
       </MenuRoot>
+      {availableHookTypes.length === 0 && (
+        <Text fontSize="xs" color="fg.muted" data-testid="hooks-disabled-notice">
+          {m.hooks_disabled_by_security_policy()}
+        </Text>
+      )}
     </Stack>
   );
 };

@@ -1655,4 +1655,14 @@ describe("AddRepoModal SFTP behavior", () => {
       screen.getByTestId("add-repo-flags-secret-hint-0"),
     ).toHaveTextContent("Env: CREDS_DIR");
   });
+
+  it("displays append-only / Object Lock guidance when adding a new repository", async () => {
+    renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+
+    expect(
+      await screen.findByTestId("add-repo-append-only-tip"),
+    ).toHaveTextContent(m.add_repo_modal_tip_append_only());
+  });
 });

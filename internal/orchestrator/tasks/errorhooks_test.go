@@ -157,9 +157,9 @@ func TestBackupTaskErrorHookPaths(t *testing.T) {
 			}
 
 			task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-			st := nextAndCreate(t, task, runner)
+			op := nextAndCreate(t, task, runner)
 
-			err := task.Run(context.Background(), st, runner)
+			err := task.Run(context.Background(), op, runner)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErrSubstr)
 
@@ -303,13 +303,13 @@ func TestCheckAndPruneErrorHookPaths(t *testing.T) {
 
 					var task Task
 					if kind == "check" {
-						task = NewCheckTask(repo, PlanForSystemTasks, true)
+						task = NewOneoffCheckTask(repo, PlanForSystemTasks)
 					} else {
-						task = NewPruneTask(repo, PlanForSystemTasks, true)
+						task = NewOneoffPruneTask(repo, PlanForSystemTasks)
 					}
-					st := nextAndCreate(t, task, runner)
+					op := nextAndCreate(t, task, runner)
 
-					err := task.Run(context.Background(), st, runner)
+					err := task.Run(context.Background(), op, runner)
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), tc.wantErrSubstr)
 
@@ -405,9 +405,9 @@ func TestForgetTaskErrorHookPaths(t *testing.T) {
 				}
 
 				task := NewOneoffForgetTask(repo, plan.Id, 1, time.Now())
-				st := nextAndCreate(t, task, runner)
+				op := nextAndCreate(t, task, runner)
 
-				err := task.Run(context.Background(), st, runner)
+				err := task.Run(context.Background(), op, runner)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrSubstr)
 
@@ -489,10 +489,10 @@ func TestForgetTaskErrorHookPaths(t *testing.T) {
 					tc.setup(runner, fake)
 				}
 
-				task := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
-				st := nextAndCreate(t, task, runner)
+				task := NewOneoffRepoForgetTask(repo, PlanForSystemTasks)
+				op := nextAndCreate(t, task, runner)
 
-				err := task.Run(context.Background(), st, runner)
+				err := task.Run(context.Background(), op, runner)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrSubstr)
 
@@ -517,10 +517,10 @@ func TestStatsAndIndexSnapshotsErrorHooks(t *testing.T) {
 		t.Parallel()
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		runner := setupTestRunner(t, newTestConfig(repo), nil)
-		task := NewStatsTask(repo, PlanForSystemTasks, true)
-		st := nextAndCreate(t, task, runner)
+		task := NewOneoffStatsTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
 
-		err := task.Run(context.Background(), st, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		call, ok := findCallForCondition(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR)
@@ -533,10 +533,10 @@ func TestStatsAndIndexSnapshotsErrorHooks(t *testing.T) {
 		t.Parallel()
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{statsErr: errors.New("403 Forbidden")})
-		task := NewStatsTask(repo, PlanForSystemTasks, true)
-		st := nextAndCreate(t, task, runner)
+		task := NewOneoffStatsTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
 
-		err := task.Run(context.Background(), st, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		call, ok := findCallForCondition(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR)
@@ -550,9 +550,9 @@ func TestStatsAndIndexSnapshotsErrorHooks(t *testing.T) {
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		runner := setupTestRunner(t, newTestConfig(repo), nil)
 		task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-		st := nextAndCreate(t, task, runner)
+		op := nextAndCreate(t, task, runner)
 
-		err := task.Run(context.Background(), st, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		call, ok := findCallForCondition(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR)
@@ -566,9 +566,9 @@ func TestStatsAndIndexSnapshotsErrorHooks(t *testing.T) {
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{snapshotsErr: errors.New("403 Forbidden")})
 		task := NewOneoffIndexSnapshotsTask(repo, time.Now())
-		st := nextAndCreate(t, task, runner)
+		op := nextAndCreate(t, task, runner)
 
-		err := task.Run(context.Background(), st, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		call, ok := findCallForCondition(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR)
@@ -601,9 +601,9 @@ func TestBackupTaskFollowUpScheduleErrorsPreserveOutcome(t *testing.T) {
 		runner.scheduleTaskErr = errors.New("queue stopped")
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
+		op := nextAndCreate(t, task, runner)
 
-		require.NoError(t, task.Run(context.Background(), st, runner))
+		require.NoError(t, task.Run(context.Background(), op, runner))
 		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_ERROR))
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_START))
@@ -626,10 +626,10 @@ func TestBackupTaskFollowUpScheduleErrorsPreserveOutcome(t *testing.T) {
 		runner.scheduleTaskErr = errors.New("queue stopped")
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
+		op := nextAndCreate(t, task, runner)
 
-		require.NoError(t, task.Run(context.Background(), st, runner))
-		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, st.Op.Status)
+		require.NoError(t, task.Run(context.Background(), op, runner))
+		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, op.Status)
 		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_ERROR))
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_WARNING))
@@ -665,8 +665,8 @@ func TestContextCancellationSuppressesErrorHooks(t *testing.T) {
 			}
 
 			task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-			st := nextAndCreate(t, task, runner)
-			err := task.Run(ctx, st, runner)
+			op := nextAndCreate(t, task, runner)
+			err := task.Run(ctx, op, runner)
 			require.Error(t, err)
 
 			assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_SNAPSHOT_START))
@@ -696,10 +696,10 @@ func TestContextCancellationSuppressesErrorHooks(t *testing.T) {
 			make    func() Task
 			errCond v1.Hook_Condition
 		}{
-			{"check", func() Task { return NewCheckTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_CHECK_ERROR},
-			{"prune", func() Task { return NewPruneTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_PRUNE_ERROR},
+			{"check", func() Task { return NewOneoffCheckTask(repo, PlanForSystemTasks) }, v1.Hook_CONDITION_CHECK_ERROR},
+			{"prune", func() Task { return NewOneoffPruneTask(repo, PlanForSystemTasks) }, v1.Hook_CONDITION_PRUNE_ERROR},
 			{"oneoff_forget", func() Task { return NewOneoffForgetTask(repo, plan.Id, 1, time.Now()) }, v1.Hook_CONDITION_FORGET_ERROR},
-			{"scheduled_forget", func() Task { return NewScheduledForgetTask(repo, PlanForSystemTasks, true) }, v1.Hook_CONDITION_FORGET_ERROR},
+			{"scheduled_forget", func() Task { return NewOneoffRepoForgetTask(repo, PlanForSystemTasks) }, v1.Hook_CONDITION_FORGET_ERROR},
 			{"restore", func() Task { return NewOneoffRestoreTask(repo, plan.Id, 1, time.Now(), testSnapshotID, "/", t.TempDir()) }, v1.Hook_CONDITION_ANY_ERROR},
 		}
 
@@ -718,8 +718,8 @@ func TestContextCancellationSuppressesErrorHooks(t *testing.T) {
 				cancel()
 
 				task := tc.make()
-				st := nextAndCreate(t, task, runner)
-				err := task.Run(ctx, st, runner)
+				op := nextAndCreate(t, task, runner)
+				err := task.Run(ctx, op, runner)
 				require.Error(t, err)
 				assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 				assert.Equal(t, 0, countConditionCalls(runner.hookCalls, tc.errCond))
@@ -735,9 +735,9 @@ func TestContextCancellationSuppressesErrorHooks(t *testing.T) {
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 
-		task := NewCheckTask(repo, PlanForSystemTasks, true)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(ctx, st, runner)
+		task := NewOneoffCheckTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(ctx, op, runner)
 		require.Error(t, err)
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 		assert.Equal(t, 1, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_CHECK_ERROR))
@@ -771,8 +771,8 @@ func TestPostCompletionHooksDisallowRetry(t *testing.T) {
 		}
 
 		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(context.Background(), st, runner)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		var retryErr *TaskRetryError
 		assert.False(t, errors.As(err, &retryErr), "post-completion backup hook must not return TaskRetryError")
@@ -795,9 +795,9 @@ func TestPostCompletionHooksDisallowRetry(t *testing.T) {
 			return nil
 		}
 
-		task := NewScheduledForgetTask(repo, PlanForSystemTasks, true)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(context.Background(), st, runner)
+		task := NewOneoffRepoForgetTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		var retryErr *TaskRetryError
 		assert.False(t, errors.As(err, &retryErr), "post-completion forget hook must not return TaskRetryError")
@@ -815,12 +815,34 @@ func TestPostCompletionHooksDisallowRetry(t *testing.T) {
 			return nil
 		}
 
-		task := NewPruneTask(repo, PlanForSystemTasks, true)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(context.Background(), st, runner)
+		task := NewOneoffPruneTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), op, runner)
 		require.Error(t, err)
 		var retryErr *TaskRetryError
 		assert.False(t, errors.As(err, &retryErr), "post-completion prune hook must not return TaskRetryError")
 		assert.ErrorIs(t, err, underlying)
+	})
+
+	t.Run("check CHECK_SUCCESS disallows retry and does not trigger CHECK_ERROR", func(t *testing.T) {
+		t.Parallel()
+		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+		runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
+			if slices.Contains(events, v1.Hook_CONDITION_CHECK_SUCCESS) {
+				return makeRetryErr()
+			}
+			return nil
+		}
+
+		task := NewOneoffCheckTask(repo, PlanForSystemTasks)
+		op := nextAndCreate(t, task, runner)
+		err := task.Run(context.Background(), op, runner)
+		require.Error(t, err)
+		var retryErr *TaskRetryError
+		assert.False(t, errors.As(err, &retryErr), "post-completion check hook must not return TaskRetryError")
+		assert.ErrorIs(t, err, underlying)
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_CHECK_ERROR))
+		assert.Equal(t, 0, countConditionCalls(runner.hookCalls, v1.Hook_CONDITION_ANY_ERROR))
 	})
 }

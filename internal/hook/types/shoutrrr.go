@@ -11,8 +11,8 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/nicholas-fedor/shoutrrr"
 	shoutrrrtypes "github.com/nicholas-fedor/shoutrrr/pkg/types"
 	"go.uber.org/zap"
@@ -27,7 +27,7 @@ func (shoutrrrHandler) Name() string {
 	return "shoutrrr"
 }
 
-func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -37,7 +37,7 @@ func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 	rawURL := h.GetActionShoutrrr().GetShoutrrrUrl()
 	expandedURL, err := secret.Expand(rawURL)
 	if err != nil {
@@ -154,6 +154,10 @@ func (c *cancelOnCloseReadCloser) Close() error {
 
 func (shoutrrrHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionShoutrrr{})
+}
+
+func (shoutrrrHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

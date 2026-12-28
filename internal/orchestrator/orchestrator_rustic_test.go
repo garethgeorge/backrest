@@ -133,7 +133,7 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 	}
 
 	statsTask, err := orch.CreateUnscheduledTask(
-		tasks.NewStatsTask(rusticRepo, tasks.PlanForSystemTasks, true),
+		tasks.NewOneoffStatsTask(rusticRepo, tasks.PlanForSystemTasks),
 		tasks.TaskPriorityInteractive,
 		time.Now(),
 	)

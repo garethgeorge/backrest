@@ -15,6 +15,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
@@ -1239,4 +1240,59 @@ func TestSyncServer_IndexSnapshotDeduplication(t *testing.T) {
 			t.Fatalf("expected observer opID evicted from mapper, got opID=%d err=%v", prevOpID, err)
 		}
 	})
+}
+
+func TestSendSharedReposToClient_StripsHooks(t *testing.T) {
+	perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+		{
+			Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+			Scopes: []string{"*"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := &syncSessionHandlerServer{
+		permissions: perms,
+	}
+	stream := newBidiSyncCommandStream()
+	cfg := &v1.Config{
+		Instance: "host-1",
+		Repos: []*v1.Repo{
+			{
+				Id:     "shared-repo",
+				Guid:   "guid-1",
+				Uri:    "/repos/shared",
+				Shared: true,
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "id"}},
+					},
+				},
+			},
+		},
+	}
+
+	count := h.sendSharedReposToClient(stream, cfg)
+	if count != 1 {
+		t.Fatalf("sendSharedReposToClient() = %d, want 1", count)
+	}
+
+	item := <-stream.sendChan
+	repos := item.GetSetConfig().GetRepos()
+	if len(repos) != 1 {
+		t.Fatalf("expected 1 pushed repo, got %d", len(repos))
+	}
+	if len(repos[0].GetHooks()) != 0 {
+		t.Fatalf("expected hooks stripped from pushed shared repo, got %+v", repos[0].GetHooks())
+	}
+	if repos[0].GetOriginInstanceId() != "host-1" {
+		t.Fatalf("expected OriginInstanceId host-1, got %q", repos[0].GetOriginInstanceId())
+	}
+	// Original config repo hooks must remain untouched.
+	if len(cfg.Repos[0].GetHooks()) != 1 {
+		t.Fatalf("original config repo hooks mutated: %+v", cfg.Repos[0].GetHooks())
+	}
 }

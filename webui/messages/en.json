@@ -895,5 +895,18 @@
   "plan_paused_toast": "Scheduled backups paused until {time}",
   "plan_resumed_toast": "Scheduled backups resumed",
   "plan_error_pause": "Failed to pause plan: ",
-  "plan_error_resume": "Failed to resume plan: "
+  "plan_error_resume": "Failed to resume plan: ",
+  "add_repo_modal_tip_append_only": "Tip: To protect existing backups from deletion or ransomware if this host is compromised, configure append-only storage on your backend (such as rest-server --append-only or S3/B2 Object Lock).",
+  "settings_modal_security": "Security",
+  "settings_security_description": "Active security posture configured via server startup flags or environment variables.",
+  "settings_security_profile": "Security Profile",
+  "settings_security_capabilities": "Allowed Capabilities",
+  "settings_security_allowed_paths": "Allowed Backup Paths",
+  "settings_security_writable_paths": "Allowed Writable Paths",
+  "settings_security_denied_paths": "Denied Paths",
+  "settings_security_env_note": "Security policy is read-only from the web UI. Configure via --security-profile / BACKREST_SECURITY_PROFILE and related flags at startup.",
+  "settings_security_unrestricted": "Unrestricted",
+  "settings_security_none": "None",
+  "hooks_disabled_by_security_policy": "All hook types are disabled by the server security policy.",
+  "snapshot_browser_restore_writable_paths_hint": "Allowed restore destinations: {paths}"
 }

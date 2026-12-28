@@ -20,7 +20,8 @@ type indexedSnapshotOp struct {
 }
 
 func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
-	return &GenericOneoffTask{
+	var t *GenericOneoffTask
+	t = &GenericOneoffTask{
 		BaseTask: BaseTask{
 			TaskType:   TaskTypeIndexSnapshots,
 			TaskName:   fmt.Sprintf("index snapshots for repo %q", repo.Id),
@@ -29,18 +30,18 @@ func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 		},
 		RunAt:   at,
 		ProtoOp: nil,
-		Do: func(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-			return NotifyError(ctx, taskRunner, st.Task.Name(), indexSnapshotsHelper(ctx, st, taskRunner))
+		Do: func(ctx context.Context, _ *v1.Operation, taskRunner TaskRunner) error {
+			return NotifyError(ctx, taskRunner, t.Name(), indexSnapshotsHelper(ctx, t, taskRunner))
 		},
 	}
+	return t
 }
 
 // indexSnapshotsHelper indexes all snapshots for a repo.
 //   - If the snapshot is already indexed, duplicate index operations are cleaned up and unlinked local ops are attached to their backup flow.
 //   - If the snapshot is not indexed, an index snapshot operation with its metadata is added.
 //   - If index snapshot operations are found for a snapshot that is not returned by the repo, all matching non-forgotten ops are marked as forgotten.
-func indexSnapshotsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-	t := st.Task
+func indexSnapshotsHelper(ctx context.Context, t Task, taskRunner TaskRunner) error {
 	l := taskRunner.Logger(ctx)
 
 	repoOrch, err := taskRunner.GetRepoOrchestrator(t.RepoID())

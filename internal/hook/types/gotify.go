@@ -11,8 +11,8 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -22,7 +22,7 @@ func (gotifyHandler) Name() string {
 	return "gotify"
 }
 
-func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	g := h.GetActionGotify()
 
 	payload, err := hookutil.RenderTemplateOrDefault(g.GetTemplate(), hookutil.DefaultTemplate, vars)
@@ -37,7 +37,7 @@ func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, 
 
 	priority := int(g.Priority)
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 
 	message := struct {
 		Message  string `json:"message"`
@@ -87,6 +87,10 @@ func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, 
 
 func (gotifyHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionGotify{})
+}
+
+func (gotifyHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

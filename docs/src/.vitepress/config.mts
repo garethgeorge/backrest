@@ -27,6 +27,7 @@ export default defineConfig({
         text: 'Documentation',
         items: [
           { text: 'Operations', link: '/docs/operations' },
+          { text: 'Security', link: '/docs/security' },
           { text: 'Docker Backups', link: '/docs/docker-backups' },
           { text: 'Hooks', link: '/docs/hooks' },
           { text: 'Multihost Sync', link: '/docs/multihost' },

@@ -236,3 +236,34 @@ func TestRedactAndSanitizeError(t *testing.T) {
 		t.Fatal("SanitizeError broke errors.Is wrapping")
 	}
 }
+
+func TestSetFilePathValidator(t *testing.T) {
+	dir := t.TempDir()
+	allowed := filepath.Join(dir, "allowed.txt")
+	denied := filepath.Join(dir, "denied.txt")
+	if err := os.WriteFile(allowed, []byte("ok-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(denied, []byte("forbidden-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	SetFilePathValidator(func(p string) error {
+		if p != allowed {
+			return fmt.Errorf("blocked path %q", p)
+		}
+		return nil
+	})
+	t.Cleanup(func() { SetFilePathValidator(nil) })
+
+	got, err := Expand("${file:" + allowed + "}")
+	if err != nil || got != "ok-secret" {
+		t.Fatalf("allowed secret expansion = %q, err=%v", got, err)
+	}
+	if _, err := Expand("${file:" + denied + "}"); err == nil || !strings.Contains(err.Error(), "blocked path") {
+		t.Fatalf("expected denied secret path error, got %v", err)
+	}
+	if err := ValidateSyntax("${file:"+denied+"}", true); err == nil {
+		t.Fatal("expected ValidateSyntax(checkFiles=true) to reject denied path")
+	}
+}

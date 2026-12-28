@@ -1,9 +1,18 @@
 package api
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"io"
 	"mime"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
 func TestSetContentDisposition(t *testing.T) {
@@ -83,4 +92,87 @@ func TestSetContentDisposition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleRestoreDownload_PathConfinement(t *testing.T) {
+	parent := t.TempDir()
+	restoreRoot := filepath.Join(parent, "restore")
+	subDir := filepath.Join(restoreRoot, "sub")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "ok.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(parent, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(restoreRoot, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+	insideDirWithEscapingSymlink := filepath.Join(restoreRoot, "nested")
+	if err := os.MkdirAll(insideDirWithEscapingSymlink, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(insideDirWithEscapingSymlink, "inner-escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	op := &v1.Operation_OperationRestore{
+		OperationRestore: &v1.OperationRestore{
+			Target: restoreRoot,
+		},
+	}
+
+	t.Run("allows valid subpath", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/download/tok/", nil)
+		handleRestoreDownload(rec, req, op, "sub")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%q)", rec.Code, rec.Body.String())
+		}
+		gzr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("gzip.NewReader: %v", err)
+		}
+		defer gzr.Close()
+		tr := tar.NewReader(gzr)
+		hdr, err := tr.Next()
+		if err != nil {
+			t.Fatalf("tar.Next: %v", err)
+		}
+		if hdr.Name != "ok.txt" {
+			t.Fatalf("tar entry name = %q, want ok.txt", hdr.Name)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil || string(data) != "hello" {
+			t.Fatalf("tar entry data = %q, err=%v", string(data), err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		filePath string
+	}{
+		{name: "dot-dot traversal", filePath: "../outside.txt"},
+		{name: "nested dot-dot traversal", filePath: "sub/../../outside.txt"},
+		{name: "direct symlink escape", filePath: "escape-link"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/download/tok/", nil)
+			handleRestoreDownload(rec, req, op, tc.filePath)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body=%q)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("tarDirectory blocks escaping symlink inside directory", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := tarDirectory(&buf, insideDirWithEscapingSymlink); err == nil {
+			t.Fatal("expected tarDirectory to fail on symlink escaping target")
+		}
+	})
 }

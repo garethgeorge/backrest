@@ -109,7 +109,7 @@ func TestTasksTriggeredByEvent_CommandEscapesWhileNotificationRaw(t *testing.T) 
 	for _, task := range hookTasks {
 		var logBuf bytes.Buffer
 		ctx := logging.ContextWithWriter(context.Background(), &logBuf)
-		if err := task.Run(ctx, tasks.ScheduledTask{Task: task, Op: &v1.Operation{}}, runner); err != nil {
+		if err := task.Run(ctx, &v1.Operation{}, runner); err != nil {
 			t.Fatalf("hook task %q failed: %v\nlog:\n%s", task.Name(), err, logBuf.String())
 		}
 	}
@@ -200,18 +200,12 @@ func TestTasksTriggeredByEvent_DefaultsEmptyPlanIDAndAvoidsDuplicates(t *testing
 	if len(hookTasks) != 2 {
 		t.Fatalf("expected 2 hook tasks (1 repo + 1 plan), got %d", len(hookTasks))
 	}
-	st0, err := hookTasks[0].Next(time.Now(), nil)
-	if err != nil {
-		t.Fatalf("repo hook Next() error: %v", err)
-	}
-	if got := st0.Op.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_SNAPSHOT_ERROR {
+	op0 := hookTasks[0].NewOperation()
+	if got := op0.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_SNAPSHOT_ERROR {
 		t.Errorf("repo hook condition = %v, want CONDITION_SNAPSHOT_ERROR", got)
 	}
-	st1, err := hookTasks[1].Next(time.Now(), nil)
-	if err != nil {
-		t.Fatalf("plan hook Next() error: %v", err)
-	}
-	if got := st1.Op.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_ANY_ERROR {
+	op1 := hookTasks[1].NewOperation()
+	if got := op1.GetOperationRunHook().GetCondition(); got != v1.Hook_CONDITION_ANY_ERROR {
 		t.Errorf("plan hook condition = %v, want CONDITION_ANY_ERROR", got)
 	}
 }
@@ -298,7 +292,7 @@ func TestTasksTriggeredByEvent_NilAndPointerVarsDoNotPanic(t *testing.T) {
 	}
 	runner := hookTestRunner{}
 	ctx := logging.ContextWithWriter(context.Background(), io.Discard)
-	if err := hookTasks[0].Run(ctx, tasks.ScheduledTask{Task: hookTasks[0], Op: &v1.Operation{}}, runner); err != nil {
+	if err := hookTasks[0].Run(ctx, &v1.Operation{}, runner); err != nil {
 		t.Fatalf("Run(&vars) error: %v", err)
 	}
 	if vars.Event != v1.Hook_CONDITION_UNKNOWN {
@@ -314,7 +308,7 @@ func TestTasksTriggeredByEvent_NilAndPointerVarsDoNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TasksTriggeredByEvent(nil) error: %v", err)
 	}
-	if err := hookTasks[0].Run(ctx, tasks.ScheduledTask{Task: hookTasks[0], Op: &v1.Operation{}}, runner); err != nil {
+	if err := hookTasks[0].Run(ctx, &v1.Operation{}, runner); err != nil {
 		t.Fatalf("Run(nil) error: %v", err)
 	}
 	if seenBody != "static" {

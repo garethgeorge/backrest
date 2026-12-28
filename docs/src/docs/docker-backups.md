@@ -6,40 +6,64 @@ Backrest supports discovering Docker containers, backing up their persistent vol
 
 - **Multi-container plans:** Group one or more containers (for example, an entire Docker Compose stack) into a single backup plan with per-container mount selection.
 - **Zero-copy direct backups:** Backrest never copies or stages container volume contents into temporary directories. Only mounts directly readable on disk are backed up.
-- **Read-only by default:** Container discovery, mount inspection, and syncing use read-only Docker Engine `GET` requests.
+- **Read-only discovery via socket proxy:** Container discovery, mount inspection, and syncing only need Docker Engine `GET` requests (`/version`, `/_ping`, `/containers/...`, `/events`), which should be enforced with a filtering socket proxy rather than mounting `/var/run/docker.sock` directly.
 - **Event-driven sync:** Backrest inspects containers on startup, subscribes to the Docker Engine `/events` stream, and schedules a debounced sync 30 seconds after relevant container lifecycle events (plus a manual **Refresh** button in the **Containers** sidebar section).
 - **Auto-sync mounts:** Each container target can enable **Auto-sync mounts** to automatically include newly attached persistent mounts while respecting explicit exclusions and preserving cached paths when a container is temporarily offline.
 
 ## Recommended Docker Compose Setup
 
-When running Backrest itself in Docker, grant read-only access to the Docker socket, Docker volumes directory, and any host bind-mount trees used by the containers you want to back up:
+When running Backrest itself in Docker, mount Docker volumes and host bind-mount trees **read-only (`:ro`)**, and avoid exposing the raw Docker socket directly to Backrest.
+
+::: warning `/var/run/docker.sock:ro` Does Not Restrict the Docker API
+Mounting `/var/run/docker.sock:/var/run/docker.sock:ro` **does not** enforce read-only Docker API access: Linux `:ro` bind mounts do not block `connect()` on Unix domain sockets, so a compromised Backrest process can still issue `POST` requests (including container creation/exec, which is equivalent to host root).
+
+Use a filtering socket proxy (such as `lscr.io/linuxserver/socket-proxy` or `tecnativa/docker-socket-proxy` with `CONTAINERS=1`, `EVENTS=1`, and `POST=0`) and point Backrest at it with `DOCKER_HOST`. Only enable write operations (or mount the socket directly) if you explicitly understand the host-root trust boundary and need Docker lifecycle hooks.
+:::
 
 ```yaml
 services:
+  docker-socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: backrest-docker-proxy
+    environment:
+      - CONTAINERS=1
+      - EVENTS=1
+      - INFO=1
+      - POST=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run
+    restart: unless-stopped
+
   backrest:
     image: ghcr.io/garethgeorge/backrest:latest
     container_name: backrest
     hostname: backrest
+    depends_on:
+      - docker-socket-proxy
     volumes:
       - ./backrest/data:/data
       - ./backrest/config:/config
       - ./backrest/cache:/cache
       - ./backrest/tmp:/tmp
-      # Read-only Docker socket for discovery & event sync.
-      # Change `:ro` to `:rw` only if you enable Docker Stop/Pause lifecycle hooks.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       # Read-only access to Docker named volumes for zero-copy backups.
       - /var/lib/docker/volumes:/var/lib/docker/volumes:ro
       # Optional: expose host bind-mount trees so Backrest can read container bind mounts.
       # Backrest translates remapped destinations (e.g. /srv:/userdata:ro) automatically.
       - /srv:/srv:ro
+      # Dedicated writable target for restores (mount with nosuid,nodev on the host if possible).
+      - ./backrest/restore:/restore
     environment:
       - BACKREST_DATA=/data
       - BACKREST_CONFIG=/config/config.json
       - XDG_CACHE_HOME=/cache
       - TMPDIR=/tmp
+      - DOCKER_HOST=tcp://docker-socket-proxy:2375
+      - BACKREST_SECURITY_PROFILE=hardened
     ports:
-      - "9898:9898"
+      - "127.0.0.1:9898:9898"
     restart: unless-stopped
 ```
 
@@ -66,8 +90,8 @@ Supported actions:
 - `ACTION_STOP` / `ACTION_START` (with configurable `stop_timeout_seconds`, defaulting to 10s)
 - `ACTION_PAUSE` / `ACTION_UNPAUSE`
 
-::: warning Read-Write Socket Required for Lifecycle Hooks
-Built-in Docker lifecycle hooks send `POST` requests to stop, start, pause, or unpause containers. Make sure `/var/run/docker.sock` is mounted without `:ro` (read-write) if you add these hooks; discovery-only plans can keep `:ro`.
+::: warning Socket Access Required for Lifecycle Hooks
+Built-in Docker lifecycle hooks send `POST` requests to stop, start, pause, or unpause containers. This requires allowing `POST` requests through your socket proxy (for example `POST=1` + `ALLOW_STOP=1`, `ALLOW_START=1` in a filtering proxy, or direct socket access) and `BACKREST_SECURITY_ALLOW=docker_write` when using `BACKREST_SECURITY_PROFILE=hardened`. Keep `POST=0` when you only use container discovery and backups. Note that mounting `/var/run/docker.sock` directly with `:ro` does not prevent `POST` requests.
 :::
 
 Key safety and behavior details:
@@ -82,5 +106,5 @@ For databases such as PostgreSQL, MySQL/MariaDB, or Redis, `Stop / Start` hooks 
 
 ## Platform Notes
 
-- **Native Linux Hosts:** Works both when Backrest runs as a container (with `docker.sock:ro`, `/var/lib/docker/volumes:ro`, and bind-mount paths mounted `:ro`) and when Backrest runs natively on the host with permission to read the Docker socket and volume/bind directories.
+- **Native Linux Hosts:** Works both when Backrest runs as a container (with a filtering Docker socket proxy, `/var/lib/docker/volumes:ro`, and bind-mount paths mounted `:ro`) and when Backrest runs natively on the host with permission to read the Docker socket and volume/bind directories.
 - **Docker Desktop (macOS / Windows):** Containers run inside Docker Desktop's Linux VM, so named volumes inside `/var/lib/docker/volumes` are typically directly accessible only when Backrest itself runs as a container in Docker Desktop, or when data uses shared host bind mounts. Windows named pipes (`npipe:////./pipe/docker_engine`) are supported by default for native Windows installs, and `DOCKER_HOST` can override the endpoint (`tcp://`, `http://`, or `unix://`).

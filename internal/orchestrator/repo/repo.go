@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/internal/protoutil"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/google/shlex"
 	"go.uber.org/zap"
@@ -33,10 +35,11 @@ import (
 type RepoOrchestrator struct {
 	mu sync.Mutex
 
-	config     *v1.Config
-	repoConfig *v1.Repo
-	engine     Engine
-	repo       RepoClient
+	config         *v1.Config
+	repoConfig     *v1.Repo
+	engine         Engine
+	repo           RepoClient
+	securityPolicy *security.Policy
 }
 
 // ErrMissingRepoPassword is returned when a repository has no password source
@@ -194,13 +197,29 @@ func NewRepoOrchestrator(cfg *v1.Config, repoConfig *v1.Repo, resticPath string)
 
 // NewRepoOrchestratorWithEngine instantiates a RepoOrchestrator backed by the given engine and binary path.
 func NewRepoOrchestratorWithEngine(cfg *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
+	return NewRepoOrchestratorWithPolicy(cfg, repoConfig, engine, binPath, nil)
+}
+
+// NewRepoOrchestratorWithPolicy instantiates a RepoOrchestrator with optional security policy enforcement and sandboxing.
+func NewRepoOrchestratorWithPolicy(cfg *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string, policy *security.Policy) (*RepoOrchestrator, error) {
 	if cfg.Instance == "" {
 		return nil, errors.New("instance is a required field in the backrest config")
+	}
+
+	if policy != nil {
+		if err := policy.CheckRepo(repoConfig); err != nil {
+			return nil, err
+		}
 	}
 
 	expandedRepo, err := config.ExpandSecrets(repoConfig)
 	if err != nil {
 		return nil, fmt.Errorf("expand secrets for repo %q: %w", repoConfig.GetId(), err)
+	}
+	if policy != nil {
+		if err := policy.CheckRepo(expandedRepo); err != nil {
+			return nil, err
+		}
 	}
 
 	var client RepoClient
@@ -215,12 +234,16 @@ func NewRepoOrchestratorWithEngine(cfg *v1.Config, repoConfig *v1.Repo, engine E
 	if err != nil {
 		return nil, err
 	}
+	if policy != nil {
+		client = newSandboxedRepoClient(client, policy, engine, expandedRepo)
+	}
 
 	return &RepoOrchestrator{
-		config:     cfg,
-		repoConfig: repoConfig,
-		engine:     engine,
-		repo:       client,
+		config:         cfg,
+		repoConfig:     repoConfig,
+		engine:         engine,
+		repo:           client,
+		securityPolicy: policy,
 	}, nil
 }
 
@@ -248,6 +271,11 @@ func (r *RepoOrchestrator) Exists(ctx context.Context) error {
 func (r *RepoOrchestrator) ProbeSFTPStderr(ctx context.Context) (string, error) {
 	if r.engine == EngineRustic {
 		return "", nil
+	}
+	if r.securityPolicy != nil {
+		if err := r.securityPolicy.RequireCapability(security.CapSubprocessBackends, "SFTP probe requires external SSH subprocess execution"); err != nil {
+			return "", err
+		}
 	}
 	expandedRepo, err := config.ExpandSecrets(r.repoConfig)
 	if err != nil {
@@ -412,6 +440,17 @@ func (r *RepoOrchestrator) SnapshotsForPlan(ctx context.Context, plan *v1.Plan) 
 func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
 	l := r.logger(ctx)
 	l.Debug("repo orchestrator starting backup", zap.String("repo", r.repoConfig.Id))
+
+	if r.securityPolicy != nil {
+		for _, p := range paths {
+			if err := r.securityPolicy.CheckBackupPath(p); err != nil {
+				return nil, err
+			}
+		}
+		if err := r.securityPolicy.CheckBackupFlags(plan.GetBackupFlags()); err != nil {
+			return nil, err
+		}
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -597,6 +636,24 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 		target = platformutil.DenormalizeWindowsPath(target)
 	}
 
+	if r.securityPolicy != nil {
+		if err := r.securityPolicy.CheckWritablePath(target); err != nil {
+			return nil, err
+		}
+		if _, err := os.Lstat(target); err == nil {
+			return nil, fmt.Errorf("target directory %q already exists", target)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return nil, fmt.Errorf("create restore parent directory for %q: %w", target, err)
+		}
+		if err := os.Mkdir(target, 0755); err != nil {
+			if os.IsExist(err) {
+				return nil, fmt.Errorf("target directory %q already exists", target)
+			}
+			return nil, fmt.Errorf("create restore target %q: %w", target, err)
+		}
+	}
+
 	r.logger(ctx).Debug("restore snapshot", zap.String("snapshot", snapshotId), zap.String("target", target))
 
 	var opts []Option
@@ -609,6 +666,9 @@ func (r *RepoOrchestrator) Restore(ctx context.Context, snapshotId string, snaps
 		}
 	}, opts...)
 	if err != nil {
+		if r.securityPolicy != nil {
+			_ = os.Remove(target)
+		}
 		return nil, fmt.Errorf("restore snapshot %q for repo %v: %w", snapshotId, r.repoConfig.Id, err)
 	}
 
@@ -681,6 +741,12 @@ func (r *RepoOrchestrator) AddTags(ctx context.Context, snapshotIDs []string, ta
 // RunCommand runs a command in the repo's environment.
 // NOTE: this function does not lock the repo.
 func (r *RepoOrchestrator) RunCommand(ctx context.Context, command string, writer io.Writer) error {
+	if r.securityPolicy != nil {
+		if err := r.securityPolicy.RequireCapability(security.CapRunCommand, fmt.Sprintf("run command is disabled by security profile %q", r.securityPolicy.Profile())); err != nil {
+			return err
+		}
+	}
+
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 

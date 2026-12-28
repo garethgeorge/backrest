@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
@@ -19,6 +20,7 @@ type testTaskRunner struct {
 	// Configurable for Run() testing
 	orchestrator       RepoOrchestrator
 	backupPathResolver BackupPathResolver
+	planPausedUntil    map[string]time.Time
 	hookCalls       []hookCall
 	scheduledTasks  []scheduledTaskCall
 	onExecuteHooks  func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
@@ -138,6 +140,10 @@ func (t *testTaskRunner) ScheduleTask(task Task, priority int) error {
 
 func (t *testTaskRunner) Config() *v1.Config {
 	return t.config
+}
+
+func (t *testTaskRunner) PlanPausedUntil(planID string) time.Time {
+	return t.planPausedUntil[planID]
 }
 
 func (t *testTaskRunner) Logger(ctx context.Context) *zap.Logger {

@@ -35,6 +35,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -59,6 +60,7 @@ type BackrestHandler struct {
 	logStore         *logstore.LogStore
 	peerStateManager syncapi.PeerStateManager
 	dockerProvider   DockerProvider
+	securityPolicy   *security.Policy
 }
 
 var _ v1connect.BackrestHandler = &BackrestHandler{}
@@ -71,6 +73,20 @@ func WithDockerProvider(p DockerProvider) HandlerOption {
 	return func(s *BackrestHandler) {
 		s.dockerProvider = p
 	}
+}
+
+// WithSecurityPolicy attaches a security Policy enforced by BackrestHandler.
+func WithSecurityPolicy(p *security.Policy) HandlerOption {
+	return func(s *BackrestHandler) {
+		s.securityPolicy = p
+	}
+}
+
+func (s *BackrestHandler) policy() *security.Policy {
+	if s.securityPolicy != nil {
+		return s.securityPolicy
+	}
+	return security.PermissivePolicy()
 }
 
 func NewBackrestHandler(config config.ConfigStore, peerStateManager syncapi.PeerStateManager, orchestrator *orchestrator.Orchestrator, oplog *oplog.OpLog, logStore *logstore.LogStore, opts ...HandlerOption) *BackrestHandler {
@@ -100,6 +116,9 @@ func mapConfigError(err error) error {
 	if errors.Is(err, config.ErrConfigValidation) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
+	if errors.Is(err, security.ErrPolicyViolation) {
+		return connect.NewError(connect.CodePermissionDenied, err)
+	}
 	return err
 }
 
@@ -112,6 +131,7 @@ func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Requ
 		resp = repo.NewEngineRegistry().Capabilities()
 	}
 	resp.ConfigReadOnly = config.IsReadOnly(s.config)
+	resp.Security = s.policy().ToProto()
 	return connect.NewResponse(resp), nil
 }
 
@@ -133,6 +153,9 @@ func (s *BackrestHandler) SetConfig(ctx context.Context, req *connect.Request[v1
 		rehydrated, err := config.RehydrateNetworkSanitizedConfig(req.Msg, cfg)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("rehydrate secrets: %w", err))
+		}
+		if err := s.policy().CheckConfigMutation(cfg, rehydrated); err != nil {
+			return nil, connect.NewError(connect.CodePermissionDenied, err)
 		}
 		rehydrated.Modno++
 		return rehydrated, nil
@@ -180,6 +203,9 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 			if errors.Is(err, repo.ErrEngineNotAvailable) {
 				return nil, nil, nil, connect.NewError(connect.CodeFailedPrecondition, err)
 			}
+			if errors.Is(err, security.ErrPolicyViolation) {
+				return nil, nil, nil, connect.NewError(connect.CodePermissionDenied, err)
+			}
 			return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
 		}
 		return cfg, oldRepo, orch, nil
@@ -201,8 +227,11 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 		}
 	}
 
-	orch, err = repo.NewRepoOrchestratorWithEngine(cfg, r, engine, bin)
+	orch, err = repo.NewRepoOrchestratorWithPolicy(cfg, r, engine, bin, s.securityPolicy)
 	if err != nil {
+		if errors.Is(err, security.ErrPolicyViolation) {
+			return nil, nil, nil, connect.NewError(connect.CodePermissionDenied, err)
+		}
 		return nil, nil, nil, fmt.Errorf("failed to configure repo: %w", err)
 	}
 
@@ -212,6 +241,9 @@ func (s *BackrestHandler) cloneConfigWithRepo(r *v1.Repo) (cfg *v1.Config, oldRe
 func (s *BackrestHandler) CheckRepoExists(ctx context.Context, req *connect.Request[v1.CheckRepoExistsRequest]) (*connect.Response[v1.CheckRepoExistsResponse], error) {
 	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
+	}
+	if err := s.policy().CheckRepo(req.Msg.GetRepo()); err != nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, err)
 	}
 	repoCfg := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
 	if repoCfg.Guid == "" && !repoCfg.AutoInitialize {
@@ -325,6 +357,9 @@ func isSFTPStartupError(err error) bool {
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
 	if req.Msg.GetRepo() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
+	}
+	if err := s.policy().CheckRepo(req.Msg.GetRepo()); err != nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, err)
 	}
 	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
 
@@ -813,18 +848,18 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 	priority := tasks.TaskPriorityInteractive
 	switch req.Msg.Task {
 	case v1.DoRepoTaskRequest_TASK_CHECK:
-		task = tasks.NewCheckTask(repo, tasks.PlanForSystemTasks, true)
+		task = tasks.NewOneoffCheckTask(repo, tasks.PlanForSystemTasks)
 	case v1.DoRepoTaskRequest_TASK_PRUNE:
-		task = tasks.NewPruneTask(repo, tasks.PlanForSystemTasks, true)
+		task = tasks.NewOneoffPruneTask(repo, tasks.PlanForSystemTasks)
 		priority |= tasks.TaskPriorityPrune
 	case v1.DoRepoTaskRequest_TASK_FORGET:
 		if repo.GetForgetPolicy() == nil {
 			return nil, fmt.Errorf("repo %q has no forget policy configured", req.Msg.RepoId)
 		}
-		task = tasks.NewScheduledForgetTask(repo, tasks.PlanForSystemTasks, true)
+		task = tasks.NewOneoffRepoForgetTask(repo, tasks.PlanForSystemTasks)
 		priority |= tasks.TaskPriorityForget
 	case v1.DoRepoTaskRequest_TASK_STATS:
-		task = tasks.NewStatsTask(repo, tasks.PlanForSystemTasks, true)
+		task = tasks.NewOneoffStatsTask(repo, tasks.PlanForSystemTasks)
 		priority |= tasks.TaskPriorityStats
 	case v1.DoRepoTaskRequest_TASK_INDEX_SNAPSHOTS:
 		task = tasks.NewOneoffIndexSnapshotsTask(repo, time.Now())
@@ -889,11 +924,15 @@ func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.R
 	req.Msg.Target = target
 	req.Msg.Path = strings.TrimSpace(req.Msg.Path)
 
+	if err := s.policy().CheckWritablePath(req.Msg.Target); err != nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, err)
+	}
+
 	if req.Msg.Path == "" {
 		req.Msg.Path = "/"
 	}
-	// prevent restoring to a directory that already exists
-	if _, err := os.Stat(req.Msg.Target); err == nil {
+	// prevent restoring to a file, directory, or symlink that already exists
+	if _, err := os.Lstat(req.Msg.Target); err == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("target directory %q already exists", req.Msg.Target))
 	}
 
@@ -911,6 +950,9 @@ func (s *BackrestHandler) Restore(ctx context.Context, req *connect.Request[v1.R
 }
 
 func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v1.RunCommandRequest]) (*connect.Response[v1.RunCommandResponse], error) {
+	if !s.policy().Allows(security.CapRunCommand) {
+		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("run command is disabled by security profile %q", s.policy().Profile()))
+	}
 	cfg, err := s.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config: %w", err)
@@ -1095,6 +1137,10 @@ func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Reque
 }
 
 func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
+	pol := s.policy()
+	if !pol.AllowsBrowseDir(path.Msg.Value) {
+		return connect.NewResponse(&types.StringList{}), nil
+	}
 	ents, err := os.ReadDir(path.Msg.Value)
 	if errors.Is(err, os.ErrNotExist) {
 		return connect.NewResponse(&types.StringList{}), nil
@@ -1104,7 +1150,9 @@ func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Re
 
 	var paths []string
 	for _, ent := range ents {
-		paths = append(paths, ent.Name())
+		if pol.AllowsBrowseEntry(filepath.Join(path.Msg.Value, ent.Name())) {
+			paths = append(paths, ent.Name())
+		}
 	}
 
 	return connect.NewResponse(&types.StringList{Values: paths}), nil
@@ -1177,7 +1225,7 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 }
 
 func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
-	if s.dockerProvider == nil {
+	if !s.policy().Allows(security.CapDockerRead) || s.dockerProvider == nil {
 		return connect.NewResponse(&v1.ListDockerContainersResponse{
 			Available: false,
 		}), nil

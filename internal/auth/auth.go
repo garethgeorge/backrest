@@ -1,9 +1,14 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -58,19 +63,66 @@ func (a *Authenticator) Login(username, password string) (*v1.User, error) {
 	return nil, ErrUserNotFound
 }
 
+type authClaims struct {
+	jwt.RegisteredClaims
+	PasswordHash string `json:"pwh,omitempty"`
+}
+
+func (a *Authenticator) passwordFingerprint(user *v1.User) (string, error) {
+	expandedUser, err := config.ExpandSecrets(user)
+	if err != nil {
+		return "", fmt.Errorf("expand password: %w", err)
+	}
+	mac := hmac.New(sha256.New, a.key)
+	mac.Write([]byte("pwh:"))
+	mac.Write([]byte(expandedUser.GetPasswordBcrypt()))
+	return hex.EncodeToString(mac.Sum(nil)[:16]), nil
+}
+
+// IsSetupOrAuthenticated reports whether the caller is allowed to invoke
+// authenticated setup endpoints (such as HashPassword): true when auth is
+// disabled or has no configured users yet, or when headers carry valid Basic
+// Auth or a valid Bearer JWT.
+func (a *Authenticator) IsSetupOrAuthenticated(headers http.Header) (bool, error) {
+	cfg, err := a.config.Get()
+	if err != nil {
+		return false, fmt.Errorf("get config: %w", err)
+	}
+	authCfg := cfg.GetAuth()
+	if authCfg == nil || authCfg.GetDisabled() || len(authCfg.GetUsers()) == 0 {
+		return true, nil
+	}
+
+	if headers != nil {
+		req := &http.Request{Header: headers}
+		if username, password, ok := req.BasicAuth(); ok {
+			if _, err := a.Login(username, password); err == nil {
+				return true, nil
+			}
+		}
+		if token, err := ParseBearerToken(headers.Get("Authorization")); err == nil {
+			if _, err := a.VerifyJWT(token); err == nil {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
-	config, err := a.config.Get()
+	cfg, err := a.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("get config: %w", err)
 	}
-	auth := config.GetAuth()
-	if auth == nil {
+	authCfg := cfg.GetAuth()
+	if authCfg == nil {
 		return nil, fmt.Errorf("auth config not set")
 	}
 
-	t, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
+	var claims authClaims
+	t, err := jwt.ParseWithClaims(token, &claims, func(t *jwt.Token) (interface{}, error) {
 		return a.key, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 
 	if err != nil {
 		return nil, fmt.Errorf("parse token: %w", err)
@@ -79,13 +131,20 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 		return nil, fmt.Errorf("invalid token")
 	}
 
-	subject, err := t.Claims.GetSubject()
+	subject, err := claims.GetSubject()
 	if err != nil {
 		return nil, fmt.Errorf("get subject: %w", err)
 	}
 
-	for _, user := range auth.GetUsers() {
+	for _, user := range authCfg.GetUsers() {
 		if user.Name == subject {
+			expected, err := a.passwordFingerprint(user)
+			if err != nil {
+				return nil, fmt.Errorf("verify password binding: %w", err)
+			}
+			if claims.PasswordHash == "" || subtle.ConstantTimeCompare([]byte(claims.PasswordHash), []byte(expected)) != 1 {
+				return nil, fmt.Errorf("invalid token: credentials changed")
+			}
 			return user, nil
 		}
 	}
@@ -94,9 +153,20 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 }
 
 func (a *Authenticator) CreateJWT(user *v1.User) (string, error) {
-	claims := &jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
-		Subject:   user.Name,
+	if user == nil {
+		return "", errors.New("user is required")
+	}
+	pwh, err := a.passwordFingerprint(user)
+	if err != nil {
+		return "", fmt.Errorf("password fingerprint: %w", err)
+	}
+
+	claims := &authClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
+			Subject:   user.Name,
+		},
+		PasswordHash: pwh,
 	}
 
 	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

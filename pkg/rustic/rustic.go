@@ -39,6 +39,12 @@ func getEmptyProfilePath() (string, error) {
 	return emptyProfilePath, emptyProfileErr
 }
 
+// EmptyProfilePath returns the path to the process-wide empty rustic TOML
+// profile used to isolate rustic from user/system rustic.toml files.
+func EmptyProfilePath() (string, error) {
+	return getEmptyProfilePath()
+}
+
 // Repo wraps the rustic CLI for a specific repository URI and configuration.
 type Repo struct {
 	cmd string

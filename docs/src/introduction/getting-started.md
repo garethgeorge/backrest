@@ -101,6 +101,10 @@ Click **"Add Repo"** to configure your backup storage location. You can either c
 Once you've saved the repository, navigate to the Repository View and click **"Index Snapshots"** to import any previous backups. Backrest will also automatically index snapshots the first time a backup plan runs successfully.
 :::
 
+::: tip Protecting Backups Against Ransomware / Compromise
+If this host or your Backrest credentials are compromised, anyone with delete-capable repository credentials can run `forget --prune`. To prevent backup deletion, configure append-only storage on your repository backend (such as `rest-server --append-only` or S3/B2 Object Lock) and perform pruning from a separate trusted host.
+:::
+
 ### 3. Backup Plan Configuration
 
 Create a backup plan by clicking **"Add Plan"** and configuring these settings:

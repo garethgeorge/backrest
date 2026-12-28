@@ -9,8 +9,8 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/secret"
+	"github.com/garethgeorge/backrest/internal/security"
 	"go.uber.org/zap"
 )
 
@@ -20,7 +20,7 @@ func (discordHandler) Name() string {
 	return "discord"
 }
 
-func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	payload, err := hookutil.RenderTemplateOrDefault(h.GetActionDiscord().GetTemplate(), hookutil.DefaultTemplate, vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
@@ -33,7 +33,7 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 	}
 	redactedURL := secret.RedactForLog(rawURL, webhookURL)
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 	l.Sugar().Infof("Sending discord message to %s", redactedURL)
 	l.Debug("Sending discord message", zap.String("payload", payload))
 
@@ -56,6 +56,10 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 
 func (discordHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionDiscord{})
+}
+
+func (discordHandler) RequiredCapability() security.Capability {
+	return security.CapNotificationHooks
 }
 
 func init() {

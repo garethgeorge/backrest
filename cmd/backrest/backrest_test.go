@@ -14,6 +14,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
+	"github.com/garethgeorge/backrest/internal/security"
 	"github.com/ncruces/go-sqlite3"
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
@@ -365,4 +366,71 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("newAppConfigManager without external config error = %v, want ErrExternalConfigRequired", err)
 		}
 	})
+}
+
+func TestSecurityPolicyStoreAndHardenedHint(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	userData := filepath.Join(dir, "userdata")
+	if err := os.MkdirAll(userData, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"version":7,"instance":"std-box","auth":{"disabled":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(env.EnvVarExternalConfigPath, "")
+	t.Setenv(env.EnvVarConfigPath, cfgPath)
+	t.Setenv(env.EnvVarDataDir, filepath.Join(dir, "data"))
+	t.Setenv(env.EnvVarSecurityProfile, "")
+	t.Setenv(env.EnvVarSecurityAllow, "")
+	t.Setenv(env.EnvVarSecurityDeny, "")
+
+	pol, err := security.NewPolicy(security.Config{
+		Profile:      "hardened",
+		AllowedPaths: []string{userData},
+		DetectMounts: func() (bool, []security.MountRoot, error) { return false, nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := newAppConfigManagerWithSecurity(pol)
+	if err != nil {
+		t.Fatalf("newAppConfigManagerWithSecurity: %v", err)
+	}
+	if err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		c.Repos = append(c.Repos, &v1.Repo{
+			Id:       "bad-sftp",
+			Guid:     strings.Repeat("a", 64),
+			Uri:      "sftp:user@host:/repo",
+			Password: "pw",
+		})
+		return c, nil
+	}); !errors.Is(err, security.ErrPolicyViolation) {
+		t.Fatalf("expected ErrPolicyViolation writing sftp repo through secured ConfigManager, got %v", err)
+	}
+
+	compatCfg := &v1.Config{
+		Instance: "hint-box",
+		Repos: []*v1.Repo{
+			{Id: "s3", Uri: "s3:https://s3.example.com/b", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{Id: "p1", Repo: "s3", Paths: []string{userData}},
+		},
+	}
+	if !maybeHintHardenedProfile(compatCfg, []string{filepath.Join(dir, "data")}) {
+		t.Fatal("expected compatible config to trigger hardened hint when profile is unset")
+	}
+
+	incompatCfg := &v1.Config{
+		Instance: "nohint-box",
+		Repos: []*v1.Repo{
+			{Id: "sftp", Uri: "sftp:user@host:/repo"},
+		},
+	}
+	if maybeHintHardenedProfile(incompatCfg, []string{filepath.Join(dir, "data")}) {
+		t.Fatal("expected sftp config not to trigger hardened hint")
+	}
 }

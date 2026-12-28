@@ -9,7 +9,7 @@ import (
 )
 
 // FlowIDForSnapshotID returns the flow ID associated with the backup task that created snapshot ID or 0 if not found.
-func FlowIDForSnapshotID(runner TaskRunner, repoGUID string, snapshotID string) (int64, error) {
+func FlowIDForSnapshotID(runner ScheduleContext, repoGUID string, snapshotID string) (int64, error) {
 	var flowID int64
 	if err := runner.QueryOperations(oplog.Query{SnapshotID: &snapshotID}, func(op *v1.Operation) error {
 		if op.RepoGuid != repoGUID {

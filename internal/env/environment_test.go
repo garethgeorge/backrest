@@ -2,6 +2,7 @@ package env
 
 import (
 	"flag"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -258,6 +259,61 @@ func TestExternalConfigPathEnv(t *testing.T) {
 		t.Cleanup(func() { *flagExternalConfigPath = orig })
 		if got := ExternalConfigPath(); got != "/flag/ext.json" {
 			t.Fatalf("ExternalConfigPath() = %q, want /flag/ext.json", got)
+		}
+	})
+}
+
+func TestSecurityEnvAndFlags(t *testing.T) {
+	t.Run("reads env vars and splits comma lists", func(t *testing.T) {
+		t.Setenv(EnvVarSecurityProfile, "hardened")
+		t.Setenv(EnvVarSecurityAllow, " docker_write , file_secrets ")
+		t.Setenv(EnvVarSecurityDeny, "command_hooks")
+		t.Setenv(EnvVarAllowedPaths, "/userdata, /media")
+		t.Setenv(EnvVarWritablePaths, "/restore")
+		t.Setenv(EnvVarDeniedPaths, "/userdata/private")
+		t.Setenv(EnvVarSecretDirs, "/etc/secrets, /run/custom")
+
+		if got := SecurityProfile(); got != "hardened" {
+			t.Fatalf("SecurityProfile() = %q, want hardened", got)
+		}
+		if got := SecurityAllow(); !reflect.DeepEqual(got, []string{"docker_write", "file_secrets"}) {
+			t.Fatalf("SecurityAllow() = %v", got)
+		}
+		if got := SecurityDeny(); !reflect.DeepEqual(got, []string{"command_hooks"}) {
+			t.Fatalf("SecurityDeny() = %v", got)
+		}
+		if got := AllowedPaths(); !reflect.DeepEqual(got, []string{"/userdata", "/media"}) {
+			t.Fatalf("AllowedPaths() = %v", got)
+		}
+		if got := WritablePaths(); !reflect.DeepEqual(got, []string{"/restore"}) {
+			t.Fatalf("WritablePaths() = %v", got)
+		}
+		if got := DeniedPaths(); !reflect.DeepEqual(got, []string{"/userdata/private"}) {
+			t.Fatalf("DeniedPaths() = %v", got)
+		}
+		if got := SecretDirs(); !reflect.DeepEqual(got, []string{"/etc/secrets", "/run/custom"}) {
+			t.Fatalf("SecretDirs() = %v", got)
+		}
+	})
+
+	t.Run("flags override env vars", func(t *testing.T) {
+		t.Setenv(EnvVarSecurityProfile, "hardened")
+		t.Setenv(EnvVarWritablePaths, "/env-restore")
+
+		origProf := *flagSecurityProfile
+		origWritable := *flagWritablePaths
+		*flagSecurityProfile = "strict"
+		*flagWritablePaths = "/flag-restore"
+		t.Cleanup(func() {
+			*flagSecurityProfile = origProf
+			*flagWritablePaths = origWritable
+		})
+
+		if got := SecurityProfile(); got != "strict" {
+			t.Fatalf("SecurityProfile() = %q, want strict", got)
+		}
+		if got := WritablePaths(); !reflect.DeepEqual(got, []string{"/flag-restore"}) {
+			t.Fatalf("WritablePaths() = %v, want [/flag-restore]", got)
 		}
 	})
 }

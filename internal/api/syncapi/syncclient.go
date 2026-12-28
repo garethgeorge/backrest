@@ -804,10 +804,16 @@ func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *
 			// Permission check: accept if we have RECEIVE_SHARED_REPOS and the repo
 			// is either new or already owned by this peer; otherwise require scoped write perms.
 			isNewOrOwnedByPeer := idx < 0 || cfg.Repos[idx].GetOriginInstanceId() == c.peer.InstanceId
-			allowed := (isNewOrOwnedByPeer && c.permissions.HasPermissionType(permissions.PermsCanReceiveSharedRepos...)) ||
-				c.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanWriteConfiguration...)
-			if !allowed {
+			canWriteConfig := c.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanWriteConfiguration...)
+			canReceiveShared := isNewOrOwnedByPeer && c.permissions.HasPermissionType(permissions.PermsCanReceiveSharedRepos...)
+			if !canWriteConfig && !canReceiveShared {
 				return nil, NewSyncErrorAuth(fmt.Errorf("peer %q is not allowed to update repo %q", c.peer.InstanceId, repo.Id))
+			}
+			if !canWriteConfig {
+				// Strip hooks from shared repos so a peer with RECEIVE_SHARED_REPOS cannot inject command/webhook hooks.
+				repo = proto.Clone(repo).(*v1.Repo)
+				repo.Hooks = nil
+				repo.OriginInstanceId = c.peer.InstanceId
 			}
 
 			if idx >= 0 {

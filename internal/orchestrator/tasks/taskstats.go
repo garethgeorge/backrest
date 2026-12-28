@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -12,11 +13,19 @@ import (
 
 type StatsTask struct {
 	BaseTask
-	force  bool
-	didRun bool
 }
 
-func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
+type RateLimitedStatsTask struct {
+	*StatsTask
+	ran atomic.Bool
+}
+
+var (
+	_ Task          = &StatsTask{}
+	_ RecurringTask = &RateLimitedStatsTask{}
+)
+
+func NewOneoffStatsTask(repo *v1.Repo, planID string) Task {
 	return &StatsTask{
 		BaseTask: BaseTask{
 			TaskType:   TaskTypeStats,
@@ -24,65 +33,62 @@ func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 			TaskRepo:   repo,
 			TaskPlanID: planID,
 		},
-		force: force,
 	}
 }
 
-func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
-		return ScheduledTask{
-			RunAt: now,
-			Op: &v1.Operation{
-				Op: &v1.Operation_OperationStats{},
+func NewRateLimitedStatsTask(repo *v1.Repo, planID string) RecurringTask {
+	return &RateLimitedStatsTask{
+		StatsTask: &StatsTask{
+			BaseTask: BaseTask{
+				TaskType:   TaskTypeStats,
+				TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
+				TaskRepo:   repo,
+				TaskPlanID: planID,
 			},
-		}, nil
+		},
+	}
+}
+
+func (t *StatsTask) NewOperation() *v1.Operation {
+	return &v1.Operation{
+		Op: &v1.Operation_OperationStats{},
+	}
+}
+
+func (t *RateLimitedStatsTask) NextRun(now time.Time, sc ScheduleContext) (time.Time, error) {
+	if t.ran.Load() {
+		return time.Time{}, nil
 	}
 
-	// check last stats time
-	var lastRan time.Time
-	if err := runner.QueryOperations(oplog.Query{}.
-		SetInstanceID(runner.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
-		SetRepoGUID(t.Repo().GetGuid()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-			return nil
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationStats); ok && op.UnixTimeEndMs != 0 {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		return nil
-	}); err != nil {
-		return NeverScheduledTask, fmt.Errorf("finding last check run time: %w", err)
+	lastRan, err := findLastCompletedOpTime(sc, oplog.Query{}.
+		SetInstanceID(sc.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
+		SetRepoGUID(t.Repo().GetGuid()),
+		func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationStats); return ok },
+	)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("finding last stats run time: %w", err)
 	}
 
 	// Runs at most once per day.
-	if time.Since(lastRan) < 24*time.Hour {
-		return NeverScheduledTask, nil
+	if !lastRan.IsZero() && now.Sub(lastRan) < 24*time.Hour {
+		return time.Time{}, nil
 	}
-	return ScheduledTask{
-		RunAt: now,
-		Op: &v1.Operation{
-			Op: &v1.Operation_OperationStats{},
-		},
-	}, nil
+	return now, nil
 }
 
-func (t *StatsTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := NotifyError(ctx, runner, st.Task.Name(), statsHelper(ctx, st, runner)); err != nil {
+func (t *RateLimitedStatsTask) Run(ctx context.Context, op *v1.Operation, runner TaskRunner) error {
+	defer t.ran.Store(true)
+	return t.StatsTask.Run(ctx, op, runner)
+}
+
+func (t *StatsTask) Run(ctx context.Context, op *v1.Operation, runner TaskRunner) error {
+	if err := NotifyError(ctx, runner, t.Name(), statsHelper(ctx, t, op, runner)); err != nil {
 		return err
 	}
-
 	return nil
 }
 
-func statsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-	t := st.Task
-
+func statsHelper(ctx context.Context, t Task, op *v1.Operation, taskRunner TaskRunner) error {
 	repo, err := taskRunner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
 		return fmt.Errorf("get repo %q: %w", t.RepoID(), err)
@@ -95,7 +101,6 @@ func statsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) e
 
 	metric.GetRegistry().RecordRepoStats(t.RepoID(), stats.GetTotalSize(), stats.GetTotalUncompressedSize(), stats.GetSnapshotCount())
 
-	op := st.Op
 	op.Op = &v1.Operation_OperationStats{
 		OperationStats: &v1.OperationStats{
 			Stats: stats,

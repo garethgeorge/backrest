@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -19,23 +18,32 @@ import (
 
 var maxBackupErrorHistoryLength = 20 // arbitrary limit on the number of file read errors recorded in a backup operation to prevent it from growing too large.
 
-// BackupTask is a scheduled backup operation.
+// BackupTask is a one-off backup operation.
 type BackupTask struct {
 	BaseTask
-	force  bool
+	runAt  time.Time
 	dryRun bool
-	didRun bool
 }
 
-var _ Task = &BackupTask{}
+// ScheduledBackupTask is a recurring backup operation driven by the plan's schedule.
+type ScheduledBackupTask struct {
+	*BackupTask
+}
 
-func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
-	return &BackupTask{
-		BaseTask: BaseTask{
-			TaskType:   TaskTypeBackup,
-			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
-			TaskRepo:   repo,
-			TaskPlanID: plan.Id,
+var (
+	_ Task          = &BackupTask{}
+	_ RecurringTask = &ScheduledBackupTask{}
+)
+
+func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *ScheduledBackupTask {
+	return &ScheduledBackupTask{
+		BackupTask: &BackupTask{
+			BaseTask: BaseTask{
+				TaskType:   TaskTypeBackup,
+				TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
+				TaskRepo:   repo,
+				TaskPlanID: plan.Id,
+			},
 		},
 	}
 }
@@ -48,95 +56,77 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
 		},
-		force:  true,
+		runAt:  at,
 		dryRun: dryRun,
 	}
 }
 
-func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
-		return ScheduledTask{
-			RunAt: now,
-			Op: &v1.Operation{
-				Op: &v1.Operation_OperationBackup{
-					OperationBackup: &v1.OperationBackup{
-						DryRun: t.dryRun,
-					},
-				},
-			},
-		}, nil
-	}
+// ScheduledAt returns the requested run time for a one-off backup task.
+func (t *BackupTask) ScheduledAt() time.Time {
+	return t.runAt
+}
 
-	plan, err := runner.GetPlan(t.PlanID())
+func (t *BackupTask) NewOperation() *v1.Operation {
+	return &v1.Operation{
+		Op: &v1.Operation_OperationBackup{
+			OperationBackup: &v1.OperationBackup{
+				DryRun: t.dryRun,
+			},
+		},
+	}
+}
+
+func (t *ScheduledBackupTask) NextRun(now time.Time, sc ScheduleContext) (time.Time, error) {
+	plan, err := sc.GetPlan(t.PlanID())
 	if err != nil {
-		return NeverScheduledTask, err
+		return time.Time{}, err
 	}
 
 	if plan.Schedule == nil {
-		return NeverScheduledTask, nil
+		return time.Time{}, nil
 	}
 
-	var lastRan time.Time
-	if err := runner.QueryOperations(oplog.Query{}.
-		SetInstanceID(runner.InstanceID()).
+	lastRan, err := findLastCompletedOpTime(sc, oplog.Query{}.
+		SetInstanceID(sc.InstanceID()).
 		SetRepoGUID(t.Repo().GetGuid()).
-		SetPlanID(t.PlanID()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-			return nil
-		}
-		if backup, ok := op.Op.(*v1.Operation_OperationBackup); ok && op.UnixTimeEndMs != 0 && !backup.OperationBackup.DryRun {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		return nil
-	}); err != nil {
-		return NeverScheduledTask, fmt.Errorf("finding last backup run time: %w", err)
-	} else if lastRan.IsZero() {
-		lastRan = time.Now()
+		SetPlanID(t.PlanID()),
+		func(op *v1.Operation) bool {
+			backup, ok := op.Op.(*v1.Operation_OperationBackup)
+			return ok && !backup.OperationBackup.DryRun
+		},
+	)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("finding last backup run time: %w", err)
+	}
+	if lastRan.IsZero() {
+		lastRan = now
 	}
 
 	nextRun, err := protoutil.ResolveSchedule(plan.Schedule, lastRan, now)
 	if errors.Is(err, protoutil.ErrScheduleDisabled) {
-		return NeverScheduledTask, nil
+		return time.Time{}, nil
 	} else if err != nil {
-		return NeverScheduledTask, fmt.Errorf("resolving schedule: %w", err)
+		return time.Time{}, fmt.Errorf("resolving schedule: %w", err)
 	}
 
-	if pauseProvider, ok := runner.(PlanPauseProvider); ok {
-		if pausedUntil := pauseProvider.PlanPausedUntil(t.PlanID()); pausedUntil.After(nextRun) {
-			if _, isCron := plan.Schedule.GetSchedule().(*v1.Schedule_Cron); isCron && plan.Schedule.GetClock() != v1.Schedule_CLOCK_LAST_RUN_TIME {
-				nextRun, err = protoutil.ResolveSchedule(plan.Schedule, lastRan, pausedUntil)
-				if err != nil {
-					return NeverScheduledTask, fmt.Errorf("resolving schedule after pause: %w", err)
-				}
-			} else {
-				nextRun = pausedUntil
+	if pausedUntil := sc.PlanPausedUntil(t.PlanID()); pausedUntil.After(nextRun) {
+		if _, isCron := plan.Schedule.GetSchedule().(*v1.Schedule_Cron); isCron && plan.Schedule.GetClock() != v1.Schedule_CLOCK_LAST_RUN_TIME {
+			nextRun, err = protoutil.ResolveSchedule(plan.Schedule, lastRan, pausedUntil)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("resolving schedule after pause: %w", err)
 			}
+		} else {
+			nextRun = pausedUntil
 		}
 	}
 
-	return ScheduledTask{
-		RunAt: nextRun,
-		Op: &v1.Operation{
-			Op: &v1.Operation_OperationBackup{
-				OperationBackup: &v1.OperationBackup{
-					DryRun: t.dryRun,
-				},
-			},
-		},
-	}, nil
+	return nextRun, nil
 }
 
-func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+func (t *BackupTask) Run(ctx context.Context, op *v1.Operation, runner TaskRunner) error {
 	l := runner.Logger(ctx)
 
 	startTime := time.Now()
-	op := st.Op
 	backupOp := &v1.Operation_OperationBackup{
 		OperationBackup: &v1.OperationBackup{
 			DryRun: t.dryRun,
@@ -184,12 +174,15 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(fmt.Errorf("resolve backup paths: %w", err), HookVars{})
 	}
 
-	var sendWg sync.WaitGroup
-	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
+	updater := newDebouncedOpUpdater(time.Second, func() error {
+		return runner.UpdateOperation(op)
+	}, func(err error) {
+		l.Sugar().Errorf("failed to update oplog with progress for backup: %v", err)
+	})
 	var lastFiles []string
 	fileErrorCount := 0
 	summary, err := repo.Backup(ctx, plan, paths, t.dryRun, func(entry *restic.BackupProgressEntry) {
-		sendWg.Wait()
+		updater.BeforeMutate()
 		if entry.MessageType == "status" {
 			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
 			if len(entry.CurrentFiles) == 0 {
@@ -218,20 +211,9 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 			zap.S().Warnf("unexpected message type %q in backup progress entry", entry.MessageType)
 		}
 
-		if time.Since(lastSent) <= 1000*time.Millisecond {
-			return
-		}
-		lastSent = time.Now()
-
-		sendWg.Add(1)
-		go func() {
-			if err := runner.UpdateOperation(op); err != nil {
-				l.Sugar().Errorf("failed to update oplog with progress for backup: %v", err)
-			}
-			sendWg.Done()
-		}()
+		updater.MaybeFlush()
 	})
-	sendWg.Wait()
+	updater.Wait()
 
 	if summary == nil {
 		summary = &restic.BackupProgressEntry{}

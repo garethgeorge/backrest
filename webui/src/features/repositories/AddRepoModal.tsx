@@ -876,6 +876,15 @@ export const AddRepoModal = ({
                     </StatusBanner>
                   ) : null;
                 })()}
+
+                {!template && (
+                  <StatusBanner
+                    status="info"
+                    data-testid="add-repo-append-only-tip"
+                  >
+                    <CText>{m.add_repo_modal_tip_append_only()}</CText>
+                  </StatusBanner>
+                )}
               </Stack>
             </SectionCard>
           </TwoPaneSection>
