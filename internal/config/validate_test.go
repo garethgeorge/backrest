@@ -716,3 +716,114 @@ func TestValidateDockerPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateInstanceIDsAndGenericIDs(t *testing.T) {
+	t.Parallel()
+
+	id, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	tests := []struct {
+		name    string
+		cfg     *v1.Config
+		wantErr bool
+	}{
+		{
+			name: "instance ID with spaces is accepted",
+			cfg: &v1.Config{
+				Instance: "Unraid Backrest Server",
+			},
+		},
+		{
+			name: "multihost peer instance IDs with spaces are accepted",
+			cfg: &v1.Config{
+				Instance: "Primary Backup Server",
+				Multihost: &v1.Multihost{
+					Identity: id,
+					AuthorizedClients: []*v1.Multihost_Peer{
+						{InstanceId: "Office Desktop Client", Keyid: clientKey.Keyid},
+					},
+					KnownHosts: []*v1.Multihost_Peer{
+						{InstanceId: "Offsite Storage Host", Keyid: hostKey.Keyid, InstanceUrl: "http://offsite:9898"},
+					},
+				},
+			},
+		},
+		{
+			name: "whitespace-only instance ID is rejected",
+			cfg: &v1.Config{
+				Instance: "   ",
+			},
+			wantErr: true,
+		},
+		{
+			name: "instance ID with tab is rejected",
+			cfg: &v1.Config{
+				Instance: "Server\t1",
+			},
+			wantErr: true,
+		},
+		{
+			name: "instance ID with comma is rejected",
+			cfg: &v1.Config{
+				Instance: "Server,1",
+			},
+			wantErr: true,
+		},
+		{
+			name: "repo ID with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Repos: []*v1.Repo{
+					{Id: "my repo", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "plan ID with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{Id: "my plan", Repo: "repo1", Paths: []string{"/data"}},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "auth user name with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Auth: &v1.Auth{
+					Users: []*v1.User{
+						{Name: "admin user", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$hash"}},
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateConfig(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
