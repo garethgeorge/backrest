@@ -128,6 +128,14 @@ func (c *resticClient) ListDirectory(ctx context.Context, snapshotID, dirPath st
 	return entries, err
 }
 
+// ListRecursive implements recursiveLister.
+func (c *resticClient) ListRecursive(ctx context.Context, snapshotID string, maxEntries int, opts ...Option) ([]*restic.LsEntry, error) {
+	o := ResolveOptions(opts...)
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.ListRecursive(ctx, snapshotID, "", maxEntries, resticOpts...)
+}
+
 func (c *resticClient) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error) {
 	o := ResolveOptions(opts...)
 	var resticOpts []restic.GenericOption

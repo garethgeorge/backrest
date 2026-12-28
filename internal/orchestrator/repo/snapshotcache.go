@@ -1,10 +1,14 @@
 package repo
 
 import (
+	"path"
+	"sort"
+	"strings"
 	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/env"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
@@ -25,7 +29,16 @@ type snapshotCache struct {
 	once     sync.Once
 	listings *lru.Cache[string, []*v1.LsEntry]
 	diffs    *lru.Cache[string, []*v1.DiffEntry]
+
+	// preloaded holds the complete folder index of recently browsed snapshots
+	// (see preload.go); preloadStarted remembers which snapshots were already
+	// attempted so each one is loaded at most once.
+	preloaded      *lru.Cache[string, map[string][]*v1.LsEntry]
+	preloadStarted sync.Map // snapshot ID -> struct{}
 }
+
+// maxPreloadedSnapshots bounds how many fully preloaded snapshots are kept.
+const maxPreloadedSnapshots = 2
 
 func (c *snapshotCache) init() {
 	c.once.Do(func() {
@@ -37,6 +50,7 @@ func (c *snapshotCache) init() {
 		if n := env.SnapshotCacheDiffs(); n > 0 {
 			c.diffs, _ = lru.New[string, []*v1.DiffEntry](n)
 		}
+		c.preloaded, _ = lru.New[string, map[string][]*v1.LsEntry](maxPreloadedSnapshots)
 	})
 }
 
@@ -57,6 +71,13 @@ func (c *snapshotCache) getListing(snapshotID, path string) ([]*v1.LsEntry, bool
 		return nil, false
 	}
 	c.init()
+	if c.preloaded != nil {
+		if index, ok := c.preloaded.Get(snapshotID); ok {
+			if entries, ok := index[normalizeListingPath(path)]; ok {
+				return entries, true
+			}
+		}
+	}
 	if c.listings == nil {
 		return nil, false
 	}
@@ -88,4 +109,48 @@ func (c *snapshotCache) putDiff(from, to string, entries []*v1.DiffEntry) {
 		return
 	}
 	c.diffs.Add(diffKey(from, to), entries)
+}
+
+// normalizeListingPath maps a requested folder ("/", "/a/b" or "/a/b/") to the
+// key used by the preloaded index.
+func normalizeListingPath(p string) string {
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return "/"
+	}
+	return p
+}
+
+// markPreloadStarted reports true exactly once per snapshot ID.
+func (c *snapshotCache) markPreloadStarted(snapshotID string) bool {
+	_, loaded := c.preloadStarted.LoadOrStore(snapshotID, struct{}{})
+	return !loaded
+}
+
+func (c *snapshotCache) putPreloaded(snapshotID string, index map[string][]*v1.LsEntry) {
+	c.init()
+	if c.preloaded != nil {
+		c.preloaded.Add(snapshotID, index)
+	}
+}
+
+// buildListingIndex turns the flat output of a recursive listing into the
+// per-folder listings `restic ls <snapshot> <folder>` would return: for a
+// folder other than "/" that is the folder itself followed by its direct
+// children, for "/" only the top level entries.
+func buildListingIndex(entries []*restic.LsEntry) map[string][]*v1.LsEntry {
+	index := make(map[string][]*v1.LsEntry)
+	sorted := make([]*restic.LsEntry, len(entries))
+	copy(sorted, entries)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	for _, e := range sorted {
+		p := normalizeListingPath(e.Path)
+		pe := e.ToProto()
+		if e.Type == "dir" {
+			index[p] = []*v1.LsEntry{pe} // children are appended later, they sort after their folder
+		}
+		parent := path.Dir(p)
+		index[parent] = append(index[parent], pe)
+	}
+	return index
 }

@@ -482,6 +482,76 @@ func (r *Repo) ListDirectory(ctx context.Context, snapshot string, path string, 
 	return snap, entries, nil
 }
 
+// ErrTooManyEntries is returned by ListRecursive when the snapshot holds more
+// entries than the requested limit.
+var ErrTooManyEntries = errors.New("snapshot has too many entries")
+
+// ListRecursive lists every entry of the snapshot below path (the whole
+// snapshot if path is empty) with a single `restic ls --recursive`. Output is
+// parsed as it is produced; once more than maxEntries entries were seen the
+// command is cancelled and ErrTooManyEntries is returned, which bounds both the
+// time and the memory spent on huge snapshots. maxEntries <= 0 means no limit.
+func (r *Repo) ListRecursive(ctx context.Context, snapshot string, path string, maxEntries int, opts ...GenericOption) ([]*LsEntry, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	args := []string{"ls", "--json", "--recursive", snapshot}
+	if path != "" {
+		args = append(args, path)
+	}
+	cmd := r.commandWithContext(ctx, args, opts...)
+	errorCollector := errorMessageCollector{}
+	pr, pw := io.Pipe()
+	r.handleOutput(cmd, withStdOutTo(pw), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+
+	type parsed struct {
+		entries []*LsEntry
+		err     error
+	}
+	done := make(chan parsed, 1)
+	go func() {
+		var res parsed
+		scanner := NewLineScanner(pr)
+		first := true
+		for scanner.Scan() {
+			if first { // snapshot header
+				first = false
+				continue
+			}
+			var entry *LsEntry
+			if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+				res.err = fmt.Errorf("error parsing JSON: %w", err)
+				break
+			}
+			res.entries = append(res.entries, entry)
+			if maxEntries > 0 && len(res.entries) > maxEntries {
+				res.err = ErrTooManyEntries
+				break
+			}
+		}
+		if res.err == nil {
+			res.err = scanner.Err()
+		}
+		if res.err != nil {
+			cancel()
+		}
+		// keep draining so the restic process never blocks on a full pipe
+		io.Copy(io.Discard, pr)
+		done <- res
+	}()
+
+	runErr := cmd.Run()
+	pw.Close()
+	res := <-done
+	if res.err != nil {
+		return nil, res.err
+	}
+	if runErr != nil {
+		return nil, errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("error running command: %w", runErr))
+	}
+	return res.entries, nil
+}
+
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
 	errorCollector := errorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"unlock"}, opts...)

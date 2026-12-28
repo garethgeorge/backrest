@@ -1298,3 +1298,46 @@ func BenchmarkBackupWithSimulatedCallback(t *testing.B) {
 		}
 	}
 }
+
+func TestListRecursive(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	r := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
+	if err := r.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	testData := helpers.CreateTestData(t)
+	snapshot, err := r.Backup(context.Background(), []string{testData}, nil)
+	if err != nil {
+		t.Fatalf("failed to backup and create new snapshot: %v", err)
+	}
+
+	all, err := r.ListRecursive(context.Background(), snapshot.SnapshotId, "", 0)
+	if err != nil {
+		t.Fatalf("ListRecursive: %v", err)
+	}
+	// every direct child reported by a plain listing must be part of the recursive one
+	_, dir, err := r.ListDirectory(context.Background(), snapshot.SnapshotId, toRepoPath(testData))
+	if err != nil {
+		t.Fatalf("ListDirectory: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, e := range all {
+		seen[e.Path] = true
+	}
+	for _, e := range dir {
+		if !seen[e.Path] {
+			t.Errorf("recursive listing is missing %q", e.Path)
+		}
+	}
+	if len(all) < len(dir) {
+		t.Errorf("recursive listing has %d entries, fewer than a single folder (%d)", len(all), len(dir))
+	}
+
+	// the entry limit aborts the listing
+	if _, err := r.ListRecursive(context.Background(), snapshot.SnapshotId, "", 5); !errors.Is(err, ErrTooManyEntries) {
+		t.Errorf("expected ErrTooManyEntries with a limit of 5, got %v", err)
+	}
+}

@@ -488,6 +488,7 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 	}
 
 	r.cache.putListing(snapshotId, path, lsEnts)
+	r.maybePreloadSnapshot(snapshotId)
 	return lsEnts, nil
 }
 
