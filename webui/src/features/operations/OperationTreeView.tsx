@@ -675,6 +675,8 @@ const opSortRank = (op: Operation): number => {
     case "operationRestore":
     case "operationPrune":
     case "operationCheck":
+    case "operationUnlock":
+    case "operationInitialize":
     case "operationStats":
     case "operationRunCommand":
       return 2;

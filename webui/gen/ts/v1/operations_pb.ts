@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file v1/operations.proto.
  */
 export const file_v1_operations: GenFile = /*@__PURE__*/
-  fileDesc("ChN2MS9vcGVyYXRpb25zLnByb3RvEgJ2MSIyCg1PcGVyYXRpb25MaXN0EiEKCm9wZXJhdGlvbnMYASADKAsyDS52MS5PcGVyYXRpb24iwAYKCU9wZXJhdGlvbhIKCgJpZBgBIAEoAxITCgtvcmlnaW5hbF9pZBgNIAEoAxINCgVtb2RubxgMIAEoAxIPCgdmbG93X2lkGAogASgDEhgKEG9yaWdpbmFsX2Zsb3dfaWQYDiABKAMSDwoHcmVwb19pZBgCIAEoCRIRCglyZXBvX2d1aWQYDyABKAkSDwoHcGxhbl9pZBgDIAEoCRITCgtpbnN0YW5jZV9pZBgLIAEoCRIfChdvcmlnaW5hbF9pbnN0YW5jZV9rZXlpZBgQIAEoCRITCgtzbmFwc2hvdF9pZBgIIAEoCRIjCgZzdGF0dXMYBCABKA4yEy52MS5PcGVyYXRpb25TdGF0dXMSGgoSdW5peF90aW1lX3N0YXJ0X21zGAUgASgDEhgKEHVuaXhfdGltZV9lbmRfbXMYBiABKAMSFwoPZGlzcGxheV9tZXNzYWdlGAcgASgJEg4KBmxvZ3JlZhgJIAEoCRIvChBvcGVyYXRpb25fYmFja3VwGGQgASgLMhMudjEuT3BlcmF0aW9uQmFja3VwSAASPgoYb3BlcmF0aW9uX2luZGV4X3NuYXBzaG90GGUgASgLMhoudjEuT3BlcmF0aW9uSW5kZXhTbmFwc2hvdEgAEi8KEG9wZXJhdGlvbl9mb3JnZXQYZiABKAsyEy52MS5PcGVyYXRpb25Gb3JnZXRIABItCg9vcGVyYXRpb25fcHJ1bmUYZyABKAsyEi52MS5PcGVyYXRpb25QcnVuZUgAEjEKEW9wZXJhdGlvbl9yZXN0b3JlGGggASgLMhQudjEuT3BlcmF0aW9uUmVzdG9yZUgAEi0KD29wZXJhdGlvbl9zdGF0cxhpIAEoCzISLnYxLk9wZXJhdGlvblN0YXRzSAASMgoSb3BlcmF0aW9uX3J1bl9ob29rGGogASgLMhQudjEuT3BlcmF0aW9uUnVuSG9va0gAEi0KD29wZXJhdGlvbl9jaGVjaxhrIAEoCzISLnYxLk9wZXJhdGlvbkNoZWNrSAASOAoVb3BlcmF0aW9uX3J1bl9jb21tYW5kGGwgASgLMhcudjEuT3BlcmF0aW9uUnVuQ29tbWFuZEgAQgQKAm9wIs8BCg5PcGVyYXRpb25FdmVudBIiCgprZWVwX2FsaXZlGAEgASgLMgwudHlwZXMuRW1wdHlIABIvChJjcmVhdGVkX29wZXJhdGlvbnMYAiABKAsyES52MS5PcGVyYXRpb25MaXN0SAASLwoSdXBkYXRlZF9vcGVyYXRpb25zGAMgASgLMhEudjEuT3BlcmF0aW9uTGlzdEgAEi4KEmRlbGV0ZWRfb3BlcmF0aW9ucxgEIAEoCzIQLnR5cGVzLkludDY0TGlzdEgAQgcKBWV2ZW50IpIBCg9PcGVyYXRpb25CYWNrdXASLAoLbGFzdF9zdGF0dXMYAyABKAsyFy52MS5CYWNrdXBQcm9ncmVzc0VudHJ5EicKBmVycm9ycxgEIAMoCzIXLnYxLkJhY2t1cFByb2dyZXNzRXJyb3ISDwoHZHJ5X3J1bhgFIAEoCBIXCg9zbmFwc2hvdF9mb3Jnb3QYBiABKAgiTgoWT3BlcmF0aW9uSW5kZXhTbmFwc2hvdBIkCghzbmFwc2hvdBgCIAEoCzISLnYxLlJlc3RpY1NuYXBzaG90Eg4KBmZvcmdvdBgDIAEoCCJaCg9PcGVyYXRpb25Gb3JnZXQSIgoGZm9yZ2V0GAEgAygLMhIudjEuUmVzdGljU25hcHNob3QSIwoGcG9saWN5GAIgASgLMhMudjEuUmV0ZW50aW9uUG9saWN5IjsKDk9wZXJhdGlvblBydW5lEhIKBm91dHB1dBgBIAEoCUICGAESFQoNb3V0cHV0X2xvZ3JlZhgCIAEoCSI7Cg5PcGVyYXRpb25DaGVjaxISCgZvdXRwdXQYASABKAlCAhgBEhUKDW91dHB1dF9sb2dyZWYYAiABKAkiWAoTT3BlcmF0aW9uUnVuQ29tbWFuZBIPCgdjb21tYW5kGAEgASgJEhUKDW91dHB1dF9sb2dyZWYYAiABKAkSGQoRb3V0cHV0X3NpemVfYnl0ZXMYAyABKAMiXwoQT3BlcmF0aW9uUmVzdG9yZRIMCgRwYXRoGAEgASgJEg4KBnRhcmdldBgCIAEoCRItCgtsYXN0X3N0YXR1cxgDIAEoCzIYLnYxLlJlc3RvcmVQcm9ncmVzc0VudHJ5Ii4KDk9wZXJhdGlvblN0YXRzEhwKBXN0YXRzGAEgASgLMg0udjEuUmVwb1N0YXRzInEKEE9wZXJhdGlvblJ1bkhvb2sSEQoJcGFyZW50X29wGAQgASgDEgwKBG5hbWUYASABKAkSFQoNb3V0cHV0X2xvZ3JlZhgCIAEoCRIlCgljb25kaXRpb24YAyABKA4yEi52MS5Ib29rLkNvbmRpdGlvbipgChJPcGVyYXRpb25FdmVudFR5cGUSEQoNRVZFTlRfVU5LTk9XThAAEhEKDUVWRU5UX0NSRUFURUQQARIRCg1FVkVOVF9VUERBVEVEEAISEQoNRVZFTlRfREVMRVRFRBADKsIBCg9PcGVyYXRpb25TdGF0dXMSEgoOU1RBVFVTX1VOS05PV04QABISCg5TVEFUVVNfUEVORElORxABEhUKEVNUQVRVU19JTlBST0dSRVNTEAISEgoOU1RBVFVTX1NVQ0NFU1MQAxISCg5TVEFUVVNfV0FSTklORxAHEhAKDFNUQVRVU19FUlJPUhAEEhsKF1NUQVRVU19TWVNURU1fQ0FOQ0VMTEVEEAUSGQoVU1RBVFVTX1VTRVJfQ0FOQ0VMTEVEEAZCLFoqZ2l0aHViLmNvbS9nYXJldGhnZW9yZ2UvYmFja3Jlc3QvZ2VuL2dvL3YxYgZwcm90bzM", [file_v1_restic, file_v1_config, file_types_value]);
+  fileDesc("ChN2MS9vcGVyYXRpb25zLnByb3RvEgJ2MSIyCg1PcGVyYXRpb25MaXN0EiEKCm9wZXJhdGlvbnMYASADKAsyDS52MS5PcGVyYXRpb24iqgcKCU9wZXJhdGlvbhIKCgJpZBgBIAEoAxITCgtvcmlnaW5hbF9pZBgNIAEoAxINCgVtb2RubxgMIAEoAxIPCgdmbG93X2lkGAogASgDEhgKEG9yaWdpbmFsX2Zsb3dfaWQYDiABKAMSDwoHcmVwb19pZBgCIAEoCRIRCglyZXBvX2d1aWQYDyABKAkSDwoHcGxhbl9pZBgDIAEoCRITCgtpbnN0YW5jZV9pZBgLIAEoCRIfChdvcmlnaW5hbF9pbnN0YW5jZV9rZXlpZBgQIAEoCRITCgtzbmFwc2hvdF9pZBgIIAEoCRIjCgZzdGF0dXMYBCABKA4yEy52MS5PcGVyYXRpb25TdGF0dXMSGgoSdW5peF90aW1lX3N0YXJ0X21zGAUgASgDEhgKEHVuaXhfdGltZV9lbmRfbXMYBiABKAMSFwoPZGlzcGxheV9tZXNzYWdlGAcgASgJEg4KBmxvZ3JlZhgJIAEoCRIvChBvcGVyYXRpb25fYmFja3VwGGQgASgLMhMudjEuT3BlcmF0aW9uQmFja3VwSAASPgoYb3BlcmF0aW9uX2luZGV4X3NuYXBzaG90GGUgASgLMhoudjEuT3BlcmF0aW9uSW5kZXhTbmFwc2hvdEgAEi8KEG9wZXJhdGlvbl9mb3JnZXQYZiABKAsyEy52MS5PcGVyYXRpb25Gb3JnZXRIABItCg9vcGVyYXRpb25fcHJ1bmUYZyABKAsyEi52MS5PcGVyYXRpb25QcnVuZUgAEjEKEW9wZXJhdGlvbl9yZXN0b3JlGGggASgLMhQudjEuT3BlcmF0aW9uUmVzdG9yZUgAEi0KD29wZXJhdGlvbl9zdGF0cxhpIAEoCzISLnYxLk9wZXJhdGlvblN0YXRzSAASMgoSb3BlcmF0aW9uX3J1bl9ob29rGGogASgLMhQudjEuT3BlcmF0aW9uUnVuSG9va0gAEi0KD29wZXJhdGlvbl9jaGVjaxhrIAEoCzISLnYxLk9wZXJhdGlvbkNoZWNrSAASOAoVb3BlcmF0aW9uX3J1bl9jb21tYW5kGGwgASgLMhcudjEuT3BlcmF0aW9uUnVuQ29tbWFuZEgAEi8KEG9wZXJhdGlvbl91bmxvY2sYbSABKAsyEy52MS5PcGVyYXRpb25VbmxvY2tIABI3ChRvcGVyYXRpb25faW5pdGlhbGl6ZRhuIAEoCzIXLnYxLk9wZXJhdGlvbkluaXRpYWxpemVIAEIECgJvcCLPAQoOT3BlcmF0aW9uRXZlbnQSIgoKa2VlcF9hbGl2ZRgBIAEoCzIMLnR5cGVzLkVtcHR5SAASLwoSY3JlYXRlZF9vcGVyYXRpb25zGAIgASgLMhEudjEuT3BlcmF0aW9uTGlzdEgAEi8KEnVwZGF0ZWRfb3BlcmF0aW9ucxgDIAEoCzIRLnYxLk9wZXJhdGlvbkxpc3RIABIuChJkZWxldGVkX29wZXJhdGlvbnMYBCABKAsyEC50eXBlcy5JbnQ2NExpc3RIAEIHCgVldmVudCKSAQoPT3BlcmF0aW9uQmFja3VwEiwKC2xhc3Rfc3RhdHVzGAMgASgLMhcudjEuQmFja3VwUHJvZ3Jlc3NFbnRyeRInCgZlcnJvcnMYBCADKAsyFy52MS5CYWNrdXBQcm9ncmVzc0Vycm9yEg8KB2RyeV9ydW4YBSABKAgSFwoPc25hcHNob3RfZm9yZ290GAYgASgIIk4KFk9wZXJhdGlvbkluZGV4U25hcHNob3QSJAoIc25hcHNob3QYAiABKAsyEi52MS5SZXN0aWNTbmFwc2hvdBIOCgZmb3Jnb3QYAyABKAgiWgoPT3BlcmF0aW9uRm9yZ2V0EiIKBmZvcmdldBgBIAMoCzISLnYxLlJlc3RpY1NuYXBzaG90EiMKBnBvbGljeRgCIAEoCzITLnYxLlJldGVudGlvblBvbGljeSI7Cg5PcGVyYXRpb25QcnVuZRISCgZvdXRwdXQYASABKAlCAhgBEhUKDW91dHB1dF9sb2dyZWYYAiABKAkiOwoOT3BlcmF0aW9uQ2hlY2sSEgoGb3V0cHV0GAEgASgJQgIYARIVCg1vdXRwdXRfbG9ncmVmGAIgASgJIigKD09wZXJhdGlvblVubG9jaxIVCg1vdXRwdXRfbG9ncmVmGAEgASgJIiwKE09wZXJhdGlvbkluaXRpYWxpemUSFQoNb3V0cHV0X2xvZ3JlZhgBIAEoCSJYChNPcGVyYXRpb25SdW5Db21tYW5kEg8KB2NvbW1hbmQYASABKAkSFQoNb3V0cHV0X2xvZ3JlZhgCIAEoCRIZChFvdXRwdXRfc2l6ZV9ieXRlcxgDIAEoAyJfChBPcGVyYXRpb25SZXN0b3JlEgwKBHBhdGgYASABKAkSDgoGdGFyZ2V0GAIgASgJEi0KC2xhc3Rfc3RhdHVzGAMgASgLMhgudjEuUmVzdG9yZVByb2dyZXNzRW50cnkiLgoOT3BlcmF0aW9uU3RhdHMSHAoFc3RhdHMYASABKAsyDS52MS5SZXBvU3RhdHMicQoQT3BlcmF0aW9uUnVuSG9vaxIRCglwYXJlbnRfb3AYBCABKAMSDAoEbmFtZRgBIAEoCRIVCg1vdXRwdXRfbG9ncmVmGAIgASgJEiUKCWNvbmRpdGlvbhgDIAEoDjISLnYxLkhvb2suQ29uZGl0aW9uKmAKEk9wZXJhdGlvbkV2ZW50VHlwZRIRCg1FVkVOVF9VTktOT1dOEAASEQoNRVZFTlRfQ1JFQVRFRBABEhEKDUVWRU5UX1VQREFURUQQAhIRCg1FVkVOVF9ERUxFVEVEEAMqwgEKD09wZXJhdGlvblN0YXR1cxISCg5TVEFUVVNfVU5LTk9XThAAEhIKDlNUQVRVU19QRU5ESU5HEAESFQoRU1RBVFVTX0lOUFJPR1JFU1MQAhISCg5TVEFUVVNfU1VDQ0VTUxADEhIKDlNUQVRVU19XQVJOSU5HEAcSEAoMU1RBVFVTX0VSUk9SEAQSGwoXU1RBVFVTX1NZU1RFTV9DQU5DRUxMRUQQBRIZChVTVEFUVVNfVVNFUl9DQU5DRUxMRUQQBkIsWipnaXRodWIuY29tL2dhcmV0aGdlb3JnZS9iYWNrcmVzdC9nZW4vZ28vdjFiBnByb3RvMw", [file_v1_restic, file_v1_config, file_types_value]);
 
 /**
  * @generated from message v1.OperationList
@@ -203,6 +203,18 @@ export type Operation = Message<"v1.Operation"> & {
      */
     value: OperationRunCommand;
     case: "operationRunCommand";
+  } | {
+    /**
+     * @generated from field: v1.OperationUnlock operation_unlock = 109;
+     */
+    value: OperationUnlock;
+    case: "operationUnlock";
+  } | {
+    /**
+     * @generated from field: v1.OperationInitialize operation_initialize = 110;
+     */
+    value: OperationInitialize;
+    case: "operationInitialize";
   } | { case: undefined; value?: undefined };
 };
 
@@ -403,6 +415,48 @@ export const OperationCheckSchema: GenMessage<OperationCheck> = /*@__PURE__*/
   messageDesc(file_v1_operations, 7);
 
 /**
+ * OperationUnlock tracks a repository unlock operation.
+ *
+ * @generated from message v1.OperationUnlock
+ */
+export type OperationUnlock = Message<"v1.OperationUnlock"> & {
+  /**
+   * logref of the unlock output.
+   *
+   * @generated from field: string output_logref = 1;
+   */
+  outputLogref: string;
+};
+
+/**
+ * Describes the message v1.OperationUnlock.
+ * Use `create(OperationUnlockSchema)` to create a new message.
+ */
+export const OperationUnlockSchema: GenMessage<OperationUnlock> = /*@__PURE__*/
+  messageDesc(file_v1_operations, 8);
+
+/**
+ * OperationInitialize tracks a repository initialization operation.
+ *
+ * @generated from message v1.OperationInitialize
+ */
+export type OperationInitialize = Message<"v1.OperationInitialize"> & {
+  /**
+   * logref of the initialize output.
+   *
+   * @generated from field: string output_logref = 1;
+   */
+  outputLogref: string;
+};
+
+/**
+ * Describes the message v1.OperationInitialize.
+ * Use `create(OperationInitializeSchema)` to create a new message.
+ */
+export const OperationInitializeSchema: GenMessage<OperationInitialize> = /*@__PURE__*/
+  messageDesc(file_v1_operations, 9);
+
+/**
  * OperationRunCommand tracks a long running command. Commands are grouped into a flow ID for each session.
  *
  * @generated from message v1.OperationRunCommand
@@ -431,7 +485,7 @@ export type OperationRunCommand = Message<"v1.OperationRunCommand"> & {
  * Use `create(OperationRunCommandSchema)` to create a new message.
  */
 export const OperationRunCommandSchema: GenMessage<OperationRunCommand> = /*@__PURE__*/
-  messageDesc(file_v1_operations, 8);
+  messageDesc(file_v1_operations, 10);
 
 /**
  * OperationRestore tracks a restore operation.
@@ -466,7 +520,7 @@ export type OperationRestore = Message<"v1.OperationRestore"> & {
  * Use `create(OperationRestoreSchema)` to create a new message.
  */
 export const OperationRestoreSchema: GenMessage<OperationRestore> = /*@__PURE__*/
-  messageDesc(file_v1_operations, 9);
+  messageDesc(file_v1_operations, 11);
 
 /**
  * OperationStats tracks a stats operation.
@@ -485,7 +539,7 @@ export type OperationStats = Message<"v1.OperationStats"> & {
  * Use `create(OperationStatsSchema)` to create a new message.
  */
 export const OperationStatsSchema: GenMessage<OperationStats> = /*@__PURE__*/
-  messageDesc(file_v1_operations, 10);
+  messageDesc(file_v1_operations, 12);
 
 /**
  * OperationRunHook tracks a hook that was run.
@@ -527,7 +581,7 @@ export type OperationRunHook = Message<"v1.OperationRunHook"> & {
  * Use `create(OperationRunHookSchema)` to create a new message.
  */
 export const OperationRunHookSchema: GenMessage<OperationRunHook> = /*@__PURE__*/
-  messageDesc(file_v1_operations, 11);
+  messageDesc(file_v1_operations, 13);
 
 /**
  * OperationEventType indicates whether the operation was created or updated
