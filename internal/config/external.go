@@ -103,7 +103,7 @@ func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) 
 
 	var extErr error
 	validateExternalFieldModes(external.ProtoReflect(), "", &extErr)
-	if e := validationutil.ValidateID(external.Instance, validationutil.IDMaxLen); errors.Is(e, validationutil.ErrEmpty) {
+	if e := validationutil.ValidateInstanceID(external.Instance, validationutil.IDMaxLen); errors.Is(e, validationutil.ErrEmpty) {
 		extErr = multierror.Append(extErr, fmt.Errorf("instance ID is required in external config: %w", e))
 	}
 	if extErr != nil {
