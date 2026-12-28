@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -38,6 +39,18 @@ func toSnapshotPath(p string) string {
 		return "/" + strings.TrimPrefix(strings.ReplaceAll(slash, ":", ""), "/")
 	}
 	return slash
+}
+
+func TestBackupQuotesMissingPath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing directory ")
+	paths := []string{missing}
+	_, resticErr := new(restic.Repo).Backup(t.Context(), paths, nil)
+	_, rusticErr := new(rustic.Repo).Backup(t.Context(), paths, nil)
+	for backend, err := range map[string]error{"restic": resticErr, "rustic": rusticErr} {
+		if !errors.Is(err, os.ErrNotExist) || !strings.HasPrefix(err.Error(), fmt.Sprintf("path %q does not exist:", missing)) {
+			t.Errorf("%s: expected quoted path and wrapped stat error, got %v", backend, err)
+		}
+	}
 }
 
 func TestRusticLifecycleIntegration(t *testing.T) {

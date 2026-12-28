@@ -443,36 +443,25 @@ func TestValidateRepoWithoutInlinePassword(t *testing.T) {
 	}
 }
 
-func TestValidatePlanTrimsWhitespace(t *testing.T) {
-	config := func(paths, excludes, iexcludes []string) *v1.Config {
-		return &v1.Config{
-			Instance: "test",
-			Repos: []*v1.Repo{
-				{Id: "repo", Uri: "file:///tmp/repo", Guid: strings.Repeat("a", 64)},
-			},
-			Plans: []*v1.Plan{
-				{Id: "plan", Repo: "repo", Paths: paths, Excludes: excludes, Iexcludes: iexcludes},
-			},
-		}
+func TestValidatePlanPreservesWhitespace(t *testing.T) {
+	plan := &v1.Plan{
+		Id:        "plan",
+		Repo:      "repo",
+		Paths:     []string{" /data/with space", "/data/compose.yml "},
+		Excludes:  []string{" *.tmp", " "},
+		Iexcludes: []string{"*.LOG\t"},
 	}
-
-	c := config([]string{"/data/compose.yml ", "\t/data/with space"}, []string{" *.tmp", " "}, []string{"*.LOG\n"})
-	if err := ValidateConfig(c); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	cfg := &v1.Config{
+		Instance: "test",
+		Repos:    []*v1.Repo{{Id: "repo", Uri: "file:///tmp/repo", Guid: strings.Repeat("a", 64)}},
+		Plans:    []*v1.Plan{plan},
 	}
-	plan := c.Plans[0]
-	if want := []string{"/data/compose.yml", "/data/with space"}; !slices.Equal(plan.Paths, want) {
-		t.Errorf("paths = %q, want %q", plan.Paths, want)
+	paths, excludes, iexcludes := slices.Clone(plan.Paths), slices.Clone(plan.Excludes), slices.Clone(plan.Iexcludes)
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
 	}
-	if want := []string{"*.tmp"}; !slices.Equal(plan.Excludes, want) {
-		t.Errorf("excludes = %q, want %q", plan.Excludes, want)
-	}
-	if want := []string{"*.LOG"}; !slices.Equal(plan.Iexcludes, want) {
-		t.Errorf("iexcludes = %q, want %q", plan.Iexcludes, want)
-	}
-
-	if err := ValidateConfig(config([]string{" "}, nil, nil)); err == nil || !strings.Contains(err.Error(), "path[0] cannot be empty") {
-		t.Errorf("blank path: got error %v, want path[0] cannot be empty", err)
+	if !slices.Equal(plan.Paths, paths) || !slices.Equal(plan.Excludes, excludes) || !slices.Equal(plan.Iexcludes, iexcludes) {
+		t.Errorf("validation changed paths or excludes: %q, %q, %q", plan.Paths, plan.Excludes, plan.Iexcludes)
 	}
 }
 

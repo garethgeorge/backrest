@@ -48,6 +48,7 @@ interface DynamicListProps {
   required?: boolean;
   autocompleteType?: "uri" | "flag" | "none";
   showSecretRefHint?: boolean;
+  whitespaceWarning?: string;
   /**
    * data-testid prefix for e2e tests. When set, the container gets
    * `${testId}`, each item's input gets `${testId}-input` and the add
@@ -160,6 +161,7 @@ export const DynamicList = ({
   required,
   autocompleteType = "none",
   showSecretRefHint = false,
+  whitespaceWarning,
   testId,
 }: DynamicListProps) => {
   const sensors = useSensors(
@@ -248,6 +250,14 @@ export const DynamicList = ({
             {items.map((item: string, index: number) => {
               // Fallback if IDs are out of sync temporarily (should fix next render)
               const id = ids[index] || `temp-${index}`;
+              const warningId =
+                whitespaceWarning && item !== item.trim()
+                  ? `whitespace-${id}`
+                  : undefined;
+              const inputProps = {
+                "data-testid": testId ? `${testId}-input` : undefined,
+                "aria-describedby": warningId,
+              };
               return (
                 <SortableItem key={id} id={id} index={index}>
                   <HStack gap={2} width="full" align="flex-start">
@@ -259,11 +269,7 @@ export const DynamicList = ({
                           value={item}
                           onChange={(val: string) => handleChange(index, val)}
                           placeholder={placeholder}
-                          inputProps={
-                            testId
-                              ? { "data-testid": `${testId}-input` }
-                              : undefined
-                          }
+                          inputProps={inputProps}
                         />
                       ) : autocompleteType === "flag" ? (
                         <FlagAutocomplete
@@ -271,11 +277,7 @@ export const DynamicList = ({
                           value={item}
                           onChange={(val: string) => handleChange(index, val)}
                           placeholder={placeholder}
-                          inputProps={
-                            testId
-                              ? { "data-testid": `${testId}-input` }
-                              : undefined
-                          }
+                          inputProps={inputProps}
                         />
                       ) : (
                         <Input
@@ -284,8 +286,18 @@ export const DynamicList = ({
                           onChange={(e) => handleChange(index, e.target.value)}
                           placeholder={placeholder}
                           size="sm"
-                          data-testid={testId ? `${testId}-input` : undefined}
+                          {...inputProps}
                         />
+                      )}
+                      {warningId && (
+                        <CText
+                          id={warningId}
+                          role="status"
+                          fontSize="xs"
+                          color="orange.fg"
+                        >
+                          {whitespaceWarning}
+                        </CText>
                       )}
                       {showSecretRefHint && (
                         <SecretRefHint

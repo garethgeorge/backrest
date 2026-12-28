@@ -592,6 +592,7 @@ export const AddPlanModal = ({
             ) : (
               <DynamicList
                 label={m.add_plan_modal_field_paths()}
+                whitespaceWarning={m.add_plan_modal_whitespace_warning()}
                 tooltip={m.add_plan_modal_field_paths_tooltip()}
                 items={getField(["paths"]) || []}
                 onUpdate={(items: string[]) => updateField(["paths"], items)}
@@ -604,6 +605,7 @@ export const AddPlanModal = ({
 
             <DynamicList
               label={m.add_plan_modal_field_excludes()}
+              whitespaceWarning={m.add_plan_modal_whitespace_warning()}
               items={getField(["excludes"]) || []}
               onUpdate={(items: string[]) => updateField(["excludes"], items)}
               autocompleteType="uri"
@@ -625,6 +627,7 @@ export const AddPlanModal = ({
 
             <DynamicList
               label={m.add_plan_modal_field_iexcludes()}
+              whitespaceWarning={m.add_plan_modal_whitespace_warning()}
               items={getField(["iexcludes"]) || []}
               onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
               autocompleteType="uri"
