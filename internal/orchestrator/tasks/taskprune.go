@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -120,24 +121,15 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	}
 	op.Op = opPrune
 
-	liveID, writer, err := runner.LogrefWriter()
-	if err != nil {
-		return notifyError(fmt.Errorf("create logref writer: %w", err))
-	}
-	defer writer.Close()
-	opPrune.OperationPrune.OutputLogref = liveID
-
-	if err := runner.UpdateOperation(op); err != nil {
-		return notifyError(fmt.Errorf("update operation: %w", err))
-	}
-
-	err = repo.Prune(ctx, writer)
-	if err != nil {
-		return notifyError(fmt.Errorf("prune: %w", err))
-	}
-
-	if err := writer.Close(); err != nil {
-		return notifyError(fmt.Errorf("close logref writer: %w", err))
+	if err := runWithOutputLogref(runner, op, func(id string) {
+		opPrune.OperationPrune.OutputLogref = id
+	}, func(writer io.Writer) error {
+		if err := repo.Prune(ctx, writer); err != nil {
+			return fmt.Errorf("prune: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return notifyError(err)
 	}
 
 	// Run a stats task after a successful prune

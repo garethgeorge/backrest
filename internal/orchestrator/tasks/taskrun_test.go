@@ -189,6 +189,149 @@ func TestCheckTaskRun(t *testing.T) {
 	}
 }
 
+// --- UnlockTask tests ---
+
+func TestUnlockTaskRun(t *testing.T) {
+	tests := []struct {
+		name       string
+		fake       *fakeRepoOrchestrator
+		wantErr    bool
+		wantLogref string
+		wantHooks  []v1.Hook_Condition
+	}{
+		{
+			name:       "success without output omits logref",
+			fake:       &fakeRepoOrchestrator{},
+			wantLogref: "",
+		},
+		{
+			name:       "success with output records logref",
+			fake:       &fakeRepoOrchestrator{unlockOutput: "removed 1 lock\n"},
+			wantLogref: "test-logref",
+		},
+		{
+			name:      "unlock error",
+			fake:      &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
+			wantErr:   true,
+			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
+			cfg := newTestConfig(repo)
+			runner := setupTestRunner(t, cfg, tc.fake)
+
+			task := NewOneoffUnlockTask(repo, time.Now())
+			st := nextAndCreate(t, task, runner)
+
+			err := task.Run(context.Background(), st, runner)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				unlockOp := st.Op.GetOperationUnlock()
+				require.NotNil(t, unlockOp)
+				assert.Equal(t, tc.wantLogref, unlockOp.OutputLogref)
+			}
+
+			for _, cond := range tc.wantHooks {
+				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
+			}
+		})
+	}
+}
+
+// --- InitializeTask tests ---
+
+func TestInitializeTaskRun(t *testing.T) {
+	const discoveredGUID = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	const staleGUID = "1111111111111111111111111111111111111111111111111111111111111111"
+
+	tests := []struct {
+		name        string
+		initialGUID string
+		fake        *fakeRepoOrchestrator
+		wantErr     bool
+		wantGUID    string
+		wantLogref  string
+		wantHooks   []v1.Hook_Condition
+	}{
+		{
+			name:        "success populates empty guid",
+			initialGUID: "",
+			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID, initOutput: "initialized\n"},
+			wantGUID:    discoveredGUID,
+			wantLogref:  "test-logref",
+		},
+		{
+			name:        "success overwrites stale guid",
+			initialGUID: staleGUID,
+			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID, initOutput: "initialized\n"},
+			wantGUID:    discoveredGUID,
+			wantLogref:  "test-logref",
+		},
+		{
+			name:        "success without output omits logref",
+			initialGUID: "",
+			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID},
+			wantGUID:    discoveredGUID,
+			wantLogref:  "",
+		},
+		{
+			name:        "init error triggers any error hook",
+			initialGUID: "",
+			fake:        &fakeRepoOrchestrator{initErr: fmt.Errorf("init failed")},
+			wantErr:     true,
+			wantGUID:    "",
+			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+		{
+			name:        "guid error fails task and triggers any error hook",
+			initialGUID: "",
+			fake:        &fakeRepoOrchestrator{guidErr: fmt.Errorf("config missing")},
+			wantErr:     true,
+			wantGUID:    "",
+			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+		{
+			name:        "empty guid fails task and triggers any error hook",
+			initialGUID: "",
+			fake:        &fakeRepoOrchestrator{repoGUID: ""},
+			wantErr:     true,
+			wantGUID:    "",
+			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &v1.Repo{Id: "repo1", Guid: tc.initialGUID}
+			cfg := newTestConfig(repo)
+			runner := setupTestRunner(t, cfg, tc.fake)
+
+			task := NewOneoffInitializeTask(repo, time.Now())
+			st := nextAndCreate(t, task, runner)
+
+			err := task.Run(context.Background(), st, runner)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				initOp := st.Op.GetOperationInitialize()
+				require.NotNil(t, initOp)
+				assert.Equal(t, tc.wantLogref, initOp.OutputLogref)
+				assert.Equal(t, tc.wantGUID, st.Op.RepoGuid)
+			}
+
+			for _, cond := range tc.wantHooks {
+				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
+			}
+		})
+	}
+}
+
 // --- StatsTask tests ---
 
 func TestStatsTaskRun(t *testing.T) {
