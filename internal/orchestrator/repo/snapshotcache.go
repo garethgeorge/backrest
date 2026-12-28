@@ -22,8 +22,8 @@ const minCacheableIDLen = 8
 //
 // The cache lives in a RepoOrchestrator, which is rebuilt when the repo config
 // changes, so a changed URI or credentials never serves stale entries. The
-// zero value is ready to use. Sizes come from BACKREST_SNAPSHOT_CACHE_LISTINGS
-// and BACKREST_SNAPSHOT_CACHE_DIFFS (see the env package); a size of 0 disables
+// zero value is ready to use. Sizes come from BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS
+// and BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS (see the env package); a size of 0 disables
 // that cache.
 type snapshotCache struct {
 	once     sync.Once

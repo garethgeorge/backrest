@@ -23,8 +23,8 @@ var (
 	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                       // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL"        // interval for multihost heartbeat messages
 	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                       // timeout for the /readyz readiness check
-	EnvVarSnapshotCacheListings      = "BACKREST_SNAPSHOT_CACHE_LISTINGS"             // max cached snapshot folder listings per repo (default 512, 0 disables)
-	EnvVarSnapshotCacheDiffs         = "BACKREST_SNAPSHOT_CACHE_DIFFS"                // max cached snapshot diffs per repo (default 32, 0 disables)
+	EnvVarSnapshotCacheListings      = "BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS"      // max cached snapshot folder listings per repo (default 512, 0 disables)
+	EnvVarSnapshotCacheDiffs         = "BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS"         // max cached snapshot diffs per repo (default 32, 0 disables)
 	EnvVarSnapshotPreloadMaxEntries  = "BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES" // max files+folders of a snapshot to preload in the background when it is first browsed (default 200000, 0 disables)
 )
 
@@ -37,8 +37,8 @@ var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, de
 var flagEnableRustic = flag.Bool("enable-rustic", false, "experimental: enable rustic backup engine support and auto-install rustic if needed. Overrides BACKREST_ENABLE_RUSTIC environment variable.")
 var flagMultihostHeartbeatInterval = flag.Duration("multihost-heartbeat-interval", 600*time.Second, "interval in seconds to send heartbeat messages to other hosts in a multihost setup. Defaults to 600 seconds, but can be set lower to keep connections alive with reverse proxies that aggressively timeout idle connections.")
 var flagReadyTimeout = flag.Duration("ready-timeout", 0, "timeout for the /readyz readiness check to query the operation log. Defaults to 10 seconds. Overrides the BACKREST_READY_TIMEOUT environment variable.")
-var flagSnapshotCacheListings = flag.Int("snapshot-cache-listings", -1, "maximum number of snapshot folder listings cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 512. Overrides the BACKREST_SNAPSHOT_CACHE_LISTINGS environment variable.")
-var flagSnapshotCacheDiffs = flag.Int("snapshot-cache-diffs", -1, "maximum number of snapshot diffs cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 32. Overrides the BACKREST_SNAPSHOT_CACHE_DIFFS environment variable.")
+var flagSnapshotCacheListings = flag.Int("snapshot-viewer-cache-listings", -1, "maximum number of snapshot folder listings cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 512. Overrides the BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS environment variable.")
+var flagSnapshotCacheDiffs = flag.Int("snapshot-viewer-cache-diffs", -1, "maximum number of snapshot diffs cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 32. Overrides the BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS environment variable.")
 var flagSnapshotPreloadMaxEntries = flag.Int("snapshot-viewer-preload-max-entries", -1, "maximum number of files and folders of a snapshot that are preloaded in the background when it is first browsed, snapshots with more entries are not preloaded, 0 disables preloading. -1 (unset) uses the environment variable or the default of 200000. Overrides the BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES environment variable.")
 
 // ConfigFilePath

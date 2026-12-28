@@ -100,7 +100,7 @@ func TestSnapshotCacheDiffs(t *testing.T) {
 }
 
 func TestSnapshotCacheIsBounded(t *testing.T) {
-	t.Setenv("BACKREST_SNAPSHOT_CACHE_DIFFS", "5")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS", "5")
 	const maxCachedDiffs = 5
 	var c snapshotCache
 	for i := 0; i < maxCachedDiffs+10; i++ {
@@ -112,8 +112,8 @@ func TestSnapshotCacheIsBounded(t *testing.T) {
 }
 
 func TestSnapshotCacheCanBeDisabled(t *testing.T) {
-	t.Setenv("BACKREST_SNAPSHOT_CACHE_LISTINGS", "0")
-	t.Setenv("BACKREST_SNAPSHOT_CACHE_DIFFS", "0")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS", "0")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS", "0")
 	client := &countingLsClient{}
 	r := &RepoOrchestrator{repo: client}
 	ctx := context.Background()
@@ -133,7 +133,7 @@ func TestSnapshotCacheCanBeDisabled(t *testing.T) {
 }
 
 func TestSnapshotCacheListingsSizeFromEnv(t *testing.T) {
-	t.Setenv("BACKREST_SNAPSHOT_CACHE_LISTINGS", "2")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS", "2")
 	client := &countingLsClient{}
 	r := &RepoOrchestrator{repo: client}
 	ctx := context.Background()
