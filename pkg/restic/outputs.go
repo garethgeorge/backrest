@@ -200,16 +200,25 @@ type ProgressEntryValidator interface {
 	IsSummary() bool
 }
 
+// MaxScannerBufferSize is the maximum line length supported when scanning CLI output.
+const MaxScannerBufferSize = 10 * 1024 * 1024
+
+// NewLineScanner returns a bufio.Scanner configured to split on lines with a
+// maximum token size of MaxScannerBufferSize.
+func NewLineScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, MaxScannerBufferSize)
+	scanner.Split(bufio.ScanLines)
+	return scanner
+}
+
 // processProgressOutput handles common JSON output processing logic with proper type safety
 func processProgressOutput[T ProgressEntryValidator](
 	output io.Reader,
 	logger io.Writer,
 	callback func(T)) (T, error) {
 
-	scanner := bufio.NewScanner(output)
-	// increase the buffer size to handle large JSON lines.
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
-	scanner.Split(bufio.ScanLines)
+	scanner := NewLineScanner(output)
 
 	nonJSONOutput := &errorMessageCollector{}
 	var captureNonJSON io.Writer = nonJSONOutput
@@ -289,10 +298,12 @@ func (e *LsEntry) ToProto() *v1.LsEntry {
 }
 
 func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
-	scanner := bufio.NewScanner(output)
-	scanner.Split(bufio.ScanLines)
+	scanner := NewLineScanner(output)
 
 	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return nil, nil, fmt.Errorf("failed to read first line: %w", err)
+		}
 		return nil, nil, fmt.Errorf("failed to read first line, expected snapshot info")
 	}
 
@@ -308,6 +319,9 @@ func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
 			return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 		}
 		entries = append(entries, entry)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, nil, fmt.Errorf("failed to read ls output: %w", err)
 	}
 	return snapshot, entries, nil
 }
