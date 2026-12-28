@@ -1,11 +1,18 @@
 import React from "react";
 import { Box, Flex, IconButton, Text, chakra } from "@chakra-ui/react";
 import { keyframes } from "@emotion/react";
-import { FiAlertTriangle, FiCheckCircle, FiEdit2, FiLoader } from "react-icons/fi";
+import {
+  FiAlertTriangle,
+  FiCheckCircle,
+  FiEdit2,
+  FiLoader,
+  FiPauseCircle,
+} from "react-icons/fi";
 import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import type { OpSelector } from "../../../gen/ts/v1/service_pb";
 import { colorForStatus } from "../../api/flowDisplayAggregator";
 import { useResourceStatus } from "../../api/resourceStatus";
+import * as m from "../../paraglide/messages";
 import { Tooltip } from "../ui/tooltip";
 
 const spin = keyframes`
@@ -146,13 +153,21 @@ export const SidebarNavRow = ({
 };
 
 export const IconForResource = React.memo(
-  ({ selector }: { selector: OpSelector }) => {
+  ({
+    selector,
+    manualOnly,
+  }: {
+    selector: OpSelector;
+    // When true, a healthy resource shows a pause icon instead of a check,
+    // so a plan with scheduling disabled is not read as still scheduled.
+    manualOnly?: boolean;
+  }) => {
     const status = useResourceStatus(selector);
-    return iconForStatus(status);
+    return iconForStatus(status, manualOnly);
   },
 );
 
-const iconForStatus = (status: OperationStatus) => {
+const iconForStatus = (status: OperationStatus, manualOnly?: boolean) => {
   const color = colorForStatus(status);
   switch (status) {
     case OperationStatus.STATUS_ERROR:
@@ -167,6 +182,15 @@ const iconForStatus = (status: OperationStatus) => {
       );
     case OperationStatus.STATUS_UNKNOWN:
       return <FiLoader style={{ color }} />;
+    case OperationStatus.STATUS_SUCCESS:
+      if (manualOnly) {
+        return (
+          <Box as="span" color="fg.muted" lineHeight={0}>
+            <FiPauseCircle title={m.plan_manual_only_label()} />
+          </Box>
+        );
+      }
+      return <FiCheckCircle style={{ color }} />;
     default:
       return <FiCheckCircle style={{ color }} />;
   }
