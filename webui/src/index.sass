@@ -5,3 +5,29 @@ pre
   // force text to wrap on overflow even in 'pre' elements.
   white-space: pre-wrap
   overflow-x: auto
+
+// Show the hand cursor over everything that is clickable (tabs, tree entries,
+// menu items, buttons, links, ...), but not while it is disabled.
+a[href],
+summary,
+select,
+label[for],
+button,
+[role="button"],
+[role="tab"],
+[role="menuitem"],
+[role="menuitemcheckbox"],
+[role="menuitemradio"],
+[role="treeitem"],
+[role="option"],
+[role="switch"],
+[role="checkbox"],
+[role="radio"],
+[role="link"]
+  cursor: pointer
+
+button:disabled,
+[disabled],
+[aria-disabled="true"],
+[data-disabled]
+  cursor: not-allowed
