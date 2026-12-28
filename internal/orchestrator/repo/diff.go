@@ -44,6 +44,10 @@ func (r *RepoOrchestrator) Diff(ctx context.Context, fromSnapshotID, toSnapshotI
 		}
 	}
 
+	if cached, ok := r.cache.getDiff(fromSnapshotID, toSnapshotID); ok {
+		return cached, nil
+	}
+
 	var args []string
 	var parse func([]byte) []*v1.DiffEntry
 	switch r.Engine() {
@@ -68,7 +72,9 @@ func (r *RepoOrchestrator) Diff(ctx context.Context, fromSnapshotID, toSnapshotI
 		}
 		return nil, fmt.Errorf("diff snapshots: %w\n\n%s", err, outStr)
 	}
-	return parse(out.Bytes()), nil
+	entries := parse(out.Bytes())
+	r.cache.putDiff(fromSnapshotID, toSnapshotID, entries)
+	return entries, nil
 }
 
 func changeForModifier(modifier string) (v1.DiffChange, bool) {

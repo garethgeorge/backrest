@@ -16,6 +16,12 @@ Backrest executes operations through the [restic](https://restic.net) backup too
 - **Verification**: Downloads are verified using SHA256 checksums signed by restic maintainers.
 - **Override**: Set `BACKREST_RESTIC_COMMAND` environment variable to use a custom restic binary.
 
+### Performance of Remote Repositories
+Every restic invocation reopens the repository and loads its index, which is slow on remote repos (SFTP, cloud storage). Two things keep the snapshot browser and the snapshot diff responsive:
+
+- **Persistent restic cache**: restic keeps a local copy of the repository metadata and reuses it between runs. Keep it across restarts: in Docker, mount a persistent volume at `/cache` and set `XDG_CACHE_HOME=/cache` (as in the compose examples); natively, restic uses `~/.cache/restic`. Without it, the first browse or diff after every restart has to download the metadata again.
+- **Result caching**: snapshots are immutable, so Backrest keeps recently used directory listings and snapshot diffs in memory and serves repeats without running restic. The first request for a folder or comparison still takes as long as restic needs; the cache is dropped when Backrest restarts or the repo config changes.
+
 ### Command Execution
 - **Environment**: Repository-specific environment variables are injected
 - **Flags**: Repository-configured flags are appended to commands
