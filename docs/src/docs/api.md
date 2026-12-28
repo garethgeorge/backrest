@@ -35,7 +35,7 @@ curl -X POST 'localhost:9898/v1.Backrest/Backup' --data '{"value": "ID_OF_NEXT_P
 The operations API can be used to fetch operation history e.g. 
 
 ```
-curl -X POST 'localhost:9898/v1.Backrest/GetOperations' --data '{}' -H 'Content-Type: application/json' -u USERNAME:PASSWORD
+curl -X POST 'localhost:9898/v1.Backrest/GetOperations' --data '{"selector":{}}' -H 'Content-Type: application/json' -u USERNAME:PASSWORD
 ```
 
 More complex selectors can be applied e.g. 

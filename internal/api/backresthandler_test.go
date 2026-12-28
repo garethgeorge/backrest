@@ -308,6 +308,31 @@ func TestGetOperationsSelector(t *testing.T) {
 	}
 }
 
+func TestClearHistoryInvalidSelector(t *testing.T) {
+	t.Parallel()
+
+	log, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &BackrestHandler{oplog: log}
+
+	for _, tc := range []struct {
+		name     string
+		selector *v1.OpSelector
+	}{
+		{name: "missing selector"},
+		{name: "IDs and plan", selector: &v1.OpSelector{Ids: []int64{1}, PlanId: proto.String("daily")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := handler.ClearHistory(t.Context(), connect.NewRequest(&v1.ClearHistoryRequest{Selector: tc.selector}))
+			if code := connect.CodeOf(err); code != connect.CodeInvalidArgument {
+				t.Fatalf("ClearHistory() code = %v, want invalid_argument (err: %v)", code, err)
+			}
+		})
+	}
+}
+
 func TestGetSummaryDashboard(t *testing.T) {
 	t.Parallel()
 

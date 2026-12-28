@@ -971,7 +971,7 @@ func (s *BackrestHandler) ClearHistory(ctx context.Context, req *connect.Request
 
 	q, err := protoutil.OpSelectorToQuery(req.Msg.Selector)
 	if err != nil {
-		return nil, err
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	if err := s.oplog.Query(q, opCollector); err != nil {
 		return nil, fmt.Errorf("failed to get operations to delete: %w", err)
