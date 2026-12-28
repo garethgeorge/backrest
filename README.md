@@ -122,10 +122,10 @@ sudo systemctl enable --now backrest@$USER.service
 
 ### Nix / NixOS
 
-Backrest is packaged in nixpkgs (`pkgs.backrest`) and directly via this repository's flake:
+Backrest is packaged in nixpkgs (`pkgs.backrest`):
 
 ```sh
-nix run github:garethgeorge/backrest
+nix run nixpkgs#backrest
 ```
 
 For declarative NixOS deployments using `--external-config` and systemd `LoadCredential`, import `nixosModules.default` from this flake and configure `services.backrest`. See the [Declarative External Configuration cookbook](./docs/src/cookbooks/declarative-config.md) for a full example.

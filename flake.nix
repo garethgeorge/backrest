@@ -19,32 +19,10 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      commit = self.rev or self.dirtyRev or "unknown";
     in
     {
-      overlays.default = final: _prev: {
-        backrest = final.callPackage ./nix/package.nix { inherit commit; };
-      };
-
-      packages = forAllSystems (
-        system:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-          backrestPkg = pkgs.callPackage ./nix/package.nix { inherit commit; };
-        in
-        {
-          backrest = backrestPkg;
-          default = backrestPkg;
-        }
-      );
-
       nixosModules = {
-        backrest =
-          { pkgs, lib, ... }:
-          {
-            imports = [ ./nix/module.nix ];
-            services.backrest.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.backrest;
-          };
+        backrest = import ./nix/module.nix;
         default = self.nixosModules.backrest;
       };
 
@@ -52,25 +30,20 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          baseChecks = {
-            backrest = self.packages.${system}.backrest;
-          };
-          moduleChecks =
-            if builtins.elem system linuxSystems then
-              (import ./nix/tests/module-check.nix {
-                inherit pkgs nixpkgs system;
-                backrestModule = self.nixosModules.default;
-              })
-              // {
-                nixos-vm = import ./nix/tests/vm.nix {
-                  inherit pkgs;
-                  backrestModule = self.nixosModules.default;
-                };
-              }
-            else
-              { };
         in
-        baseChecks // moduleChecks
+        if builtins.elem system linuxSystems then
+          (import ./nix/tests/module-check.nix {
+            inherit pkgs nixpkgs system;
+            backrestModule = self.nixosModules.default;
+          })
+          // {
+            nixos-vm = import ./nix/tests/vm.nix {
+              inherit pkgs;
+              backrestModule = self.nixosModules.default;
+            };
+          }
+        else
+          { }
       );
 
       devShells = forAllSystems (
