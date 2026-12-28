@@ -1,6 +1,7 @@
 package protoutil
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -116,21 +117,89 @@ func TestBackupProgressEntryToProto(t *testing.T) {
 		{
 			name: "status",
 			entry: &restic.BackupProgressEntry{
-				MessageType: "status",
-				PercentDone: 13.0,
-				TotalFiles:  14,
-				FilesDone:   15,
-				TotalBytes:  16,
-				BytesDone:   17,
+				MessageType:      "status",
+				PercentDone:      13.0,
+				TotalFiles:       14,
+				FilesDone:        15,
+				TotalBytes:       16,
+				BytesDone:        17,
+				SecondsElapsed:   18,
+				SecondsRemaining: 19,
 			},
 			want: &v1.BackupProgressEntry{
 				Entry: &v1.BackupProgressEntry_Status{
 					Status: &v1.BackupProgressStatusEntry{
-						PercentDone: 13.0,
-						TotalFiles:  14,
-						FilesDone:   15,
-						TotalBytes:  16,
-						BytesDone:   17,
+						PercentDone:      13.0,
+						TotalFiles:       14,
+						FilesDone:        15,
+						TotalBytes:       16,
+						BytesDone:        17,
+						SecondsElapsed:   18,
+						SecondsRemaining: 19,
+					},
+				},
+			},
+		},
+		{
+			name: "status fractional seconds",
+			entry: &restic.BackupProgressEntry{
+				MessageType:      "status",
+				SecondsElapsed:   1.5,
+				SecondsRemaining: 42.4,
+			},
+			want: &v1.BackupProgressEntry{
+				Entry: &v1.BackupProgressEntry_Status{
+					Status: &v1.BackupProgressStatusEntry{
+						SecondsElapsed:   2,
+						SecondsRemaining: 42,
+					},
+				},
+			},
+		},
+		{
+			name: "status invalid and negative seconds",
+			entry: &restic.BackupProgressEntry{
+				MessageType:      "status",
+				SecondsElapsed:   math.NaN(),
+				SecondsRemaining: -5.5,
+			},
+			want: &v1.BackupProgressEntry{
+				Entry: &v1.BackupProgressEntry_Status{
+					Status: &v1.BackupProgressStatusEntry{
+						SecondsElapsed:   0,
+						SecondsRemaining: 0,
+					},
+				},
+			},
+		},
+		{
+			name: "status infinite seconds",
+			entry: &restic.BackupProgressEntry{
+				MessageType:      "status",
+				SecondsElapsed:   math.Inf(1),
+				SecondsRemaining: math.Inf(-1),
+			},
+			want: &v1.BackupProgressEntry{
+				Entry: &v1.BackupProgressEntry_Status{
+					Status: &v1.BackupProgressStatusEntry{
+						SecondsElapsed:   0,
+						SecondsRemaining: 0,
+					},
+				},
+			},
+		},
+		{
+			name: "status overflow seconds capped",
+			entry: &restic.BackupProgressEntry{
+				MessageType:      "status",
+				SecondsElapsed:   math.MaxFloat64,
+				SecondsRemaining: float64(1 << 62),
+			},
+			want: &v1.BackupProgressEntry{
+				Entry: &v1.BackupProgressEntry_Status{
+					Status: &v1.BackupProgressStatusEntry{
+						SecondsElapsed:   1 << 62,
+						SecondsRemaining: 1 << 62,
 					},
 				},
 			},

@@ -35,7 +35,7 @@ func TestReadBackupProgressEntries(t *testing.T) {
 func TestReadVerboseBackupProgressEntries(t *testing.T) {
 	t.Parallel()
 
-	testInput := `{"message_type":"status","seconds_elapsed":8,"percent_done":0,"total_files":10,"files_done":1,"total_bytes":27557,"current_files":["/cur/file.txt"]}
+	testInput := `{"message_type":"status","seconds_elapsed":8,"seconds_remaining":42,"percent_done":0,"total_files":10,"files_done":1,"total_bytes":27557,"current_files":["/cur/file.txt"]}
 {"message_type":"verbose_status","action":"modified","item":"/foo/bar.txt","duration":0.024449704,"data_size":0,"data_size_in_repo":0,"metadata_size":0,"metadata_size_in_repo":0,"total_files":0}
 {"message_type":"exit_error","code":1,"message":"my sentinel error message"}`
 
@@ -49,12 +49,14 @@ func TestReadVerboseBackupProgressEntries(t *testing.T) {
 	// Assert that we get exactly the expected set of events.
 	wantEvents := []BackupProgressEntry{
 		{
-			MessageType:  "status",
-			PercentDone:  0,
-			TotalFiles:   10,
-			FilesDone:    1,
-			TotalBytes:   27557,
-			CurrentFiles: []string{"/cur/file.txt"},
+			MessageType:      "status",
+			SecondsElapsed:   8,
+			SecondsRemaining: 42,
+			PercentDone:      0,
+			TotalFiles:       10,
+			FilesDone:        1,
+			TotalBytes:       27557,
+			CurrentFiles:     []string{"/cur/file.txt"},
 		},
 		{
 			MessageType: "verbose_status",
@@ -71,6 +73,27 @@ func TestReadVerboseBackupProgressEntries(t *testing.T) {
 		if !reflect.DeepEqual(event, wantEvents[i]) {
 			t.Errorf("event %d: wanted %v, got %v", i, wantEvents[i], event)
 		}
+	}
+}
+
+func TestReadBackupProgressEntries_FractionalSeconds(t *testing.T) {
+	t.Parallel()
+
+	testInput := `{"message_type":"status","seconds_elapsed":1.5,"seconds_remaining":42.75,"percent_done":0.25,"total_files":10,"files_done":2,"total_bytes":1000,"bytes_done":250}
+{"message_type":"summary","total_files_processed":10,"total_bytes_processed":1000,"snapshot_id":"d4558b360cc1b7966e416e010382ab8feb49d14da7832266832d69a43af10147"}`
+
+	var events []BackupProgressEntry
+	_, err := processProgressOutput[*BackupProgressEntry](bytes.NewBufferString(testInput), nil, func(event *BackupProgressEntry) {
+		events = append(events, *event)
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("wanted 2 events (status, summary), got %d", len(events))
+	}
+	if events[0].MessageType != "status" || events[0].SecondsElapsed != 1.5 || events[0].SecondsRemaining != 42.75 {
+		t.Errorf("unexpected status event: elapsed=%v remaining=%v type=%q", events[0].SecondsElapsed, events[0].SecondsRemaining, events[0].MessageType)
 	}
 }
 

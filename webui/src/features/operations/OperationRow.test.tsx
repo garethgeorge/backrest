@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationSchema,
@@ -145,5 +146,101 @@ describe("OperationRow", () => {
         }),
       ),
     );
+  });
+});
+
+describe("backup remaining time in operation details", () => {
+  const makeBackupOperation = (
+    status: OperationStatus,
+    secondsElapsed: bigint,
+    secondsRemaining: bigint,
+  ) =>
+    create(OperationSchema, {
+      id: 101n,
+      flowId: 101n,
+      repoId: "repo1",
+      repoGuid: "guid1",
+      planId: "plan1",
+      instanceId: "host1",
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_060_000n,
+      status,
+      op: {
+        case: "operationBackup",
+        value: {
+          dryRun: false,
+          lastStatus: {
+            entry: {
+              case: "status",
+              value: {
+                secondsElapsed,
+                secondsRemaining,
+                bytesDone: 1024n,
+                totalBytes: 2048n,
+              },
+            },
+          },
+        },
+      },
+    });
+
+  const providerOptions = {
+    config: makeConfig({
+      repos: [makeRepo({ id: "repo1", guid: "guid1" })],
+    }),
+  };
+
+  it.each([
+    OperationStatus.STATUS_ERROR,
+    OperationStatus.STATUS_USER_CANCELLED,
+    OperationStatus.STATUS_SYSTEM_CANCELLED,
+  ])(
+    "removes the estimate and switches label to Elapsed after transitioning to status %s",
+    (terminalStatus) => {
+      let setStatus!: (s: OperationStatus) => void;
+      const StatefulRow = () => {
+        const [status, _setStatus] = useState(
+          OperationStatus.STATUS_INPROGRESS,
+        );
+        setStatus = _setStatus;
+        return (
+          <OperationRow
+            operation={makeBackupOperation(status, 60n, 200n)}
+            showDelete={false}
+          />
+        );
+      };
+      renderWithProviders(<StatefulRow />, providerOptions);
+      const elapsedRemainingCell = screen.getByText(
+        m.op_row_elapsed_remaining(),
+      ).parentElement;
+      expect(elapsedRemainingCell).not.toBeNull();
+      expect(
+        within(elapsedRemainingCell!).getByText("1m / ~3m20s"),
+      ).toBeInTheDocument();
+
+      act(() => setStatus(terminalStatus));
+      const elapsedCell = screen.getByText(m.op_row_elapsed()).parentElement;
+      expect(elapsedCell).not.toBeNull();
+      expect(
+        screen.queryByText(m.op_row_elapsed_remaining()),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/~3m20s/)).not.toBeInTheDocument();
+      expect(within(elapsedCell!).getByText("1m")).toBeInTheDocument();
+    },
+  );
+
+  it("renders em dash for stopped operations with zero recorded elapsed time", async () => {
+    const { user } = renderWithProviders(
+      <OperationRow
+        operation={makeBackupOperation(OperationStatus.STATUS_ERROR, 0n, 0n)}
+        showDelete={false}
+      />,
+      providerOptions,
+    );
+    await user.click(screen.getByText(m.op_row_backup_details()));
+    const elapsedCell = screen.getByText(m.op_row_elapsed()).parentElement;
+    expect(elapsedCell).not.toBeNull();
+    expect(within(elapsedCell!).getByText("—")).toBeInTheDocument();
   });
 });

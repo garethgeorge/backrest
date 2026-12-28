@@ -35,7 +35,9 @@ import {
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
   formatBytes,
+  formatCoarseDuration,
   formatDuration,
+  formatRemainingTime,
   formatTime,
   normalizeSnapshotId,
 } from "../../lib/formatting";
@@ -194,6 +196,7 @@ export const OperationRow = ({
       children: (
         <BackupOperationStatus
           status={backupOp.lastStatus}
+          operationStatus={operation.status}
           dryRun={backupOp.dryRun}
         />
       ),
@@ -660,9 +663,11 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
 
 const BackupOperationStatus = ({
   status,
+  operationStatus,
   dryRun,
 }: {
   status?: BackupProgressEntry;
+  operationStatus: OperationStatus;
   dryRun?: boolean;
 }) => {
   if (!status) {
@@ -675,12 +680,27 @@ const BackupOperationStatus = ({
       Math.round(
         (Number(st.bytesDone) / Math.max(Number(st.totalBytes), 1)) * 1000,
       ) / 10;
+    const remaining =
+      operationStatus === OperationStatus.STATUS_INPROGRESS
+        ? formatRemainingTime(
+            Number(st.secondsRemaining),
+            Number(st.secondsElapsed),
+            Number(st.bytesDone),
+          )
+        : "";
+    const elapsedDisplay =
+      operationStatus !== OperationStatus.STATUS_INPROGRESS &&
+      st.secondsElapsed === 0n
+        ? "—"
+        : [formatCoarseDuration(Number(st.secondsElapsed)), remaining]
+            .filter(Boolean)
+            .join(" / ");
     return (
       <>
         <ProgressRoot value={progress} max={100} size="sm" mb={4}>
           <ProgressBar />
         </ProgressRoot>
-        <SimpleGrid columns={{ base: 1, sm: 2 }} gap={4}>
+        <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4}>
           <StatCell
             label={m.op_row_bytes_done_total()}
             value={`${formatBytes(Number(st.bytesDone))} / ${formatBytes(Number(st.totalBytes))}`}
@@ -692,6 +712,12 @@ const BackupOperationStatus = ({
                 ? "—"
                 : `${Number(st.filesDone).toLocaleString()} / ${Number(st.totalFiles).toLocaleString()}`
             }
+          />
+          <StatCell
+            label={
+              remaining ? m.op_row_elapsed_remaining() : m.op_row_elapsed()
+            }
+            value={elapsedDisplay}
           />
         </SimpleGrid>
         {st.currentFile && st.currentFile.length > 0 && (
