@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -189,18 +189,22 @@ describe("backup remaining time in operation details", () => {
         );
       };
       renderWithProviders(<StatefulRow />, providerOptions);
+      const elapsedRemainingCell = screen.getByText(
+        m.op_row_elapsed_remaining(),
+      ).parentElement;
+      expect(elapsedRemainingCell).not.toBeNull();
       expect(
-        screen.getByText(m.op_row_elapsed_remaining()),
+        within(elapsedRemainingCell!).getByText("1m / ~3m20s"),
       ).toBeInTheDocument();
-      expect(screen.getByText("1m / ~3m20s")).toBeInTheDocument();
 
       act(() => setStatus(terminalStatus));
-      expect(screen.getByText(m.op_row_elapsed())).toBeInTheDocument();
+      const elapsedCell = screen.getByText(m.op_row_elapsed()).parentElement;
+      expect(elapsedCell).not.toBeNull();
       expect(
         screen.queryByText(m.op_row_elapsed_remaining()),
       ).not.toBeInTheDocument();
       expect(screen.queryByText(/~3m20s/)).not.toBeInTheDocument();
-      expect(screen.getByText("1m")).toBeInTheDocument();
+      expect(within(elapsedCell!).getByText("1m")).toBeInTheDocument();
     },
   );
 
@@ -213,7 +217,8 @@ describe("backup remaining time in operation details", () => {
       providerOptions,
     );
     await user.click(screen.getByText(m.op_row_backup_details()));
-    expect(screen.getByText(m.op_row_elapsed())).toBeInTheDocument();
-    expect(screen.getByText("—")).toBeInTheDocument();
+    const elapsedCell = screen.getByText(m.op_row_elapsed()).parentElement;
+    expect(elapsedCell).not.toBeNull();
+    expect(within(elapsedCell!).getByText("—")).toBeInTheDocument();
   });
 });
