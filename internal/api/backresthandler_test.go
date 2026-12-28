@@ -4868,8 +4868,24 @@ func TestAddRepo_RecordsOperationInitializeOnlyWhenCreating(t *testing.T) {
 	if succeeded[0].RepoGuid != repoGUID {
 		t.Fatalf("expected RepoGuid %q, got %q", repoGUID, succeeded[0].RepoGuid)
 	}
-	if succeeded[0].GetOperationInitialize().GetOutputLogref() == "" {
-		t.Fatal("expected OutputLogref to be populated on OperationInitialize")
+	if succeeded[0].DisplayMessage != "" {
+		t.Fatalf("expected empty DisplayMessage, got %q", succeeded[0].DisplayMessage)
+	}
+	initOp := succeeded[0].GetOperationInitialize()
+	if initOp.GetAction() != v1.OperationInitialize_ACTION_INITIALIZED {
+		t.Fatalf("expected ACTION_INITIALIZED, got %v", initOp.GetAction())
+	}
+	if initOp.GetRepositoryId() != repoGUID {
+		t.Fatalf("expected RepositoryId %q, got %q", repoGUID, initOp.GetRepositoryId())
+	}
+	if initOp.GetRepositoryUri() != repoDir {
+		t.Fatalf("expected RepositoryUri %q, got %q", repoDir, initOp.GetRepositoryUri())
+	}
+	if initOp.GetErrorCode() != 0 || initOp.GetErrorMessage() != "" {
+		t.Fatalf("expected cleared error fields, got code=%d msg=%q", initOp.GetErrorCode(), initOp.GetErrorMessage())
+	}
+	if initOp.GetOutputLogref() != "" {
+		t.Fatalf("expected empty OutputLogref for clean restic JSON init, got %q", initOp.GetOutputLogref())
 	}
 
 	// Editing an existing repo via AddRepo must not create another OperationInitialize.

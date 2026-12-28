@@ -83,6 +83,7 @@ func TestPendingInitializeTaskNextSchedulesOnce(t *testing.T) {
 	assert.True(t, st.RunAt.Equal(now))
 	require.NotNil(t, st.Op)
 	require.NotNil(t, st.Op.GetOperationInitialize())
+	assert.Equal(t, "/tmp/pending", st.Op.GetOperationInitialize().GetRepositoryUri())
 
 	st2, err := task.Next(now.Add(time.Second), runner)
 	require.NoError(t, err)
@@ -119,13 +120,24 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, "/srv/existing", resolvedURI)
 		assert.Equal(t, discoveredGUID, resolvedGUID)
 		assert.Equal(t, discoveredGUID, st.Op.RepoGuid)
-		assert.Equal(t, "Connected to existing repository", st.Op.DisplayMessage)
+		assert.Equal(t, "", st.Op.DisplayMessage)
+		assert.Equal(t, v1.OperationInitialize_ACTION_CONNECTED_EXISTING, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, discoveredGUID, st.Op.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, "/srv/existing", st.Op.GetOperationInitialize().GetRepositoryUri())
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetOutputLogref())
 		assert.Empty(t, runner.hookCalls)
 
 		stored, err := runner.GetOperation(st.Op.Id)
 		require.NoError(t, err)
 		assert.Equal(t, discoveredGUID, stored.RepoGuid)
-		assert.Equal(t, "Connected to existing repository", stored.DisplayMessage)
+		assert.Equal(t, "", stored.DisplayMessage)
+		assert.Equal(t, v1.OperationInitialize_ACTION_CONNECTED_EXISTING, stored.GetOperationInitialize().GetAction())
+		assert.Equal(t, discoveredGUID, stored.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, "/srv/existing", stored.GetOperationInitialize().GetRepositoryUri())
+		assert.Equal(t, int32(0), stored.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "", stored.GetOperationInitialize().GetErrorMessage())
 	})
 
 	t.Run("Exists succeeds with RepoGUID error returns TaskRetryError and skips hooks", func(t *testing.T) {
@@ -186,11 +198,19 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		require.ErrorAs(t, err, &retryErr)
 		assert.Contains(t, retryErr.Err.Error(), "disk full")
 		assert.Equal(t, "", st.Op.RepoGuid)
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, "/srv/existing", st.Op.GetOperationInitialize().GetRepositoryUri())
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Contains(t, st.Op.GetOperationInitialize().GetErrorMessage(), "disk full")
 		assert.Empty(t, runner.hookCalls)
 
 		stored, getErr := runner.GetOperation(st.Op.Id)
 		require.NoError(t, getErr)
 		assert.Equal(t, "", stored.RepoGuid)
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, stored.GetOperationInitialize().GetAction())
+		assert.Equal(t, "", stored.GetOperationInitialize().GetRepositoryId())
+		assert.Contains(t, stored.GetOperationInitialize().GetErrorMessage(), "disk full")
 	})
 
 	t.Run("onResolved TaskCancelledError reverts op RepoGuid without wrapping in TaskRetryError", func(t *testing.T) {
@@ -211,12 +231,19 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.False(t, errors.As(err, &retryErr), "TaskCancelledError must not be wrapped in TaskRetryError")
 		assert.Equal(t, "", st.Op.RepoGuid)
 		assert.Equal(t, "", st.Op.DisplayMessage)
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Empty(t, runner.hookCalls)
 
 		stored, getErr := runner.GetOperation(st.Op.Id)
 		require.NoError(t, getErr)
 		assert.Equal(t, "", stored.RepoGuid)
 		assert.Equal(t, "", stored.DisplayMessage)
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, stored.GetOperationInitialize().GetAction())
+		assert.Equal(t, "", stored.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, "", stored.GetOperationInitialize().GetErrorMessage())
 	})
 
 	t.Run("ErrRepoNotFound with allowInit=false does not call Init and returns TaskRetryError", func(t *testing.T) {
@@ -241,6 +268,10 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		require.ErrorAs(t, err, &retryErr)
 		assert.Contains(t, retryErr.Err.Error(), "/srv/uninit")
 		assert.Contains(t, retryErr.Err.Error(), "auto-initialize disabled")
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, "/srv/uninit", st.Op.GetOperationInitialize().GetRepositoryUri())
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, `repository not found at "/srv/uninit" (auto-initialize disabled)`, st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Equal(t, 1, fake.existsCalls)
 		assert.Equal(t, 0, fake.initCalls)
 		assert.Equal(t, 0, resolvedCalls)
@@ -272,6 +303,11 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, discoveredGUID, resolvedGUID)
 		assert.Equal(t, discoveredGUID, st.Op.RepoGuid)
 		assert.Equal(t, "", st.Op.DisplayMessage)
+		assert.Equal(t, v1.OperationInitialize_ACTION_INITIALIZED, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, discoveredGUID, st.Op.GetOperationInitialize().GetRepositoryId())
+		assert.Equal(t, "/srv/new", st.Op.GetOperationInitialize().GetRepositoryUri())
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Equal(t, "test-logref", st.Op.GetOperationInitialize().GetOutputLogref())
 		assert.Empty(t, runner.hookCalls)
 	})
@@ -296,9 +332,46 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		var retryErr *TaskRetryError
 		require.ErrorAs(t, err, &retryErr)
 		assert.Contains(t, retryErr.Err.Error(), "permission denied")
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, st.Op.GetOperationInitialize().GetAction())
+		assert.Equal(t, "/srv/new", st.Op.GetOperationInitialize().GetRepositoryUri())
+		assert.Contains(t, st.Op.GetOperationInitialize().GetErrorMessage(), "permission denied")
 		assert.Equal(t, "test-logref", st.Op.GetOperationInitialize().GetOutputLogref())
 		assert.Equal(t, "", st.Op.RepoGuid)
 		assert.Empty(t, runner.hookCalls)
+	})
+
+	t.Run("JSON exit_error populates structured ErrorCode and ErrorMessage with empty OutputLogref", func(t *testing.T) {
+		t.Parallel()
+
+		repo := &v1.Repo{Id: "repo1", Uri: "/srv/bad"}
+		fake := &fakeRepoOrchestrator{
+			existsErr: restic.ErrRepoNotFound,
+			initErr: &restic.ErrorWithOutput{
+				Err:    errors.New("exit status 1"),
+				Output: `{"message_type":"exit_error","code":1,"message":"Fatal: Fatal: create repository at /srv/bad failed: permission denied"}` + "\n",
+			},
+		}
+		runner := setupTestRunner(t, newTestConfig(repo), fake)
+
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		st := nextAndCreate(t, task, runner)
+
+		err := task.Run(context.Background(), st, runner)
+		var retryErr *TaskRetryError
+		require.ErrorAs(t, err, &retryErr)
+		initOp := st.Op.GetOperationInitialize()
+		require.NotNil(t, initOp)
+		assert.Equal(t, v1.OperationInitialize_ACTION_UNKNOWN, initOp.GetAction())
+		assert.Equal(t, "/srv/bad", initOp.GetRepositoryUri())
+		assert.Equal(t, int32(1), initOp.GetErrorCode())
+		assert.Equal(t, "create repository at /srv/bad failed: permission denied", initOp.GetErrorMessage())
+		assert.Equal(t, "", initOp.GetOutputLogref())
+
+		stored, getErr := runner.GetOperation(st.Op.Id)
+		require.NoError(t, getErr)
+		assert.Equal(t, int32(1), stored.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "create repository at /srv/bad failed: permission denied", stored.GetOperationInitialize().GetErrorMessage())
+		assert.Equal(t, "", stored.GetOperationInitialize().GetOutputLogref())
 	})
 
 	t.Run("ErrRepoNotFound with allowInit=true empty RepoGUID returns TaskRetryError", func(t *testing.T) {
@@ -379,6 +452,8 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		var retryErr *TaskRetryError
 		assert.False(t, errors.As(err, &retryErr), "cancelled context must not wrap in TaskRetryError")
+		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
+		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Empty(t, runner.hookCalls)
 	})
 

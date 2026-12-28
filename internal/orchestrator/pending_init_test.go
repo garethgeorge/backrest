@@ -41,11 +41,15 @@ type backoffSnapshot struct {
 	outputLogref   string
 	outputLog      string
 	outputLogErr   error
+	errorCode      int32
+	errorMessage   string
+	repoURI        string
 	ownedLogs      []string
 	ownedLogsErr   error
 }
 
 func captureBackoffSnapshot(op *v1.Operation, ls *logstore.LogStore) backoffSnapshot {
+	initOp := op.GetOperationInitialize()
 	snap := backoffSnapshot{
 		seen:           true,
 		opID:           op.Id,
@@ -53,7 +57,10 @@ func captureBackoffSnapshot(op *v1.Operation, ls *logstore.LogStore) backoffSnap
 		unixTimeEnd:    op.UnixTimeEndMs,
 		displayMessage: op.DisplayMessage,
 		taskLogref:     op.Logref,
-		outputLogref:   op.GetOperationInitialize().GetOutputLogref(),
+		outputLogref:   initOp.GetOutputLogref(),
+		errorCode:      initOp.GetErrorCode(),
+		errorMessage:   initOp.GetErrorMessage(),
+		repoURI:        initOp.GetRepositoryUri(),
 	}
 	if snap.taskLogref != "" {
 		snap.taskLog, snap.taskLogErr = readLogStore(ls, snap.taskLogref)
@@ -200,11 +207,12 @@ esac
 		t.Fatal(err)
 	}
 
+	repoDir := t.TempDir()
 	cfg := &v1.Config{
 		Version:  migrations.CurrentVersion,
 		Instance: "retry-inst",
 		Repos: []*v1.Repo{
-			{Id: "flaky-repo", Uri: t.TempDir(), Password: "pw", AutoInitialize: true},
+			{Id: "flaky-repo", Uri: repoDir, Password: "pw", AutoInitialize: true},
 		},
 	}
 	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
@@ -317,7 +325,10 @@ esac
 		t.Fatalf("expected attempt 1 backoff OutputLogref with c- prefix, got %q", gotAttempt1.outputLogref)
 	}
 	if gotAttempt1.outputLogErr != nil || !strings.Contains(gotAttempt1.outputLog, "transient init output attempt 1") {
-		t.Fatalf("expected readable attempt 1 OutputLogref, got err=%v content=%q", gotAttempt1.outputLogErr, gotAttempt1.outputLog)
+		t.Fatalf("expected attempt 1 OutputLogref to contain non-JSON output, got err=%v content=%q", gotAttempt1.outputLogErr, gotAttempt1.outputLog)
+	}
+	if gotAttempt1.errorCode != 1 || !strings.Contains(gotAttempt1.errorMessage, "transient init output attempt 1") || gotAttempt1.repoURI != repoDir {
+		t.Fatalf("expected structured error fields on attempt 1 backoff, got code=%d msg=%q uri=%q", gotAttempt1.errorCode, gotAttempt1.errorMessage, gotAttempt1.repoURI)
 	}
 
 	// Verify attempt 2 backoff got fresh logs and readable attempt 2 output.
@@ -330,26 +341,145 @@ esac
 	if gotAttempt2.outputLogErr != nil || !strings.Contains(gotAttempt2.outputLog, "transient init output attempt 2") {
 		t.Fatalf("expected readable attempt 2 OutputLogref, got err=%v content=%q", gotAttempt2.outputLogErr, gotAttempt2.outputLog)
 	}
+	if gotAttempt2.errorCode != 1 || !strings.Contains(gotAttempt2.errorMessage, "transient init output attempt 2") {
+		t.Fatalf("expected structured error fields on attempt 2 backoff, got code=%d msg=%q", gotAttempt2.errorCode, gotAttempt2.errorMessage)
+	}
 
-	// After attempt 3 succeeds, superseded failed-attempt logs must have been cleaned up.
+	// After attempt 3 succeeds with clean restic JSON, superseded failed-attempt logs must have
+	// been cleaned up, OutputLogref must be empty (raw JSON lives in Operation.Logref), and
+	// structured OperationInitialize fields must reflect ACTION_INITIALIZED.
 	for _, oldRef := range []string{gotAttempt1.taskLogref, gotAttempt1.outputLogref, gotAttempt2.taskLogref, gotAttempt2.outputLogref} {
 		if _, err := ls.Open(oldRef); !errors.Is(err, logstore.ErrLogNotFound) {
 			t.Fatalf("expected superseded log %q to be deleted, got err=%v", oldRef, err)
 		}
 	}
+	finalInit := finalOp.GetOperationInitialize()
+	if finalInit.GetAction() != v1.OperationInitialize_ACTION_INITIALIZED ||
+		finalInit.GetRepositoryId() != wantGUID ||
+		finalInit.GetRepositoryUri() != repoDir ||
+		finalInit.GetErrorCode() != 0 ||
+		finalInit.GetErrorMessage() != "" ||
+		finalInit.GetOutputLogref() != "" {
+		t.Fatalf("unexpected final OperationInitialize fields: %+v", finalInit)
+	}
+	if finalOp.DisplayMessage != "" {
+		t.Fatalf("expected empty DisplayMessage on final success, got %q", finalOp.DisplayMessage)
+	}
 	remainingLogs, err := ls.FindLogsWithParent(finalOp.Id)
 	if err != nil {
 		t.Fatalf("ls.FindLogsWithParent(%d): %v", finalOp.Id, err)
 	}
-	wantLogs := []string{finalOp.Logref, finalOp.GetOperationInitialize().GetOutputLogref()}
-	slices.Sort(remainingLogs)
-	slices.Sort(wantLogs)
+	wantLogs := []string{finalOp.Logref}
 	if !slices.Equal(remainingLogs, wantLogs) {
-		t.Fatalf("expected only final attempt logs %v owned by op %d, got %v", wantLogs, finalOp.Id, remainingLogs)
+		t.Fatalf("expected only final attempt task log %v owned by op %d, got %v", wantLogs, finalOp.Id, remainingLogs)
 	}
-	finalOut, err := readLogStore(ls, finalOp.GetOperationInitialize().GetOutputLogref())
-	if err != nil || !strings.Contains(finalOut, wantGUID) {
-		t.Fatalf("expected final attempt OutputLogref to contain success output, got err=%v content=%q", err, finalOut)
+	finalTaskLog, err := readLogStore(ls, finalOp.Logref)
+	if err != nil || !strings.Contains(finalTaskLog, wantGUID) {
+		t.Fatalf("expected final attempt task Logref to contain raw initialized JSON with GUID, got err=%v content=%q", err, finalTaskLog)
+	}
+}
+
+func TestPendingInitializeJSONExitErrorPopulatesStructuredFieldsWithoutOutputLogref(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	dir := t.TempDir()
+	repoDir := filepath.Join(dir, "repo")
+	fakeRestic := filepath.Join(dir, "restic")
+	script := `#!/bin/sh
+case "$1" in
+  cat)
+    exit 10
+    ;;
+  init)
+    echo '{"message_type":"exit_error","code":1,"message":"Fatal: Fatal: create repository at /bad failed: permission denied"}' >&2
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "json-exit-err-inst",
+		Repos: []*v1.Repo{
+			{Id: "json-err-repo", Uri: repoDir, Password: "pw", AutoInitialize: true},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	var obsMu sync.Mutex
+	var snap backoffSnapshot
+	done := make(chan struct{})
+	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+		obsMu.Lock()
+		defer obsMu.Unlock()
+		if snap.seen {
+			return
+		}
+		for _, op := range ops {
+			if op.GetOperationInitialize() != nil &&
+				op.Status == v1.OperationStatus_STATUS_PENDING &&
+				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
+				snap = captureBackoffSnapshot(op, ls)
+				close(done)
+				return
+			}
+		}
+	})
+	opLog.Subscribe(oplog.SelectAll, &sub)
+	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(10*time.Second, time.Minute))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	ctx := startTestOrchestrator(t, orch)
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for JSON exit_error backoff")
+	}
+
+	obsMu.Lock()
+	got := snap
+	obsMu.Unlock()
+
+	if got.errorCode != 1 {
+		t.Fatalf("expected ErrorCode=1, got %d", got.errorCode)
+	}
+	wantMsg := "create repository at /bad failed: permission denied"
+	if got.errorMessage != wantMsg {
+		t.Fatalf("expected ErrorMessage=%q, got %q", wantMsg, got.errorMessage)
+	}
+	if got.repoURI != repoDir {
+		t.Fatalf("expected RepositoryUri=%q, got %q", repoDir, got.repoURI)
+	}
+	if got.outputLogref != "" {
+		t.Fatalf("expected empty OutputLogref for pure JSON exit_error, got %q", got.outputLogref)
+	}
+	if strings.Contains(got.displayMessage, `"message_type"`) {
+		t.Fatalf("expected DisplayMessage without raw JSON, got %q", got.displayMessage)
+	}
+	if got.taskLogErr != nil || !strings.Contains(got.taskLog, `"message_type":"exit_error"`) {
+		t.Fatalf("expected raw exit_error JSON preserved in Operation.Logref, got err=%v content=%q", got.taskLogErr, got.taskLog)
 	}
 }
 

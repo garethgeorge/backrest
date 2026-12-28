@@ -365,8 +365,8 @@ func initRepoHelper(t *testing.T, config *v1.Config, repo *v1.Repo) *RepoOrchest
 	if err != nil {
 		t.Fatalf("init error: %v", err)
 	}
-	if initBuf.Len() == 0 {
-		t.Fatalf("expected Init() output to be captured")
+	if initBuf.Len() != 0 {
+		t.Fatalf("expected empty non-JSON Init() output for clean restic init, got: %q", initBuf.String())
 	}
 
 	return orchestrator

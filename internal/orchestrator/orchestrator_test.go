@@ -778,13 +778,20 @@ func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
 		t.Fatalf("expected discovered repo guid=%q with AutoInitialize=false, got %+v", wantGUID, got)
 	}
 
-	// Verify the completed OperationInitialize records the discovery message.
+	// Verify the completed OperationInitialize records structured discovery fields.
 	testutil.Try(t, ctx, func() error {
 		var ok bool
 		if err := opLog.Query(oplog.Query{}.SetRepoGUID(wantGUID), func(op *v1.Operation) error {
-			if op.GetOperationInitialize() != nil &&
+			initOp := op.GetOperationInitialize()
+			if initOp != nil &&
 				op.Status == v1.OperationStatus_STATUS_SUCCESS &&
-				op.DisplayMessage == "Connected to existing repository" {
+				op.DisplayMessage == "" &&
+				initOp.GetAction() == v1.OperationInitialize_ACTION_CONNECTED_EXISTING &&
+				initOp.GetRepositoryId() == wantGUID &&
+				initOp.GetRepositoryUri() == repoDir &&
+				initOp.GetErrorCode() == 0 &&
+				initOp.GetErrorMessage() == "" &&
+				initOp.GetOutputLogref() == "" {
 				ok = true
 			}
 			return nil
@@ -1752,16 +1759,17 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 	}
 
 	flags := []string{"--no-cache", "--insecure-no-password"}
-	t.Run("success records OperationInitialize with guid and output logref", func(t *testing.T) {
+	t.Run("success records OperationInitialize with structured fields and task logref", func(t *testing.T) {
 		t.Parallel()
 
+		repoDir := t.TempDir()
 		cfgMgr := &config.ConfigManager{
 			Store: &config.MemoryStore{
 				Config: &v1.Config{
 					Version:  migrations.CurrentVersion,
 					Instance: "test-instance",
 					Repos: []*v1.Repo{
-						{Id: "repo-ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+						{Id: "repo-ok", Uri: repoDir, Flags: flags, AutoInitialize: true},
 					},
 				},
 			},
@@ -1823,21 +1831,32 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 		if op.RepoGuid != wantGUID {
 			t.Fatalf("expected RepoGuid %q, got %q", wantGUID, op.RepoGuid)
 		}
-		logref := op.GetOperationInitialize().GetOutputLogref()
-		if logref == "" {
-			t.Fatal("expected OutputLogref to be populated")
+		if op.DisplayMessage != "" {
+			t.Fatalf("expected empty DisplayMessage, got %q", op.DisplayMessage)
 		}
-		rc, err := ls.Open(logref)
+		initOp := op.GetOperationInitialize()
+		if initOp.GetAction() != v1.OperationInitialize_ACTION_INITIALIZED ||
+			initOp.GetRepositoryId() != wantGUID ||
+			initOp.GetRepositoryUri() != repoDir ||
+			initOp.GetErrorCode() != 0 ||
+			initOp.GetErrorMessage() != "" ||
+			initOp.GetOutputLogref() != "" {
+			t.Fatalf("unexpected OperationInitialize fields: %+v", initOp)
+		}
+		if op.Logref == "" {
+			t.Fatal("expected Operation.Logref to be populated")
+		}
+		rc, err := ls.Open(op.Logref)
 		if err != nil {
-			t.Fatalf("ls.Open(%q): %v", logref, err)
+			t.Fatalf("ls.Open(%q): %v", op.Logref, err)
 		}
 		defer rc.Close()
 		out, err := io.ReadAll(rc)
 		if err != nil {
 			t.Fatalf("io.ReadAll: %v", err)
 		}
-		if len(out) == 0 {
-			t.Fatal("expected initialize output log to be non-empty")
+		if !strings.Contains(string(out), `"message_type":"initialized"`) {
+			t.Fatalf("expected raw initialized JSON in Operation.Logref, got: %q", string(out))
 		}
 	})
 
