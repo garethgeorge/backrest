@@ -14,7 +14,22 @@ import (
 func TestDebouncedOpUpdater(t *testing.T) {
 	t.Parallel()
 
-	t.Run("synchronizes mutations and skips flush when false", func(t *testing.T) {
+	t.Run("skips flush when mutate returns false", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		updater := newDebouncedOpUpdater(0, func() error {
+			calls.Add(1)
+			return nil
+		}, nil)
+
+		updater.Update(func() bool { return false })
+		updater.Wait()
+		if calls.Load() != 0 {
+			t.Fatalf("expected 0 flushes when mutate returns false, got %d", calls.Load())
+		}
+	})
+
+	t.Run("synchronizes mutations, throttles bursts, and reports errors", func(t *testing.T) {
 		t.Parallel()
 		shared := 0
 		var calls atomic.Int32
@@ -22,8 +37,7 @@ func TestDebouncedOpUpdater(t *testing.T) {
 		wantErr := errors.New("flush failed")
 
 		updater := newDebouncedOpUpdater(50*time.Millisecond, func() error {
-			// Concurrent mutation without Update would trip -race.
-			_ = shared
+			_ = shared // concurrent unsynchronized write would trip -race
 			calls.Add(1)
 			return wantErr
 		}, func(err error) {
@@ -31,20 +45,11 @@ func TestDebouncedOpUpdater(t *testing.T) {
 				errCalls.Add(1)
 			}
 		})
-		// Allow the first Update to flush immediately.
+		// Ensure first flush fires immediately without sleeping 50ms.
 		updater.lastSent = time.Now().Add(-time.Second)
 
-		updater.Update(func() bool {
-			shared = 1
-			return false
-		})
-		updater.Wait()
-		if calls.Load() != 0 {
-			t.Fatalf("expected 0 flushes when mutate returns false, got %d", calls.Load())
-		}
-
 		for i := 0; i < 10; i++ {
-			val := i + 2
+			val := i + 1
 			updater.Update(func() bool {
 				shared = val
 				return true
@@ -52,11 +57,8 @@ func TestDebouncedOpUpdater(t *testing.T) {
 		}
 		updater.Wait()
 
-		if calls.Load() == 0 {
-			t.Fatalf("expected at least 1 flush, got 0")
-		}
-		if calls.Load() >= 10 {
-			t.Fatalf("expected throttling (<10 flushes), got %d", calls.Load())
+		if calls.Load() == 0 || calls.Load() >= 10 {
+			t.Fatalf("expected throttled flush count in (0, 10), got %d", calls.Load())
 		}
 		if errCalls.Load() != calls.Load() {
 			t.Fatalf("expected onErr for each flush: got %d, want %d", errCalls.Load(), calls.Load())
@@ -81,9 +83,9 @@ func TestStatsTaskDoesNotRescheduleAfterFirstNext(t *testing.T) {
 	}
 
 	task := NewStatsTask(repo, PlanForSystemTasks, false)
-	now := time.Now()
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	st, err := task.Next(now, runner)
+	st, err := task.Next(fixedNow, runner)
 	if err != nil {
 		t.Fatalf("first Next: %v", err)
 	}
@@ -91,9 +93,7 @@ func TestStatsTaskDoesNotRescheduleAfterFirstNext(t *testing.T) {
 		t.Fatalf("expected first Next to schedule stats task")
 	}
 
-	// Simulate CancelOperation / handleCompletion calling Next again after
-	// STATUS_SYSTEM_CANCELLED was recorded.
-	second, err := task.Next(now.Add(time.Minute), runner)
+	second, err := task.Next(fixedNow.Add(time.Minute), runner)
 	if err != nil {
 		t.Fatalf("second Next: %v", err)
 	}
@@ -102,44 +102,118 @@ func TestStatsTaskDoesNotRescheduleAfterFirstNext(t *testing.T) {
 	}
 }
 
-func TestRepoOnlyTasksArePlanOptional(t *testing.T) {
+func TestTaskRequiresPlanInConfig(t *testing.T) {
 	t.Parallel()
 
 	repo := &v1.Repo{Id: "repo1", Guid: strings.Repeat("a", 64)}
-	now := time.Now()
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
 	cases := []struct {
-		name string
-		task Task
+		name             string
+		task             Task
+		wantRequiresPlan bool
 	}{
-		{"restore", NewOneoffRestoreTask(repo, "deleted-plan", 0, now, "snap1", "/", "/tmp")},
-		{"forget_snapshot", NewOneoffForgetSnapshotTask(repo, "deleted-plan", 0, now, "snap1")},
-		{"run_command", NewOneoffRunCommandTask(repo, "deleted-plan", 0, now, "snapshots")},
-		{"prune", NewPruneTask(repo, "deleted-plan", false)},
-		{"check", NewCheckTask(repo, "deleted-plan", false)},
-		{"scheduled_forget", NewScheduledForgetTask(repo, "deleted-plan", false)},
-		{"stats", NewStatsTask(repo, "deleted-plan", false)},
-	}
-	for _, tc := range cases {
-		if tc.task.RequiresPlanInConfig() {
-			t.Errorf("%s: expected RequiresPlanInConfig() == false", tc.name)
-		}
+		{"backup requires plan", NewOneoffBackupTask(repo, &v1.Plan{Id: "plan1", Repo: repo.Id}, fixedNow, false), true},
+		{"restore is plan-optional", NewOneoffRestoreTask(repo, "deleted-plan", 0, fixedNow, "snap1", "/", "/tmp"), false},
+		{"forget_snapshot is plan-optional", NewOneoffForgetSnapshotTask(repo, "deleted-plan", 0, fixedNow, "snap1"), false},
+		{"run_command is plan-optional", NewOneoffRunCommandTask(repo, "deleted-plan", 0, fixedNow, "snapshots"), false},
+		{"prune is plan-optional", NewPruneTask(repo, "deleted-plan", false), false},
+		{"check is plan-optional", NewCheckTask(repo, "deleted-plan", false), false},
+		{"scheduled_forget is plan-optional", NewScheduledForgetTask(repo, "deleted-plan", false), false},
+		{"stats is plan-optional", NewStatsTask(repo, "deleted-plan", false), false},
+		{"collect_garbage has no plan", NewCollectGarbageTask(nil), false},
 	}
 
-	backup := NewOneoffBackupTask(repo, &v1.Plan{Id: "plan1", Repo: repo.Id}, now, false)
-	if !backup.RequiresPlanInConfig() {
-		t.Errorf("backup: expected RequiresPlanInConfig() == true")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.task.RequiresPlanInConfig(); got != tc.wantRequiresPlan {
+				t.Fatalf("RequiresPlanInConfig() = %v, want %v", got, tc.wantRequiresPlan)
+			}
+		})
+	}
+}
+
+func TestResolveRepoTaskScheduleErrors(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	validRepo := &v1.Repo{
+		Id:   "repo1",
+		Guid: strings.Repeat("a", 64),
+		PrunePolicy: &v1.PrunePolicy{
+			Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+		},
+	}
+	badCronRepo := &v1.Repo{
+		Id:   "repo1",
+		Guid: strings.Repeat("a", 64),
+		PrunePolicy: &v1.PrunePolicy{
+			Schedule: &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "not a valid cron"}},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		runner    *stubTaskRunner
+		wantSubstr string
+	}{
+		{
+			name:       "GetRepo error propagates",
+			runner:     &stubTaskRunner{getRepoErr: errors.New("repo missing")},
+			wantSubstr: "repo missing",
+		},
+		{
+			name:       "QueryOperations error propagates",
+			runner:     &stubTaskRunner{repo: validRepo, queryErr: errors.New("oplog read failed")},
+			wantSubstr: "oplog read failed",
+		},
+		{
+			name:       "invalid schedule error propagates",
+			runner:     &stubTaskRunner{repo: badCronRepo},
+			wantSubstr: "resolve schedule",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := resolveRepoTaskSchedule(tc.runner, repoTaskScheduleSpec{
+				repoID:         "repo1",
+				taskLabel:      "prune",
+				instanceScoped: true,
+				matchOp:        func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationPrune); return ok },
+				getSchedule:    func(r *v1.Repo) *v1.Schedule { return r.GetPrunePolicy().GetSchedule() },
+			}, fixedNow)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("resolveRepoTaskSchedule() err = %v, want substring %q", err, tc.wantSubstr)
+			}
+		})
 	}
 }
 
 type stubTaskRunner struct {
 	TaskRunner
 	instanceID string
+	repo       *v1.Repo
+	getRepoErr error
 	ops        []*v1.Operation
+	queryErr   error
 }
 
 func (s *stubTaskRunner) InstanceID() string { return s.instanceID }
 
+func (s *stubTaskRunner) GetRepo(string) (*v1.Repo, error) {
+	if s.getRepoErr != nil {
+		return nil, s.getRepoErr
+	}
+	return s.repo, nil
+}
+
 func (s *stubTaskRunner) QueryOperations(_ oplog.Query, fn func(*v1.Operation) error) error {
+	if s.queryErr != nil {
+		return s.queryErr
+	}
 	for _, op := range s.ops {
 		if err := fn(op); err != nil {
 			return err

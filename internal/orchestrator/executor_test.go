@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/logstore"
+	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 )
 
@@ -55,7 +56,7 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 	go func() {
 		runDone <- orch.RunTask(context.Background(), tasks.ScheduledTask{
 			Task:  task,
-			RunAt: time.Now(),
+			RunAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
 			Op:    op,
 		})
 	}()
@@ -126,6 +127,7 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 	t.Parallel()
 
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name           string
 		cancelViaUser  bool
@@ -164,7 +166,7 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 					TaskRepo:   repo1,
 					TaskPlanID: "plan1",
 				},
-				RunAt:   time.Now(),
+				RunAt:   fixedNow,
 				ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
 				Do: func(ctx context.Context, _ tasks.ScheduledTask, _ tasks.TaskRunner) error {
 					close(started)
@@ -173,7 +175,7 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 				},
 			}
 
-			st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+			st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, fixedNow)
 			if err != nil {
 				t.Fatalf("CreateUnscheduledTask: %v", err)
 			}
@@ -224,6 +226,7 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 	t.Parallel()
 
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	repo1 := makeTestRepo(t, "repo1")
 	orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
 		Instance: "test-instance",
@@ -237,7 +240,7 @@ func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 			TaskRepo:   repo1,
 			TaskPlanID: "plan1",
 		},
-		RunAt:   time.Now(),
+		RunAt:   fixedNow,
 		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
 		Do: func(ctx context.Context, _ tasks.ScheduledTask, _ tasks.TaskRunner) error {
 			close(started)
@@ -249,7 +252,7 @@ func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 		},
 	}
 
-	st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, fixedNow)
 	if err != nil {
 		t.Fatalf("CreateUnscheduledTask: %v", err)
 	}
@@ -259,12 +262,23 @@ func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 		done <- orch.RunTask(context.Background(), st)
 	}()
 
-	<-started
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for task to start")
+	}
+
 	if err := orch.CancelOperation(st.Op.Id, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
 		t.Fatalf("CancelOperation: %v", err)
 	}
 
-	runErr := <-done
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RunTask to finish")
+	}
+
 	var retryErr *tasks.TaskRetryError
 	if errors.As(runErr, &retryErr) {
 		t.Fatalf("expected TaskRetryError to be suppressed after cancel, got %v", runErr)
@@ -285,108 +299,202 @@ func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 	}
 }
 
-func TestExecutorCurTimeInjectionAndNilGuards(t *testing.T) {
+func TestExecutorCurTimeAndNilGuards(t *testing.T) {
 	t.Parallel()
 
-	var clockMu sync.Mutex
-	cur := time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return cur
-	}
-	setNow := func(next time.Time) {
-		clockMu.Lock()
-		cur = next
-		clockMu.Unlock()
-	}
+	t.Run("RunTask stamps start and end with injected curTime", func(t *testing.T) {
+		t.Parallel()
+		var clockMu sync.Mutex
+		startTime := time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)
+		endTime := startTime.Add(45 * time.Second)
+		cur := startTime
 
-	repo1 := makeTestRepo(t, "repo1")
-	orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
-		Instance: "test-instance",
-		Repos:    []*v1.Repo{repo1},
+		repo1 := makeTestRepo(t, "repo1")
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+			Instance: "test-instance",
+			Repos:    []*v1.Repo{repo1},
+		})
+		orch.now = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return cur
+		}
+
+		task := &tasks.GenericOneoffTask{
+			BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "timed task", TaskRepo: repo1, TaskPlanID: "plan1"},
+			RunAt:    startTime,
+			ProtoOp:  &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+			Do: func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
+				clockMu.Lock()
+				cur = endTime
+				clockMu.Unlock()
+				return nil
+			},
+		}
+		st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, startTime)
+		if err != nil {
+			t.Fatalf("CreateUnscheduledTask: %v", err)
+		}
+		if err := orch.RunTask(context.Background(), st); err != nil {
+			t.Fatalf("RunTask: %v", err)
+		}
+		stored, err := opLog.Get(st.Op.Id)
+		if err != nil {
+			t.Fatalf("opLog.Get: %v", err)
+		}
+		if stored.UnixTimeStartMs != startTime.UnixMilli() || stored.UnixTimeEndMs != endTime.UnixMilli() {
+			t.Fatalf("timestamps = (%d, %d), want (%d, %d)",
+				stored.UnixTimeStartMs, stored.UnixTimeEndMs, startTime.UnixMilli(), endTime.UnixMilli())
+		}
 	})
-	orch.now = getNow
 
-	startTime := cur
-	endTime := cur.Add(45 * time.Second)
-	cancelTime := cur.Add(2 * time.Minute)
+	t.Run("cancelOp uses injected curTime and prepends reason to DisplayMessage", func(t *testing.T) {
+		t.Parallel()
+		startTime := time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)
+		cancelTime := startTime.Add(2 * time.Minute)
+		repo1 := makeTestRepo(t, "repo1")
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+			Instance: "test-instance",
+			Repos:    []*v1.Repo{repo1},
+		})
+		orch.now = func() time.Time { return cancelTime }
 
-	task := &tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:   tasks.TaskTypeBackup,
-			TaskName:   "timed task",
-			TaskRepo:   repo1,
-			TaskPlanID: "plan1",
-		},
-		RunAt:   startTime,
-		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-		Do: func(_ context.Context, _ tasks.ScheduledTask, _ tasks.TaskRunner) error {
-			setNow(endTime)
-			return nil
-		},
-	}
+		cases := []struct {
+			name        string
+			initialMsg  string
+			wantMessage string
+		}{
+			{"empty initial message", "", "plan deleted"},
+			{"non-empty initial message prepends", "previous details", "plan deleted\n\nprevious details"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				op := &v1.Operation{
+					InstanceId:      "test-instance",
+					RepoId:          repo1.Id,
+					RepoGuid:        repo1.Guid,
+					PlanId:          "plan1",
+					Status:          v1.OperationStatus_STATUS_PENDING,
+					UnixTimeStartMs: startTime.UnixMilli(),
+					DisplayMessage:  tc.initialMsg,
+					Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+				}
+				if err := opLog.Add(op); err != nil {
+					t.Fatalf("opLog.Add: %v", err)
+				}
+				if err := orch.cancelOp(op, v1.OperationStatus_STATUS_SYSTEM_CANCELLED, errors.New("plan deleted")); err != nil {
+					t.Fatalf("cancelOp: %v", err)
+				}
+				stored, err := opLog.Get(op.Id)
+				if err != nil {
+					t.Fatalf("opLog.Get: %v", err)
+				}
+				if stored.UnixTimeEndMs != cancelTime.UnixMilli() {
+					t.Fatalf("UnixTimeEndMs = %d, want %d", stored.UnixTimeEndMs, cancelTime.UnixMilli())
+				}
+				if stored.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+					t.Fatalf("status = %v, want STATUS_SYSTEM_CANCELLED", stored.Status)
+				}
+				if stored.DisplayMessage != tc.wantMessage {
+					t.Fatalf("DisplayMessage = %q, want %q", stored.DisplayMessage, tc.wantMessage)
+				}
+			})
+		}
+	})
 
-	st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, startTime)
-	if err != nil {
-		t.Fatalf("CreateUnscheduledTask: %v", err)
-	}
-	if err := orch.RunTask(context.Background(), st); err != nil {
-		t.Fatalf("RunTask: %v", err)
-	}
+	t.Run("zero-value Orchestrator handles RunTask without panicking", func(t *testing.T) {
+		t.Parallel()
+		bare := &Orchestrator{}
+		if err := bare.RunTask(context.Background(), tasks.ScheduledTask{
+			Task: &tasks.GenericOneoffTask{
+				BaseTask: tasks.BaseTask{TaskType: "noop", TaskName: "noop"},
+				Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+			},
+			RunAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC),
+			Op:    &v1.Operation{Id: 42, Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		}); err != nil {
+			t.Fatalf("bare Orchestrator RunTask error = %v", err)
+		}
+	})
+}
 
-	stored, err := opLog.Get(st.Op.Id)
-	if err != nil {
-		t.Fatalf("opLog.Get: %v", err)
-	}
-	if stored.UnixTimeStartMs != startTime.UnixMilli() {
-		t.Fatalf("UnixTimeStartMs = %d, want %d", stored.UnixTimeStartMs, startTime.UnixMilli())
-	}
-	if stored.UnixTimeEndMs != endTime.UnixMilli() {
-		t.Fatalf("UnixTimeEndMs = %d, want %d", stored.UnixTimeEndMs, endTime.UnixMilli())
-	}
+func TestPrepareRetryAttempt(t *testing.T) {
+	t.Parallel()
 
-	// Verify cancelOp also uses injected curTime.
-	setNow(cancelTime)
-	op2 := &v1.Operation{
-		InstanceId:      "test-instance",
-		RepoId:          repo1.Id,
-		RepoGuid:        repo1.Guid,
-		PlanId:          "plan1",
-		Status:          v1.OperationStatus_STATUS_PENDING,
-		UnixTimeStartMs: startTime.UnixMilli(),
-		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
-	}
-	if err := opLog.Add(op2); err != nil {
-		t.Fatalf("opLog.Add: %v", err)
-	}
-	if err := orch.cancelOp(op2, v1.OperationStatus_STATUS_SYSTEM_CANCELLED, errors.New("plan deleted")); err != nil {
-		t.Fatalf("cancelOp: %v", err)
-	}
-	stored2, err := opLog.Get(op2.Id)
-	if err != nil {
-		t.Fatalf("opLog.Get(op2): %v", err)
-	}
-	if stored2.UnixTimeEndMs != cancelTime.UnixMilli() {
-		t.Fatalf("cancelOp UnixTimeEndMs = %d, want %d", stored2.UnixTimeEndMs, cancelTime.UnixMilli())
-	}
-	if stored2.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-		t.Fatalf("cancelOp status = %v, want STATUS_SYSTEM_CANCELLED", stored2.Status)
-	}
-	if !strings.Contains(stored2.DisplayMessage, "plan deleted") {
-		t.Fatalf("cancelOp DisplayMessage = %q, want 'plan deleted'", stored2.DisplayMessage)
-	}
+	t.Run("deletes previous hook children for matching parent op on retry", func(t *testing.T) {
+		t.Parallel()
+		repo1 := makeTestRepo(t, "repo1")
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo1},
+		})
 
-	// Verify zero-value Orchestrator (nil OpLog, nil logStore, nil activeOps) does not panic.
-	bare := &Orchestrator{}
-	if err := bare.RunTask(context.Background(), tasks.ScheduledTask{
-		Task: &tasks.GenericOneoffTask{
-			BaseTask: tasks.BaseTask{TaskType: "noop", TaskName: "noop"},
-			Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
-		},
-		RunAt: time.Now(),
-		Op:    &v1.Operation{Id: 42, Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
-	}); err != nil {
-		t.Fatalf("bare Orchestrator RunTask error = %v", err)
-	}
+		parentOp := &v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          "plan1",
+			FlowId:          100,
+			Status:          v1.OperationStatus_STATUS_PENDING,
+			UnixTimeStartMs: 1000,
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}
+		if err := opLog.Add(parentOp); err != nil {
+			t.Fatal(err)
+		}
+		matchingHook := &v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          "plan1",
+			FlowId:          100,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: 1001,
+			Op:              &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: parentOp.Id}},
+		}
+		otherParentHook := &v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          "plan1",
+			FlowId:          100,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: 1002,
+			Op:              &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: parentOp.Id + 999}},
+		}
+		if err := opLog.Add(matchingHook, otherParentHook); err != nil {
+			t.Fatal(err)
+		}
+
+		// retryCount == 0 is a no-op.
+		orch.prepareRetryAttempt(parentOp, 0)
+		if parentOp.DisplayMessage != "" {
+			t.Fatalf("expected empty DisplayMessage for retryCount=0, got %q", parentOp.DisplayMessage)
+		}
+		if _, err := opLog.Get(matchingHook.Id); err != nil {
+			t.Fatalf("expected hook op to stay for retryCount=0: %v", err)
+		}
+
+		// retryCount == 2 sets message and deletes only matching parent's hook op.
+		orch.prepareRetryAttempt(parentOp, 2)
+		if parentOp.DisplayMessage != "running after 2 retries" {
+			t.Fatalf("DisplayMessage = %q, want %q", parentOp.DisplayMessage, "running after 2 retries")
+		}
+		if _, err := opLog.Get(matchingHook.Id); !errors.Is(err, oplog.ErrNotExist) {
+			t.Fatalf("expected matching hook op deleted, got err=%v", err)
+		}
+		if _, err := opLog.Get(otherParentHook.Id); err != nil {
+			t.Fatalf("expected unrelated hook op preserved, got err=%v", err)
+		}
+	})
+
+	t.Run("nil OpLog updates message without panicking", func(t *testing.T) {
+		t.Parallel()
+		bare := &Orchestrator{}
+		op := &v1.Operation{Id: 1}
+		bare.prepareRetryAttempt(op, 1)
+		if op.DisplayMessage != "running after 1 retries" {
+			t.Fatalf("DisplayMessage = %q, want %q", op.DisplayMessage, "running after 1 retries")
+		}
+	})
 }
