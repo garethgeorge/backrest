@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -301,5 +302,81 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(cmdOut.String(), "blobs") {
 		t.Fatalf("unexpected RunCommand output: %s", cmdOut.String())
+	}
+}
+
+func TestRepoOrchestrator_RusticNegatedExcludes(t *testing.T) {
+	bin := helpers.RusticBinary(t)
+
+	cases := []struct {
+		name string
+		plan *v1.Plan
+	}{
+		{
+			name: "excludes",
+			plan: &v1.Plan{Id: "plan1", Excludes: []string{"*.log", "!keep.log"}},
+		},
+		{
+			name: "iexcludes",
+			plan: &v1.Plan{Id: "plan1", Iexcludes: []string{"*.LOG", "!KEEP.LOG"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			// Expand symlinks and Windows 8.3 short names (e.g. RUNNER~1) so
+			// snapSrcDir matches the canonical path rustic records in the tree.
+			if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+				tmp = resolved
+			}
+			srcDir := filepath.Join(tmp, "src")
+			if err := os.MkdirAll(srcDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"report.txt", "drop.log", "keep.log"} {
+				if err := os.WriteFile(filepath.Join(srcDir, name), []byte(name), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			snapSrcDir := filepath.ToSlash(srcDir)
+			if runtime.GOOS == "windows" {
+				snapSrcDir = "/" + strings.TrimPrefix(strings.ReplaceAll(snapSrcDir, ":", ""), "/")
+			}
+
+			rorch, err := NewRepoOrchestratorWithEngine(&v1.Config{Instance: "test-inst"}, &v1.Repo{
+				Id:       "rustic-test",
+				Engine:   v1.Repo_ENGINE_RUSTIC,
+				Uri:      filepath.Join(tmp, "repo"),
+				Password: "rustic-pass",
+				Flags:    []string{"--no-cache"},
+			}, EngineRustic, bin)
+			if err != nil {
+				t.Fatalf("NewRepoOrchestratorWithEngine() error = %v", err)
+			}
+			ctx := context.Background()
+			if err := rorch.Init(ctx); err != nil {
+				t.Fatalf("Init() error = %v", err)
+			}
+
+			sum, err := rorch.Backup(ctx, tc.plan, []string{srcDir}, false, nil)
+			if err != nil {
+				t.Fatalf("Backup() error = %v", err)
+			}
+			entries, err := rorch.ListSnapshotFiles(ctx, sum.SnapshotId, snapSrcDir)
+			if err != nil {
+				t.Fatalf("ListSnapshotFiles() error = %v", err)
+			}
+			var got []string
+			for _, e := range entries {
+				if e.Type == "file" {
+					got = append(got, e.Name)
+				}
+			}
+			slices.Sort(got)
+			if want := []string{"keep.log", "report.txt"}; !slices.Equal(got, want) {
+				t.Fatalf("files in snapshot = %v, want %v", got, want)
+			}
+		})
 	}
 }
