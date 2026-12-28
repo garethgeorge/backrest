@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/garethgeorge/backrest/test/helpers"
 )
 
@@ -1040,6 +1042,215 @@ func toRepoPath(path string) string {
 		string(path[0]),            // drive volume
 		path[3:],                   // path
 	))
+}
+
+func TestGracefulCancelSendsSIGINT(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX SIGINT test on windows")
+	}
+
+	tmpDir := t.TempDir()
+	readyFile := filepath.Join(tmpDir, "ready")
+	cleanupFile := filepath.Join(tmpDir, "cleaned")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	r := NewRepo("sh", "", WithEnviron())
+	script := fmt.Sprintf(`
+trap 'echo cleaned > %q; exit 42' INT
+touch %q
+while true; do sleep 0.05; done
+`, cleanupFile, readyFile)
+	cmd := r.commandWithContext(ctx, []string{"-c", script})
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if cmd.WaitDelay != platformutil.GracefulCancelTimeout {
+		t.Fatalf("expected WaitDelay=%v, got %v", platformutil.GracefulCancelTimeout, cmd.WaitDelay)
+	}
+	if cmd.WaitDelay != 5*time.Second {
+		t.Fatalf("expected GracefulCancelTimeout=5s, got %v", cmd.WaitDelay)
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("failed to start test subprocess: %v", err)
+	}
+
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(readyFile); err != nil {
+		t.Fatalf("subprocess did not signal ready: %v (stderr: %s)", err, stderr.String())
+	}
+
+	start := time.Now()
+	cancel()
+	err := cmd.Wait()
+	elapsed := time.Since(start)
+
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected subprocess to handle SIGINT promptly, took %v (stderr: %s)", elapsed, stderr.String())
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+		t.Fatalf("expected exit code 42 from SIGINT trap, got err=%v (stderr: %s)", err, stderr.String())
+	}
+	got, readErr := os.ReadFile(cleanupFile)
+	if readErr != nil || strings.TrimSpace(string(got)) != "cleaned" {
+		t.Fatalf("expected cleanup marker 'cleaned', got %q (err=%v)", string(got), readErr)
+	}
+}
+
+func TestGracefulCancelEscalatesAfterWaitDelay(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX SIGINT escalation test on windows")
+	}
+
+	tmpDir := t.TempDir()
+	readyFile := filepath.Join(tmpDir, "ready")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	r := NewRepo("sh", "", WithEnviron())
+	script := fmt.Sprintf(`
+trap '' INT
+touch %q
+sleep 30
+`, readyFile)
+	cmd := r.commandWithContext(ctx, []string{"-c", script})
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if cmd.WaitDelay != 5*time.Second {
+		t.Fatalf("expected default WaitDelay=5s, got %v", cmd.WaitDelay)
+	}
+	cmd.WaitDelay = 200 * time.Millisecond
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("failed to start test subprocess: %v", err)
+	}
+
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(readyFile); err != nil {
+		t.Fatalf("subprocess did not signal ready: %v (stderr: %s)", err, stderr.String())
+	}
+
+	start := time.Now()
+	cancel()
+	err := cmd.Wait()
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected error after WaitDelay escalation, got nil")
+	}
+	if elapsed < 150*time.Millisecond {
+		t.Fatalf("expected WaitDelay grace period before forced kill, exited in %v", elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected WaitDelay escalation to kill process promptly, took %v", elapsed)
+	}
+}
+
+func TestSetPlatformOptionsWithoutContext(t *testing.T) {
+	t.Parallel()
+
+	cmd := exec.Command("sh", "-c", "true")
+	platformutil.SetPlatformOptions(cmd)
+	if cmd.Cancel != nil {
+		t.Fatal("expected cmd.Cancel to remain nil for exec.Command without context")
+	}
+	if runtime.GOOS != "windows" {
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("expected exec.Command without context to run cleanly, got: %v", err)
+		}
+	}
+}
+
+func TestResticGracefulCancelRemovesLock(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX SIGINT lock-cleanup test on windows")
+	}
+
+	repoDir := t.TempDir()
+	r := NewRepo(helpers.ResticBinary(t), repoDir, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
+	if err := r.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	dataDir := t.TempDir()
+	payload := make([]byte, 20*1024*1024)
+	for i := range payload {
+		payload[i] = byte((i*31 + 17) ^ (i >> 8))
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "big.bin"), payload, 0o600); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := r.Backup(ctx, []string{dataDir}, nil, WithFlags("--limit-upload", "10"))
+		errCh <- err
+	}()
+
+	locksDir := filepath.Join(repoDir, "locks")
+	deadline := time.Now().Add(10 * time.Second)
+	locksBefore := 0
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(locksDir)
+		if err == nil && len(entries) > 0 {
+			locksBefore = len(entries)
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if locksBefore == 0 {
+		cancel()
+		t.Fatalf("timed out waiting for restic lock file in %s (backup err=%v)", locksDir, <-errCh)
+	}
+
+	// Allow restic to move past lock creation into active backup.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	var backupErr error
+	select {
+	case backupErr = <-errCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for canceled restic backup to exit")
+	}
+	if backupErr == nil {
+		t.Fatal("expected canceled backup to return an error, got nil")
+	}
+
+	entries, err := os.ReadDir(locksDir)
+	if err != nil {
+		t.Fatalf("failed to read locks dir %s: %v", locksDir, err)
+	}
+	t.Logf("locks before cancel: %d, locks after cancel: %d, backup err: %v", locksBefore, len(entries), backupErr)
+	if len(entries) != 0 {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Fatalf("expected 0 lock files after graceful cancel, got %d: %v", len(entries), names)
+	}
 }
 
 func BenchmarkBackup(t *testing.B) {
