@@ -32,23 +32,29 @@ jobs:
           ref: main
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
+        uses: DeterminateSystems/nix-installer-action@v23
 
       - name: Setup Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@main
+        uses: DeterminateSystems/magic-nix-cache-action@v15
 
       - name: Update Nix sources for tagged release
         id: update
         env:
           TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$TAG" == *-beta.* ]]; then
             echo "channel=beta" >> "$GITHUB_OUTPUT"
           else
             echo "channel=stable" >> "$GITHUB_OUTPUT"
           fi
-          ./scripts/update-nix-sources.sh "$TAG"
+          ./scripts/update-nix-sources.sh "$TAG" "$COMMIT_SHA"
+          if [[ "$TAG" != *-beta.* ]]; then
+            nix build --no-link -L .#checks.x86_64-linux.nixos-module
+          fi
 
+      # Note: PRs opened with GITHUB_TOKEN do not automatically trigger CI workflows
+      # (GitHub anti-recursion rule). The Nix build is verified directly in the step above.
       - name: Create Pull Request
         uses: peter-evans/create-pull-request@v8
         with:

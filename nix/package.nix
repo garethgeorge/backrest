@@ -2,14 +2,13 @@
   lib,
   stdenv,
   fetchFromGitHub,
-  buildGo127Module,
-  nodejs_24,
+  buildGoModule,
+  nodejs,
   pnpm_11,
   fetchPnpmDeps,
   pnpmConfigHook,
   restic,
   util-linux,
-  iana-etc,
   libredirect,
   makeBinaryWrapper,
   versionCheckHook,
@@ -38,7 +37,7 @@ let
     strictDeps = true;
 
     nativeBuildInputs = [
-      nodejs_24
+      nodejs
       pnpmConfigHook
       pnpm
     ];
@@ -64,7 +63,7 @@ let
     '';
   });
 in
-buildGo127Module (finalAttrs: {
+buildGoModule (finalAttrs: {
   pname = "backrest";
   inherit version src;
 
@@ -101,32 +100,6 @@ buildGo127Module (finalAttrs: {
     util-linux
   ]
   ++ lib.optionals stdenv.hostPlatform.isDarwin [ libredirect.hook ];
-
-  checkFlags =
-    let
-      skippedTests = [
-        # These tests invoke external network / restic-over-HTTP / host command assumptions
-        # that do not work inside the offline Nix build sandbox.
-        "TestMultihostIndexSnapshots"
-        "TestRunCommand"
-        "TestSnapshot"
-      ]
-      ++ lib.optionals stdenv.hostPlatform.isDarwin [
-        "TestBackup" # relies on ionice
-        "TestCancelBackup"
-        "TestFirstRun" # e2e test requires networking
-      ];
-    in
-    [ "-skip=^${builtins.concatStringsSep "$|^" skippedTests}$" ];
-
-  # Use restic from nixpkgs, otherwise auto-download is disabled by no_auto_install.
-  preCheck = ''
-    export BACKREST_RESTIC_COMMAND="${lib.getExe restic}"
-    export HOME=$(mktemp -d)
-  ''
-  + lib.optionalString stdenv.hostPlatform.isDarwin ''
-    export NIX_REDIRECTS=/etc/protocols=${iana-etc}/etc/protocols:/etc/services=${iana-etc}/etc/services
-  '';
 
   doCheck = true;
 

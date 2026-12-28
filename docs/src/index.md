@@ -59,7 +59,7 @@ sudo systemctl enable --now backrest
 paru -Sy backrest
 sudo systemctl enable --now backrest@$USER.service
 ```
-```bash [MacOS (Homebrew)]
+```bash [Homebrew (macOS / Linux)]
 brew install --cask garethgeorge/backrest-tap/backrest
 backrest
 ```

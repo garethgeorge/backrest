@@ -223,7 +223,6 @@ homebrew_casks:
       - default
     homepage: https://github.com/garethgeorge/backrest
     description: "Web UI and orchestrator for restic backup"
-    license: GPL-3.0-only
     binaries:
       - backrest
     url:
@@ -239,7 +238,7 @@ homebrew_casks:
       branch: main
       token: "{{ .Env.HOMEBREW_GITHUB_TOKEN }}"
 
-    caveats: |
+    caveats: |-
       Homebrew casks do not support `brew services`, so this cask installs the standalone `backrest` CLI binary only.
       Run it directly with `backrest`, or if you want a managed background service (LaunchAgent/systemd/OpenRC),
       uninstall this cask and use install.sh instead (install.sh installs its own binary to /usr/local/bin):

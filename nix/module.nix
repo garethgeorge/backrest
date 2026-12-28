@@ -41,9 +41,14 @@ let
     "RCLONE_CONFIG_" + lib.toUpper (builtins.replaceStrings [ "-" "." ] [ "_" "_" ] "${remote}_${v}");
   toRcloneVal = v: if lib.isBool v then lib.boolToString v else toString v;
 
-  listenPortMatch = builtins.match "^(.*:)?([0-9]+)$" cfg.listenAddress;
+  listenPortMatch = builtins.match "^(([^:]*|\\[[0-9a-zA-Z:%._-]+]):)?([1-9][0-9]*)$" cfg.listenAddress;
+  listenPortParsed =
+    if listenPortMatch != null then lib.toInt (builtins.elemAt listenPortMatch 2) else null;
   listenPort =
-    if listenPortMatch != null then lib.toInt (builtins.elemAt listenPortMatch 1) else null;
+    if listenPortParsed != null && listenPortParsed >= 1 && listenPortParsed <= 65535 then
+      listenPortParsed
+    else
+      null;
 
   repoSubmodule = lib.types.submodule {
     freeformType = settingsFormat.type;
@@ -460,7 +465,7 @@ let
         else if repo.rclone != null then
           "rclone:${repo.rclone.remote}:${repo.rclone.path}"
         else if repo.sftp != null then
-          "sftp:${lib.optionalString (repo.sftp.user != null) "${repo.sftp.user}@"}${sftpHostPart}:${repo.sftp.path}"
+          "sftp://${lib.optionalString (repo.sftp.user != null) "${repo.sftp.user}@"}${sftpHostPart}${lib.optionalString (repo.sftp.port != null) ":${toString repo.sftp.port}"}/${repo.sftp.path}"
         else if repo.uriFile != null then
           credSecretRef uriCredName
         else
@@ -504,10 +509,6 @@ let
           lib.optionals (repo.sftp.identityFile != null) [
             "-i"
             (credPathRef sftpIdCredName)
-          ]
-          ++ lib.optionals (repo.sftp.port != null) [
-            "-p"
-            (toString repo.sftp.port)
           ]
           ++ lib.optional (
             repo.sftp.knownHostsFile != null
@@ -749,7 +750,7 @@ in
     };
 
     dataDir = lib.mkOption {
-      type = lib.types.str;
+      type = lib.types.externalPath;
       default = "/var/lib/backrest";
       description = "Directory where Backrest stores its operation log, sparse overlay `config.json`, and process logs.";
     };
@@ -875,6 +876,10 @@ in
       listenPort
     ];
 
+    systemd.tmpfiles.rules = lib.mkIf (cfg.dataDir != "/var/lib/backrest") [
+      "d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
+    ];
+
     environment.etc."backrest/config.json".source = validatedConfigFile;
 
     systemd.services.backrest = {
@@ -918,6 +923,7 @@ in
         }
         // lib.optionalAttrs (cfg.dataDir == "/var/lib/backrest") {
           StateDirectory = "backrest";
+          StateDirectoryMode = "0700";
         }
         // lib.optionalAttrs (cfg.environmentFile != null) {
           EnvironmentFile = cfg.environmentFile;

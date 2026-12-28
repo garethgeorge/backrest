@@ -11,7 +11,6 @@
       supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
@@ -35,9 +34,14 @@
         pkgs: if sources.stable != null then mkBackrest pkgs sources.stable else pkgs.backrest;
     in
     {
-      overlays.default = final: _prev: {
-        backrest = mkStableBackrest final;
-      };
+      overlays.default =
+        final: _prev:
+        nixpkgs.lib.optionalAttrs (sources.stable != null) {
+          backrest = mkBackrest final sources.stable;
+        }
+        // nixpkgs.lib.optionalAttrs (sources.beta != null) {
+          backrest-beta = mkBackrest final sources.beta;
+        };
 
       packages = forAllSystems (
         system:
@@ -68,9 +72,13 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          baseChecks = nixpkgs.lib.optionalAttrs (sources.stable != null) {
-            backrest = self.packages.${system}.backrest;
-          };
+          baseChecks =
+            nixpkgs.lib.optionalAttrs (sources.stable != null) {
+              backrest = self.packages.${system}.backrest;
+            }
+            // nixpkgs.lib.optionalAttrs (sources.beta != null) {
+              backrest-beta = self.packages.${system}.backrest-beta;
+            };
           moduleChecks =
             if builtins.elem system linuxSystems then
               (import ./nix/tests/module-check.nix {
@@ -112,6 +120,7 @@
             # General build tools
             gnumake
             git
+            jq
 
             # Runtime dependencies (for local testing)
             restic

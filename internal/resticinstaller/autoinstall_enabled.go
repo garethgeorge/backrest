@@ -14,8 +14,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const autoInstallEnabled = true
-
 func verify(sha256 string) error {
 	sha256sums, err := getURL(hashDownloadURL(RequiredResticVersion))
 	if err != nil {

@@ -8,8 +8,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/env"
 )
 
-const autoInstallEnabled = false
-
 func findDataDirOrInstallRestic() (string, error) {
 	return "", fmt.Errorf(
 		"restic binary not found (auto-download disabled by no_auto_install build tag; install restic >= %s via your package manager or set %s)",

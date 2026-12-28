@@ -71,7 +71,8 @@ pkgs.testers.runNixOSTest {
     # External config mode initializes the local restic repo using the LoadCredential password
     machine.wait_until_succeeds("test -f /var/lib/backrest-repo/config")
 
-    # Local overlay state file must not contain plaintext secrets
+    # Local overlay state file must exist and must not contain plaintext secrets
+    machine.succeed("test -f /var/lib/backrest/config.json")
     machine.fail("grep -q 'test-repo-password' /var/lib/backrest/config.json")
 
     # SIGHUP reload keeps the same MainPID alive and healthy

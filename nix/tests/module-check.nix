@@ -420,7 +420,7 @@ assert builtins.length fullServiceCreds >= 11;
             (.flags | index("--option=rclone.args=\u0027--transfers 8\u0027") != null)
           ) and
           (.repos[] | select(.id == "d-sftp") |
-            .uri == "sftp:backup@[2001:db8::1]:/backups/host1" and
+            .uri == "sftp://backup@[2001:db8::1]:2222//backups/host1" and
             (.flags | any(startswith("--option=sftp.args=\u0027-oBatchMode=yes -i ''${CREDENTIALS_DIRECTORY}/")))
           ) and
           (.repos[] | select(.id == "e-custom") |
