@@ -1,7 +1,11 @@
 package restic
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,4 +92,108 @@ func TestReadLs(t *testing.T) {
 	if len(entries) != 3 {
 		t.Errorf("wanted 3 entries, got: %d", len(entries))
 	}
+}
+
+func TestReadLsLargeSnapshotLine(t *testing.T) {
+	t.Parallel()
+
+	// Build a snapshot line exceeding bufio.MaxScanTokenSize (64 KiB) with many paths (issue #1481).
+	paths := make([]string, 0, 2000)
+	for i := 0; i < 2000; i++ {
+		paths = append(paths, fmt.Sprintf("/very/long/backup/source/directory/path/number/%06d", i))
+	}
+	snapJSON, err := json.Marshal(Snapshot{
+		Id:       "db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52",
+		Time:     "2023-11-10T19:14:17.053824063-08:00",
+		Tree:     "3e2918b261948e69602ee9504b8f475bcc7cdc4dcec0b3f34ecdb014287d07b2",
+		Paths:    paths,
+		Hostname: "host",
+		Username: "user",
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal snapshot: %v", err)
+	}
+	if len(snapJSON) <= bufio.MaxScanTokenSize {
+		t.Fatalf("expected snapshot JSON > %d bytes, got %d", bufio.MaxScanTokenSize, len(snapJSON))
+	}
+
+	input := string(snapJSON) + "\n" + `{"name":"file.txt","type":"file","path":"/file.txt","uid":1000,"gid":1000,"size":42,"mode":420}`
+	snapshot, entries, err := readLs(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("expected large snapshot line to succeed, got: %v", err)
+	}
+	if snapshot == nil || len(snapshot.Paths) != len(paths) {
+		t.Fatalf("expected %d snapshot paths, got: %+v", len(paths), snapshot)
+	}
+	if len(entries) != 1 || entries[0].Name != "file.txt" {
+		t.Fatalf("expected 1 entry 'file.txt', got: %+v", entries)
+	}
+}
+
+func TestReadLsLargeEntryLine(t *testing.T) {
+	t.Parallel()
+
+	longName := strings.Repeat("a", bufio.MaxScanTokenSize+1024)
+	entryJSON, err := json.Marshal(LsEntry{
+		Name: longName,
+		Type: "file",
+		Path: "/" + longName,
+		Size: 123,
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal entry: %v", err)
+	}
+	snapLine := `{"id":"db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52","time":"2023-11-10T19:14:17.053824063-08:00","paths":["/"]}`
+
+	snapshot, entries, err := readLs(strings.NewReader(snapLine + "\n" + string(entryJSON)))
+	if err != nil {
+		t.Fatalf("expected large entry line to succeed, got: %v", err)
+	}
+	if snapshot == nil {
+		t.Fatalf("expected snapshot, got nil")
+	}
+	if len(entries) != 1 || entries[0].Name != longName {
+		t.Fatalf("expected 1 entry with long name, got %d entries", len(entries))
+	}
+}
+
+func TestReadLsEmptyEOF(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := readLs(strings.NewReader(""))
+	if err == nil {
+		t.Fatal("expected error for empty input, got nil")
+	}
+	if !strings.Contains(err.Error(), "failed to read first line, expected snapshot info") {
+		t.Fatalf("expected EOF first-line error message, got: %v", err)
+	}
+	if errors.Is(err, bufio.ErrTooLong) {
+		t.Fatalf("did not expect bufio.ErrTooLong for empty input, got: %v", err)
+	}
+}
+
+func TestReadLsLineExceedsMaxBuffer(t *testing.T) {
+	t.Parallel()
+
+	oversized := strings.Repeat("x", MaxScannerBufferSize+1)
+
+	t.Run("first line", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := readLs(strings.NewReader(oversized))
+		if !errors.Is(err, bufio.ErrTooLong) {
+			t.Fatalf("expected bufio.ErrTooLong, got: %v", err)
+		}
+		if strings.Contains(err.Error(), "expected snapshot info") {
+			t.Fatalf("error should not report misleading EOF message: %v", err)
+		}
+	})
+
+	t.Run("entry line", func(t *testing.T) {
+		t.Parallel()
+		snapLine := `{"id":"db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52","time":"2023-11-10T19:14:17.053824063-08:00","paths":["/"]}`
+		_, _, err := readLs(strings.NewReader(snapLine + "\n" + oversized))
+		if !errors.Is(err, bufio.ErrTooLong) {
+			t.Fatalf("expected bufio.ErrTooLong, got: %v", err)
+		}
+	})
 }
