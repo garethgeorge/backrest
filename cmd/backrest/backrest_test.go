@@ -15,7 +15,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
 func testOperation(msg string) *v1.Operation {
@@ -47,10 +46,9 @@ func queryAllOpMessages(t *testing.T, log *oplog.OpLog) []string {
 func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
 	// Step 1: Create initial valid DB with op1 and take a clean backup b1.
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("initial openOpLog: %v", err)
 	}
@@ -72,7 +70,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 2: Add op2 to main DB so migration detects SQLITE_CORRUPT on main DB only.
-	log2, store2, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log2, store2, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("second openOpLog: %v", err)
 	}
@@ -100,7 +98,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 3: openOpLog quarantines main DB on SQLITE_CORRUPT and restores b1.
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, applyWithCorrupt)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, applyWithCorrupt)
 	if err != nil {
 		t.Fatalf("expected recovery after SQLITE_CORRUPT migration failure, got error: %v", err)
 	}
@@ -119,9 +117,8 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +139,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		return fmt.Errorf("couldn't apply migration 5: transform: rows err: %w", sqlite3.IOERR)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, applyWithIOErr)
+	_, _, err = openOpLog(oplogFile, applyWithIOErr)
 	if !errors.Is(err, sqlite3.IOERR) {
 		t.Fatalf("expected sqlite3.IOERR error, got %v", err)
 	}
@@ -153,7 +150,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		t.Fatalf("IOERR must not quarantine DB, got %v", q)
 	}
 
-	reopenedLog, reopenedStore, err := openOpLog(oplogFile, cfg, nil)
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen after IOERR failed: %v", err)
 	}
@@ -166,9 +163,8 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +178,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	_, _, err = openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err == nil {
 		t.Fatal("expected error for newer oplog spec version")
 	}
@@ -194,7 +190,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	}
 
 	// Ensure lock was released and DB can still be opened without migration check.
-	_, store2, err := openOpLog(oplogFile, cfg, nil)
+	_, store2, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen without migrations: %v", err)
 	}
@@ -204,9 +200,8 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +234,7 @@ func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("expected recovery from corrupt header, got: %v", err)
 	}
@@ -365,4 +360,66 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("newAppConfigManager without external config error = %v, want ErrExternalConfigRequired", err)
 		}
 	})
+}
+
+func TestOpenOpLog_PreservesPendingOperationInitializeEmptyGUID(t *testing.T) {
+	dir := t.TempDir()
+	oplogFile := filepath.Join(dir, "oplog.sqlite")
+
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("initial openOpLog: %v", err)
+	}
+
+	pendingConfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_000,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	pendingUnconfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "orphan-pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_100,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "orphan pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+
+	for _, op := range []*v1.Operation{pendingConfigured, pendingUnconfigured} {
+		if err := log1.Add(op); err != nil {
+			t.Fatalf("add op %q: %v", op.DisplayMessage, err)
+		}
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatalf("close store1: %v", err)
+	}
+
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("reopen openOpLog: %v", err)
+	}
+	defer reopenedStore.Close()
+
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{name: "configured pending repo", id: pendingConfigured.Id},
+		{name: "unconfigured pending repo", id: pendingUnconfigured.Id},
+	} {
+		got, err := reopenedLog.Get(tc.id)
+		if err != nil {
+			t.Fatalf("get %s (%d): %v", tc.name, tc.id, err)
+		}
+		if got.RepoGuid != "" {
+			t.Errorf("%s: got RepoGuid = %q, want empty string", tc.name, got.RepoGuid)
+		}
+	}
 }

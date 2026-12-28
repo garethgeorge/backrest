@@ -49,6 +49,10 @@ func (e *ErrorWithOutput) Error() string {
 	return fmt.Sprintf("%v\nOutput:\n%s", e.Err, e.Output)
 }
 
+func (e *ErrorWithOutput) CommandOutput() string {
+	return e.Output
+}
+
 func (e *ErrorWithOutput) Unwrap() error {
 	return e.Err
 }

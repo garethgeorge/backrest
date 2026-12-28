@@ -7,7 +7,8 @@ type Query struct {
 	OpIDs                 []int64
 	PlanID                *string
 	RepoGUID              *string
-	DeprecatedRepoID      *string // Deprecated: use RepoGUID instead
+	RepoID                *string
+	DeprecatedRepoID      *string // Deprecated: use RepoID (or RepoGUID for active repos) instead
 	SnapshotID            *string
 	FlowID                *int64
 	InstanceID            *string
@@ -36,6 +37,11 @@ func (q Query) SetPlanID(planID string) Query {
 
 func (q Query) SetRepoGUID(repoGUID string) Query {
 	q.RepoGUID = &repoGUID
+	return q
+}
+
+func (q Query) SetRepoID(repoID string) Query {
+	q.RepoID = &repoID
 	return q
 }
 
@@ -117,6 +123,10 @@ func (q *Query) Match(op *v1.Operation) bool {
 	}
 
 	if q.RepoGUID != nil && op.RepoGuid != *q.RepoGUID {
+		return false
+	}
+
+	if q.RepoID != nil && op.RepoId != *q.RepoID {
 		return false
 	}
 

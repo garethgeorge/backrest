@@ -31,6 +31,29 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func startTestOrchestrator(t *testing.T, orch *Orchestrator) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+	return ctx
+}
+
+func withTestInitBackoff(initial, max time.Duration) Option {
+	return func(o *Orchestrator) {
+		o.initRetryInitialBackoff = initial
+		o.initRetryMaxBackoff = max
+	}
+}
+
 func TestAutoInitializeRepos(t *testing.T) {
 	t.Parallel()
 
@@ -59,17 +82,32 @@ func TestAutoInitializeRepos(t *testing.T) {
 		t.Fatalf("failed to find or install restic binary: %v", err)
 	}
 
-	_, err = NewOrchestrator(resticBin, configMgr, nil, nil)
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil)
 	if err != nil {
 		t.Fatalf("failed to create orchestrator: %v", err)
 	}
 
-	if err != nil {
-		t.Fatalf("failed to construct orchestrator: %v", err)
-	}
+	ctx := startTestOrchestrator(t, orch)
+	testutil.Try(t, ctx, func() error {
+		newConfig, err := configMgr.Get()
+		if err != nil {
+			return err
+		}
+		if newConfig.Repos[0].Guid == "" {
+			return errors.New("expected repo guid to be set")
+		}
+		if config.FindRepo(orch.Config(), "test") == nil {
+			return errors.New("expected repo to be active in orchestrator config")
+		}
+		return nil
+	})
 
 	newConfig, _ := configMgr.Get()
-
 	if newConfig.Repos[0].Guid == "" {
 		t.Fatalf("expected repo guid to be set")
 	}
@@ -176,10 +214,23 @@ func TestAutoInitializeReposPartialFailurePersistsSuccess(t *testing.T) {
 		t.Fatalf("failed to find or install restic binary: %v", err)
 	}
 
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
 	if err != nil {
 		t.Fatalf("expected NewOrchestrator to succeed despite second repo failing to auto-initialize, got: %v", err)
 	}
+
+	ctx := startTestOrchestrator(t, orch)
+	testutil.Try(t, ctx, func() error {
+		if config.FindRepo(orch.Config(), "repo-ok") == nil {
+			return errors.New("repo-ok not active yet")
+		}
+		return nil
+	})
 
 	applied := orch.Config()
 	if config.FindRepo(applied, "repo-ok") == nil {
@@ -232,13 +283,23 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	}
 	originalOp := proto.Clone(op).(*v1.Operation)
 
+	// Simulate a failed attempt having mutated status, end time, and log references.
+	op.Status = v1.OperationStatus_STATUS_INPROGRESS
+	op.UnixTimeEndMs = initialRunAt.Add(5 * time.Second).UnixMilli()
+	op.Logref = "t-attempt-1"
+	op.GetOperationCheck().OutputLogref = "c-attempt-1"
+	if err := opLog.Update(op); err != nil {
+		t.Fatalf("opLog.Update: %v", err)
+	}
+
 	entry := scheduledEntry{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
 			Op:    op,
 		},
-		priority: tasks.TaskPriorityCheck,
+		priority:   tasks.TaskPriorityCheck,
+		originalOp: originalOp,
 	}
 
 	delay := 30 * time.Second
@@ -247,18 +308,128 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
-	}, originalOp)
+	})
 	orch.schedMu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
 		t.Fatalf("opLog.Get: %v", err)
 	}
+	if stored.Status != v1.OperationStatus_STATUS_PENDING {
+		t.Fatalf("expected Status STATUS_PENDING during backoff, got %v", stored.Status)
+	}
+	if stored.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs == 0 during backoff, got %d", stored.UnixTimeEndMs)
+	}
 	if stored.UnixTimeStartMs != entry.RunAt.UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, entry.RunAt.UnixMilli())
 	}
 	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)
+	}
+	if stored.Logref != "t-attempt-1" {
+		t.Fatalf("expected Logref %q preserved during backoff, got %q", "t-attempt-1", stored.Logref)
+	}
+	if got := stored.GetOperationCheck().GetOutputLogref(); got != "c-attempt-1" {
+		t.Fatalf("expected OutputLogref %q preserved during backoff, got %q", "c-attempt-1", got)
+	}
+}
+
+func TestPrepareOperationForRetryResetsOpCleansLogsAndPreservesIDs(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+	}
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLogStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+	orch.logStore = ls
+
+	// Simulate an op cloned before attempt 1 with Id == 0 and FlowId == 0,
+	// then assigned Id/FlowId during attempt 1 via OpLog.Add.
+	preAttemptOp := &v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo1.Id,
+		RepoGuid:        repo1.Guid,
+		PlanId:          tasks.PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_PENDING,
+		UnixTimeStartMs: time.Unix(1_000, 0).UnixMilli(),
+		Op:              &v1.Operation_OperationCheck{OperationCheck: &v1.OperationCheck{}},
+	}
+	originalSnapshot := proto.Clone(preAttemptOp).(*v1.Operation)
+
+	op := proto.Clone(preAttemptOp).(*v1.Operation)
+	if err := opLog.Add(op); err != nil {
+		t.Fatalf("opLog.Add: %v", err)
+	}
+	assignedID := op.Id
+	assignedFlowID := op.FlowId
+
+	// Write superseded task + output logs owned by assignedID.
+	for _, id := range []string{"t-attempt-1", "c-attempt-1"} {
+		w, err := ls.Create(id, assignedID, 0)
+		if err != nil {
+			t.Fatalf("ls.Create(%q): %v", id, err)
+		}
+		if _, err := w.Write([]byte("attempt 1 log")); err != nil {
+			t.Fatalf("write %q: %v", id, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("close %q: %v", id, err)
+		}
+	}
+
+	// Add a child OperationRunHook execution from attempt 1.
+	hookOp := &v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo1.Id,
+		RepoGuid:        repo1.Guid,
+		PlanId:          tasks.PlanForSystemTasks,
+		FlowId:          assignedFlowID,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: time.Unix(1_001, 0).UnixMilli(),
+		UnixTimeEndMs:   time.Unix(1_002, 0).UnixMilli(),
+		Op:              &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: assignedID, Name: "hook1"}},
+	}
+	if err := opLog.Add(hookOp); err != nil {
+		t.Fatalf("opLog.Add(hookOp): %v", err)
+	}
+
+	// Mutate op with attempt 1 runtime fields.
+	op.Logref = "t-attempt-1"
+	op.GetOperationCheck().OutputLogref = "c-attempt-1"
+	op.DisplayMessage = "attempt 1 failed\n\nwaiting for retry (attempt 1)"
+	op.UnixTimeEndMs = time.Unix(1_005, 0).UnixMilli()
+
+	resetOp := orch.prepareOperationForRetry(op, originalSnapshot, 1)
+
+	if resetOp.Id != assignedID || resetOp.FlowId != assignedFlowID {
+		t.Fatalf("expected Id=%d FlowId=%d preserved, got Id=%d FlowId=%d", assignedID, assignedFlowID, resetOp.Id, resetOp.FlowId)
+	}
+	if resetOp.Logref != "" {
+		t.Fatalf("expected Logref cleared before retry, got %q", resetOp.Logref)
+	}
+	if got := resetOp.GetOperationCheck().GetOutputLogref(); got != "" {
+		t.Fatalf("expected OutputLogref cleared before retry, got %q", got)
+	}
+	if resetOp.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs reset to 0, got %d", resetOp.UnixTimeEndMs)
+	}
+	if resetOp.DisplayMessage != "running after 1 retries" {
+		t.Fatalf("expected DisplayMessage %q, got %q", "running after 1 retries", resetOp.DisplayMessage)
+	}
+	if logs, err := ls.FindLogsWithParent(assignedID); err != nil || len(logs) != 0 {
+		t.Fatalf("expected superseded logs deleted for op %d, got logs=%v err=%v", assignedID, logs, err)
+	}
+	if _, err := opLog.Get(hookOp.Id); !errors.Is(err, oplog.ErrNotExist) {
+		t.Fatalf("expected previous hook execution %d deleted, got err=%v", hookOp.Id, err)
 	}
 }
 
@@ -403,10 +574,33 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 		t.Fatalf("NewOpLog: %v", err)
 	}
 
-	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil)
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
 	if err != nil {
 		t.Fatalf("expected orchestrator to start despite a failing repo, got: %v", err)
 	}
+
+	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
+		for _, c := range o.queue.GetAll() {
+			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
+				return true
+			}
+		}
+		return false
+	}
+
+	ctx := startTestOrchestrator(t, orch)
+	testutil.Try(t, ctx, func() error {
+		if config.FindRepo(orch.Config(), "ok") == nil {
+			return errors.New("ok repo not active yet")
+		}
+		if config.FindPlan(orch.Config(), "plan-ok") == nil {
+			return errors.New("plan-ok not active yet")
+		}
+		if !hasQueuedBackup(orch, "plan-ok") {
+			return errors.New("plan-ok backup not queued yet")
+		}
+		return nil
+	})
 
 	newConfig, _ := configMgr.Get()
 	broken, ok := newConfig.Repos[0], newConfig.Repos[1]
@@ -424,19 +618,8 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	if config.FindRepo(applied, "broken") != nil || config.FindPlan(applied, "plan-broken") != nil {
 		t.Fatalf("expected pending repo/plan to be excluded from applied config")
 	}
-
-	// Only plan-ok should have a scheduled backup task initially.
-	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.queue.GetAll() {
-			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasQueuedBackup(orch, "plan-ok") || hasQueuedBackup(orch, "plan-broken") {
-		t.Fatalf("expected only plan-ok backup queued initially (ok=%v broken=%v)",
-			hasQueuedBackup(orch, "plan-ok"), hasQueuedBackup(orch, "plan-broken"))
+	if hasQueuedBackup(orch, "plan-broken") {
+		t.Fatalf("expected plan-broken backup not to be queued while broken is pending")
 	}
 
 	// Unrelated RefreshConfig while broken is still pending must succeed as a no-op.
@@ -444,7 +627,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 		t.Fatalf("RefreshConfig while repo pending failed: %v", err)
 	}
 
-	// Simulate the pending repo becoming reachable on a subsequent startup.
+	// Simulate the pending repo becoming reachable via config update.
 	reachableDir := t.TempDir()
 	if err := configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 		c.Repos[0].Uri = reachableDir
@@ -454,35 +637,29 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 		t.Fatalf("configMgr.Transform: %v", err)
 	}
 
-	restartedOpLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatalf("NewOpLog(restarted): %v", err)
-	}
-	restarted, err := NewOrchestrator(resticBin, configMgr, restartedOpLog, nil)
-	if err != nil {
-		t.Fatalf("NewOrchestrator on recovery startup failed: %v", err)
-	}
+	// Verify the running orchestrator picks up the reachable URI, initializes broken,
+	// persists its GUID, activates plan-broken, and schedules its backup task.
+	testutil.Try(t, ctx, func() error {
+		recoveredConfig, err := configMgr.Get()
+		if err != nil {
+			return err
+		}
+		recoveredBroken := config.FindRepo(recoveredConfig, "broken")
+		if recoveredBroken == nil || recoveredBroken.Guid == "" {
+			return errors.New("broken repo not initialized yet")
+		}
+		if config.FindRepo(orch.Config(), "broken") == nil || config.FindPlan(orch.Config(), "plan-broken") == nil {
+			return errors.New("broken repo/plan not active yet")
+		}
+		if !hasQueuedBackup(orch, "plan-broken") {
+			return errors.New("plan-broken backup not queued yet")
+		}
+		return nil
+	})
 	recoveredConfig, _ := configMgr.Get()
 	recoveredBroken := config.FindRepo(recoveredConfig, "broken")
 	if recoveredBroken == nil || recoveredBroken.Guid == "" || !recoveredBroken.AutoInitialize {
-		t.Fatalf("expected pending repo to initialize once reachable, got %+v", recoveredBroken)
-	}
-	if config.FindRepo(restarted.Config(), "broken") == nil || config.FindPlan(restarted.Config(), "plan-broken") == nil {
-		t.Fatalf("expected recovered repo and plan in restarted orchestrator config")
-	}
-
-	// Verify RefreshConfig on the original orchestrator picks up the newly initialized repo and schedules its plan.
-	if err := orch.RefreshConfig(); err != nil {
-		t.Fatalf("RefreshConfig after pending repo initialized failed: %v", err)
-	}
-	if got := config.FindRepo(orch.Config(), "broken"); got == nil || got.Guid != recoveredBroken.Guid {
-		t.Fatalf("expected RefreshConfig to pick up initialized repo with guid %q, got %+v", recoveredBroken.Guid, got)
-	}
-	if config.FindPlan(orch.Config(), "plan-broken") == nil {
-		t.Fatalf("expected RefreshConfig to pick up plan-broken once repo was initialized")
-	}
-	if !hasQueuedBackup(orch, "plan-broken") {
-		t.Fatalf("expected RefreshConfig to schedule backup task for newly initialized plan-broken")
+		t.Fatalf("expected pending repo to initialize once reachable with AutoInitialize preserved, got %+v", recoveredBroken)
 	}
 }
 
@@ -507,10 +684,32 @@ func TestPendingRepoWithoutAutoInitializeDoesNotInit(t *testing.T) {
 		},
 	}
 	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
 	if err != nil {
 		t.Fatalf("expected NewOrchestrator to keep uninitialized repo pending without error, got: %v", err)
 	}
+
+	ctx := startTestOrchestrator(t, orch)
+	testutil.Try(t, ctx, func() error {
+		var sawRetry bool
+		if err := opLog.Query(oplog.Query{}.SetRepoID("uninitialized"), func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil && strings.Contains(op.DisplayMessage, "auto-initialize disabled") {
+				sawRetry = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !sawRetry {
+			return errors.New("waiting for first pending probe attempt")
+		}
+		return nil
+	})
+
 	if config.FindRepo(orch.Config(), "uninitialized") != nil || config.FindPlan(orch.Config(), "plan1") != nil {
 		t.Fatal("expected uninitialized repo and its plan to be excluded while pending")
 	}
@@ -550,15 +749,54 @@ func TestDiscoverExistingRepoWithoutAutoInitialize(t *testing.T) {
 		},
 	}
 	configMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	orch, err := NewOrchestrator(resticBin, configMgr, nil, nil)
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, nil)
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
+
+	ctx := startTestOrchestrator(t, orch)
+	testutil.Try(t, ctx, func() error {
+		got := config.FindRepo(orch.Config(), "existing")
+		if got == nil || got.Guid != wantGUID {
+			return errors.New("existing repo guid not discovered yet")
+		}
+		return nil
+	})
 
 	got := config.FindRepo(orch.Config(), "existing")
 	if got == nil || got.Guid != wantGUID || got.AutoInitialize {
 		t.Fatalf("expected discovered repo guid=%q with AutoInitialize=false, got %+v", wantGUID, got)
 	}
+
+	// Verify the completed OperationInitialize records structured discovery fields.
+	testutil.Try(t, ctx, func() error {
+		var ok bool
+		if err := opLog.Query(oplog.Query{}.SetRepoGUID(wantGUID), func(op *v1.Operation) error {
+			initOp := op.GetOperationInitialize()
+			if initOp != nil &&
+				op.Status == v1.OperationStatus_STATUS_SUCCESS &&
+				op.DisplayMessage == "" &&
+				initOp.GetAction() == v1.OperationInitialize_ACTION_CONNECTED_EXISTING &&
+				initOp.GetRepositoryId() == wantGUID &&
+				initOp.GetRepositoryUri() == repoDir &&
+				initOp.GetErrorCode() == 0 &&
+				initOp.GetErrorMessage() == "" &&
+				initOp.GetOutputLogref() == "" {
+				ok = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("waiting for completed discovery OperationInitialize")
+		}
+		return nil
+	})
 }
 
 func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
@@ -597,27 +835,16 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ls.Close() })
 
-	orch, err := NewOrchestrator(resticBin, configMgr, opLog, ls)
+	orch, err := NewOrchestrator(resticBin, configMgr, opLog, ls, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
-	orch.reconciler.initialBackoff = 50 * time.Millisecond
 
 	if config.FindRepo(orch.Config(), "pending") != nil {
 		t.Fatal("expected pending repo to initially be excluded")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		orch.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		wg.Wait()
-	}()
+	ctx := startTestOrchestrator(t, orch)
 
 	// Externally initialize the repository while orchestrator is running.
 	extRepo := restic.NewRepo(resticBin, repoDir, restic.WithFlags(flags...))
@@ -625,7 +852,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 		t.Fatalf("extRepo.Init: %v", err)
 	}
 
-	testutil.Try(t, context.Background(), func() error {
+	testutil.Try(t, ctx, func() error {
 		if config.FindRepo(orch.Config(), "pending") == nil {
 			return errors.New("pending repo not active yet")
 		}
@@ -703,10 +930,16 @@ func TestExternalConfigInitialDiscoveryAndFailFastURIChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
-	guid1 := config.FindRepo(orch.Config(), "r1").Guid
-	if guid1 == "" {
-		t.Fatal("expected discovered GUID")
-	}
+	ctx := startTestOrchestrator(t, orch)
+	var guid1 string
+	testutil.Try(t, ctx, func() error {
+		r := config.FindRepo(orch.Config(), "r1")
+		if r == nil || r.Guid == "" {
+			return errors.New("waiting for discovered GUID")
+		}
+		guid1 = r.Guid
+		return nil
+	})
 
 	// Verify sparse runtime config on disk keeps discovered GUID and URI hash without writing declarative URI.
 	diskCfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
@@ -1520,16 +1753,17 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 	}
 
 	flags := []string{"--no-cache", "--insecure-no-password"}
-	t.Run("success records OperationInitialize with guid and output logref", func(t *testing.T) {
+	t.Run("success records OperationInitialize with structured fields and task logref", func(t *testing.T) {
 		t.Parallel()
 
+		repoDir := t.TempDir()
 		cfgMgr := &config.ConfigManager{
 			Store: &config.MemoryStore{
 				Config: &v1.Config{
 					Version:  migrations.CurrentVersion,
 					Instance: "test-instance",
 					Repos: []*v1.Repo{
-						{Id: "repo-ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+						{Id: "repo-ok", Uri: repoDir, Flags: flags, AutoInitialize: true},
 					},
 				},
 			},
@@ -1548,10 +1782,29 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewOrchestrator: %v", err)
 		}
-		wantGUID := config.FindRepo(orch.Config(), "repo-ok").GetGuid()
-		if wantGUID == "" {
-			t.Fatal("expected initialized repo guid")
-		}
+		ctx := startTestOrchestrator(t, orch)
+
+		var wantGUID string
+		testutil.Try(t, ctx, func() error {
+			r := config.FindRepo(orch.Config(), "repo-ok")
+			if r == nil || r.GetGuid() == "" {
+				return errors.New("waiting for initialized repo guid")
+			}
+			var foundSuccess bool
+			if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+				if op.GetOperationInitialize() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+					foundSuccess = true
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if !foundSuccess {
+				return errors.New("waiting for completed OperationInitialize")
+			}
+			wantGUID = r.GetGuid()
+			return nil
+		})
 
 		var initOps []*v1.Operation
 		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
@@ -1572,21 +1825,32 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 		if op.RepoGuid != wantGUID {
 			t.Fatalf("expected RepoGuid %q, got %q", wantGUID, op.RepoGuid)
 		}
-		logref := op.GetOperationInitialize().GetOutputLogref()
-		if logref == "" {
-			t.Fatal("expected OutputLogref to be populated")
+		if op.DisplayMessage != "" {
+			t.Fatalf("expected empty DisplayMessage, got %q", op.DisplayMessage)
 		}
-		rc, err := ls.Open(logref)
+		initOp := op.GetOperationInitialize()
+		if initOp.GetAction() != v1.OperationInitialize_ACTION_INITIALIZED ||
+			initOp.GetRepositoryId() != wantGUID ||
+			initOp.GetRepositoryUri() != repoDir ||
+			initOp.GetErrorCode() != 0 ||
+			initOp.GetErrorMessage() != "" ||
+			initOp.GetOutputLogref() != "" {
+			t.Fatalf("unexpected OperationInitialize fields: %+v", initOp)
+		}
+		if op.Logref == "" {
+			t.Fatal("expected Operation.Logref to be populated")
+		}
+		rc, err := ls.Open(op.Logref)
 		if err != nil {
-			t.Fatalf("ls.Open(%q): %v", logref, err)
+			t.Fatalf("ls.Open(%q): %v", op.Logref, err)
 		}
 		defer rc.Close()
 		out, err := io.ReadAll(rc)
 		if err != nil {
 			t.Fatalf("io.ReadAll: %v", err)
 		}
-		if len(out) == 0 {
-			t.Fatal("expected initialize output log to be non-empty")
+		if !strings.Contains(string(out), `"message_type":"initialized"`) {
+			t.Fatalf("expected raw initialized JSON in Operation.Logref, got: %q", string(out))
 		}
 	})
 
@@ -1614,7 +1878,7 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = ls.Close() })
 
-		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
 		if err != nil {
 			t.Fatalf("NewOrchestrator: %v", err)
 		}
@@ -1631,11 +1895,8 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 
 		var failedID int64
 		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
-			if op.GetOperationInitialize() != nil {
+			if op.GetOperationInitialize() != nil && op.Status == v1.OperationStatus_STATUS_ERROR {
 				failedID = op.Id
-				if op.Status != v1.OperationStatus_STATUS_ERROR {
-					t.Fatalf("expected STATUS_ERROR, got %v", op.Status)
-				}
 				if op.RepoGuid != "" {
 					t.Fatalf("expected empty RepoGuid on failed init, got %q", op.RepoGuid)
 				}
@@ -1648,6 +1909,25 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 			t.Fatal("expected failed OperationInitialize in oplog")
 		}
 
+		var updateMu sync.Mutex
+		var sawBackfillNotification bool
+		sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+			if event != oplog.OPERATION_UPDATED {
+				return
+			}
+			updateMu.Lock()
+			defer updateMu.Unlock()
+			for _, op := range ops {
+				if op.Id == failedID && op.RepoGuid != "" {
+					sawBackfillNotification = true
+				}
+			}
+		})
+		opLog.Subscribe(oplog.SelectAll, &sub)
+		t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
+
+		ctx := startTestOrchestrator(t, orch)
+
 		reachableDir := t.TempDir()
 		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 			c.Repos[0].Uri = reachableDir
@@ -1657,29 +1937,28 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		hasPending, newlyActive, err := orch.reconciler.Reconcile(context.Background())
-		if err != nil {
-			t.Fatalf("reconciler.Reconcile: %v", err)
-		}
-		if hasPending || len(newlyActive) != 1 {
-			t.Fatalf("expected resolved repo, got hasPending=%v newlyActive=%d", hasPending, len(newlyActive))
-		}
-		wantGUID := newlyActive[0].Guid
-		if wantGUID == "" {
-			t.Fatal("expected newlyActive repo guid")
-		}
+		var wantGUID string
+		testutil.Try(t, ctx, func() error {
+			r := config.FindRepo(orch.Config(), "repo-recover")
+			if r == nil || r.GetGuid() == "" {
+				return errors.New("waiting for repo-recover guid")
+			}
+			wantGUID = r.GetGuid()
+			backfilled, err := opLog.Get(failedID)
+			if err != nil {
+				return err
+			}
+			if backfilled.RepoGuid != wantGUID {
+				return fmt.Errorf("failed init op RepoGuid = %q, want %q", backfilled.RepoGuid, wantGUID)
+			}
+			return nil
+		})
 
-		// RefreshConfig applies the committed config and backfills empty-GUID init ops.
-		if err := orch.RefreshConfig(); err != nil {
-			t.Fatalf("RefreshConfig: %v", err)
-		}
-
-		backfilled, err := opLog.Get(failedID)
-		if err != nil {
-			t.Fatalf("opLog.Get(failedID): %v", err)
-		}
-		if backfilled.RepoGuid != wantGUID {
-			t.Fatalf("expected failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
+		updateMu.Lock()
+		gotNotification := sawBackfillNotification
+		updateMu.Unlock()
+		if !gotNotification {
+			t.Fatal("expected live OPERATION_UPDATED notification when backfilling RepoGuid on failed init op")
 		}
 	})
 
@@ -1724,17 +2003,21 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewOrchestrator: %v", err)
 		}
-		wantGUID := config.FindRepo(orch.Config(), "repo-restart").GetGuid()
-		if wantGUID == "" {
-			t.Fatal("expected initialized repo guid")
-		}
+		ctx := startTestOrchestrator(t, orch)
 
-		backfilled, err := opLog.Get(priorFailed.Id)
-		if err != nil {
-			t.Fatalf("opLog.Get(priorFailed): %v", err)
-		}
-		if backfilled.RepoGuid != wantGUID {
-			t.Fatalf("expected pre-existing failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
-		}
+		testutil.Try(t, ctx, func() error {
+			wantGUID := config.FindRepo(orch.Config(), "repo-restart").GetGuid()
+			if wantGUID == "" {
+				return errors.New("waiting for initialized repo guid")
+			}
+			backfilled, err := opLog.Get(priorFailed.Id)
+			if err != nil {
+				return err
+			}
+			if backfilled.RepoGuid != wantGUID {
+				return fmt.Errorf("pre-existing failed init op RepoGuid = %q, want %q", backfilled.RepoGuid, wantGUID)
+			}
+			return nil
+		})
 	})
 }

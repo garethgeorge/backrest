@@ -14,6 +14,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
@@ -132,19 +133,25 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name           string
-		cancelViaUser  bool
+		cancelStatus   v1.OperationStatus
 		wantStatus     v1.OperationStatus
 		wantNoteSubstr string
 	}{
 		{
 			name:           "CancelOperation records user cancellation",
-			cancelViaUser:  true,
+			cancelStatus:   v1.OperationStatus_STATUS_USER_CANCELLED,
 			wantStatus:     v1.OperationStatus_STATUS_USER_CANCELLED,
 			wantNoteSubstr: "note: task was cancelled by user request",
 		},
 		{
+			name:           "CancelOperation records system cancellation",
+			cancelStatus:   v1.OperationStatus_STATUS_SYSTEM_CANCELLED,
+			wantStatus:     v1.OperationStatus_STATUS_SYSTEM_CANCELLED,
+			wantNoteSubstr: "note: task was cancelled by system",
+		},
+		{
 			name:           "parentCtx cancellation records error and shutdown note",
-			cancelViaUser:  false,
+			cancelStatus:   v1.OperationStatus_STATUS_UNKNOWN,
 			wantStatus:     v1.OperationStatus_STATUS_ERROR,
 			wantNoteSubstr: "note: task was interrupted by context cancellation or instance shutdown",
 		},
@@ -194,8 +201,8 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 				t.Fatal("timed out waiting for task start")
 			}
 
-			if tc.cancelViaUser {
-				if err := orch.CancelOperation(st.Op.Id, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+			if tc.cancelStatus != v1.OperationStatus_STATUS_UNKNOWN {
+				if err := orch.CancelOperation(st.Op.Id, tc.cancelStatus); err != nil {
 					t.Fatalf("CancelOperation: %v", err)
 				}
 			} else {
@@ -469,7 +476,7 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		}
 
 		// retryCount == 0 is a no-op.
-		orch.prepareRetryAttempt(parentOp, 0)
+		parentOp = orch.prepareOperationForRetry(parentOp, nil, 0)
 		if parentOp.DisplayMessage != "" {
 			t.Fatalf("expected empty DisplayMessage for retryCount=0, got %q", parentOp.DisplayMessage)
 		}
@@ -478,7 +485,7 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		}
 
 		// retryCount == 2 sets message and deletes only matching parent's hook op.
-		orch.prepareRetryAttempt(parentOp, 2)
+		parentOp = orch.prepareOperationForRetry(parentOp, nil, 2)
 		if parentOp.DisplayMessage != "running after 2 retries" {
 			t.Fatalf("DisplayMessage = %q, want %q", parentOp.DisplayMessage, "running after 2 retries")
 		}
@@ -494,21 +501,27 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		t.Parallel()
 		bare := &Orchestrator{}
 		op := &v1.Operation{Id: 1}
-		bare.prepareRetryAttempt(op, 1)
+		op = bare.prepareOperationForRetry(op, nil, 1)
 		if op.DisplayMessage != "running after 1 retries" {
 			t.Fatalf("DisplayMessage = %q, want %q", op.DisplayMessage, "running after 1 retries")
 		}
 	})
 
-	t.Run("cancelled in dequeue-to-run window skips prepareRetryAttempt and preserves prior hooks", func(t *testing.T) {
+	t.Run("cancelled in dequeue-to-run window skips prepareOperationForRetry and preserves prior hooks and logs", func(t *testing.T) {
 		t.Parallel()
 		repo1 := makeTestRepo(t, "repo1")
 		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
 			Instance: "inst1",
 			Repos:    []*v1.Repo{repo1},
 		})
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewLogStore: %v", err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+		orch.logStore = ls
 
-		parentOp := &v1.Operation{
+		originalOp := &v1.Operation{
 			InstanceId:      "inst1",
 			RepoId:          repo1.Id,
 			RepoGuid:        repo1.Guid,
@@ -516,12 +529,21 @@ func TestPrepareRetryAttempt(t *testing.T) {
 			FlowId:          200,
 			Status:          v1.OperationStatus_STATUS_PENDING,
 			UnixTimeStartMs: 1000,
-			DisplayMessage:  "waiting for retry",
 			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
 		}
+		parentOp := proto.Clone(originalOp).(*v1.Operation)
+		parentOp.DisplayMessage = "waiting for retry"
+		parentOp.Logref = "t-prior-attempt"
 		if err := opLog.Add(parentOp); err != nil {
 			t.Fatal(err)
 		}
+		w, err := ls.Create("t-prior-attempt", parentOp.Id, 0)
+		if err != nil {
+			t.Fatalf("ls.Create: %v", err)
+		}
+		_, _ = w.Write([]byte("attempt 1 log"))
+		_ = w.Close()
+
 		priorHook := &v1.Operation{
 			InstanceId:      "inst1",
 			RepoId:          repo1.Id,
@@ -542,7 +564,7 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		orch.schedMu.Unlock()
 
 		var ran bool
-		err := orch.runTask(context.Background(), tasks.ScheduledTask{
+		st := tasks.ScheduledTask{
 			Task: &tasks.GenericOneoffTask{
 				BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "retry task", TaskRepo: repo1, TaskPlanID: "plan1"},
 				Do: func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
@@ -552,7 +574,8 @@ func TestPrepareRetryAttempt(t *testing.T) {
 			},
 			RunAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
 			Op:    parentOp,
-		}, 1)
+		}
+		err = orch.runTask(context.Background(), &st, 1, originalOp)
 		if !errors.Is(err, tasks.TaskCancelledError{}) {
 			t.Fatalf("runTask error = %v, want TaskCancelledError", err)
 		}
@@ -562,12 +585,18 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		if _, err := opLog.Get(priorHook.Id); err != nil {
 			t.Fatalf("prior attempt hook op must be preserved when retry is cancelled before running: %v", err)
 		}
+		if logs, err := ls.FindLogsWithParent(parentOp.Id); err != nil || len(logs) != 1 || logs[0] != "t-prior-attempt" {
+			t.Fatalf("prior attempt log must be preserved when retry is cancelled before running: logs=%v err=%v", logs, err)
+		}
 		stored, err := opLog.Get(parentOp.Id)
 		if err != nil {
 			t.Fatalf("opLog.Get: %v", err)
 		}
 		if stored.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
 			t.Fatalf("status = %v, want STATUS_USER_CANCELLED", stored.Status)
+		}
+		if stored.Logref != "t-prior-attempt" {
+			t.Fatalf("Logref = %q, want %q preserved", stored.Logref, "t-prior-attempt")
 		}
 		if strings.Contains(stored.DisplayMessage, "running after 1 retries") {
 			t.Fatalf("DisplayMessage must not claim retry ran, got %q", stored.DisplayMessage)

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   OperationBackupSchema,
   OperationIndexSnapshotSchema,
+  OperationInitialize_Action,
   OperationInitializeSchema,
   OperationSchema,
   OperationStatus,
@@ -172,7 +173,12 @@ describe("displayInfoForFlow", () => {
       unixTimeEndMs: 1_700_000_002_000n,
       op: {
         case: "operationInitialize",
-        value: create(OperationInitializeSchema, { outputLogref: "i-1" }),
+        value: create(OperationInitializeSchema, {
+          action: OperationInitialize_Action.INITIALIZED,
+          repositoryId: "abcdef1234567890",
+          repositoryUri: "/srv/repo1",
+          outputLogref: "i-1",
+        }),
       },
     });
 

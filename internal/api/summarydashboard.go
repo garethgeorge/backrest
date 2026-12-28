@@ -39,18 +39,23 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 	cutoffMidnight := localMidnight(now).AddDate(0, 0, -(summaryHistoryDays - 1))
 
 	// One accumulator per repo and per plan; each operation in the pass below is
-	// dispatched to at most one of each.
-	repoAccs := make(map[string]*summaryAcc, len(cfg.Repos)) // keyed by repo GUID
-	planAccs := make(map[string]*summaryAcc, len(cfg.Plans)) // keyed by plan ID
+	// dispatched to at most one of each. Key repos by repo.Id so multiple pending
+	// repos (Guid == "") never collide on the empty string key.
+	repoAccs := make(map[string]*summaryAcc, len(cfg.Repos))    // keyed by repo ID
+	repoIDsByGUID := make(map[string][]string, len(cfg.Repos)) // non-empty repo GUID -> repo IDs
+	planAccs := make(map[string]*summaryAcc, len(cfg.Plans))   // keyed by plan ID
 	for _, repo := range cfg.Repos {
-		repoAccs[repo.GetGuid()] = newSummaryAcc(cutoffMidnight)
+		repoAccs[repo.Id] = newSummaryAcc(cutoffMidnight)
+		if guid := repo.GetGuid(); guid != "" {
+			repoIDsByGUID[guid] = append(repoIDsByGUID[guid], repo.Id)
+		}
 	}
 	for _, plan := range cfg.Plans {
 		planAccs[plan.Id] = newSummaryAcc(cutoffMidnight)
 	}
 	// Track the most recent successful stats operation per repo; used as a
 	// fallback for repos whose backups are managed outside Backrest.
-	repoLatestStats := make(map[string]*v1.RepoStats)
+	repoLatestStats := make(map[string]*v1.RepoStats) // keyed by repo ID
 
 	// Walk every operation for this instance, newest to oldest, dispatching backup,
 	// indexed-snapshot, and repo-stats evidence to the relevant accumulators.
@@ -59,8 +64,8 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 			if acc, ok := planAccs[op.PlanId]; ok {
 				acc.observeBackup(op, backupOp)
 			}
-			if acc, ok := repoAccs[op.RepoGuid]; ok {
-				acc.observeBackup(op, backupOp)
+			for _, repoID := range repoIDsByGUID[op.RepoGuid] {
+				repoAccs[repoID].observeBackup(op, backupOp)
 			}
 			return nil
 		}
@@ -68,15 +73,15 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 			if acc, ok := planAccs[op.PlanId]; ok {
 				acc.observeIndexedSnapshot(op, indexOp)
 			}
-			if acc, ok := repoAccs[op.RepoGuid]; ok {
-				acc.observeIndexedSnapshot(op, indexOp)
+			for _, repoID := range repoIDsByGUID[op.RepoGuid] {
+				repoAccs[repoID].observeIndexedSnapshot(op, indexOp)
 			}
 			return nil
 		}
 		if statsOp := op.GetOperationStats(); statsOp != nil && statsOp.Stats != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
-			if _, ok := repoAccs[op.RepoGuid]; ok {
-				if _, exists := repoLatestStats[op.RepoGuid]; !exists {
-					repoLatestStats[op.RepoGuid] = statsOp.Stats
+			for _, repoID := range repoIDsByGUID[op.RepoGuid] {
+				if _, exists := repoLatestStats[repoID]; !exists {
+					repoLatestStats[repoID] = statsOp.Stats
 				}
 			}
 		}
@@ -90,9 +95,8 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 		DataPath:   env.DataDir(),
 	}
 	for _, repo := range cfg.Repos {
-		guid := repo.GetGuid()
-		acc := repoAccs[guid]
-		acc.resolve(repoLatestStats[guid])
+		acc := repoAccs[repo.Id]
+		acc.resolve(repoLatestStats[repo.Id])
 		response.RepoSummaries = append(response.RepoSummaries,
 			acc.finalize(repo.Id, now, repoAllowedStaleness(cfg, repo.Id, now)))
 	}

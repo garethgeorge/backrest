@@ -454,4 +454,42 @@ describe("AddPlanModal", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("badges pending repos in the repository selector and displays a warning hint when selected", async () => {
+    const config = makeConfig({
+      repos: [
+        makeRepo({ id: "active-repo", guid: "g1" }),
+        makeRepo({ id: "pending-repo", guid: "" }),
+      ],
+    });
+    renderModal({ config });
+    const user = newUser();
+
+    await screen.findByText(m.app_menu_add_plan());
+    const trigger = screen.getByRole("combobox", {
+      name: m.add_plan_modal_field_repository(),
+    });
+    await user.click(trigger);
+
+    const activeOption = await screen.findByRole("option", {
+      name: "active-repo",
+    });
+    expect(activeOption).not.toHaveTextContent(
+      m.repo_badge_pending_initialization(),
+    );
+
+    const pendingOption = screen.getByRole("option", {
+      name: new RegExp(
+        `pending-repo.*${m.repo_badge_pending_initialization()}`,
+      ),
+    });
+    expect(pendingOption).toBeInTheDocument();
+
+    await user.click(pendingOption);
+
+    const hint = await screen.findByTestId("add-plan-pending-repo-hint");
+    expect(hint).toHaveTextContent(
+      m.plan_repo_pending_banner({ repo: "pending-repo" }),
+    );
+  });
 });

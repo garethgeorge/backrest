@@ -22,6 +22,7 @@ import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
   IconForResource,
+  PendingResourceIcon,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../../components/layout/SidebarNavRow";
@@ -247,15 +248,23 @@ export const SidebarContainersSection: React.FC<{
             : formatContainerCount(targets.length);
           const tooltipContent = containerNames.join(", ") || plan.id;
 
+          const targetRepo = reposById[plan.repo];
+          const isRepoPending = Boolean(targetRepo && !targetRepo.guid);
           const sel = create(OpSelectorSchema, {
             originalInstanceKeyid: "",
             planId: plan.id,
-            repoGuid: reposById[plan.repo]?.guid,
+            repoGuid: targetRepo?.guid,
           });
           return (
             <SidebarNavRow
               key={plan.id}
-              icon={<IconForResource selector={sel} />}
+              icon={
+                isRepoPending ? (
+                  <PendingResourceIcon />
+                ) : (
+                  <IconForResource selector={sel} />
+                )
+              }
               label={plan.id}
               subtitle={subtitle}
               tooltipContent={tooltipContent}
