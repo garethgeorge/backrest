@@ -1,8 +1,25 @@
 import { screen } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
 import { RetentionPolicyView } from "./RetentionPolicyView";
 import { renderWithProviders } from "../../test/render";
+
+const Harness = (props: {
+  initial: any;
+  onChange?: (val: any) => void;
+}) => {
+  const [retention, setRetention] = useState<any>(props.initial);
+  return (
+    <RetentionPolicyView
+      retention={retention}
+      onChange={(v) => {
+        props.onChange?.(v);
+        setRetention(v);
+      }}
+    />
+  );
+};
 
 describe("RetentionPolicyView", () => {
   it("defaults to the time-bucketed mode when retention is undefined", () => {
@@ -166,5 +183,71 @@ describe("RetentionPolicyView", () => {
     await user.type(input, "5");
 
     expect(onChange).toHaveBeenLastCalledWith({ policyKeepLastN: 5 });
+  });
+
+  it("enforces min=1 and clamps negative values on blur in policyKeepLastN mode", async () => {
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(
+      <Harness initial={{ policyKeepLastN: 5 }} onChange={onChange} />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: m.add_plan_modal_retention_policy_keep_last_n_snapshots_label(),
+    });
+    expect(input).toHaveAttribute("aria-valuemin", "1");
+
+    await user.clear(input);
+    await user.type(input, "-5");
+    await user.tab();
+
+    expect(input).toHaveValue("1");
+    expect(onChange).toHaveBeenLastCalledWith({ policyKeepLastN: 1 });
+  });
+
+  it("enforces min=0 across all time-bucketed fields and clamps negative values on blur", async () => {
+    const onChange = vi.fn();
+    const initial = {
+      policyTimeBucketed: {
+        hourly: 24,
+        daily: 7,
+        weekly: 4,
+        monthly: 3,
+        yearly: 1,
+        keepLastN: 0,
+      },
+    };
+    const { user } = renderWithProviders(
+      <Harness initial={initial} onChange={onChange} />,
+    );
+
+    const bucketLabels = [
+      m.add_plan_modal_retention_policy_hourly_label(),
+      m.add_plan_modal_retention_policy_daily_label(),
+      m.add_plan_modal_retention_policy_weekly_label(),
+      m.add_plan_modal_retention_policy_monthly_label(),
+      m.add_plan_modal_retention_policy_yearly_label(),
+      m.add_plan_modal_retention_policy_latest_label(),
+    ];
+    for (const label of bucketLabels) {
+      expect(
+        screen.getByRole("spinbutton", { name: label }),
+      ).toHaveAttribute("aria-valuemin", "0");
+    }
+
+    const hourlyInput = screen.getByRole("spinbutton", {
+      name: m.add_plan_modal_retention_policy_hourly_label(),
+    });
+    await user.clear(hourlyInput);
+    await user.paste("-15");
+    expect(hourlyInput).toHaveValue("-15");
+    await user.tab();
+
+    expect(hourlyInput).toHaveValue("0");
+    expect(onChange).toHaveBeenLastCalledWith({
+      policyTimeBucketed: {
+        ...initial.policyTimeBucketed,
+        hourly: 0,
+      },
+    });
   });
 });

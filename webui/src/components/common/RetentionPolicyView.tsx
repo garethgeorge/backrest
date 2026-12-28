@@ -16,7 +16,7 @@ export const RetentionPolicyView = ({
 }) => {
   const determineMode = () => {
     if (!retention) return "policyTimeBucketed";
-    if (retention.policyKeepLastN) return "policyKeepLastN";
+    if (retention.policyKeepLastN !== undefined) return "policyKeepLastN";
     if (retention.policyKeepAll) return "policyKeepAll";
     if (retention.policyTimeBucketed) return "policyTimeBucketed";
     return "policyTimeBucketed";
@@ -110,7 +110,8 @@ export const RetentionPolicyView = ({
         {mode === "policyKeepLastN" && (
           <NumberInputField
             label={m.add_plan_modal_retention_policy_keep_last_n_snapshots_label()}
-            value={retention?.policyKeepLastN || 0}
+            value={retention?.policyKeepLastN ?? 0}
+            min={1}
             onValueChange={(e: any) =>
               onChange({ ...retention, policyKeepLastN: e.valueAsNumber })
             }
@@ -125,7 +126,8 @@ export const RetentionPolicyView = ({
           >
             <NumberInputField
               label={m.add_plan_modal_retention_policy_hourly_label()}
-              value={retention?.policyTimeBucketed?.hourly || 0}
+              value={retention?.policyTimeBucketed?.hourly ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "hourly"],
@@ -135,7 +137,8 @@ export const RetentionPolicyView = ({
             />
             <NumberInputField
               label={m.add_plan_modal_retention_policy_daily_label()}
-              value={retention?.policyTimeBucketed?.daily || 0}
+              value={retention?.policyTimeBucketed?.daily ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "daily"],
@@ -145,7 +148,8 @@ export const RetentionPolicyView = ({
             />
             <NumberInputField
               label={m.add_plan_modal_retention_policy_weekly_label()}
-              value={retention?.policyTimeBucketed?.weekly || 0}
+              value={retention?.policyTimeBucketed?.weekly ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "weekly"],
@@ -155,7 +159,8 @@ export const RetentionPolicyView = ({
             />
             <NumberInputField
               label={m.add_plan_modal_retention_policy_monthly_label()}
-              value={retention?.policyTimeBucketed?.monthly || 0}
+              value={retention?.policyTimeBucketed?.monthly ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "monthly"],
@@ -165,7 +170,8 @@ export const RetentionPolicyView = ({
             />
             <NumberInputField
               label={m.add_plan_modal_retention_policy_yearly_label()}
-              value={retention?.policyTimeBucketed?.yearly || 0}
+              value={retention?.policyTimeBucketed?.yearly ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "yearly"],
@@ -180,7 +186,8 @@ export const RetentionPolicyView = ({
                   ? m.retention_policy_view_keep_recent_snapshots_highfrequency_schedule_detected()
                   : m.add_plan_modal_retention_policy_keep_regardless_label()
               }
-              value={retention?.policyTimeBucketed?.keepLastN || 0}
+              value={retention?.policyTimeBucketed?.keepLastN ?? 0}
+              min={0}
               onValueChange={(e: any) =>
                 updateRetentionField(
                   ["policyTimeBucketed", "keepLastN"],
