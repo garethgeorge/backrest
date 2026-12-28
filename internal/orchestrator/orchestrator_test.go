@@ -232,7 +232,7 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	}
 	originalOp := proto.Clone(op).(*v1.Operation)
 
-	stc := stContainer{
+	entry := scheduledEntry{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
@@ -243,19 +243,19 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.scheduleMu.Lock()
-	orch.retryTaskLocked(&stc, &tasks.TaskRetryError{
+	orch.schedMu.Lock()
+	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	}, originalOp)
-	orch.scheduleMu.Unlock()
+	orch.schedMu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
 		t.Fatalf("opLog.Get: %v", err)
 	}
-	if stored.UnixTimeStartMs != stc.RunAt.UnixMilli() {
-		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, stc.RunAt.UnixMilli())
+	if stored.UnixTimeStartMs != entry.RunAt.UnixMilli() {
+		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, entry.RunAt.UnixMilli())
 	}
 	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)
@@ -427,7 +427,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 
 	// Only plan-ok should have a scheduled backup task initially.
 	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.taskQueue.GetAll() {
+		for _, c := range o.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
 				return true
 			}
@@ -601,7 +601,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
-	orch.reconcileInitialBackoff = 50 * time.Millisecond
+	orch.reconciler.initialBackoff = 50 * time.Millisecond
 
 	if config.FindRepo(orch.Config(), "pending") != nil {
 		t.Fatal("expected pending repo to initially be excluded")
@@ -632,7 +632,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 		if config.FindPlan(orch.Config(), "plan-pending") == nil {
 			return errors.New("plan-pending not active yet")
 		}
-		for _, c := range orch.taskQueue.GetAll() {
+		for _, c := range orch.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
 				return nil
 			}
@@ -1078,6 +1078,418 @@ func TestNewOrchestratorCronLastRunTimeWithoutPriorPruneOrCheck(t *testing.T) {
 	}
 }
 
+func TestConfigValidateAndOrchestratorBootContract(t *testing.T) {
+	t.Parallel()
+
+	timeBucketed := func() *v1.RetentionPolicy {
+		return &v1.RetentionPolicy{
+			Policy: &v1.RetentionPolicy_PolicyTimeBucketed{
+				PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{
+					Hourly:  24,
+					Daily:   30,
+					Monthly: 12,
+				},
+			},
+		}
+	}
+	keepLastN := func(n int32) *v1.RetentionPolicy {
+		return &v1.RetentionPolicy{
+			Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: n},
+		}
+	}
+
+	type configSpec struct {
+		name              string
+		wantPendingForget int
+		build             func(guid, repoURI, backupPath string) *v1.Config
+	}
+
+	configSpecs := []configSpec{
+		{
+			name:              "webui_defaults",
+			wantPendingForget: 0,
+			build: func(guid, repoURI, backupPath string) *v1.Config {
+				return &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "boot-contract",
+					Auth:     &v1.Auth{Disabled: true},
+					Repos: []*v1.Repo{
+						{
+							Id:       "repo1",
+							Guid:     guid,
+							Uri:      repoURI,
+							Password: "test",
+							PrunePolicy: &v1.PrunePolicy{
+								MaxUnusedPercent: 10,
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							CheckPolicy: &v1.CheckPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							ForgetPolicy: &v1.ForgetPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Disabled{Disabled: true},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+								Retention: timeBucketed(),
+							},
+						},
+					},
+					Plans: []*v1.Plan{
+						{
+							Id:    "plan1",
+							Repo:  "repo1",
+							Paths: []string{backupPath},
+							Schedule: &v1.Schedule{
+								Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+								Clock:    v1.Schedule_CLOCK_LOCAL,
+							},
+							Retention: timeBucketed(),
+						},
+					},
+				}
+			},
+		},
+		{
+			name:              "active_cron_forget",
+			wantPendingForget: 1,
+			build: func(guid, repoURI, backupPath string) *v1.Config {
+				return &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "boot-contract",
+					Auth:     &v1.Auth{Disabled: true},
+					Repos: []*v1.Repo{
+						{
+							Id:       "repo1",
+							Guid:     guid,
+							Uri:      repoURI,
+							Password: "test",
+							PrunePolicy: &v1.PrunePolicy{
+								MaxUnusedPercent: 10,
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							CheckPolicy: &v1.CheckPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							ForgetPolicy: &v1.ForgetPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 1 * *"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+								Retention: keepLastN(5),
+							},
+						},
+					},
+					Plans: []*v1.Plan{
+						{
+							Id:    "plan1",
+							Repo:  "repo1",
+							Paths: []string{backupPath},
+							Schedule: &v1.Schedule{
+								Schedule: &v1.Schedule_Cron{Cron: "0 * * * *"},
+								Clock:    v1.Schedule_CLOCK_LOCAL,
+							},
+							Retention: timeBucketed(),
+						},
+					},
+				}
+			},
+		},
+		{
+			name:              "interval_last_run_time",
+			wantPendingForget: 1,
+			build: func(guid, repoURI, backupPath string) *v1.Config {
+				return &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "boot-contract",
+					Auth:     &v1.Auth{Disabled: true},
+					Repos: []*v1.Repo{
+						{
+							Id:       "repo1",
+							Guid:     guid,
+							Uri:      repoURI,
+							Password: "test",
+							PrunePolicy: &v1.PrunePolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 30},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							CheckPolicy: &v1.CheckPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 30},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							ForgetPolicy: &v1.ForgetPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 30},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+								Retention: keepLastN(5),
+							},
+						},
+					},
+					Plans: []*v1.Plan{
+						{
+							Id:    "plan1",
+							Repo:  "repo1",
+							Paths: []string{backupPath},
+							Schedule: &v1.Schedule{
+								Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 12},
+								Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+							},
+							Retention: keepLastN(5),
+						},
+					},
+				}
+			},
+		},
+		{
+			name:              "extended_quartz_cron",
+			wantPendingForget: 0,
+			build: func(guid, repoURI, backupPath string) *v1.Config {
+				return &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "boot-contract",
+					Auth:     &v1.Auth{Disabled: true},
+					Repos: []*v1.Repo{
+						{
+							Id:       "repo1",
+							Guid:     guid,
+							Uri:      repoURI,
+							Password: "test",
+							PrunePolicy: &v1.PrunePolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 * * 1#1"},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+							CheckPolicy: &v1.CheckPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Cron{Cron: "0 0 L * *"},
+									Clock:    v1.Schedule_CLOCK_UTC,
+								},
+							},
+							ForgetPolicy: &v1.ForgetPolicy{
+								Schedule: &v1.Schedule{
+									Schedule: &v1.Schedule_Disabled{Disabled: true},
+									Clock:    v1.Schedule_CLOCK_LAST_RUN_TIME,
+								},
+							},
+						},
+					},
+					Plans: []*v1.Plan{
+						{
+							Id:    "plan1",
+							Repo:  "repo1",
+							Paths: []string{backupPath},
+							Schedule: &v1.Schedule{
+								Schedule: &v1.Schedule_Cron{Cron: "0 0 15W * *"},
+								Clock:    v1.Schedule_CLOCK_LOCAL,
+							},
+							Retention: keepLastN(5),
+						},
+					},
+				}
+			},
+		},
+	}
+
+	now := time.Now()
+	oplogStates := []struct {
+		name string
+		seed func(t *testing.T, opLog *oplog.OpLog, instance, guid string)
+	}{
+		{
+			name: "empty",
+			seed: func(t *testing.T, opLog *oplog.OpLog, instance, guid string) {},
+		},
+		{
+			name: "post_first_backup",
+			seed: func(t *testing.T, opLog *oplog.OpLog, instance, guid string) {
+				t.Helper()
+				start := now.Add(-24 * time.Hour)
+				if err := opLog.Add(&v1.Operation{
+					InstanceId:      instance,
+					RepoId:          "repo1",
+					RepoGuid:        guid,
+					PlanId:          "plan1",
+					Status:          v1.OperationStatus_STATUS_SUCCESS,
+					UnixTimeStartMs: start.UnixMilli(),
+					UnixTimeEndMs:   start.Add(time.Minute).UnixMilli(),
+					Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "post_maintenance_and_backup",
+			seed: func(t *testing.T, opLog *oplog.OpLog, instance, guid string) {
+				t.Helper()
+				maintAt := now.Add(-48 * time.Hour)
+				backupAt := now.Add(-24 * time.Hour)
+				for _, op := range []*v1.Operation{
+					{
+						InstanceId:      instance,
+						RepoId:          "repo1",
+						RepoGuid:        guid,
+						PlanId:          tasks.PlanForSystemTasks,
+						Status:          v1.OperationStatus_STATUS_SUCCESS,
+						UnixTimeStartMs: maintAt.UnixMilli(),
+						UnixTimeEndMs:   maintAt.Add(time.Minute).UnixMilli(),
+						Op:              &v1.Operation_OperationPrune{OperationPrune: &v1.OperationPrune{}},
+					},
+					{
+						InstanceId:      instance,
+						RepoId:          "repo1",
+						RepoGuid:        guid,
+						PlanId:          tasks.PlanForSystemTasks,
+						Status:          v1.OperationStatus_STATUS_SUCCESS,
+						UnixTimeStartMs: maintAt.UnixMilli(),
+						UnixTimeEndMs:   maintAt.Add(time.Minute).UnixMilli(),
+						Op:              &v1.Operation_OperationCheck{OperationCheck: &v1.OperationCheck{}},
+					},
+					{
+						InstanceId:      instance,
+						RepoId:          "repo1",
+						RepoGuid:        guid,
+						PlanId:          tasks.PlanForSystemTasks,
+						Status:          v1.OperationStatus_STATUS_SUCCESS,
+						UnixTimeStartMs: maintAt.UnixMilli(),
+						UnixTimeEndMs:   maintAt.Add(time.Minute).UnixMilli(),
+						Op:              &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}},
+					},
+					{
+						InstanceId:      instance,
+						RepoId:          "repo1",
+						RepoGuid:        guid,
+						PlanId:          "plan1",
+						Status:          v1.OperationStatus_STATUS_SUCCESS,
+						UnixTimeStartMs: backupAt.UnixMilli(),
+						UnixTimeEndMs:   backupAt.Add(time.Minute).UnixMilli(),
+						Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+					},
+				} {
+					if err := opLog.Add(op); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+		{
+			name: "incomplete_inprogress_backup",
+			seed: func(t *testing.T, opLog *oplog.OpLog, instance, guid string) {
+				t.Helper()
+				if err := opLog.Add(&v1.Operation{
+					InstanceId:      instance,
+					RepoId:          "repo1",
+					RepoGuid:        guid,
+					PlanId:          "plan1",
+					Status:          v1.OperationStatus_STATUS_INPROGRESS,
+					UnixTimeStartMs: now.Add(-time.Hour).UnixMilli(),
+					Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	assertPendingCounts := func(t *testing.T, opLog *oplog.OpLog, guid string, wantBackup, wantPrune, wantCheck, wantForget int) {
+		t.Helper()
+		var gotBackup, gotPrune, gotCheck, gotForget int
+		if err := opLog.Query(oplog.Query{}.SetRepoGUID(guid), func(op *v1.Operation) error {
+			if op.Status != v1.OperationStatus_STATUS_PENDING {
+				return nil
+			}
+			if op.UnixTimeStartMs <= 0 || time.UnixMilli(op.UnixTimeStartMs).Year() < 2000 {
+				t.Errorf("pending op %T has invalid UnixTimeStartMs %d", op.Op, op.UnixTimeStartMs)
+			}
+			switch op.Op.(type) {
+			case *v1.Operation_OperationBackup:
+				gotBackup++
+			case *v1.Operation_OperationPrune:
+				gotPrune++
+			case *v1.Operation_OperationCheck:
+				gotCheck++
+			case *v1.Operation_OperationForget:
+				gotForget++
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if gotBackup != wantBackup || gotPrune != wantPrune || gotCheck != wantCheck || gotForget != wantForget {
+			t.Fatalf("pending ops = (backup:%d prune:%d check:%d forget:%d), want (%d, %d, %d, %d)",
+				gotBackup, gotPrune, gotCheck, gotForget,
+				wantBackup, wantPrune, wantCheck, wantForget)
+		}
+	}
+
+	for _, cs := range configSpecs {
+		for _, osState := range oplogStates {
+			t.Run(cs.name+"/"+osState.name, func(t *testing.T) {
+				t.Parallel()
+
+				guid := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+				cfg := cs.build(guid, t.TempDir(), t.TempDir())
+				if err := config.ValidateConfig(cfg); err != nil {
+					t.Fatalf("ValidateConfig failed: %v", err)
+				}
+
+				opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+				if err != nil {
+					t.Fatal(err)
+				}
+				osState.seed(t, opLog, cfg.Instance, guid)
+
+				ls, err := logstore.NewLogStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = ls.Close() })
+
+				cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+				orch, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls)
+				if err != nil {
+					t.Fatalf("NewOrchestratorWithEngines failed: %v", err)
+				}
+
+				assertPendingCounts(t, opLog, guid, 1, 1, 1, cs.wantPendingForget)
+
+				// Live config reload adding a second plan must also succeed without dropping repo tasks.
+				updated := proto.Clone(cfg).(*v1.Config)
+				plan2 := proto.Clone(updated.Plans[0]).(*v1.Plan)
+				plan2.Id = "plan2"
+				plan2.Paths = []string{t.TempDir()}
+				updated.Plans = append(updated.Plans, plan2)
+				if err := config.ValidateConfig(updated); err != nil {
+					t.Fatalf("ValidateConfig(updated) failed: %v", err)
+				}
+				if err := orch.applyConfig(updated); err != nil {
+					t.Fatalf("applyConfig(updated) failed: %v", err)
+				}
+
+				assertPendingCounts(t, opLog, guid, 2, 1, 1, cs.wantPendingForget)
+			})
+		}
+	}
+}
+
 func copyDirForTest(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -1096,5 +1508,233 @@ func copyDirForTest(src, dst string) error {
 			return err
 		}
 		return os.WriteFile(target, data, info.Mode())
+	})
+}
+
+func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	t.Run("success records OperationInitialize with guid and output logref", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+		wantGUID := config.FindRepo(orch.Config(), "repo-ok").GetGuid()
+		if wantGUID == "" {
+			t.Fatal("expected initialized repo guid")
+		}
+
+		var initOps []*v1.Operation
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil {
+				initOps = append(initOps, op)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(initOps) != 1 {
+			t.Fatalf("expected 1 OperationInitialize, got %d", len(initOps))
+		}
+		op := initOps[0]
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			t.Fatalf("expected STATUS_SUCCESS, got %v (msg=%q)", op.Status, op.DisplayMessage)
+		}
+		if op.RepoGuid != wantGUID {
+			t.Fatalf("expected RepoGuid %q, got %q", wantGUID, op.RepoGuid)
+		}
+		logref := op.GetOperationInitialize().GetOutputLogref()
+		if logref == "" {
+			t.Fatal("expected OutputLogref to be populated")
+		}
+		rc, err := ls.Open(logref)
+		if err != nil {
+			t.Fatalf("ls.Open(%q): %v", logref, err)
+		}
+		defer rc.Close()
+		out, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("io.ReadAll: %v", err)
+		}
+		if len(out) == 0 {
+			t.Fatal("expected initialize output log to be non-empty")
+		}
+	})
+
+	t.Run("failure records empty guid and subsequent reconcile backfills it", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-recover", Uri: "nosuchbackend:repo", Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+
+		// Record a failed auto-init attempt directly (since nosuchbackend:repo fails probe before init).
+		if _, err := orch.InitializeRepo(context.Background(), &v1.Repo{
+			Id:             "repo-recover",
+			Uri:            filepath.Join(t.TempDir(), "missing-parent", "child"),
+			Flags:          []string{`--broken "unclosed`},
+			AutoInitialize: true,
+		}); err == nil {
+			t.Fatal("expected failed InitializeRepo")
+		}
+
+		var failedID int64
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil {
+				failedID = op.Id
+				if op.Status != v1.OperationStatus_STATUS_ERROR {
+					t.Fatalf("expected STATUS_ERROR, got %v", op.Status)
+				}
+				if op.RepoGuid != "" {
+					t.Fatalf("expected empty RepoGuid on failed init, got %q", op.RepoGuid)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if failedID == 0 {
+			t.Fatal("expected failed OperationInitialize in oplog")
+		}
+
+		reachableDir := t.TempDir()
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos[0].Uri = reachableDir
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		hasPending, newlyActive, err := orch.reconciler.Reconcile(context.Background())
+		if err != nil {
+			t.Fatalf("reconciler.Reconcile: %v", err)
+		}
+		if hasPending || len(newlyActive) != 1 {
+			t.Fatalf("expected resolved repo, got hasPending=%v newlyActive=%d", hasPending, len(newlyActive))
+		}
+		wantGUID := newlyActive[0].Guid
+		if wantGUID == "" {
+			t.Fatal("expected newlyActive repo guid")
+		}
+
+		// RefreshConfig applies the committed config and backfills empty-GUID init ops.
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatalf("RefreshConfig: %v", err)
+		}
+
+		backfilled, err := opLog.Get(failedID)
+		if err != nil {
+			t.Fatalf("opLog.Get(failedID): %v", err)
+		}
+		if backfilled.RepoGuid != wantGUID {
+			t.Fatalf("expected failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
+		}
+	})
+
+	t.Run("startup scan backfills pre-existing empty-guid failed init op", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-restart", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorFailed := &v1.Operation{
+			InstanceId:      "test-instance",
+			RepoId:          "repo-restart",
+			RepoGuid:        "",
+			PlanId:          tasks.PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: time.Now().Add(-time.Minute).UnixMilli(),
+			UnixTimeEndMs:   time.Now().Add(-time.Minute).UnixMilli(),
+			Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+		}
+		if err := opLog.Add(priorFailed); err != nil {
+			t.Fatalf("opLog.Add(priorFailed): %v", err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+		wantGUID := config.FindRepo(orch.Config(), "repo-restart").GetGuid()
+		if wantGUID == "" {
+			t.Fatal("expected initialized repo guid")
+		}
+
+		backfilled, err := opLog.Get(priorFailed.Id)
+		if err != nil {
+			t.Fatalf("opLog.Get(priorFailed): %v", err)
+		}
+		if backfilled.RepoGuid != wantGUID {
+			t.Fatalf("expected pre-existing failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
+		}
 	})
 }

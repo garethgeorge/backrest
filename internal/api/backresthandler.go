@@ -379,24 +379,28 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// When changing the URI of an already-initialized repo, verify an existing
 	// restic repository is reachable at the new URI rather than running Init
 	// (which would silently create a brand-new empty repo at a typoed/unmounted path).
-	if oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != "" {
-		if err := r.Exists(ctx); err != nil {
+	isURIChange := oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != ""
+	var guid string
+	if s.orchestrator != nil {
+		guid, err = s.orchestrator.EnsureRepoInitialized(ctx, newRepo, !isURIChange)
+	} else {
+		if err = r.Exists(ctx); errors.Is(err, restic.ErrRepoNotFound) && !isURIChange {
+			err = r.Init(ctx, nil)
+		}
+		if err == nil {
+			guid, err = r.RepoGUID()
+		}
+	}
+	if err != nil {
+		if isURIChange {
 			if errors.Is(err, restic.ErrRepoNotFound) {
 				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepoPre.Guid, err))
 			}
 			return nil, fmt.Errorf("failed to access repo at new URI %q: %w", newRepo.Uri, err)
 		}
-	} else {
-		if err := r.Init(ctx); err != nil {
-			return nil, fmt.Errorf("failed to init repo: %w", err)
-		}
+		return nil, fmt.Errorf("failed to initialize repo %q: %w", newRepo.Id, err)
 	}
-
-	guid, err := r.RepoGUID()
 	zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repo config: %w", err)
-	}
 
 	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
 		return nil, err
@@ -407,15 +411,11 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 
 	// Commit the config mutation atomically. Re-upsert the GUID-stamped repo into
 	// the CURRENT config (not the pre-I/O snapshot) so a concurrent update during
-	// the restic I/O above is preserved. oldRepo and instanceID are captured from
-	// the transform-time config for correct GUID-change detection and oplog migration.
-	var oldRepo *v1.Repo
-	var instanceID string
+	// the restic I/O above is preserved.
 	zap.L().Debug("updating config")
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
-		instanceID = cfg.Instance
 		if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
-			oldRepo = cfg.Repos[idx]
+			oldRepo := cfg.Repos[idx]
 			if repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo) {
 				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
 			}
@@ -424,36 +424,17 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 			}
 			cfg.Repos[idx] = newRepo
 		} else {
-			oldRepo = nil
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
+		cfg.Modno++
 		return cfg, nil
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
-	// If the GUID has changed, and we just successfully updated the config in storage, then we need to migrate the oplog.
-	if oldRepo != nil && newRepo.Guid != oldRepo.Guid && s.oplog != nil {
-		migratedCount := 0
-
-		q := oplog.Query{}.
-			SetInstanceID(instanceID)
-		// we use RepoID here to _ensure_ we consolidate all operations to the most recent GUID.
-		// this provides some resiliancy in the case of a previous partial update.
-		q.DeprecatedRepoID = &oldRepo.Id
-		if err := s.oplog.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
-			op.RepoGuid = newRepo.Guid
-			migratedCount++
-			return op, nil
-		}); err != nil {
-			return nil, fmt.Errorf("failed to get operations for repo: %w", err)
-		}
-
-		zap.S().Infof("updated GUID for repo %q from %q to %q, migrated %d operations to reference the new GUID", newRepo.Id, oldRepo.Guid, newRepo.Guid, migratedCount)
-	}
-
 	// Synchronously refresh the orchestrator before scheduling index snapshots or returning,
-	// so cached RepoOrchestrator instances holding an old URI are invalidated immediately.
+	// so cached RepoOrchestrator instances holding an old URI are invalidated immediately
+	// and any changed repo GUIDs or pending initialize operations are migrated in the oplog.
 	if s.orchestrator != nil {
 		if err := s.orchestrator.RefreshConfig(); err != nil {
 			zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
@@ -830,14 +811,8 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 		task = tasks.NewOneoffIndexSnapshotsTask(repo, time.Now())
 		priority |= tasks.TaskPriorityIndexSnapshots
 	case v1.DoRepoTaskRequest_TASK_UNLOCK:
-		repo, err := s.orchestrator.GetRepoOrchestrator(req.Msg.RepoId)
-		if err != nil {
-			return nil, withLookupCode(err)
-		}
-		if err := repo.Unlock(ctx); err != nil {
-			return nil, fmt.Errorf("failed to unlock repo %q: %w", req.Msg.RepoId, err)
-		}
-		return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: 0}), nil
+		task = tasks.NewOneoffUnlockTask(repo, time.Now())
+		priority |= tasks.TaskPriorityUnlock
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unknown task %v", req.Msg.Task.String()))
 	}

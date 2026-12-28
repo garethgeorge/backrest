@@ -15,7 +15,7 @@
   version ? (lib.importJSON ../.release-please-manifest.json).".",
   commit ? "unknown",
   vendorHash ? "sha256-b87O6sTBDBvIazF25C6hC+3JAwUOlrWDntk4AYtmZp8=",
-  pnpmDepsHash ? "sha256-TUZ6adZ7TaI8B7vy1Doxq1Lk7eO0RdMr2thYMto16Y4=",
+  pnpmDepsHash ? "sha256-M3h2dkzSmcCBWtf2/45W8vZIu122oV7ySxUYPpfobK4=",
 }:
 let
   pnpm = pnpm_11;

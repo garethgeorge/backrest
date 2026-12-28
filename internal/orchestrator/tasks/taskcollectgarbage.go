@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -48,6 +49,16 @@ var gcSettings = map[reflect.Type]gcSettingsForType{
 		keepMin: 1,
 		keepMax: 12,
 	},
+	reflect.TypeOf(&v1.Operation_OperationInitialize{}): {
+		maxAge:  365 * 24 * time.Hour,
+		keepMin: 1,
+		keepMax: 12,
+	},
+	reflect.TypeOf(&v1.Operation_OperationUnlock{}): {
+		maxAge:  30 * 24 * time.Hour,
+		keepMin: 1,
+		keepMax: 30,
+	},
 	reflect.TypeOf(&v1.Operation_OperationForget{}): {
 		maxAge:  30 * 24 * time.Hour,
 		keepMin: 1,
@@ -71,7 +82,7 @@ var defaultGcSettings = gcSettingsForType{
 
 type CollectGarbageTask struct {
 	BaseTask
-	firstRun bool
+	ranOnce  atomic.Bool
 	logstore *logstore.LogStore
 }
 
@@ -88,21 +99,19 @@ func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 var _ Task = &CollectGarbageTask{}
 
 func (t *CollectGarbageTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if !t.firstRun {
-		t.firstRun = true
-		runAt := now.Add(gcStartupDelay)
+	if !t.ranOnce.Load() {
 		return ScheduledTask{
-			RunAt: runAt,
+			RunAt: now.Add(gcStartupDelay),
 		}, nil
 	}
 
-	runAt := now.Add(gcInterval)
 	return ScheduledTask{
-		RunAt: runAt,
+		RunAt: now.Add(gcInterval),
 	}, nil
 }
 
 func (t *CollectGarbageTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+	t.ranOnce.Store(true)
 	if err := t.gcOperations(runner); err != nil {
 		return fmt.Errorf("collecting garbage: %w", err)
 	}
@@ -201,7 +210,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		}
 
 		deleted := false
-		if count > st.keepMin {
+		if count > st.keepMin || (op.RepoGuid == "" && op.GetOperationInitialize() != nil) {
 			if st.keepMax > 0 && count > st.keepMax {
 				recordDelete(op, &deletedByMaxCount)
 				deleted = true

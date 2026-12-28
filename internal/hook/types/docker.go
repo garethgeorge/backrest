@@ -89,7 +89,7 @@ func (h *dockerHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionDocker{})
 }
 
-func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	d := hook.GetActionDocker()
 	if d == nil {
 		return nil
@@ -109,12 +109,7 @@ func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interfa
 	}
 
 	logWriter := logging.WriterFromContext(ctx)
-	var logger *zap.Logger
-	if runner != nil {
-		logger = runner.Logger(ctx)
-	} else {
-		logger = zap.L()
-	}
+	logger = hookLogger(logger)
 	logf := func(format string, args ...any) {
 		msg := fmt.Sprintf("[docker-hook] "+format, args...)
 		if logWriter != nil {

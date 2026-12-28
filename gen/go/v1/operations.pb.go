@@ -226,6 +226,8 @@ type Operation struct {
 	//	*Operation_OperationRunHook
 	//	*Operation_OperationCheck
 	//	*Operation_OperationRunCommand
+	//	*Operation_OperationUnlock
+	//	*Operation_OperationInitialize
 	Op            isOperation_Op `protobuf_oneof:"op"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -461,6 +463,24 @@ func (x *Operation) GetOperationRunCommand() *OperationRunCommand {
 	return nil
 }
 
+func (x *Operation) GetOperationUnlock() *OperationUnlock {
+	if x != nil {
+		if x, ok := x.Op.(*Operation_OperationUnlock); ok {
+			return x.OperationUnlock
+		}
+	}
+	return nil
+}
+
+func (x *Operation) GetOperationInitialize() *OperationInitialize {
+	if x != nil {
+		if x, ok := x.Op.(*Operation_OperationInitialize); ok {
+			return x.OperationInitialize
+		}
+	}
+	return nil
+}
+
 type isOperation_Op interface {
 	isOperation_Op()
 }
@@ -501,6 +521,14 @@ type Operation_OperationRunCommand struct {
 	OperationRunCommand *OperationRunCommand `protobuf:"bytes,108,opt,name=operation_run_command,json=operationRunCommand,proto3,oneof"`
 }
 
+type Operation_OperationUnlock struct {
+	OperationUnlock *OperationUnlock `protobuf:"bytes,109,opt,name=operation_unlock,json=operationUnlock,proto3,oneof"`
+}
+
+type Operation_OperationInitialize struct {
+	OperationInitialize *OperationInitialize `protobuf:"bytes,110,opt,name=operation_initialize,json=operationInitialize,proto3,oneof"`
+}
+
 func (*Operation_OperationBackup) isOperation_Op() {}
 
 func (*Operation_OperationIndexSnapshot) isOperation_Op() {}
@@ -518,6 +546,10 @@ func (*Operation_OperationRunHook) isOperation_Op() {}
 func (*Operation_OperationCheck) isOperation_Op() {}
 
 func (*Operation_OperationRunCommand) isOperation_Op() {}
+
+func (*Operation_OperationUnlock) isOperation_Op() {}
+
+func (*Operation_OperationInitialize) isOperation_Op() {}
 
 // OperationEvent is used in the wireformat to stream operation changes to clients
 type OperationEvent struct {
@@ -918,6 +950,96 @@ func (x *OperationCheck) GetOutputLogref() string {
 	return ""
 }
 
+// OperationUnlock tracks a repository unlock operation.
+type OperationUnlock struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OutputLogref  string                 `protobuf:"bytes,1,opt,name=output_logref,json=outputLogref,proto3" json:"output_logref,omitempty"` // logref of the unlock output.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OperationUnlock) Reset() {
+	*x = OperationUnlock{}
+	mi := &file_v1_operations_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperationUnlock) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperationUnlock) ProtoMessage() {}
+
+func (x *OperationUnlock) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_operations_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperationUnlock.ProtoReflect.Descriptor instead.
+func (*OperationUnlock) Descriptor() ([]byte, []int) {
+	return file_v1_operations_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *OperationUnlock) GetOutputLogref() string {
+	if x != nil {
+		return x.OutputLogref
+	}
+	return ""
+}
+
+// OperationInitialize tracks a repository initialization operation.
+type OperationInitialize struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OutputLogref  string                 `protobuf:"bytes,1,opt,name=output_logref,json=outputLogref,proto3" json:"output_logref,omitempty"` // logref of the initialize output.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OperationInitialize) Reset() {
+	*x = OperationInitialize{}
+	mi := &file_v1_operations_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperationInitialize) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperationInitialize) ProtoMessage() {}
+
+func (x *OperationInitialize) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_operations_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperationInitialize.ProtoReflect.Descriptor instead.
+func (*OperationInitialize) Descriptor() ([]byte, []int) {
+	return file_v1_operations_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *OperationInitialize) GetOutputLogref() string {
+	if x != nil {
+		return x.OutputLogref
+	}
+	return ""
+}
+
 // OperationRunCommand tracks a long running command. Commands are grouped into a flow ID for each session.
 type OperationRunCommand struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -930,7 +1052,7 @@ type OperationRunCommand struct {
 
 func (x *OperationRunCommand) Reset() {
 	*x = OperationRunCommand{}
-	mi := &file_v1_operations_proto_msgTypes[8]
+	mi := &file_v1_operations_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -942,7 +1064,7 @@ func (x *OperationRunCommand) String() string {
 func (*OperationRunCommand) ProtoMessage() {}
 
 func (x *OperationRunCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_operations_proto_msgTypes[8]
+	mi := &file_v1_operations_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -955,7 +1077,7 @@ func (x *OperationRunCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationRunCommand.ProtoReflect.Descriptor instead.
 func (*OperationRunCommand) Descriptor() ([]byte, []int) {
-	return file_v1_operations_proto_rawDescGZIP(), []int{8}
+	return file_v1_operations_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *OperationRunCommand) GetCommand() string {
@@ -991,7 +1113,7 @@ type OperationRestore struct {
 
 func (x *OperationRestore) Reset() {
 	*x = OperationRestore{}
-	mi := &file_v1_operations_proto_msgTypes[9]
+	mi := &file_v1_operations_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1003,7 +1125,7 @@ func (x *OperationRestore) String() string {
 func (*OperationRestore) ProtoMessage() {}
 
 func (x *OperationRestore) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_operations_proto_msgTypes[9]
+	mi := &file_v1_operations_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1016,7 +1138,7 @@ func (x *OperationRestore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationRestore.ProtoReflect.Descriptor instead.
 func (*OperationRestore) Descriptor() ([]byte, []int) {
-	return file_v1_operations_proto_rawDescGZIP(), []int{9}
+	return file_v1_operations_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *OperationRestore) GetPath() string {
@@ -1050,7 +1172,7 @@ type OperationStats struct {
 
 func (x *OperationStats) Reset() {
 	*x = OperationStats{}
-	mi := &file_v1_operations_proto_msgTypes[10]
+	mi := &file_v1_operations_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1062,7 +1184,7 @@ func (x *OperationStats) String() string {
 func (*OperationStats) ProtoMessage() {}
 
 func (x *OperationStats) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_operations_proto_msgTypes[10]
+	mi := &file_v1_operations_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1075,7 +1197,7 @@ func (x *OperationStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationStats.ProtoReflect.Descriptor instead.
 func (*OperationStats) Descriptor() ([]byte, []int) {
-	return file_v1_operations_proto_rawDescGZIP(), []int{10}
+	return file_v1_operations_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *OperationStats) GetStats() *RepoStats {
@@ -1098,7 +1220,7 @@ type OperationRunHook struct {
 
 func (x *OperationRunHook) Reset() {
 	*x = OperationRunHook{}
-	mi := &file_v1_operations_proto_msgTypes[11]
+	mi := &file_v1_operations_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1110,7 +1232,7 @@ func (x *OperationRunHook) String() string {
 func (*OperationRunHook) ProtoMessage() {}
 
 func (x *OperationRunHook) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_operations_proto_msgTypes[11]
+	mi := &file_v1_operations_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1123,7 +1245,7 @@ func (x *OperationRunHook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationRunHook.ProtoReflect.Descriptor instead.
 func (*OperationRunHook) Descriptor() ([]byte, []int) {
-	return file_v1_operations_proto_rawDescGZIP(), []int{11}
+	return file_v1_operations_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *OperationRunHook) GetParentOp() int64 {
@@ -1162,7 +1284,8 @@ const file_v1_operations_proto_rawDesc = "" +
 	"\rOperationList\x12-\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\r.v1.OperationR\n" +
-	"operations\"\x9b\t\n" +
+	"operations\"\xab\n" +
+	"\n" +
 	"\tOperation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1f\n" +
 	"\voriginal_id\x18\r \x01(\x03R\n" +
@@ -1192,7 +1315,9 @@ const file_v1_operations_proto_rawDesc = "" +
 	"\x0foperation_stats\x18i \x01(\v2\x12.v1.OperationStatsH\x00R\x0eoperationStats\x12D\n" +
 	"\x12operation_run_hook\x18j \x01(\v2\x14.v1.OperationRunHookH\x00R\x10operationRunHook\x12=\n" +
 	"\x0foperation_check\x18k \x01(\v2\x12.v1.OperationCheckH\x00R\x0eoperationCheck\x12M\n" +
-	"\x15operation_run_command\x18l \x01(\v2\x17.v1.OperationRunCommandH\x00R\x13operationRunCommandB\x04\n" +
+	"\x15operation_run_command\x18l \x01(\v2\x17.v1.OperationRunCommandH\x00R\x13operationRunCommand\x12@\n" +
+	"\x10operation_unlock\x18m \x01(\v2\x13.v1.OperationUnlockH\x00R\x0foperationUnlock\x12L\n" +
+	"\x14operation_initialize\x18n \x01(\v2\x17.v1.OperationInitializeH\x00R\x13operationInitializeB\x04\n" +
 	"\x02op\"\x93\x02\n" +
 	"\x0eOperationEvent\x12-\n" +
 	"\n" +
@@ -1218,7 +1343,11 @@ const file_v1_operations_proto_rawDesc = "" +
 	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\"Q\n" +
 	"\x0eOperationCheck\x12\x1a\n" +
 	"\x06output\x18\x01 \x01(\tB\x02\x18\x01R\x06output\x12#\n" +
-	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\"\x80\x01\n" +
+	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\"6\n" +
+	"\x0fOperationUnlock\x12#\n" +
+	"\routput_logref\x18\x01 \x01(\tR\foutputLogref\":\n" +
+	"\x13OperationInitialize\x12#\n" +
+	"\routput_logref\x18\x01 \x01(\tR\foutputLogref\"\x80\x01\n" +
 	"\x13OperationRunCommand\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12#\n" +
 	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\x12*\n" +
@@ -1263,7 +1392,7 @@ func file_v1_operations_proto_rawDescGZIP() []byte {
 }
 
 var file_v1_operations_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_v1_operations_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_v1_operations_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_v1_operations_proto_goTypes = []any{
 	(OperationEventType)(0),        // 0: v1.OperationEventType
 	(OperationStatus)(0),           // 1: v1.OperationStatus
@@ -1275,19 +1404,21 @@ var file_v1_operations_proto_goTypes = []any{
 	(*OperationForget)(nil),        // 7: v1.OperationForget
 	(*OperationPrune)(nil),         // 8: v1.OperationPrune
 	(*OperationCheck)(nil),         // 9: v1.OperationCheck
-	(*OperationRunCommand)(nil),    // 10: v1.OperationRunCommand
-	(*OperationRestore)(nil),       // 11: v1.OperationRestore
-	(*OperationStats)(nil),         // 12: v1.OperationStats
-	(*OperationRunHook)(nil),       // 13: v1.OperationRunHook
-	(*types.Empty)(nil),            // 14: types.Empty
-	(*types.Int64List)(nil),        // 15: types.Int64List
-	(*BackupProgressEntry)(nil),    // 16: v1.BackupProgressEntry
-	(*BackupProgressError)(nil),    // 17: v1.BackupProgressError
-	(*ResticSnapshot)(nil),         // 18: v1.ResticSnapshot
-	(*RetentionPolicy)(nil),        // 19: v1.RetentionPolicy
-	(*RestoreProgressEntry)(nil),   // 20: v1.RestoreProgressEntry
-	(*RepoStats)(nil),              // 21: v1.RepoStats
-	(Hook_Condition)(0),            // 22: v1.Hook.Condition
+	(*OperationUnlock)(nil),        // 10: v1.OperationUnlock
+	(*OperationInitialize)(nil),    // 11: v1.OperationInitialize
+	(*OperationRunCommand)(nil),    // 12: v1.OperationRunCommand
+	(*OperationRestore)(nil),       // 13: v1.OperationRestore
+	(*OperationStats)(nil),         // 14: v1.OperationStats
+	(*OperationRunHook)(nil),       // 15: v1.OperationRunHook
+	(*types.Empty)(nil),            // 16: types.Empty
+	(*types.Int64List)(nil),        // 17: types.Int64List
+	(*BackupProgressEntry)(nil),    // 18: v1.BackupProgressEntry
+	(*BackupProgressError)(nil),    // 19: v1.BackupProgressError
+	(*ResticSnapshot)(nil),         // 20: v1.ResticSnapshot
+	(*RetentionPolicy)(nil),        // 21: v1.RetentionPolicy
+	(*RestoreProgressEntry)(nil),   // 22: v1.RestoreProgressEntry
+	(*RepoStats)(nil),              // 23: v1.RepoStats
+	(Hook_Condition)(0),            // 24: v1.Hook.Condition
 }
 var file_v1_operations_proto_depIdxs = []int32{
 	3,  // 0: v1.OperationList.operations:type_name -> v1.Operation
@@ -1296,28 +1427,30 @@ var file_v1_operations_proto_depIdxs = []int32{
 	6,  // 3: v1.Operation.operation_index_snapshot:type_name -> v1.OperationIndexSnapshot
 	7,  // 4: v1.Operation.operation_forget:type_name -> v1.OperationForget
 	8,  // 5: v1.Operation.operation_prune:type_name -> v1.OperationPrune
-	11, // 6: v1.Operation.operation_restore:type_name -> v1.OperationRestore
-	12, // 7: v1.Operation.operation_stats:type_name -> v1.OperationStats
-	13, // 8: v1.Operation.operation_run_hook:type_name -> v1.OperationRunHook
+	13, // 6: v1.Operation.operation_restore:type_name -> v1.OperationRestore
+	14, // 7: v1.Operation.operation_stats:type_name -> v1.OperationStats
+	15, // 8: v1.Operation.operation_run_hook:type_name -> v1.OperationRunHook
 	9,  // 9: v1.Operation.operation_check:type_name -> v1.OperationCheck
-	10, // 10: v1.Operation.operation_run_command:type_name -> v1.OperationRunCommand
-	14, // 11: v1.OperationEvent.keep_alive:type_name -> types.Empty
-	2,  // 12: v1.OperationEvent.created_operations:type_name -> v1.OperationList
-	2,  // 13: v1.OperationEvent.updated_operations:type_name -> v1.OperationList
-	15, // 14: v1.OperationEvent.deleted_operations:type_name -> types.Int64List
-	16, // 15: v1.OperationBackup.last_status:type_name -> v1.BackupProgressEntry
-	17, // 16: v1.OperationBackup.errors:type_name -> v1.BackupProgressError
-	18, // 17: v1.OperationIndexSnapshot.snapshot:type_name -> v1.ResticSnapshot
-	18, // 18: v1.OperationForget.forget:type_name -> v1.ResticSnapshot
-	19, // 19: v1.OperationForget.policy:type_name -> v1.RetentionPolicy
-	20, // 20: v1.OperationRestore.last_status:type_name -> v1.RestoreProgressEntry
-	21, // 21: v1.OperationStats.stats:type_name -> v1.RepoStats
-	22, // 22: v1.OperationRunHook.condition:type_name -> v1.Hook.Condition
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	12, // 10: v1.Operation.operation_run_command:type_name -> v1.OperationRunCommand
+	10, // 11: v1.Operation.operation_unlock:type_name -> v1.OperationUnlock
+	11, // 12: v1.Operation.operation_initialize:type_name -> v1.OperationInitialize
+	16, // 13: v1.OperationEvent.keep_alive:type_name -> types.Empty
+	2,  // 14: v1.OperationEvent.created_operations:type_name -> v1.OperationList
+	2,  // 15: v1.OperationEvent.updated_operations:type_name -> v1.OperationList
+	17, // 16: v1.OperationEvent.deleted_operations:type_name -> types.Int64List
+	18, // 17: v1.OperationBackup.last_status:type_name -> v1.BackupProgressEntry
+	19, // 18: v1.OperationBackup.errors:type_name -> v1.BackupProgressError
+	20, // 19: v1.OperationIndexSnapshot.snapshot:type_name -> v1.ResticSnapshot
+	20, // 20: v1.OperationForget.forget:type_name -> v1.ResticSnapshot
+	21, // 21: v1.OperationForget.policy:type_name -> v1.RetentionPolicy
+	22, // 22: v1.OperationRestore.last_status:type_name -> v1.RestoreProgressEntry
+	23, // 23: v1.OperationStats.stats:type_name -> v1.RepoStats
+	24, // 24: v1.OperationRunHook.condition:type_name -> v1.Hook.Condition
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_v1_operations_proto_init() }
@@ -1337,6 +1470,8 @@ func file_v1_operations_proto_init() {
 		(*Operation_OperationRunHook)(nil),
 		(*Operation_OperationCheck)(nil),
 		(*Operation_OperationRunCommand)(nil),
+		(*Operation_OperationUnlock)(nil),
+		(*Operation_OperationInitialize)(nil),
 	}
 	file_v1_operations_proto_msgTypes[2].OneofWrappers = []any{
 		(*OperationEvent_KeepAlive)(nil),
@@ -1350,7 +1485,7 @@ func file_v1_operations_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_operations_proto_rawDesc), len(file_v1_operations_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

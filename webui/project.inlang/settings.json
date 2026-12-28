@@ -14,11 +14,13 @@
     "bn",
     "pt",
     "ru",
+    "uk",
     "id",
     "it",
     "ja",
     "ko",
-    "pl"
+    "pl",
+    "sv"
   ],
   "modules": [
     "./node_modules/@inlang/plugin-message-format/dist/index.js",

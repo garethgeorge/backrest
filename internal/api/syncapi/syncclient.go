@@ -460,7 +460,8 @@ func (c *syncSessionHandlerClient) applyPermissions() {
 		}
 	}
 	for _, repo := range c.syncConfigSnapshot.config.Repos {
-		if c.permissions.CheckPermissionForRepo(repo.Id, v1.Multihost_Permission_PERMISSION_READ_OPERATIONS) {
+		// Pending uninitialized repos have an empty Guid; skip them so "" is not inserted as a wildcard key.
+		if repo.Guid != "" && c.permissions.CheckPermissionForRepo(repo.Id, v1.Multihost_Permission_PERMISSION_READ_OPERATIONS) {
 			c.canForwardReposSet[repo.Guid] = struct{}{}
 		}
 	}

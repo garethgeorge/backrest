@@ -183,6 +183,27 @@ export const OperationRow = ({
   }[] = [];
   const expandedBodyItems: string[] = [];
 
+  const addOutputBodyItem = (
+    key: string,
+    label: string,
+    outputLogref?: string,
+    legacyOutput?: string,
+  ) => {
+    if (!outputLogref && !legacyOutput) {
+      return;
+    }
+    expandedBodyItems.push(key);
+    bodyItems.push({
+      key,
+      label,
+      children: outputLogref ? (
+        <LogView logref={outputLogref} />
+      ) : (
+        <pre>{legacyOutput}</pre>
+      ),
+    });
+  };
+
   if (operation.op.case === "operationBackup") {
     if (operation.status === OperationStatus.STATUS_INPROGRESS) {
       expandedBodyItems.push("details");
@@ -264,28 +285,32 @@ export const OperationRow = ({
     });
   } else if (operation.op.case === "operationPrune") {
     const prune = operation.op.value;
-    expandedBodyItems.push("prune");
-    bodyItems.push({
-      key: "prune",
-      label: m.op_row_prune_output(),
-      children: prune.outputLogref ? (
-        <LogView logref={prune.outputLogref} />
-      ) : (
-        <pre>{prune.output}</pre>
-      ),
-    });
+    addOutputBodyItem(
+      "prune",
+      m.op_row_prune_output(),
+      prune.outputLogref,
+      prune.output,
+    );
   } else if (operation.op.case === "operationCheck") {
     const check = operation.op.value;
-    expandedBodyItems.push("check");
-    bodyItems.push({
-      key: "check",
-      label: m.op_row_check_output(),
-      children: check.outputLogref ? (
-        <LogView logref={check.outputLogref} />
-      ) : (
-        <pre>{check.output}</pre>
-      ),
-    });
+    addOutputBodyItem(
+      "check",
+      m.op_row_check_output(),
+      check.outputLogref,
+      check.output,
+    );
+  } else if (operation.op.case === "operationUnlock") {
+    addOutputBodyItem(
+      "unlock",
+      m.op_row_unlock_output(),
+      operation.op.value.outputLogref,
+    );
+  } else if (operation.op.case === "operationInitialize") {
+    addOutputBodyItem(
+      "initialize",
+      m.op_row_initialize_output(),
+      operation.op.value.outputLogref,
+    );
   } else if (operation.op.case === "operationRunCommand") {
     const run = operation.op.value;
     if (run.outputSizeBytes < 64 * 1024) {
@@ -706,6 +731,7 @@ const BackupOperationStatus = ({
               borderRadius="md"
               fontSize="xs"
               whiteSpace="pre"
+              overflowX="auto"
             >
               {st.currentFile.join("\n")}
             </Code>

@@ -1,7 +1,6 @@
 package rustic
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -44,8 +43,7 @@ func newBackupProgressParser(logger io.Writer, callback func(*restic.BackupProgr
 }
 
 func (p *backupProgressParser) scanStream(r io.Reader) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	scanner := restic.NewLineScanner(r)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		p.processLine(line)
@@ -161,8 +159,7 @@ func newRestoreProgressParser(logger io.Writer, callback func(*restic.RestorePro
 }
 
 func (p *restoreProgressParser) scanStream(r io.Reader) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	scanner := restic.NewLineScanner(r)
 	for scanner.Scan() {
 		p.processLine(scanner.Bytes())
 	}
