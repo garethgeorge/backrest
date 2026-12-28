@@ -379,7 +379,13 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// When changing the URI of an already-initialized repo, verify an existing
 	// restic repository is reachable at the new URI rather than running Init
 	// (which would silently create a brand-new empty repo at a typoed/unmounted path).
-	if oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != "" {
+	connectivityChanged := repoConnectivityChanged(oldRepoPre, newRepo)
+	if !connectivityChanged {
+		// Nothing that affects how the repo is reached changed (e.g. only the
+		// description, hooks or policies were edited): keep the known GUID and
+		// do not contact the repo, so edits can be saved while it is offline.
+		zap.S().Debugf("repo %q connectivity unchanged, skipping restic access", newRepo.Id)
+	} else if oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != "" {
 		if err := r.Exists(ctx); err != nil {
 			if errors.Is(err, restic.ErrRepoNotFound) {
 				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepoPre.Guid, err))
@@ -392,10 +398,13 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		}
 	}
 
-	guid, err := r.RepoGUID()
-	zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repo config: %w", err)
+	guid := oldRepoPre.GetGuid()
+	if connectivityChanged {
+		guid, err = r.RepoGUID()
+		zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get repo config: %w", err)
+		}
 	}
 
 	if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
@@ -471,6 +480,21 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	}
 	zap.L().Debug("done add repo")
 	return connect.NewResponse(config.SanitizeForNetwork(newConfig)), nil
+}
+
+// repoConnectivityChanged reports whether saving newRepo requires contacting the
+// repository: the repo is new, has no known GUID yet, or a field that determines
+// how it is reached (URI, password, env, flags, engine) differs from oldRepo.
+// newRepo must already have its secrets unsealed.
+func repoConnectivityChanged(oldRepo, newRepo *v1.Repo) bool {
+	if oldRepo == nil || oldRepo.Guid == "" || config.IsLegacyPlaceholderGUID(oldRepo) {
+		return true
+	}
+	return oldRepo.Uri != newRepo.Uri ||
+		oldRepo.Password != newRepo.Password ||
+		!slices.Equal(oldRepo.Env, newRepo.Env) ||
+		!slices.Equal(oldRepo.Flags, newRepo.Flags) ||
+		repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo)
 }
 
 // validateRepoGUIDOnURIChange verifies that updating an existing repo's URI
