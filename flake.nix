@@ -19,10 +19,48 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      sources = builtins.fromJSON (builtins.readFile ./nix/sources.json);
+      mkBackrest =
+        pkgs: entry:
+        pkgs.callPackage ./nix/package.nix {
+          inherit (entry)
+            version
+            srcHash
+            vendorHash
+            pnpmDepsHash
+            ;
+          commit = entry.commit or "v${entry.version}";
+        };
+      mkStableBackrest =
+        pkgs: if sources.stable != null then mkBackrest pkgs sources.stable else pkgs.backrest;
     in
     {
+      overlays.default = final: _prev: {
+        backrest = mkStableBackrest final;
+      };
+
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          backrestPkg = mkStableBackrest pkgs;
+        in
+        {
+          backrest = backrestPkg;
+          default = backrestPkg;
+        }
+        // nixpkgs.lib.optionalAttrs (sources.beta != null) {
+          backrest-beta = mkBackrest pkgs sources.beta;
+        }
+      );
+
       nixosModules = {
-        backrest = import ./nix/module.nix;
+        backrest =
+          { pkgs, lib, ... }:
+          {
+            imports = [ ./nix/module.nix ];
+            services.backrest.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.backrest;
+          };
         default = self.nixosModules.backrest;
       };
 
@@ -30,20 +68,25 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          baseChecks = nixpkgs.lib.optionalAttrs (sources.stable != null) {
+            backrest = self.packages.${system}.backrest;
+          };
+          moduleChecks =
+            if builtins.elem system linuxSystems then
+              (import ./nix/tests/module-check.nix {
+                inherit pkgs nixpkgs system;
+                backrestModule = self.nixosModules.default;
+              })
+              // {
+                nixos-vm = import ./nix/tests/vm.nix {
+                  inherit pkgs;
+                  backrestModule = self.nixosModules.default;
+                };
+              }
+            else
+              { };
         in
-        if builtins.elem system linuxSystems then
-          (import ./nix/tests/module-check.nix {
-            inherit pkgs nixpkgs system;
-            backrestModule = self.nixosModules.default;
-          })
-          // {
-            nixos-vm = import ./nix/tests/vm.nix {
-              inherit pkgs;
-              backrestModule = self.nixosModules.default;
-            };
-          }
-        else
-          { }
+        baseChecks // moduleChecks
       );
 
       devShells = forAllSystems (
