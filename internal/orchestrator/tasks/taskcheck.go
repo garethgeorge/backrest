@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -120,24 +121,15 @@ func (t *CheckTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	}
 	op.Op = opCheck
 
-	liveID, writer, err := runner.LogrefWriter()
-	if err != nil {
-		return notifyError(fmt.Errorf("create logref writer: %w", err))
-	}
-	defer writer.Close()
-	opCheck.OperationCheck.OutputLogref = liveID
-
-	if err := runner.UpdateOperation(op); err != nil {
-		return notifyError(fmt.Errorf("update operation: %w", err))
-	}
-
-	err = repo.Check(ctx, writer)
-	if err != nil {
-		return notifyError(fmt.Errorf("check: %w", err))
-	}
-
-	if err := writer.Close(); err != nil {
-		return notifyError(fmt.Errorf("close logref writer: %w", err))
+	if err := runWithOutputLogref(runner, op, func(id string) {
+		opCheck.OperationCheck.OutputLogref = id
+	}, func(writer io.Writer) error {
+		if err := repo.Check(ctx, writer); err != nil {
+			return fmt.Errorf("check: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return notifyError(err)
 	}
 
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{

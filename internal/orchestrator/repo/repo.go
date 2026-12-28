@@ -194,6 +194,9 @@ func NewRepoOrchestrator(cfg *v1.Config, repoConfig *v1.Repo, resticPath string)
 
 // NewRepoOrchestratorWithEngine instantiates a RepoOrchestrator backed by the given engine and binary path.
 func NewRepoOrchestratorWithEngine(cfg *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
 	if cfg.Instance == "" {
 		return nil, errors.New("instance is a required field in the backrest config")
 	}
@@ -369,11 +372,14 @@ func parseSFTPUriTarget(uri string) (user, host, port string, ok bool) {
 	}
 }
 
-func (r *RepoOrchestrator) Init(ctx context.Context) error {
+func (r *RepoOrchestrator) Init(ctx context.Context, output io.Writer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	return r.repo.Init(ctx)
+	r.logger(ctx).Debug("initializing repo", zap.String("repo", r.repoConfig.Id))
+	return r.repo.Init(ctx, output)
 }
 
 // Snapshots and SnapshotsForPlan use --no-lock unconditionally, matching
@@ -634,17 +640,17 @@ func (r *RepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 
 	r.logger(ctx).Debug("auto-unlocking repo", zap.String("repo", r.repoConfig.Id))
 
-	return r.repo.Unlock(ctx)
+	return r.repo.Unlock(ctx, nil)
 }
 
-func (r *RepoOrchestrator) Unlock(ctx context.Context) error {
+func (r *RepoOrchestrator) Unlock(ctx context.Context, output io.Writer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
 	r.logger(ctx).Debug("unlocking repo", zap.String("repo", r.repoConfig.Id))
-	return r.repo.Unlock(ctx)
+	return r.repo.Unlock(ctx, output)
 }
 
 func (r *RepoOrchestrator) Stats(ctx context.Context) (*v1.RepoStats, error) {

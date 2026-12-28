@@ -48,6 +48,16 @@ var gcSettings = map[reflect.Type]gcSettingsForType{
 		keepMin: 1,
 		keepMax: 12,
 	},
+	reflect.TypeOf(&v1.Operation_OperationInitialize{}): {
+		maxAge:  365 * 24 * time.Hour,
+		keepMin: 1,
+		keepMax: 12,
+	},
+	reflect.TypeOf(&v1.Operation_OperationUnlock{}): {
+		maxAge:  30 * 24 * time.Hour,
+		keepMin: 1,
+		keepMax: 30,
+	},
 	reflect.TypeOf(&v1.Operation_OperationForget{}): {
 		maxAge:  30 * 24 * time.Hour,
 		keepMin: 1,
@@ -201,7 +211,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		}
 
 		deleted := false
-		if count > st.keepMin {
+		if count > st.keepMin || (op.RepoGuid == "" && op.GetOperationInitialize() != nil) {
 			if st.keepMax > 0 && count > st.keepMax {
 				recordDelete(op, &deletedByMaxCount)
 				deleted = true
