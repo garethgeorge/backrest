@@ -297,7 +297,10 @@ func TestCheckAndPruneErrorHookPaths(t *testing.T) {
 					t.Parallel()
 					repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 					cfg := newTestConfig(repo)
-					fake := &fakeRepoOrchestrator{}
+					fake := &fakeRepoOrchestrator{
+						checkOutput: "check output\n",
+						pruneOutput: "prune output\n",
+					}
 					runner := setupTestRunner(t, cfg, fake)
 					tc.setup(runner, fake)
 
