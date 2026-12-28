@@ -214,6 +214,121 @@ func TestQueueResetPreservesBackupRetry(t *testing.T) {
 	}
 }
 
+func TestQueueResetAfterBackupRetryQueuedPreservesUnchangedPlan(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unchanged plan preserves retry across reset and unrelated config saves", func(t *testing.T) {
+		t.Parallel()
+		f := newClockJumpBackupFixture(t)
+		original := proto.Clone(f.running.Op).(*v1.Operation)
+		f.running.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
+		if err := f.log.Update(f.running.Op); err != nil {
+			t.Fatal(err)
+		}
+
+		// Queue the retry BEFORE any reset runs.
+		retryErr := &tasks.TaskRetryError{
+			Err:     errors.New("temporary backup failure"),
+			Backoff: func(int) time.Duration { return time.Hour },
+		}
+		if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+			t.Fatal("expected the active backup to be retried")
+		}
+		initialRetries := queuedBackups(f.orch, "plan1")
+		if len(initialRetries) != 1 {
+			t.Fatalf("expected 1 queued retry, got %d", len(initialRetries))
+		}
+		wantOpID := initialRetries[0].Op.GetId()
+		wantRunAt := initialRetries[0].RunAt
+
+		// Reset 1: ScheduleDefaultTasks with the unchanged config (e.g. clock jump).
+		if err := f.orch.ScheduleDefaultTasks(f.cfg); err != nil {
+			t.Fatalf("ScheduleDefaultTasks: %v", err)
+		}
+		retries := queuedBackups(f.orch, "plan1")
+		if len(retries) != 1 {
+			t.Fatalf("after ScheduleDefaultTasks: expected 1 queued retry, got %d", len(retries))
+		}
+		if retries[0].Op.GetId() != wantOpID || !retries[0].RunAt.Equal(wantRunAt) || retries[0].retryCount != 1 {
+			t.Fatalf("after ScheduleDefaultTasks: got (opID=%d, runAt=%v, retryCount=%d), want (opID=%d, runAt=%v, retryCount=1)",
+				retries[0].Op.GetId(), retries[0].RunAt, retries[0].retryCount, wantOpID, wantRunAt)
+		}
+
+		// Reset 2: applyConfig with bumped Modno and an unrelated plan added (SetConfig path).
+		updated := proto.Clone(f.cfg).(*v1.Config)
+		updated.Modno++
+		plan2 := proto.Clone(updated.Plans[0]).(*v1.Plan)
+		plan2.Id = "plan2"
+		updated.Plans = append(updated.Plans, plan2)
+		if err := f.orch.applyConfig(updated); err != nil {
+			t.Fatalf("applyConfig(unrelated change): %v", err)
+		}
+		retries = queuedBackups(f.orch, "plan1")
+		if len(retries) != 1 {
+			t.Fatalf("after applyConfig: expected 1 queued retry, got %d", len(retries))
+		}
+		if retries[0].Op.GetId() != wantOpID || !retries[0].RunAt.Equal(wantRunAt) || retries[0].retryCount != 1 {
+			t.Fatalf("after applyConfig: got (opID=%d, runAt=%v, retryCount=%d), want (opID=%d, runAt=%v, retryCount=1)",
+				retries[0].Op.GetId(), retries[0].RunAt, retries[0].retryCount, wantOpID, wantRunAt)
+		}
+		if _, err := f.log.Get(wantOpID); err != nil {
+			t.Fatalf("expected preserved retry op %d to remain in oplog: %v", wantOpID, err)
+		}
+		if len(queuedBackups(f.orch, "plan2")) != 1 {
+			t.Fatalf("expected unrelated plan2 to be scheduled")
+		}
+
+		// Completing the preserved retry schedules the next regular backup.
+		retry := retries[0]
+		f.orch.scheduler.queue.Remove(retry)
+		finished := retry.RunAt.Add(5 * time.Minute)
+		retry.Op.Status = v1.OperationStatus_STATUS_SUCCESS
+		retry.Op.UnixTimeEndMs = finished.UnixMilli()
+		if err := f.log.Update(retry.Op); err != nil {
+			t.Fatal(err)
+		}
+		f.orch.scheduler.handleCompletion(context.Background(), &retry, nil, nil)
+		backups := queuedBackups(f.orch, "plan1")
+		if len(backups) != 1 || !backups[0].RunAt.Equal(time.UnixMilli(finished.UnixMilli()).Add(12*time.Hour)) {
+			t.Fatalf("expected one next backup after preserved retry completed, got %v", backups)
+		}
+	})
+
+	t.Run("modified or disabled plan drops queued retry", func(t *testing.T) {
+		t.Parallel()
+		f := newClockJumpBackupFixture(t)
+		original := proto.Clone(f.running.Op).(*v1.Operation)
+		f.running.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
+		if err := f.log.Update(f.running.Op); err != nil {
+			t.Fatal(err)
+		}
+
+		retryErr := &tasks.TaskRetryError{
+			Err:     errors.New("temporary backup failure"),
+			Backoff: func(int) time.Duration { return time.Hour },
+		}
+		if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+			t.Fatal("expected the active backup to be retried")
+		}
+		oldOpID := f.running.Op.GetId()
+
+		// Disabling the plan's schedule must drop the queued retry.
+		disabled := proto.Clone(f.cfg).(*v1.Config)
+		disabled.Plans[0].Schedule = &v1.Schedule{
+			Schedule: &v1.Schedule_Disabled{Disabled: true},
+		}
+		if err := f.orch.applyConfig(disabled); err != nil {
+			t.Fatalf("applyConfig(disabled): %v", err)
+		}
+		if backups := queuedBackups(f.orch, "plan1"); len(backups) != 0 {
+			t.Fatalf("expected disabled plan to drop queued retry, got %v", backups)
+		}
+		if _, err := f.log.Get(oldOpID); !errors.Is(err, oplog.ErrNotExist) {
+			t.Fatalf("expected dropped retry op %d to be deleted from oplog, got err=%v", oldOpID, err)
+		}
+	})
+}
+
 func queuedBackups(orch *Orchestrator, planID string) []scheduledEntry {
 	var backups []scheduledEntry
 	for _, queued := range orch.scheduler.queue.GetAll() {

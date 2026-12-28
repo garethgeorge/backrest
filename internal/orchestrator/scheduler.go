@@ -144,10 +144,10 @@ func (s *taskScheduler) enqueueLocked(t tasks.Task, priority int, key managedTas
 // SyncManaged reconciles the queue against the given config-derived repeating
 // tasks and atomically commits cfg (via onCommit, if non-nil) alongside the
 // scheduler's config snapshot, desiredManaged, and syncGen. Queued managed tasks
-// are replaced so they reflect the latest config and clock; currently
-// running/dequeued managed tasks stay live and are rescheduled from
-// desiredManaged when they finish. Queued unmanaged tasks are preserved when
-// they remain valid for cfg.
+// are replaced so they reflect the latest config and clock, except queued
+// retries whose target config is unchanged; currently running/dequeued managed
+// tasks stay live and are rescheduled from desiredManaged when they finish.
+// Queued unmanaged tasks are preserved when they remain valid for cfg.
 //
 // Returns applied=true when the managed queue sync executed (not skipped due to
 // nil cfg, stopped scheduler, or nil oplog).
@@ -158,6 +158,7 @@ func (s *taskScheduler) SyncManaged(specs []managedTaskSpec, cfg *v1.Config, onC
 		return false, nil
 	}
 
+	oldCfg := s.cfg
 	s.cfg = cfg
 	if onCommit != nil {
 		onCommit()
@@ -180,6 +181,14 @@ func (s *taskScheduler) SyncManaged(specs []managedTaskSpec, cfg *v1.Config, onC
 	var discarded []discardedTask
 	s.queue.Filter(func(e *scheduledEntry) bool {
 		if e.isManaged() {
+			if e.retryCount > 0 && s.liveManaged[e.managedKey] == e.runID {
+				if _, stillDesired := desired[e.managedKey]; stillDesired &&
+					validateTaskForConfig(e.Task, cfg) == nil &&
+					isTaskTargetUnchanged(e.Task, oldCfg, cfg) {
+					e.syncGen = s.syncGen
+					return true
+				}
+			}
 			discarded = append(discarded, discardedTask{
 				entry: *e,
 				err:   fmt.Errorf("%w: task queue reset", tasks.TaskCancelledError{}),

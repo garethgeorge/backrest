@@ -8,6 +8,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"google.golang.org/protobuf/proto"
 )
 
 // managedTaskKey uniquely identifies a config-derived repeating task.
@@ -152,6 +153,30 @@ func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 	}
 
 	return nil
+}
+
+// isTaskTargetUnchanged reports whether the repo and (when required) plan
+// targeted by t are identical between oldCfg and newCfg.
+func isTaskTargetUnchanged(t tasks.Task, oldCfg, newCfg *v1.Config) bool {
+	if t == nil || oldCfg == nil || newCfg == nil {
+		return false
+	}
+	if repoID := t.RepoID(); repoID != "" {
+		oldRepo := config.FindRepo(oldCfg, repoID)
+		newRepo := config.FindRepo(newCfg, repoID)
+		if oldRepo == nil || newRepo == nil || !proto.Equal(oldRepo, newRepo) {
+			return false
+		}
+	}
+	if t.RequiresPlanInConfig() {
+		planID := t.PlanID()
+		oldPlan := config.FindPlan(oldCfg, planID)
+		newPlan := config.FindPlan(newCfg, planID)
+		if oldPlan == nil || newPlan == nil || !proto.Equal(oldPlan, newPlan) {
+			return false
+		}
+	}
+	return true
 }
 
 // syncMetricSeries pre-registers metric series at zero for the tasks backrest
