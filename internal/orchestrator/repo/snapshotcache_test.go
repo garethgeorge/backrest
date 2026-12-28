@@ -253,7 +253,7 @@ func TestSnapshotPreloadServesFoldersFromMemory(t *testing.T) {
 }
 
 func TestSnapshotPreloadSkipsLargeSnapshots(t *testing.T) {
-	t.Setenv("BACKREST_SNAPSHOT_PRELOAD_MAX_ENTRIES", "3")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES", "3")
 	client := &preloadClient{tree: preloadTree}
 	r := &RepoOrchestrator{repo: client}
 	ctx := context.Background()
@@ -280,7 +280,7 @@ func TestSnapshotPreloadSkipsLargeSnapshots(t *testing.T) {
 }
 
 func TestSnapshotPreloadCanBeDisabled(t *testing.T) {
-	t.Setenv("BACKREST_SNAPSHOT_PRELOAD_MAX_ENTRIES", "0")
+	t.Setenv("BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES", "0")
 	client := &preloadClient{tree: preloadTree}
 	r := &RepoOrchestrator{repo: client}
 	if _, err := r.ListSnapshotFiles(context.Background(), "aaaaaaaabbbbbbbb", "/"); err != nil {

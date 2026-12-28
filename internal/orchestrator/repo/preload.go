@@ -23,7 +23,7 @@ type recursiveLister interface {
 // the snapshot's complete folder index so that opening further folders is
 // served from memory instead of spawning one restic process per folder. The
 // listing is aborted without effect if the snapshot has more entries than
-// BACKREST_SNAPSHOT_PRELOAD_MAX_ENTRIES, so huge snapshots keep the on-demand
+// BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES, so huge snapshots keep the on-demand
 // behaviour and never cost much memory or time.
 func (r *RepoOrchestrator) maybePreloadSnapshot(snapshotID string) {
 	maxEntries := env.SnapshotPreloadMaxEntries()
