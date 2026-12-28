@@ -25,7 +25,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/queue"
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/google/uuid"
-	"go.uber.org/multierr"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
@@ -37,10 +36,6 @@ var ErrOrchestratorStopped = errors.New("orchestrator stopped")
 
 const (
 	defaultTaskLogDuration = 14 * 24 * time.Hour
-
-	defaultAutoInitTimeout        = 60 * time.Second
-	defaultReconcileInitialBackoff = 15 * time.Second
-	defaultReconcileMaxBackoff     = 15 * time.Minute
 )
 
 // Orchestrator is responsible for managing repos and backups.
@@ -54,19 +49,28 @@ type Orchestrator struct {
 	// whose next-backup scheduling was deferred across a queue reset until
 	// handleTaskCompletion completes it. Protected by scheduleMu.
 	pendingBackupAfterReset map[backupKey]int64
-	configMgr               *config.ConfigManager
-	config                  *v1.Config
-	OpLog                   *oplog.OpLog
-	repoOrchestrators       map[string]*repo.RepoOrchestrator
-	taskQueue               *queue.TimePriorityQueue[stContainer]
-	queueResetGen           uint64 // incremented on each scheduleDefaultTasksLocked; protected by scheduleMu.
-	stopped                 bool
-	logStore                *logstore.LogStore
-	engines                 *repo.EngineRegistry
-	backupPathResolver      tasks.BackupPathResolver
-	hookRegistry            *types.HandlerRegistry
-	pausedPlans             map[string]time.Time // in-memory planID -> pausedUntil; protected by mu.
-	OnRuntimeStateChange    eventemitter.EventEmitter[struct{}]
+	// activeInitOps maps pending InitializeTask Op IDs (currently queued or
+	// actively dequeued/running, both default and ephemeral) to their repoID.
+	// Protected by scheduleMu.
+	activeInitOps map[int64]string
+	// pendingInitAfterReset maps repoID to an active in-flight pending
+	// InitializeTask Op ID whose re-evaluation was deferred across a queue reset
+	// until handleTaskCompletion completes it. Protected by scheduleMu.
+	pendingInitAfterReset map[string]int64
+	configMgr             *config.ConfigManager
+	config                *v1.Config
+	pendingRepos          []*v1.Repo // local pending repos (Guid == "" && OriginInstanceId == ""); protected by mu.
+	OpLog                 *oplog.OpLog
+	repoOrchestrators     map[string]*repo.RepoOrchestrator
+	taskQueue             *queue.TimePriorityQueue[stContainer]
+	queueResetGen         uint64 // incremented on each scheduleDefaultTasksLocked; protected by scheduleMu.
+	stopped               bool
+	logStore              *logstore.LogStore
+	engines               *repo.EngineRegistry
+	backupPathResolver    tasks.BackupPathResolver
+	hookRegistry          *types.HandlerRegistry
+	pausedPlans           map[string]time.Time // in-memory planID -> pausedUntil; protected by mu.
+	OnRuntimeStateChange  eventemitter.EventEmitter[struct{}]
 
 	taskCancelMu sync.Mutex
 	taskCancel   map[int64]context.CancelFunc
@@ -79,9 +83,8 @@ type Orchestrator struct {
 	// now for the purpose of testing; used by Run() to get the current time.
 	now func() time.Time
 
-	reconcileMu             sync.Mutex
-	reconcileInitialBackoff time.Duration
-	reconcileTrigger        chan struct{}
+	initRetryInitialBackoff time.Duration
+	initRetryMaxBackoff     time.Duration
 }
 
 var _ tasks.TaskExecutor = &Orchestrator{}
@@ -126,6 +129,39 @@ func (o *Orchestrator) clearPendingBackupAfterResetLocked(op *v1.Operation) bool
 		return false
 	}
 	delete(o.pendingBackupAfterReset, key)
+	return true
+}
+
+func isPendingInitializeTask(t tasks.Task) bool {
+	return t != nil && t.Type() == tasks.TaskTypeInitialize && (t.Repo() == nil || t.Repo().GetGuid() == "")
+}
+
+func (o *Orchestrator) trackActiveInitLocked(op *v1.Operation, repoID string) {
+	if op == nil || op.GetId() == 0 || repoID == "" {
+		return
+	}
+	if o.activeInitOps == nil {
+		o.activeInitOps = make(map[int64]string)
+	}
+	o.activeInitOps[op.GetId()] = repoID
+}
+
+func (o *Orchestrator) untrackActiveInitLocked(op *v1.Operation) {
+	if op == nil || op.GetId() == 0 {
+		return
+	}
+	delete(o.activeInitOps, op.GetId())
+}
+
+func (o *Orchestrator) clearPendingInitAfterResetLocked(op *v1.Operation) bool {
+	if op == nil || op.GetId() == 0 {
+		return false
+	}
+	repoID := op.GetRepoId()
+	if o.pendingInitAfterReset[repoID] != op.GetId() {
+		return false
+	}
+	delete(o.pendingInitAfterReset, repoID)
 	return true
 }
 
@@ -185,6 +221,8 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		configMgr:               cfgMgr,
 		scheduledBackupOps:      make(map[int64]backupKey),
 		pendingBackupAfterReset: make(map[backupKey]int64),
+		activeInitOps:           make(map[int64]string),
+		pendingInitAfterReset:   make(map[string]int64),
 		taskQueue:               queue.NewTimePriorityQueue[stContainer](),
 		logStore:                logStore,
 		taskCancel:              make(map[int64]context.CancelFunc),
@@ -192,8 +230,8 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		engines:                 engines,
 		hookRegistry:            types.DefaultRegistry(),
 		pausedPlans:             make(map[string]time.Time),
-		reconcileInitialBackoff: defaultReconcileInitialBackoff,
-		reconcileTrigger:        make(chan struct{}, 1),
+		initRetryInitialBackoff: tasks.DefaultInitializeRetryBackoff,
+		initRetryMaxBackoff:     tasks.DefaultInitializeMaxBackoff,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -212,12 +250,14 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		zap.S().Info("scrubbing operation log for incomplete operations")
 
 		if err := log.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED || op.Status == v1.OperationStatus_STATUS_USER_CANCELLED || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
+				toDelete = append(toDelete, op.Id)
+				return nil
+			}
 			if op.RepoGuid == "" && op.GetOperationInitialize() != nil {
 				hasEmptyGuidInitOp = true
 			}
-			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED || op.Status == v1.OperationStatus_STATUS_USER_CANCELLED || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
-				toDelete = append(toDelete, op.Id)
-			} else if op.Status == v1.OperationStatus_STATUS_INPROGRESS {
+			if op.Status == v1.OperationStatus_STATUS_INPROGRESS {
 				incompleteOps = append(incompleteOps, op)
 				if !slices.Contains(incompleteRepos, op.RepoId) {
 					incompleteRepos = append(incompleteRepos, op.RepoId)
@@ -248,15 +288,9 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 			zap.Int("deleted_ops", len(toDelete)))
 	}
 
-	// Discover GUIDs for existing repos and initialize any pending AutoInitialize
-	// repos. Unreachable or uninitialized repos stay pending and are retried in
-	// the background by watchPendingRepos.
-	_, resolvedStartup, err := o.reconcilePendingRepos(context.Background())
-	if err != nil {
-		zap.L().Error("failed to reconcile some repos on startup, will retry in background", zap.Error(err))
-	}
-
-	// apply starting configuration which also queues initial tasks.
+	// Apply starting configuration which also queues initial tasks, including
+	// self-retrying InitializeTasks for any local pending repos (processed
+	// asynchronously once Run() starts so startup never blocks on network I/O).
 	cfg, err := o.configMgr.Get()
 	if err != nil {
 		return nil, fmt.Errorf("get config: %w", err)
@@ -268,7 +302,6 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		o.backfillInitializeOpGUID(cfg.GetInstance(), cfg.Repos)
 	}
 	o.scheduleUnlockForRepos(incompleteRepos)
-	o.scheduleSnapshotIndexForRepos(resolvedStartup)
 
 	zap.L().Info("orchestrator created")
 
@@ -385,9 +418,7 @@ func (o *Orchestrator) migrateRepoOpGUIDs(instanceID string, changes []repoGUIDC
 			continue
 		}
 		migratedCount := 0
-		repoID := ch.repoID
-		q := oplog.Query{}.SetInstanceID(instanceID)
-		q.DeprecatedRepoID = &repoID
+		q := oplog.Query{}.SetInstanceID(instanceID).SetRepoID(ch.repoID)
 		if err := o.OpLog.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
 			if op.RepoGuid == ch.newGUID {
 				return nil, nil
@@ -414,9 +445,7 @@ func (o *Orchestrator) migrateRepoOpGUIDs(instanceID string, changes []repoGUIDC
 //   - when allowInit is true, it initializes the repository (recording an
 //     OperationInitialize in the oplog when configured) and returns its new GUID.
 //
-// During startup and background reconciliation (reconcilePendingRepos), this is
-// only called for pending repos that do not yet have a GUID (r.Guid == "").
-// AddRepo also calls it on interactive saves/edits to validate credentials and
+// AddRepo calls this on interactive saves/edits to validate credentials and
 // URI before writing config.
 func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, allowInit bool) (string, error) {
 	cfg, err := o.effectiveConfig()
@@ -479,87 +508,170 @@ func (o *Orchestrator) InitializeRepo(ctx context.Context, r *v1.Repo) (string, 
 	return guid, nil
 }
 
-func (o *Orchestrator) triggerReconcile() {
-	if o.reconcileTrigger == nil {
-		return
-	}
-	select {
-	case o.reconcileTrigger <- struct{}{}:
-	default:
-	}
+func (o *Orchestrator) newPendingInitializeTask(repo *v1.Repo, allowInit bool) tasks.Task {
+	return tasks.NewPendingInitializeTask(
+		repo,
+		allowInit,
+		o.initRetryInitialBackoff,
+		o.initRetryMaxBackoff,
+		o.onPendingRepoResolved,
+	)
 }
 
-func (o *Orchestrator) reconcilePendingRepos(ctx context.Context) (hasPending bool, newlyActive []*v1.Repo, fullErr error) {
+func (o *Orchestrator) scheduleDefaultInitTaskLocked(pendingRepo *v1.Repo) (int64, error) {
+	t := o.newPendingInitializeTask(pendingRepo, pendingRepo.GetAutoInitialize())
+	return o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, true)
+}
+
+func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origURI, guid string) error {
 	if o.configMgr == nil {
-		return false, nil, nil
+		return nil
 	}
 
-	o.reconcileMu.Lock()
-	defer o.reconcileMu.Unlock()
-
-	cfg, err := o.configMgr.Get()
-	if err != nil {
-		return true, nil, fmt.Errorf("get config: %w", err)
-	}
-
-	// Perform network/subprocess I/O outside the config lock, collecting results.
-	type resolvedRepo struct {
-		repoID string
-		uri    string
-		guid   string
-	}
-	var resolved []resolvedRepo
-
-	for _, r := range cfg.Repos {
-		if r.Guid != "" {
-			continue
+	var committed *v1.Repo
+	var alreadyMatched bool
+	if err := o.configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		for _, r := range c.Repos {
+			if r.Id != repoID {
+				continue
+			}
+			if r.Guid == "" && r.Uri == origURI {
+				r.Guid = guid
+				committed = proto.Clone(r).(*v1.Repo)
+				c.Modno++
+				return c, nil
+			}
+			if r.Guid == guid && r.Uri == origURI {
+				alreadyMatched = true
+			}
+			return nil, nil
 		}
+		return nil, nil
+	}); err != nil {
+		return fmt.Errorf("commit guid for repo %q: %w", repoID, err)
+	}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-		guid, err := o.EnsureRepoInitialized(attemptCtx, r, r.AutoInitialize)
-		cancel()
+	if committed == nil {
+		if alreadyMatched {
+			return nil
+		}
+		return fmt.Errorf("%w: pending repo %q changed or was removed during initialization", tasks.TaskCancelledError{}, repoID)
+	}
+
+	zap.L().Info("reconciled repo guid", zap.String("repo", repoID))
+
+	if err := o.RefreshConfig(); err != nil {
+		zap.L().Error("orchestrator failed to refresh config after resolving pending repo", zap.String("repo", repoID), zap.Error(err))
+	} else {
+		o.scheduleSnapshotIndexForRepos([]*v1.Repo{committed})
+	}
+	return nil
+}
+
+// SchedulePendingInitialize refreshes config from ConfigManager, discards any
+// queued or in-flight InitializeTask for repo.Id, and enqueues an ephemeral
+// (non-default) self-retrying InitializeTask with allowInit=true.
+func (o *Orchestrator) SchedulePendingInitialize(repo *v1.Repo) error {
+	if repo == nil || repo.GetId() == "" {
+		return errors.New("repo is required")
+	}
+	if repo.GetGuid() != "" {
+		return fmt.Errorf("repo %q already has a guid", repo.GetId())
+	}
+	if repo.GetOriginInstanceId() != "" {
+		return fmt.Errorf("cannot initialize remote repo %q", repo.GetId())
+	}
+	repo = proto.Clone(repo).(*v1.Repo)
+
+	o.scheduleMu.Lock()
+
+	var discarded []discardedTask
+	var prunedPaused bool
+	if o.configMgr != nil {
+		cfg, err := o.configMgr.Get()
 		if err != nil {
-			if errors.Is(err, restic.ErrRepoNotFound) && !r.AutoInitialize {
-				zap.L().Warn("repository not found at URI and autoInitialize is false; keeping pending", zap.String("repo", r.Id), zap.String("uri", r.Uri))
-			} else {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("reconcile pending repo %q: %w", r.Id, err))
-			}
-			hasPending = true
-			continue
+			o.scheduleMu.Unlock()
+			return fmt.Errorf("get config: %w", err)
 		}
-
-		zap.L().Info("reconciled repo guid", zap.String("repo", r.Id))
-		resolved = append(resolved, resolvedRepo{repoID: r.Id, uri: r.Uri, guid: guid})
-	}
-
-	if len(resolved) > 0 {
-		var committed []*v1.Repo
-		if err := o.configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
-			changed := false
-			for _, res := range resolved {
-				for _, r := range c.Repos {
-					if r.Id == res.repoID && r.Guid == "" && r.Uri == res.uri {
-						r.Guid = res.guid
-						committed = append(committed, proto.Clone(r).(*v1.Repo))
-						changed = true
-						break
-					}
-				}
-			}
-			if !changed {
-				return nil, nil
-			}
-			c.Modno++
-			return c, nil
-		}); err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("update config: %w", err))
-			hasPending = true
-		} else {
-			newlyActive = append(newlyActive, committed...)
+		discarded, prunedPaused, err = o.applyConfigLocked(cfg, repo.GetId())
+		if err != nil {
+			o.scheduleMu.Unlock()
+			o.finishApplyConfig(discarded, prunedPaused)
+			return err
 		}
 	}
 
-	return hasPending, newlyActive, fullErr
+	o.mu.Lock()
+	stopped := o.stopped
+	currentPending := findRepoByID(o.pendingRepos, repo.GetId())
+	if currentPending != nil {
+		repo = proto.Clone(currentPending).(*v1.Repo)
+	}
+	o.mu.Unlock()
+
+	if o.configMgr != nil && currentPending == nil {
+		o.scheduleMu.Unlock()
+		o.finishApplyConfig(discarded, prunedPaused)
+		return nil
+	}
+
+	if o.OpLog == nil {
+		o.scheduleMu.Unlock()
+		o.finishApplyConfig(discarded, prunedPaused)
+		return nil
+	}
+	if stopped {
+		o.scheduleMu.Unlock()
+		o.finishApplyConfig(discarded, prunedPaused)
+		return fmt.Errorf("schedule pending initialize %q: %w", repo.GetId(), ErrOrchestratorStopped)
+	}
+
+	var supersededQueued []discardedTask
+	o.taskQueue.Filter(func(c *stContainer) bool {
+		if isPendingInitializeTask(c.Task) && c.Task.RepoID() == repo.GetId() {
+			supersededQueued = append(supersededQueued, discardedTask{
+				container: *c,
+				err:       fmt.Errorf("%w: superseded by pending initialize task", tasks.TaskCancelledError{}),
+			})
+			return false
+		}
+		return true
+	})
+	for _, d := range supersededQueued {
+		o.untrackActiveInitLocked(d.container.Op)
+	}
+	o.cleanupDiscardedOps(supersededQueued)
+	discarded = append(discarded, supersededQueued...)
+
+	// Any remaining activeInitOps entry for repo.Id is currently in-flight
+	// (dequeued/running). Untrack it so handleTaskCompletion will neither retry
+	// nor reschedule it, and cancel its running context after releasing scheduleMu.
+	var supersededInFlight []int64
+	for opID, rID := range o.activeInitOps {
+		if rID == repo.GetId() {
+			supersededInFlight = append(supersededInFlight, opID)
+			delete(o.activeInitOps, opID)
+		}
+	}
+	delete(o.pendingInitAfterReset, repo.GetId())
+
+	t := o.newPendingInitializeTask(repo, true)
+	_, scheduleErr := o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, false)
+	o.scheduleMu.Unlock()
+
+	o.finishApplyConfig(discarded, prunedPaused)
+	if len(supersededInFlight) > 0 {
+		o.taskCancelMu.Lock()
+		for _, opID := range supersededInFlight {
+			if cancel, ok := o.taskCancel[opID]; ok {
+				o.taskCancelStatus[opID] = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+				cancel()
+			}
+		}
+		o.taskCancelMu.Unlock()
+	}
+
+	return scheduleErr
 }
 
 func (o *Orchestrator) curTime() time.Time {
@@ -578,7 +690,7 @@ func (o *Orchestrator) finishApplyConfig(discarded []discardedTask, prunedPaused
 
 func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
 	o.scheduleMu.Lock()
-	discarded, prunedPaused, err := o.applyConfigLocked(cfg)
+	discarded, prunedPaused, err := o.applyConfigLocked(cfg, "")
 	o.scheduleMu.Unlock()
 
 	o.finishApplyConfig(discarded, prunedPaused)
@@ -598,26 +710,27 @@ func (o *Orchestrator) RefreshConfig() error {
 		o.scheduleMu.Unlock()
 		return fmt.Errorf("get config: %w", err)
 	}
-	discarded, prunedPaused, err := o.applyConfigLocked(cfg)
+	discarded, prunedPaused, err := o.applyConfigLocked(cfg, "")
 	o.scheduleMu.Unlock()
 
 	o.finishApplyConfig(discarded, prunedPaused)
 	return err
 }
 
-func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool, error) {
-	if cfg == nil {
+func (o *Orchestrator) applyConfigLocked(fullCfg *v1.Config, skipDefaultInitRepoID string) ([]discardedTask, bool, error) {
+	if fullCfg == nil {
 		return nil, false, errors.New("config is nil")
 	}
-	cfg = withoutPendingRepos(cfg)
-	for _, repo := range cfg.Repos {
+	pendingRepos := localPendingRepos(fullCfg)
+	activeCfg := withoutPendingRepos(fullCfg)
+	for _, repo := range activeCfg.Repos {
 		if repo.Guid == "" {
 			return nil, false, errors.New("guid is required for all repos")
 		}
 	}
 
 	o.mu.Lock()
-	if o.config != nil && proto.Equal(o.config, cfg) {
+	if o.config != nil && proto.Equal(o.config, activeCfg) && reposEqual(o.pendingRepos, pendingRepos) {
 		o.mu.Unlock()
 		return nil, false, nil
 	}
@@ -625,7 +738,7 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool,
 	var newlyActive []*v1.Repo
 	var guidChanged []repoGUIDChange
 	if prevCfg != nil {
-		for _, r := range cfg.Repos {
+		for _, r := range activeCfg.Repos {
 			prev := config.FindRepo(prevCfg, r.Id)
 			if prev == nil {
 				newlyActive = append(newlyActive, r)
@@ -638,7 +751,8 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool,
 			}
 		}
 	}
-	o.config = proto.Clone(cfg).(*v1.Config)
+	o.config = proto.Clone(activeCfg).(*v1.Config)
+	o.pendingRepos = cloneRepos(pendingRepos)
 	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
 	beforePaused := len(o.pausedPlans)
 	o.prunePausedPlansLocked(o.curTime())
@@ -650,10 +764,58 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool,
 	prunedPaused := len(o.pausedPlans) != beforePaused
 	o.mu.Unlock()
 
-	o.migrateRepoOpGUIDs(cfg.GetInstance(), guidChanged)
-	o.backfillInitializeOpGUID(cfg.GetInstance(), newlyActive)
-	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	o.migrateRepoOpGUIDs(activeCfg.GetInstance(), guidChanged)
+	o.backfillInitializeOpGUID(activeCfg.GetInstance(), newlyActive)
+	discarded, err := o.scheduleDefaultTasksLocked(activeCfg, pendingRepos, skipDefaultInitRepoID)
 	return discarded, prunedPaused, err
+}
+
+// localPendingRepos returns deep clones of local repos in cfg that are still
+// waiting for GUID discovery or initialization (empty Guid and empty
+// OriginInstanceId).
+func localPendingRepos(cfg *v1.Config) []*v1.Repo {
+	if cfg == nil {
+		return nil
+	}
+	var pending []*v1.Repo
+	for _, r := range cfg.GetRepos() {
+		if r.GetGuid() == "" && r.GetOriginInstanceId() == "" {
+			pending = append(pending, proto.Clone(r).(*v1.Repo))
+		}
+	}
+	return pending
+}
+
+func cloneRepos(repos []*v1.Repo) []*v1.Repo {
+	if len(repos) == 0 {
+		return nil
+	}
+	out := make([]*v1.Repo, len(repos))
+	for i, r := range repos {
+		out[i] = proto.Clone(r).(*v1.Repo)
+	}
+	return out
+}
+
+func reposEqual(a, b []*v1.Repo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !proto.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func findRepoByID(repos []*v1.Repo, repoID string) *v1.Repo {
+	for _, r := range repos {
+		if r.GetId() == repoID {
+			return r
+		}
+	}
+	return nil
 }
 
 // withoutPendingRepos returns a copy of cfg without repos still waiting for
@@ -684,13 +846,15 @@ func withoutPendingRepos(cfg *v1.Config) *v1.Config {
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
-// per-plan backups, and per-repo prune/check/forget) from the given config.
-// Queued one-off/non-default tasks are preserved when their target repo/plan
-// remains valid in the config; discarded tasks have their operations cleaned up
-// and any callbacks invoked with a cancellation error.
-func (o *Orchestrator) ScheduleDefaultTasks(config *v1.Config) error {
+// per-plan backups, per-repo prune/check/forget, and pending repo initialize tasks)
+// from the given config. Queued one-off/non-default tasks are preserved when their
+// target repo/plan remains valid in the config; discarded tasks have their
+// operations cleaned up and any callbacks invoked with a cancellation error.
+func (o *Orchestrator) ScheduleDefaultTasks(cfg *v1.Config) error {
 	o.scheduleMu.Lock()
-	discarded, err := o.scheduleDefaultTasksLocked(config)
+	pendingRepos := localPendingRepos(cfg)
+	activeCfg := withoutPendingRepos(cfg)
+	discarded, err := o.scheduleDefaultTasksLocked(activeCfg, pendingRepos, "")
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
@@ -704,17 +868,18 @@ func (o *Orchestrator) rescheduleOnClockJump() error {
 	if o.config != nil {
 		cfg = proto.Clone(o.config).(*v1.Config)
 	}
+	pendingRepos := cloneRepos(o.pendingRepos)
 	o.mu.Unlock()
 
-	discarded, err := o.scheduleDefaultTasksLocked(cfg)
+	discarded, err := o.scheduleDefaultTasksLocked(cfg, pendingRepos, "")
 	o.scheduleMu.Unlock()
 
 	o.notifyDiscardedTasks(discarded)
 	return err
 }
 
-func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discardedTask, error) {
-	if o.OpLog == nil || config == nil {
+func (o *Orchestrator) scheduleDefaultTasksLocked(activeCfg *v1.Config, pendingRepos []*v1.Repo, skipDefaultInitRepoID string) ([]discardedTask, error) {
+	if o.OpLog == nil || activeCfg == nil {
 		return nil, nil
 	}
 
@@ -729,7 +894,9 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 	o.queueResetGen++
 
 	o.pendingBackupAfterReset = make(map[backupKey]int64)
+	o.pendingInitAfterReset = make(map[string]int64)
 
+	preservedInitRepos := make(map[string]bool)
 	var discarded []discardedTask
 	o.taskQueue.Filter(func(c *stContainer) bool {
 		if c.isDefault {
@@ -739,7 +906,7 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 			})
 			return false
 		}
-		if err := validateTaskForConfig(c.Task, config); err != nil {
+		if err := validateTaskForConfig(c.Task, activeCfg, pendingRepos); err != nil {
 			discarded = append(discarded, discardedTask{
 				container: *c,
 				err:       fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, err),
@@ -749,11 +916,15 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		// Refresh resetGen so a preserved one-off task (e.g. if retried later)
 		// is not treated as predating this reset by handleTaskCompletion.
 		c.resetGen = o.queueResetGen
+		if isPendingInitializeTask(c.Task) {
+			preservedInitRepos[c.Task.RepoID()] = true
+		}
 		return true
 	})
 
 	for _, d := range discarded {
 		o.untrackScheduledBackupLocked(d.container.Op)
+		o.untrackActiveInitLocked(d.container.Op)
 	}
 
 	o.cleanupDiscardedOps(discarded)
@@ -768,6 +939,17 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		activeScheduledBackups[key] = opID
 	}
 
+	// Any pending InitializeTask still in activeInitOps that was not preserved in
+	// the queue was already dequeued (awaiting RunTask or actively running).
+	// Index them by repoID so we defer scheduling a default InitializeTask until
+	// the active run completes.
+	activeInFlightInits := make(map[string]int64, len(o.activeInitOps))
+	for opID, repoID := range o.activeInitOps {
+		if !preservedInitRepos[repoID] {
+			activeInFlightInits[repoID] = opID
+		}
+	}
+
 	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", time.Now().Location().String()))
 
 	// Requeue tasks that are affected by the config change.
@@ -776,18 +958,18 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 	}
 
 	var repoByID = map[string]*v1.Repo{}
-	for _, repo := range config.GetRepos() {
+	for _, repo := range activeCfg.GetRepos() {
 		repoByID[repo.GetId()] = repo
 	}
 
-	for _, plan := range config.GetPlans() {
+	for _, plan := range activeCfg.GetPlans() {
 		// Schedule a backup task for the plan
 		repo := repoByID[plan.Repo]
 		if repo == nil {
 			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
 		}
 
-		key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
+		key := backupKey{instanceID: activeCfg.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
 		if activeID := activeScheduledBackups[key]; activeID != 0 {
 			// The queue reset cannot remove a task that has already been dequeued.
 			// Let that task finish before scheduling the next backup.
@@ -801,7 +983,7 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		}
 	}
 
-	for _, repo := range config.GetRepos() {
+	for _, repo := range activeCfg.GetRepos() {
 		// Skip repos managed by a remote instance; the remote instance's
 		// orchestrator owns prune/check scheduling for those.
 		if repo.GetOriginInstanceId() != "" {
@@ -827,7 +1009,26 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 		}
 	}
 
-	syncMetricSeries(config)
+	for _, pendingRepo := range pendingRepos {
+		if pendingRepo.GetOriginInstanceId() != "" {
+			continue
+		}
+		if skipDefaultInitRepoID != "" && pendingRepo.GetId() == skipDefaultInitRepoID {
+			continue
+		}
+		if preservedInitRepos[pendingRepo.GetId()] {
+			continue
+		}
+		if activeID := activeInFlightInits[pendingRepo.GetId()]; activeID != 0 {
+			o.pendingInitAfterReset[pendingRepo.GetId()] = activeID
+			continue
+		}
+		if _, err := o.scheduleDefaultInitTaskLocked(pendingRepo); err != nil {
+			return discarded, fmt.Errorf("schedule initialize task for repo %q: %w", pendingRepo.GetId(), err)
+		}
+	}
+
+	syncMetricSeries(activeCfg, pendingRepos)
 
 	return discarded, nil
 }
@@ -835,16 +1036,16 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 // syncMetricSeries pre-registers metric series at zero for the tasks backrest
 // schedules automatically, so the first run after startup is observable by
 // rate()/increase() queries (#1341), and drops series for removed repos/plans.
-func syncMetricSeries(config *v1.Config) {
+func syncMetricSeries(activeCfg *v1.Config, pendingRepos []*v1.Repo) {
 	var repoIDs, planIDs []string
 	var expected []metric.TaskSeries
-	for _, plan := range config.GetPlans() {
+	for _, plan := range activeCfg.GetPlans() {
 		planIDs = append(planIDs, plan.GetId())
 		for _, taskType := range []string{tasks.TaskTypeBackup, tasks.TaskTypeForget} {
 			expected = append(expected, metric.TaskSeries{RepoID: plan.GetRepo(), PlanID: plan.GetId(), TaskType: taskType})
 		}
 	}
-	for _, repo := range config.GetRepos() {
+	for _, repo := range activeCfg.GetRepos() {
 		repoIDs = append(repoIDs, repo.GetId())
 		if repo.GetOriginInstanceId() != "" {
 			continue // prune/check/forget are scheduled by the origin instance.
@@ -852,6 +1053,13 @@ func syncMetricSeries(config *v1.Config) {
 		for _, taskType := range []string{tasks.TaskTypePrune, tasks.TaskTypeCheck, tasks.TaskTypeScheduledForget} {
 			expected = append(expected, metric.TaskSeries{RepoID: repo.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: taskType})
 		}
+	}
+	for _, repo := range pendingRepos {
+		repoIDs = append(repoIDs, repo.GetId())
+		if repo.GetOriginInstanceId() != "" {
+			continue
+		}
+		expected = append(expected, metric.TaskSeries{RepoID: repo.GetId(), PlanID: tasks.PlanForSystemTasks, TaskType: tasks.TaskTypeInitialize})
 	}
 	metric.GetRegistry().SyncTaskSeries(repoIDs, planIDs, []string{tasks.PlanForSystemTasks}, expected)
 }
@@ -897,17 +1105,28 @@ func (o *Orchestrator) cleanupDiscardedOps(discarded []discardedTask) {
 	}
 }
 
-func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
+func validateTaskForConfig(t tasks.Task, activeCfg *v1.Config, pendingRepos []*v1.Repo) error {
 	if t == nil {
 		return errors.New("nil task")
 	}
-	if cfg == nil {
+	if activeCfg == nil {
 		return errors.New("nil config")
 	}
 
 	repoID := t.RepoID()
+	if isPendingInitializeTask(t) {
+		pendingRepo := findRepoByID(pendingRepos, repoID)
+		if pendingRepo == nil {
+			return fmt.Errorf("%w: pending repo %q", ErrRepoNotFound, repoID)
+		}
+		if !proto.Equal(t.Repo(), pendingRepo) {
+			return fmt.Errorf("%w: pending repo %q configuration changed", ErrRepoNotFound, repoID)
+		}
+		return nil
+	}
+
 	if repoID != "" {
-		targetRepo := config.FindRepo(cfg, repoID)
+		targetRepo := config.FindRepo(activeCfg, repoID)
 		if targetRepo == nil {
 			return fmt.Errorf("%w: %q", ErrRepoNotFound, repoID)
 		}
@@ -923,7 +1142,7 @@ func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 		switch t.Type() {
 		case tasks.TaskTypeRestore, tasks.TaskTypeForgetSnapshot:
 		default:
-			plan := config.FindPlan(cfg, planID)
+			plan := config.FindPlan(activeCfg, planID)
 			if plan == nil {
 				return fmt.Errorf("%w: %q", ErrPlanNotFound, planID)
 			}
@@ -1013,6 +1232,8 @@ func (o *Orchestrator) CancelOperation(operationId int64, status v1.OperationSta
 
 	o.untrackScheduledBackupLocked(t.Op)
 	o.clearPendingBackupAfterResetLocked(t.Op)
+	o.untrackActiveInitLocked(t.Op)
+	o.clearPendingInitAfterResetLocked(t.Op)
 
 	cancelErr := fmt.Errorf("%w: operation cancelled with status %v", tasks.TaskCancelledError{}, status)
 	if t.Op != nil && o.OpLog != nil {
@@ -1073,9 +1294,6 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	// Start the config watcher goroutine
 	go o.watchConfigChanges(ctx, configCh)
 
-	// Start the background repo reconciler goroutine
-	go o.watchPendingRepos(ctx)
-
 	// Start the clock jump detector goroutine
 	go o.watchForClockJumps(ctx)
 
@@ -1099,7 +1317,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		o.prepareOperationForRetry(&t)
 
 		// Execute the task
-		err := o.RunTask(ctx, t.ScheduledTask)
+		err := o.runTask(ctx, t.ScheduledTask, isPendingInitializeTask(t.Task))
 
 		// Handle task completion, including potential retry
 		if o.handleTaskCompletion(&t, err, originalOp) {
@@ -1121,8 +1339,10 @@ func (o *Orchestrator) shutdownQueue(ctx context.Context) {
 	removedTasks := o.taskQueue.Reset()
 	for _, t := range removedTasks {
 		o.untrackScheduledBackupLocked(t.Op)
+		o.untrackActiveInitLocked(t.Op)
 	}
 	o.pendingBackupAfterReset = nil
+	o.pendingInitAfterReset = nil
 	o.scheduleMu.Unlock()
 
 	if len(removedTasks) == 0 {
@@ -1158,96 +1378,7 @@ func (o *Orchestrator) watchConfigChanges(ctx context.Context, configCh <-chan s
 			if err := o.RefreshConfig(); err != nil {
 				zap.S().Errorf("orchestrator failed to apply config: %v", err)
 			}
-			o.triggerReconcile()
 		}
-	}
-}
-
-func (o *Orchestrator) pendingSnapshot() string {
-	if o.configMgr == nil {
-		return ""
-	}
-	cfg, err := o.configMgr.Get()
-	if err != nil {
-		return ""
-	}
-	var parts []string
-	for _, r := range cfg.Repos {
-		if r.Guid == "" {
-			parts = append(parts, fmt.Sprintf("guid:%s=%s:%v", r.Id, r.Uri, r.AutoInitialize))
-		}
-	}
-	slices.Sort(parts)
-	return fmt.Sprint(parts)
-}
-
-func (o *Orchestrator) watchPendingRepos(ctx context.Context) {
-	if o.configMgr == nil {
-		return
-	}
-	initial := o.reconcileInitialBackoff
-	if initial <= 0 {
-		initial = defaultReconcileInitialBackoff
-	}
-	backoff := initial
-	lastSnap := o.pendingSnapshot()
-
-	for {
-		hasPending := o.pendingSnapshot() != ""
-		if hasPending {
-			var newlyActive []*v1.Repo
-			var err error
-			hasPending, newlyActive, err = o.reconcilePendingRepos(ctx)
-			if err != nil {
-				zap.L().Warn("background repo reconciliation incomplete, will retry", zap.Error(err), zap.Duration("retry_in", backoff))
-			}
-			if len(newlyActive) > 0 {
-				if refreshErr := o.RefreshConfig(); refreshErr != nil {
-					zap.L().Error("orchestrator failed to refresh config after repo reconciliation", zap.Error(refreshErr))
-				}
-				o.scheduleSnapshotIndexForRepos(newlyActive)
-			}
-			lastSnap = o.pendingSnapshot()
-		}
-
-		if !hasPending {
-			backoff = initial
-			select {
-			case <-ctx.Done():
-				return
-			case <-o.reconcileTrigger:
-				lastSnap = o.pendingSnapshot()
-			}
-			continue
-		}
-
-		timer := time.NewTimer(backoff)
-		backoff = min(backoff*2, defaultReconcileMaxBackoff)
-
-		for {
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				goto nextAttempt
-			case <-o.reconcileTrigger:
-				curSnap := o.pendingSnapshot()
-				if curSnap == "" {
-					timer.Stop()
-					backoff = initial
-					lastSnap = curSnap
-					goto nextAttempt
-				}
-				if curSnap != lastSnap {
-					timer.Stop()
-					backoff = initial
-					lastSnap = curSnap
-					goto nextAttempt
-				}
-			}
-		}
-	nextAttempt:
 	}
 }
 
@@ -1319,35 +1450,78 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 
 	o.mu.Lock()
 	cfg := o.config
+	pendingRepos := o.pendingRepos
 	stopped := o.stopped
 	o.mu.Unlock()
 
 	wasReset := t.resetGen != o.queueResetGen
+	isInit := isPendingInitializeTask(t.Task)
+	initAuthoritative := !isInit || t.Op == nil || t.Op.GetId() == 0 || o.activeInitOps[t.Op.GetId()] == t.Task.RepoID()
 
 	// Handle task retry logic if needed
 	var retryErr *tasks.TaskRetryError
 	if errors.As(err, &retryErr) {
-		canRetry := !stopped && !wasReset
-		if !canRetry && !stopped && o.OpLog != nil {
+		canRetry := !stopped && !wasReset && initAuthoritative
+		if !canRetry && !stopped && initAuthoritative && o.OpLog != nil {
 			if !t.isDefault {
-				canRetry = validateTaskForConfig(t.Task, cfg) == nil
-			} else if t.Op != nil && t.Op.GetId() != 0 &&
+				canRetry = validateTaskForConfig(t.Task, cfg, pendingRepos) == nil
+			} else if isInit && t.Op != nil && t.Op.GetId() != 0 &&
+				o.pendingInitAfterReset[t.Task.RepoID()] == t.Op.GetId() &&
+				validateTaskForConfig(t.Task, cfg, pendingRepos) == nil {
+				canRetry = true
+			} else if !isInit && t.Op != nil && t.Op.GetId() != 0 &&
 				o.pendingBackupAfterReset[backupKeyForOp(t.Op)] == t.Op.GetId() &&
-				validateTaskForConfig(t.Task, cfg) == nil {
+				validateTaskForConfig(t.Task, cfg, pendingRepos) == nil {
 				canRetry = true
 			}
 		}
 		if canRetry {
+			if isInit {
+				o.clearPendingInitAfterResetLocked(t.Op)
+				t.resetGen = o.queueResetGen
+			}
 			o.retryTaskLocked(t, retryErr, originalOp)
 			return true // Skip callbacks for retried tasks
 		}
-		// Do not clear pendingBackupAfterReset or return early here: if a
-		// deferred active backup cannot retry under its stale task (e.g., repo
-		// renamed while keeping the same GUID), fall through so the deferred
-		// reschedule below schedules the plan from the current config.
+		// updateOperationStatus optimistically set Status=STATUS_PENDING for
+		// TaskRetryError; since this task will not be retried, finalize it to a
+		// terminal status so it never remains stuck as a zombie pending op.
+		if t.Op != nil && t.Op.GetId() != 0 && t.Op.Status == v1.OperationStatus_STATUS_PENDING && o.OpLog != nil {
+			t.Op.Status = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+			t.Op.UnixTimeEndMs = time.Now().UnixMilli()
+			if updateErr := o.OpLog.Update(t.Op); updateErr != nil && !errors.Is(updateErr, oplog.ErrNotExist) {
+				zap.S().Warnf("failed to finalize non-retried pending op %d in oplog: %v", t.Op.GetId(), updateErr)
+			}
+		}
+		// Do not clear pendingBackupAfterReset / pendingInitAfterReset or return
+		// early here: if a deferred active task cannot retry under its stale task
+		// (e.g., repo renamed or pending repo config changed), fall through so the
+		// deferred reschedule below schedules it from the current config.
 	}
 
 	o.untrackScheduledBackupLocked(t.Op)
+	if isInit {
+		if initAuthoritative {
+			o.untrackActiveInitLocked(t.Op)
+		}
+		if o.clearPendingInitAfterResetLocked(t.Op) {
+			if !stopped {
+				if pendingRepo := findRepoByID(pendingRepos, t.Task.RepoID()); pendingRepo != nil {
+					userCancelled := t.Op != nil && t.Op.Status == v1.OperationStatus_STATUS_USER_CANCELLED
+					configChanged := validateTaskForConfig(t.Task, cfg, pendingRepos) != nil
+					if configChanged || !userCancelled {
+						if _, scheduleErr := o.scheduleDefaultInitTaskLocked(pendingRepo); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
+							zap.L().Error("reschedule initialize task after queue reset", zap.String("repo", pendingRepo.GetId()), zap.Error(scheduleErr))
+						}
+					}
+				}
+			}
+			return false
+		}
+		if !initAuthoritative {
+			return false
+		}
+	}
 
 	// If a queue reset deferred rescheduling this active scheduled backup,
 	// reschedule from the current config (unless stopped or plan/repo removed).
@@ -1391,8 +1565,20 @@ func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetry
 
 	// Update operation state if present
 	if t.Op != nil {
-		t.Op = originalOp
-		t.Op.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
+		lastInitLogref := t.Op.GetOperationInitialize().GetOutputLogref()
+		if originalOp != nil {
+			t.Op = proto.Clone(originalOp).(*v1.Operation)
+		}
+		if lastInitLogref != "" {
+			if opInit := t.Op.GetOperationInitialize(); opInit != nil {
+				opInit.OutputLogref = lastInitLogref
+			}
+		}
+		if retryErr.Err != nil {
+			t.Op.DisplayMessage = fmt.Sprintf("%s\n\nwaiting for retry (attempt %d), next retry in %v", retryErr.Err.Error(), t.retryCount, delay)
+		} else {
+			t.Op.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
+		}
 		t.Op.UnixTimeStartMs = t.RunAt.UnixMilli()
 		if o.OpLog != nil {
 			if err := o.OpLog.Update(t.Op); err != nil {
@@ -1411,6 +1597,10 @@ func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetry
 }
 
 func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
+	return o.runTask(parentCtx, st, false)
+}
+
+func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask, checkActiveInit bool) error {
 	zap.L().Info("running task", zap.String("task", st.Task.Name()), zap.String("runAt", st.RunAt.Format(time.RFC3339)))
 
 	op := st.Op
@@ -1425,6 +1615,20 @@ func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask
 		o.taskCancelMu.Lock()
 		o.taskCancel[op.Id] = cancel
 		o.taskCancelMu.Unlock()
+
+		// Close the narrow window where SchedulePendingInitialize superseded this
+		// init op after Dequeue but before taskCancel registration.
+		if checkActiveInit && op.Id != 0 {
+			o.scheduleMu.Lock()
+			stillActive := o.activeInitOps[op.Id] == st.Task.RepoID()
+			o.scheduleMu.Unlock()
+			if !stillActive {
+				o.taskCancelMu.Lock()
+				o.taskCancelStatus[op.Id] = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+				cancel()
+				o.taskCancelMu.Unlock()
+			}
+		}
 
 		// Set up a live log writer for the operation.
 		var err error
@@ -1554,7 +1758,11 @@ func (o *Orchestrator) updateOperationStatus(ctx context.Context, op *v1.Operati
 		}
 
 		if cancelRequested {
-			op.DisplayMessage += "\n\nnote: task was cancelled by user request"
+			if cancelStatus == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+				op.DisplayMessage += "\n\nnote: task was cancelled by system"
+			} else {
+				op.DisplayMessage += "\n\nnote: task was cancelled by user request"
+			}
 		} else if ctx.Err() != nil {
 			op.DisplayMessage += "\n\nnote: task was interrupted by context cancellation or instance shutdown"
 		}
@@ -1612,6 +1820,9 @@ func (o *Orchestrator) scheduleTaskLocked(t tasks.Task, priority int, isDefault 
 	o.taskQueue.Enqueue(nextRun.RunAt, priority, stc)
 	if isDefault && t.Type() == tasks.TaskTypeBackup {
 		o.trackScheduledBackupLocked(nextRun.Op)
+	}
+	if isPendingInitializeTask(t) {
+		o.trackActiveInitLocked(nextRun.Op, t.RepoID())
 	}
 	zap.L().Info("scheduled task", zap.String("task", t.Name()), zap.String("runAt", nextRun.RunAt.Format(time.RFC3339)))
 	return nextRun.Op.GetId(), nil

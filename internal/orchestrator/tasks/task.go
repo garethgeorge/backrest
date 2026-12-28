@@ -20,6 +20,7 @@ import (
 type RepoOrchestrator interface {
 	UnlockIfAutoEnabled(ctx context.Context) error
 	Unlock(ctx context.Context, output io.Writer) error
+	Exists(ctx context.Context) error
 	Init(ctx context.Context, output io.Writer) error
 	RepoGUID() (string, error)
 	Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)

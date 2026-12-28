@@ -79,6 +79,12 @@ var defaultGcSettings = gcSettingsForType{
 	keepMax: 100,
 }
 
+var pendingInitializeGcSettings = gcSettingsForType{
+	maxAge:  7 * 24 * time.Hour,
+	keepMin: 0,
+	keepMax: 5,
+}
+
 type CollectGarbageTask struct {
 	BaseTask
 	firstRun bool
@@ -199,6 +205,9 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		if !ok {
 			st = defaultGcSettings
 		}
+		if op.RepoGuid == "" && op.GetOperationInitialize() != nil {
+			st = pendingInitializeGcSettings
+		}
 
 		counts[key]++
 		count := counts[key]
@@ -211,7 +220,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		}
 
 		deleted := false
-		if count > st.keepMin || (op.RepoGuid == "" && op.GetOperationInitialize() != nil) {
+		if count > st.keepMin {
 			if st.keepMax > 0 && count > st.keepMax {
 				recordDelete(op, &deletedByMaxCount)
 				deleted = true

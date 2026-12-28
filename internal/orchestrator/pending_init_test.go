@@ -1,0 +1,1101 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/config/migrations"
+	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/logstore"
+	"github.com/garethgeorge/backrest/internal/metric"
+	"github.com/garethgeorge/backrest/internal/oplog"
+	"github.com/garethgeorge/backrest/internal/oplog/memstore"
+	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/internal/resticinstaller"
+	"github.com/garethgeorge/backrest/internal/testutil"
+	"github.com/garethgeorge/backrest/pkg/restic"
+	"google.golang.org/protobuf/proto"
+)
+
+func queuedInitTasks(orch *Orchestrator, repoID string) []stContainer {
+	var out []stContainer
+	for _, c := range orch.taskQueue.GetAll() {
+		if c.Task != nil && c.Task.Type() == tasks.TaskTypeInitialize && (repoID == "" || c.Task.RepoID() == repoID) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestStartupNonBlockingWithOfflinePendingRepos(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	dir := t.TempDir()
+	invokedMarker := filepath.Join(dir, "invoked")
+	fakeRestic := filepath.Join(dir, "restic")
+	script := "#!/bin/sh\necho invoked > \"" + invokedMarker + "\"\nsleep 30\nexit 1\n"
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "nonblock-inst",
+		Repos: []*v1.Repo{
+			{Id: "offline-auto", Uri: "sftp:offline1:/repo", Password: "pw", AutoInitialize: true},
+			{Id: "offline-manual", Uri: "sftp:offline2:/repo", Password: "pw", AutoInitialize: false},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	start := time.Now()
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("NewOrchestrator failed: %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("NewOrchestrator blocked on offline pending repos for %v", elapsed)
+	}
+	if _, err := os.Stat(invokedMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected restic NOT to be invoked during startup, stat err=%v", err)
+	}
+
+	if got := len(queuedInitTasks(orch, "offline-auto")); got != 1 {
+		t.Fatalf("expected 1 queued init task for offline-auto, got %d", got)
+	}
+	if got := len(queuedInitTasks(orch, "offline-manual")); got != 1 {
+		t.Fatalf("expected 1 queued init task for offline-manual, got %d", got)
+	}
+}
+
+func TestPendingInitializeBackoffReusesSingleOpWithErrorAndOutputLogref(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	const wantGUID = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+	dir := t.TempDir()
+	counterFile := filepath.Join(dir, "init_count")
+	initedMarker := filepath.Join(dir, "inited")
+	snapshotsMarker := filepath.Join(dir, "snapshots_called")
+	fakeRestic := filepath.Join(dir, "restic")
+
+	// Fake restic:
+	// - cat config: exit 10 (ErrRepoNotFound) until init succeeds, then print valid JSON with wantGUID.
+	// - init: fail on attempts 1 & 2 with output written to stdout, succeed on attempt 3.
+	// - snapshots: record invocation and return [].
+	script := `#!/bin/sh
+cmd="$1"
+case "$cmd" in
+  cat)
+    if [ -f "` + initedMarker + `" ]; then
+      echo '{"id":"` + wantGUID + `","version":2}'
+      exit 0
+    fi
+    echo "Fatal: unable to open config file: stat /config: no such file or directory" >&2
+    exit 10
+    ;;
+  init)
+    n=0
+    if [ -f "` + counterFile + `" ]; then
+      n=$(cat "` + counterFile + `")
+    fi
+    n=$((n + 1))
+    echo "$n" > "` + counterFile + `"
+    if [ "$n" -lt 3 ]; then
+      echo "transient init output attempt $n"
+      echo "backend unavailable attempt $n" >&2
+      exit 1
+    fi
+    touch "` + initedMarker + `"
+    echo "created restic repository ` + wantGUID + `"
+    exit 0
+    ;;
+  snapshots)
+    echo called > "` + snapshotsMarker + `"
+    echo "[]"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "retry-inst",
+		Repos: []*v1.Repo{
+			{Id: "flaky-repo", Uri: t.TempDir(), Password: "pw", AutoInitialize: true},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	var obsMu sync.Mutex
+	var observedOpIDs = map[int64]bool{}
+	var sawAttempt1, sawAttempt2 bool
+	var retryLogref string
+	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+		obsMu.Lock()
+		defer obsMu.Unlock()
+		for _, op := range ops {
+			if op.GetOperationInitialize() == nil {
+				continue
+			}
+			observedOpIDs[op.Id] = true
+			if strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") &&
+				strings.Contains(op.DisplayMessage, "next retry in 40ms") {
+				sawAttempt1 = true
+				if lr := op.GetOperationInitialize().GetOutputLogref(); lr != "" {
+					retryLogref = lr
+				}
+			}
+			if strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") &&
+				strings.Contains(op.DisplayMessage, "next retry in 80ms") {
+				sawAttempt2 = true
+			}
+		}
+	})
+	opLog.Subscribe(oplog.SelectAll, &sub)
+	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(40*time.Millisecond, 500*time.Millisecond))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	ctx := startTestOrchestrator(t, orch)
+
+	testutil.Try(t, ctx, func() error {
+		r := config.FindRepo(orch.Config(), "flaky-repo")
+		if r == nil || r.Guid != wantGUID {
+			return errors.New("waiting for flaky-repo activation")
+		}
+		if _, err := os.Stat(snapshotsMarker); err != nil {
+			return errors.New("waiting for IndexSnapshots execution after activation")
+		}
+		var succeeded bool
+		if err := opLog.Query(oplog.Query{}.SetRepoGUID(wantGUID), func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil && op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				succeeded = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !succeeded {
+			return errors.New("waiting for OperationInitialize STATUS_SUCCESS")
+		}
+		return nil
+	})
+
+	var allInitOps []*v1.Operation
+	if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+		if op.GetOperationInitialize() != nil {
+			allInitOps = append(allInitOps, op)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(allInitOps) != 1 {
+		t.Fatalf("expected exactly 1 OperationInitialize row reused in-place, got %d", len(allInitOps))
+	}
+
+	obsMu.Lock()
+	gotIDCount := len(observedOpIDs)
+	gotAttempt1 := sawAttempt1
+	gotAttempt2 := sawAttempt2
+	gotRetryLogref := retryLogref
+	obsMu.Unlock()
+
+	if gotIDCount != 1 {
+		t.Fatalf("expected single OperationInitialize ID across all retries, saw %d distinct IDs", gotIDCount)
+	}
+	if !gotAttempt1 || !gotAttempt2 {
+		t.Fatalf("expected exponential backoff attempts 1 (40ms) and 2 (80ms) in DisplayMessage, got attempt1=%v attempt2=%v", gotAttempt1, gotAttempt2)
+	}
+	if gotRetryLogref == "" {
+		t.Fatal("expected failed attempt OutputLogref to be preserved during retry backoff")
+	}
+	rc, err := ls.Open(gotRetryLogref)
+	if err != nil {
+		t.Fatalf("ls.Open(%q): %v", gotRetryLogref, err)
+	}
+	defer rc.Close()
+	out, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "transient init output attempt 1") {
+		t.Fatalf("expected preserved retry log output, got %q", string(out))
+	}
+}
+
+func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("find restic binary: %v", err)
+	}
+	flags := []string{"--no-cache", "--insecure-no-password"}
+
+	t.Run("supersedes default discovery-only task with allowInit=true", func(t *testing.T) {
+		t.Parallel()
+
+		repoDir := t.TempDir()
+		cfg := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "ephemeral-inst",
+			Repos: []*v1.Repo{
+				{Id: "ui-pending", Uri: repoDir, Flags: flags, AutoInitialize: false},
+			},
+			Plans: []*v1.Plan{
+				{
+					Id:       "plan1",
+					Repo:     "ui-pending",
+					Paths:    []string{t.TempDir()},
+					Schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}},
+				},
+			},
+		}
+		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls, withTestInitBackoff(100*time.Millisecond, 500*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := startTestOrchestrator(t, orch)
+
+		// Default task (allowInit=false) must NOT initialize repoDir.
+		testutil.Try(t, ctx, func() error {
+			var sawDisabled bool
+			if err := opLog.Query(oplog.Query{}.SetRepoID("ui-pending"), func(op *v1.Operation) error {
+				if op.GetOperationInitialize() != nil && strings.Contains(op.DisplayMessage, "auto-initialize disabled") {
+					sawDisabled = true
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if !sawDisabled {
+				return errors.New("waiting for discovery-only attempt")
+			}
+			return nil
+		})
+
+		// SchedulePendingInitialize supersedes default task with ephemeral allowInit=true.
+		if err := orch.SchedulePendingInitialize(cfg.Repos[0]); err != nil {
+			t.Fatalf("SchedulePendingInitialize: %v", err)
+		}
+
+		testutil.Try(t, ctx, func() error {
+			r := config.FindRepo(orch.Config(), "ui-pending")
+			if r == nil || r.Guid == "" {
+				return errors.New("waiting for ui-pending initialization via ephemeral task")
+			}
+			if config.FindPlan(orch.Config(), "plan1") == nil {
+				return errors.New("waiting for plan1 activation")
+			}
+			return nil
+		})
+
+		persisted, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := config.FindRepo(persisted, "ui-pending")
+		if saved == nil || saved.Guid == "" || saved.AutoInitialize {
+			t.Fatalf("expected persisted Guid with AutoInitialize=false untouched, got %+v", saved)
+		}
+	})
+
+	t.Run("ephemeral task survives unrelated config edit but falls back to discovery-only on restart", func(t *testing.T) {
+		t.Parallel()
+
+		emptyDir := t.TempDir()
+		activeRepo := makeTestRepo(t, "active1")
+		cfg := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "restart-inst",
+			Repos: []*v1.Repo{
+				activeRepo,
+				{Id: "ui-pending", Uri: emptyDir, Flags: flags, AutoInitialize: false},
+			},
+		}
+		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Queue ephemeral allowInit=true without running orch.Run().
+		if err := orch.SchedulePendingInitialize(cfg.Repos[1]); err != nil {
+			t.Fatalf("SchedulePendingInitialize: %v", err)
+		}
+		inits := queuedInitTasks(orch, "ui-pending")
+		if len(inits) != 1 || inits[0].isDefault {
+			t.Fatalf("expected 1 non-default ephemeral init task, got %d (isDefault=%v)", len(inits), len(inits) > 0 && inits[0].isDefault)
+		}
+		ephemeralOpID := inits[0].Op.GetId()
+
+		// Unrelated config change (adding active2) + clock jump must preserve the ephemeral task
+		// without adding a duplicate default task.
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos = append(c.Repos, makeTestRepo(t, "active2"))
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatalf("RefreshConfig: %v", err)
+		}
+		if err := orch.rescheduleOnClockJump(); err != nil {
+			t.Fatalf("rescheduleOnClockJump: %v", err)
+		}
+		initsAfter := queuedInitTasks(orch, "ui-pending")
+		if len(initsAfter) != 1 || initsAfter[0].isDefault || initsAfter[0].Op.GetId() != ephemeralOpID {
+			t.Fatalf("expected exact same ephemeral init task preserved across unrelated edits, got %d tasks", len(initsAfter))
+		}
+
+		// Simulate restart: new Orchestrator with the same configMgr (AutoInitialize=false).
+		// It must fall back to discovery-only (allowInit=false) and NOT initialize emptyDir.
+		restartedOpLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted, err := NewOrchestrator(resticBin, cfgMgr, restartedOpLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		restartedInits := queuedInitTasks(restarted, "ui-pending")
+		if len(restartedInits) != 1 || !restartedInits[0].isDefault {
+			t.Fatalf("expected 1 default discovery-only init task after restart, got %d", len(restartedInits))
+		}
+
+		ctx := startTestOrchestrator(t, restarted)
+		testutil.Try(t, ctx, func() error {
+			var sawDisabled bool
+			if err := restartedOpLog.Query(oplog.Query{}.SetRepoID("ui-pending"), func(op *v1.Operation) error {
+				if op.GetOperationInitialize() != nil && strings.Contains(op.DisplayMessage, "auto-initialize disabled") {
+					sawDisabled = true
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if !sawDisabled {
+				return errors.New("waiting for discovery-only probe on restart")
+			}
+			return nil
+		})
+
+		r := restic.NewRepo(resticBin, emptyDir, restic.WithFlags(flags...))
+		if err := r.Exists(context.Background()); !errors.Is(err, restic.ErrRepoNotFound) {
+			t.Fatalf("expected emptyDir to remain uninitialized after restart, got %v", err)
+		}
+	})
+}
+
+func TestActiveInitTrackingPreventsDuplicatesAcrossQueueResetsAndConfigEdits(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	const wantGUID = "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"
+	dir := t.TempDir()
+	entered1 := filepath.Join(dir, "entered1")
+	release1 := filepath.Join(dir, "release1")
+	entered2 := filepath.Join(dir, "entered2")
+	release2 := filepath.Join(dir, "release2")
+	badURI := filepath.Join(dir, "bad-uri")
+	goodURI := filepath.Join(dir, "good-uri")
+	fakeRestic := filepath.Join(dir, "restic")
+
+	// Script checks RESTIC_REPOSITORY:
+	// - When pointed at badURI: first call signals entered1 and waits for release1, then exits 1 (transient error).
+	//   Second call signals entered2 and waits for release2, then exits 1.
+	// - When pointed at goodURI: immediately succeeds with wantGUID.
+	script := `#!/bin/sh
+if [ "$1" = "snapshots" ]; then
+  echo "[]"
+  exit 0
+fi
+if [ "$RESTIC_REPOSITORY" = "` + goodURI + `" ]; then
+  echo '{"id":"` + wantGUID + `","version":2}'
+  exit 0
+fi
+if [ ! -f "` + entered1 + `" ]; then
+  touch "` + entered1 + `"
+  while [ ! -f "` + release1 + `" ]; do sleep 0.02; done
+  echo "offline attempt 1" >&2
+  exit 1
+fi
+if [ ! -f "` + entered2 + `" ]; then
+  touch "` + entered2 + `"
+  while [ ! -f "` + release2 + `" ]; do sleep 0.02; done
+  echo "offline attempt 2" >&2
+  exit 1
+fi
+echo "unexpected third bad-uri attempt" >&2
+exit 1
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inflight-inst",
+		Repos: []*v1.Repo{
+			makeTestRepo(t, "other-active"),
+			{Id: "pending-repo", Uri: badURI, Password: "pw", AutoInitialize: false},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialInits := queuedInitTasks(orch, "pending-repo")
+	if len(initialInits) != 1 {
+		t.Fatalf("expected 1 initial init task, got %d", len(initialInits))
+	}
+	firstOpID := initialInits[0].Op.GetId()
+
+	ctx := startTestOrchestrator(t, orch)
+
+	// Wait until attempt 1 is actively in-flight.
+	testutil.Try(t, ctx, func() error {
+		if _, err := os.Stat(entered1); err != nil {
+			return errors.New("waiting for attempt 1 in-flight")
+		}
+		return nil
+	})
+
+	// Trigger clock jump and unrelated config edit while attempt 1 is in-flight.
+	if err := orch.rescheduleOnClockJump(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
+	}
+	if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		c.Repos = append(c.Repos, makeTestRepo(t, "other-active-2"))
+		c.Modno++
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatalf("RefreshConfig: %v", err)
+	}
+
+	// Must NOT have queued a duplicate InitializeTask while attempt 1 is running.
+	if got := len(queuedInitTasks(orch, "pending-repo")); got != 0 {
+		t.Fatalf("expected 0 queued init tasks while attempt 1 is in-flight, got %d", got)
+	}
+
+	// Release attempt 1 -> should retry in-place with the SAME op ID and enter attempt 2.
+	if err := os.WriteFile(release1, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Try(t, ctx, func() error {
+		if _, err := os.Stat(entered2); err != nil {
+			return errors.New("waiting for attempt 2 in-flight")
+		}
+		return nil
+	})
+
+	// Confirm same op ID was reused for attempt 2.
+	var initIDs []int64
+	if err := opLog.Query(oplog.Query{}.SetRepoID("pending-repo"), func(op *v1.Operation) error {
+		if op.GetOperationInitialize() != nil {
+			initIDs = append(initIDs, op.Id)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(initIDs) != 1 || initIDs[0] != firstOpID {
+		t.Fatalf("expected single reused op %d across in-flight reset + retry, got %v", firstOpID, initIDs)
+	}
+
+	// While attempt 2 is in-flight against badURI, edit pending-repo to goodURI!
+	if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		for _, r := range c.Repos {
+			if r.Id == "pending-repo" {
+				r.Uri = goodURI
+			}
+		}
+		c.Modno++
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.RefreshConfig(); err != nil {
+		t.Fatalf("RefreshConfig after URI edit: %v", err)
+	}
+
+	// Still must not queue a duplicate while attempt 2 is in-flight.
+	if got := len(queuedInitTasks(orch, "pending-repo")); got != 0 {
+		t.Fatalf("expected 0 queued init tasks while attempt 2 is in-flight, got %d", got)
+	}
+
+	// Release attempt 2 (fails on stale badURI) -> must NOT retry stale badURI,
+	// and must immediately schedule a fresh InitializeTask for goodURI that succeeds!
+	if err := os.WriteFile(release2, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Try(t, ctx, func() error {
+		r := config.FindRepo(orch.Config(), "pending-repo")
+		if r == nil || r.Guid != wantGUID {
+			return errors.New("waiting for pending-repo to activate on updated goodURI")
+		}
+		return nil
+	})
+
+	// Verify the superseded firstOpID was finalized out of STATUS_PENDING (no zombie pending op).
+	firstOp, err := opLog.Get(firstOpID)
+	if err != nil {
+		t.Fatalf("opLog.Get(firstOpID): %v", err)
+	}
+	if firstOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected stale firstOpID finalized to STATUS_SYSTEM_CANCELLED, got %v", firstOp.Status)
+	}
+	if firstOp.UnixTimeEndMs == 0 {
+		t.Fatalf("expected non-zero UnixTimeEndMs on finalized firstOpID")
+	}
+}
+
+func TestStaleInitTaskCancelledWhenURIChangedOrDeletedMidProbe(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	const wrongGUID = "1111111111111111111111111111111111111111111111111111111111111111"
+	const goodGUID = "2222222222222222222222222222222222222222222222222222222222222222"
+
+	t.Run("URI changed mid-probe cancels stale op without committing wrong GUID", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		enteredWrong := filepath.Join(dir, "entered_wrong")
+		releaseWrong := filepath.Join(dir, "release_wrong")
+		wrongURI := filepath.Join(dir, "wrong-existing")
+		goodURI := filepath.Join(dir, "good-existing")
+		fakeRestic := filepath.Join(dir, "restic")
+
+		script := `#!/bin/sh
+if [ "$1" = "snapshots" ]; then
+  echo "[]"
+  exit 0
+fi
+if [ "$RESTIC_REPOSITORY" = "` + wrongURI + `" ]; then
+  touch "` + enteredWrong + `"
+  while [ ! -f "` + releaseWrong + `" ]; do sleep 0.02; done
+  echo '{"id":"` + wrongGUID + `","version":2}'
+  exit 0
+fi
+if [ "$RESTIC_REPOSITORY" = "` + goodURI + `" ]; then
+  echo '{"id":"` + goodGUID + `","version":2}'
+  exit 0
+fi
+exit 1
+`
+		if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "midprobe-uri-inst",
+			Repos: []*v1.Repo{
+				{Id: "r1", Uri: wrongURI, Password: "pw", AutoInitialize: false},
+			},
+		}
+		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialInits := queuedInitTasks(orch, "r1")
+		if len(initialInits) != 1 {
+			t.Fatalf("expected 1 initial init task, got %d", len(initialInits))
+		}
+		staleOpID := initialInits[0].Op.GetId()
+
+		ctx := startTestOrchestrator(t, orch)
+
+		// Wait until probe against wrongURI is in-flight.
+		testutil.Try(t, ctx, func() error {
+			if _, err := os.Stat(enteredWrong); err != nil {
+				return errors.New("waiting for probe on wrongURI")
+			}
+			return nil
+		})
+
+		// Change URI mid-probe to goodURI.
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos[0].Uri = goodURI
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Release wrongURI probe so it succeeds with wrongGUID.
+		if err := os.WriteFile(releaseWrong, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// r1 must activate with goodGUID (not wrongGUID).
+		testutil.Try(t, ctx, func() error {
+			r := config.FindRepo(orch.Config(), "r1")
+			if r == nil || r.Guid == "" {
+				return errors.New("waiting for r1 activation")
+			}
+			if r.Guid != goodGUID {
+				t.Fatalf("r1 committed wrong GUID %q, want %q", r.Guid, goodGUID)
+			}
+			return nil
+		})
+
+		// Stale op must NOT be STATUS_SUCCESS and no op may have wrongGUID.
+		staleOp, err := opLog.Get(staleOpID)
+		if err != nil {
+			t.Fatalf("opLog.Get(staleOpID): %v", err)
+		}
+		if staleOp.Status == v1.OperationStatus_STATUS_SUCCESS {
+			t.Fatalf("expected stale init op NOT to succeed, got STATUS_SUCCESS (guid=%q)", staleOp.RepoGuid)
+		}
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.RepoGuid == wrongGUID {
+				t.Fatalf("found op %d polluted with uncommitted wrongGUID %q (status=%v)", op.Id, op.RepoGuid, op.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("repo deleted mid-probe cancels stale op with empty GUID", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		entered := filepath.Join(dir, "entered")
+		release := filepath.Join(dir, "release")
+		repoURI := filepath.Join(dir, "deleted-existing")
+		fakeRestic := filepath.Join(dir, "restic")
+
+		script := `#!/bin/sh
+touch "` + entered + `"
+while [ ! -f "` + release + `" ]; do sleep 0.02; done
+echo '{"id":"` + wrongGUID + `","version":2}'
+exit 0
+`
+		if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "midprobe-delete-inst",
+			Repos: []*v1.Repo{
+				{Id: "r1", Uri: repoURI, Password: "pw", AutoInitialize: false},
+			},
+		}
+		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, nil, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialInits := queuedInitTasks(orch, "r1")
+		if len(initialInits) != 1 {
+			t.Fatalf("expected 1 initial init task, got %d", len(initialInits))
+		}
+		staleOpID := initialInits[0].Op.GetId()
+
+		ctx := startTestOrchestrator(t, orch)
+
+		testutil.Try(t, ctx, func() error {
+			if _, err := os.Stat(entered); err != nil {
+				return errors.New("waiting for probe to start")
+			}
+			return nil
+		})
+
+		// Delete r1 mid-probe.
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos = nil
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Release probe so it returns wrongGUID.
+		if err := os.WriteFile(release, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		testutil.Try(t, ctx, func() error {
+			op, err := opLog.Get(staleOpID)
+			if err != nil {
+				return err
+			}
+			if op.Status == v1.OperationStatus_STATUS_INPROGRESS || op.Status == v1.OperationStatus_STATUS_PENDING {
+				return errors.New("waiting for stale op to finish")
+			}
+			if op.Status == v1.OperationStatus_STATUS_SUCCESS {
+				t.Fatalf("expected deleted-repo init op NOT to be STATUS_SUCCESS")
+			}
+			if op.RepoGuid != "" {
+				t.Fatalf("expected empty RepoGuid on cancelled deleted-repo init op, got %q", op.RepoGuid)
+			}
+			return nil
+		})
+
+		if got := len(queuedInitTasks(orch, "r1")); got != 0 {
+			t.Fatalf("expected no init task rescheduled for deleted repo, got %d", got)
+		}
+	})
+}
+
+func TestSchedulePendingInitializeSupersedesInFlightTask(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	const wantGUID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dir := t.TempDir()
+	inFlightMarker := filepath.Join(dir, "in_flight")
+	initedMarker := filepath.Join(dir, "inited")
+	fakeRestic := filepath.Join(dir, "restic")
+
+	// First `cat` call blocks (simulating slow probe on default allowInit=false task) until cancelled.
+	// Subsequent `cat` exits 10 (ErrRepoNotFound) until `init` runs; `init` succeeds; then `cat` returns wantGUID.
+	script := `#!/bin/sh
+case "$1" in
+  cat)
+    if [ -f "` + initedMarker + `" ]; then
+      echo '{"id":"` + wantGUID + `","version":2}'
+      exit 0
+    fi
+    if [ ! -f "` + inFlightMarker + `" ]; then
+      touch "` + inFlightMarker + `"
+      sleep 30
+      exit 1
+    fi
+    exit 10
+    ;;
+  init)
+    touch "` + initedMarker + `"
+    echo "initialized"
+    exit 0
+    ;;
+  snapshots)
+    echo "[]"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "supersede-inflight",
+		Repos: []*v1.Repo{
+			{Id: "repo1", Uri: t.TempDir(), Password: "pw", AutoInitialize: false},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialInits := queuedInitTasks(orch, "repo1")
+	if len(initialInits) != 1 {
+		t.Fatalf("expected 1 initial init task, got %d", len(initialInits))
+	}
+	supersededOpID := initialInits[0].Op.GetId()
+
+	ctx := startTestOrchestrator(t, orch)
+
+	// Wait for default discovery-only task to be in-flight.
+	testutil.Try(t, ctx, func() error {
+		if _, err := os.Stat(inFlightMarker); err != nil {
+			return errors.New("waiting for default task to enter restic")
+		}
+		return nil
+	})
+
+	// Supersede the in-flight default task with ephemeral allowInit=true.
+	// It should cancel the hanging default probe immediately and initialize the repo.
+	if err := orch.SchedulePendingInitialize(cfg.Repos[0]); err != nil {
+		t.Fatalf("SchedulePendingInitialize: %v", err)
+	}
+
+	testutil.Try(t, ctx, func() error {
+		r := config.FindRepo(orch.Config(), "repo1")
+		if r == nil || r.Guid != wantGUID {
+			return errors.New("waiting for ephemeral allowInit=true task to initialize repo1")
+		}
+		return nil
+	})
+
+	supersededOp, err := opLog.Get(supersededOpID)
+	if err != nil {
+		t.Fatalf("opLog.Get(supersededOpID): %v", err)
+	}
+	if supersededOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("expected superseded op status STATUS_SYSTEM_CANCELLED, got %v", supersededOp.Status)
+	}
+	if strings.Contains(supersededOp.DisplayMessage, "cancelled by user request") {
+		t.Fatalf("expected system-cancelled op message not to claim user request, got %q", supersededOp.DisplayMessage)
+	}
+	if !strings.Contains(supersededOp.DisplayMessage, "cancelled by system") {
+		t.Fatalf("expected system-cancelled op message to note system cancellation, got %q", supersededOp.DisplayMessage)
+	}
+}
+
+func TestSyncMetricSeriesRetainsPendingRepoAndPeerPendingRepoSkipsInit(t *testing.T) {
+	// Not t.Parallel() because metric.GetRegistry() is process-global.
+	activeRepo := makeTestRepo(t, "metric-active-repo")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "metric-inst",
+		Repos: []*v1.Repo{
+			activeRepo,
+			{Id: "metric-pending-local", Uri: t.TempDir(), Password: "pw", AutoInitialize: false},
+			{Id: "metric-pending-peer", Uri: "http://peer", OriginInstanceId: "remote-inst", Guid: ""},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch, err := NewOrchestrator("", cfgMgr, opLog, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer repo with empty GUID must NEVER schedule an InitializeTask.
+	if got := len(queuedInitTasks(orch, "metric-pending-local")); got != 1 {
+		t.Fatalf("expected 1 queued init task for metric-pending-local, got %d", got)
+	}
+	if got := len(queuedInitTasks(orch, "metric-pending-peer")); got != 0 {
+		t.Fatalf("expected 0 queued init tasks for peer repo metric-pending-peer, got %d", got)
+	}
+
+	scrapeMetrics := func() string {
+		rec := httptest.NewRecorder()
+		metric.GetRegistry().Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+
+	const pendingSuccessSeries = `backrest_tasks_run_total{plan_id="_system_",repo_id="metric-pending-local",status="success",task_type="initialize"}`
+	if body := scrapeMetrics(); !strings.Contains(body, pendingSuccessSeries) {
+		t.Fatalf("expected initialize metric series for metric-pending-local, got:\n%s", body)
+	}
+	if body := scrapeMetrics(); strings.Contains(body, `repo_id="metric-pending-peer"`) {
+		t.Fatalf("did not expect metric series for peer pending repo, got:\n%s", body)
+	}
+
+	// Record a retrying initialize run and verify an unrelated config edit retains both
+	// the pre-registered and recorded initialize series for metric-pending-local.
+	metric.GetRegistry().RecordTaskRun("metric-pending-local", tasks.PlanForSystemTasks, tasks.TaskTypeInitialize, 0.1, metric.TaskStatusRetrying)
+	const pendingRetryingSeries = `backrest_tasks_run_total{plan_id="_system_",repo_id="metric-pending-local",status="retrying",task_type="initialize"} 1`
+
+	updated := proto.Clone(cfg).(*v1.Config)
+	updated.Plans = []*v1.Plan{makeTestPlan("metric-plan", activeRepo.Id)}
+	updated.Modno++
+	if err := orch.applyConfig(updated); err != nil {
+		t.Fatal(err)
+	}
+	if body := scrapeMetrics(); !strings.Contains(body, pendingSuccessSeries) || !strings.Contains(body, pendingRetryingSeries) {
+		t.Fatalf("expected pending initialize metric series retained across unrelated config edit, got:\n%s", body)
+	}
+
+	// Removing metric-pending-local drops its series.
+	removed := proto.Clone(updated).(*v1.Config)
+	removed.Repos = []*v1.Repo{activeRepo}
+	removed.Modno++
+	if err := orch.applyConfig(removed); err != nil {
+		t.Fatal(err)
+	}
+	if body := scrapeMetrics(); strings.Contains(body, `repo_id="metric-pending-local"`) {
+		t.Fatalf("expected removed pending repo metric series to be deleted")
+	}
+}
+
+func TestCancelPendingInitializeOperation(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	dir := t.TempDir()
+	fakeRestic := filepath.Join(dir, "restic")
+	// Fails quickly so the task enters retry backoff.
+	if err := os.WriteFile(fakeRestic, []byte("#!/bin/sh\necho 'offline' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "cancel-init-inst",
+		Repos: []*v1.Repo{
+			{Id: "cancel-repo", Uri: t.TempDir(), Password: "pw", AutoInitialize: false},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use a long backoff so after attempt 1 it is reliably sitting queued in backoff.
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, nil, withTestInitBackoff(10*time.Second, time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := startTestOrchestrator(t, orch)
+
+	var opID int64
+	testutil.Try(t, ctx, func() error {
+		inits := queuedInitTasks(orch, "cancel-repo")
+		if len(inits) == 1 && inits[0].retryCount >= 1 {
+			opID = inits[0].Op.GetId()
+			return nil
+		}
+		return errors.New("waiting for first retry backoff")
+	})
+
+	if err := orch.CancelOperation(opID, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+		t.Fatalf("CancelOperation: %v", err)
+	}
+	op, err := opLog.Get(opID)
+	if err != nil {
+		t.Fatalf("opLog.Get: %v", err)
+	}
+	if op.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+		t.Fatalf("expected STATUS_USER_CANCELLED, got %v", op.Status)
+	}
+	if got := len(queuedInitTasks(orch, "cancel-repo")); got != 0 {
+		t.Fatalf("expected cancelled pending init task not to respawn, got %d queued", got)
+	}
+}
+
+func TestSchedulePendingInitializeValidation(t *testing.T) {
+	t.Parallel()
+
+	activeRepo := makeTestRepo(t, "active")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "val-inst",
+		Repos:    []*v1.Repo{activeRepo},
+	}
+	orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+
+	if err := orch.SchedulePendingInitialize(nil); err == nil {
+		t.Fatal("expected error for nil repo")
+	}
+	if err := orch.SchedulePendingInitialize(&v1.Repo{Id: "active", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)}); err == nil {
+		t.Fatal("expected error for repo with non-empty guid")
+	}
+	if err := orch.SchedulePendingInitialize(&v1.Repo{Id: "peer", OriginInstanceId: "peer-1"}); err == nil {
+		t.Fatal("expected error for remote repo")
+	}
+}
