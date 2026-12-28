@@ -44,15 +44,14 @@ test.describe('error paths', () => {
 
     await dialog.getByTestId('add-repo-submit').click();
 
-    // internal/api/backresthandler.go AddRepo calls RepoOrchestrator.Init
+    // internal/api/backresthandler.go AddRepo calls EnsureRepoInitialized
     // synchronously, before the repo is appended to config. Against an
-    // already-initialized repo dir with the wrong password, restic's
-    // decrypt/unlock fails, `restic init` then also fails because a config
-    // already exists on disk, and the handler returns
-    // fmt.Errorf("failed to init repo: %w", err) (pkg/restic/restic.go's
-    // errAlreadyInitialized = "repo already initialized"). This rejects the
-    // AddRepo RPC before any config mutation, so the repo is never persisted.
-    await expect(page.getByText(/failed to init repo/i)).toBeVisible({
+    // already-initialized repo dir with the wrong password, the Exists() probe
+    // (`restic cat config`) fails without running Init, and the handler returns
+    // fmt.Errorf("failed to initialize repo %q: %w", newRepo.Id, err). This
+    // rejects the AddRepo RPC before any config mutation, so the repo is never
+    // persisted.
+    await expect(page.getByText(/failed to initialize repo/i)).toBeVisible({
       timeout: 15_000,
     });
 

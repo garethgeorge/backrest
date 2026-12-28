@@ -190,7 +190,7 @@ describe("PlanView", () => {
         }),
       );
     });
-    expect(successSpy).toHaveBeenCalledWith(m.repo_success_unlocked());
+    expect(successSpy).toHaveBeenCalledWith(m.repo_unlock_scheduled());
   });
 
   it("clears error history via the menu with the plan/repo selector", async () => {

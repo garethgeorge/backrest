@@ -26,6 +26,7 @@ var (
 	EnvVarSnapshotCacheListings      = "BACKREST_SNAPSHOT_VIEWER_CACHE_LISTINGS"      // max cached snapshot folder listings per repo (default 512, 0 disables)
 	EnvVarSnapshotCacheDiffs         = "BACKREST_SNAPSHOT_VIEWER_CACHE_DIFFS"         // max cached snapshot diffs per repo (default 32, 0 disables)
 	EnvVarSnapshotPreloadMaxEntries  = "BACKREST_SNAPSHOT_VIEWER_PRELOAD_MAX_ENTRIES" // max files+folders of a snapshot to preload in the background when it is first browsed (default 200000, 0 disables)
+	EnvVarAuthSessionDuration        = "BACKREST_AUTH_SESSION_DURATION"               // how long a login stays valid (default 168h)
 )
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
@@ -181,6 +182,20 @@ func ReadyTimeout() time.Duration {
 		}
 	}
 	return 10 * time.Second // Default to 10 seconds.
+}
+
+const defaultAuthSessionDuration = 7 * 24 * time.Hour
+
+// AuthSessionDuration returns how long a login stays valid. It is set with
+// BACKREST_AUTH_SESSION_DURATION and defaults to 7 days.
+func AuthSessionDuration() time.Duration {
+	if val := os.Getenv(EnvVarAuthSessionDuration); val != "" {
+		if d, err := time.ParseDuration(val); err == nil && d > 0 {
+			return d
+		}
+		zap.S().Warnf("Invalid duration for %s: %q, using default %s", EnvVarAuthSessionDuration, val, defaultAuthSessionDuration)
+	}
+	return defaultAuthSessionDuration
 }
 
 // SnapshotCacheListings returns the maximum number of snapshot folder listings

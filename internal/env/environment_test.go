@@ -4,6 +4,7 @@ import (
 	"flag"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -260,6 +261,37 @@ func TestExternalConfigPathEnv(t *testing.T) {
 			t.Fatalf("ExternalConfigPath() = %q, want /flag/ext.json", got)
 		}
 	})
+}
+
+func TestAuthSessionDuration(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	tests := []struct {
+		name     string
+		env      string
+		want     time.Duration
+		wantWarn bool
+	}{
+		{"unset", "", week, false},
+		{"hours", "720h", 720 * time.Hour, false},
+		{"mixed units", "1h30m", 90 * time.Minute, false},
+		{"zero", "0s", week, true},
+		{"negative", "-5h", week, true},
+		{"no unit", "720", week, true},
+		{"unknown unit", "30d", week, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvVarAuthSessionDuration, tt.env)
+			logs := captureZapWarnings(t)
+
+			if got := AuthSessionDuration(); got != tt.want {
+				t.Errorf("AuthSessionDuration() = %v, want %v", got, tt.want)
+			}
+			if gotWarn := logs.Len() > 0; gotWarn != tt.wantWarn {
+				t.Errorf("warned = %v, want %v", gotWarn, tt.wantWarn)
+			}
+		})
+	}
 }
 
 func TestSnapshotCacheSizes(t *testing.T) {

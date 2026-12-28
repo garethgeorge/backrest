@@ -88,11 +88,21 @@ func withStdOutTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
 }
 
 func withAllTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
+	if writer == nil {
+		return func(cmd *exec.Cmd, opts *outputOpts) {}
+	}
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		sw := &ioutil.SynchronizedWriter{W: writer}
 		opts.stdErrWriters = append(opts.stdErrWriters, sw)
 		opts.stdOutWriters = append(opts.stdOutWriters, sw)
 	}
+}
+
+func (r *Repo) resolveOutput(opts ...GenericOption) io.Writer {
+	opt := &GenericOpts{}
+	resolveOpts(opt, r.opts)
+	resolveOpts(opt, opts)
+	return opt.output
 }
 
 func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *outputOpts) {
@@ -241,7 +251,7 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 	cmd := r.commandWithContext(ctx, []string{"init", "--json"}, opts...)
 	output := bytes.NewBuffer(nil)
 	errorCollector := errorMessageCollector{}
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 
 	if err := cmd.Run(); err != nil {
 		combined := output.String()
@@ -555,7 +565,7 @@ func (r *Repo) ListRecursive(ctx context.Context, snapshot string, path string, 
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
 	errorCollector := errorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"unlock"}, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withAllTo(&errorCollector), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
@@ -638,6 +648,7 @@ type GenericOpts struct {
 	extraArgs []string
 	extraEnv  []string
 	prefixCmd []string
+	output    io.Writer
 }
 
 func resolveOpts(opt *GenericOpts, opts []GenericOption) {
@@ -670,7 +681,19 @@ func (o GenericOpts) PrefixCmd() []string {
 	return slices.Clone(o.prefixCmd)
 }
 
+// Output returns the optional combined stdout/stderr output writer configured via GenericOptions.
+func (o GenericOpts) Output() io.Writer {
+	return o.output
+}
+
 type GenericOption func(opts *GenericOpts)
+
+// WithOutput configures a writer to receive combined stdout/stderr output for supported commands.
+func WithOutput(w io.Writer) GenericOption {
+	return func(opts *GenericOpts) {
+		opts.output = w
+	}
+}
 
 func WithFlags(flags ...string) GenericOption {
 	return func(opts *GenericOpts) {
