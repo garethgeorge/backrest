@@ -162,7 +162,7 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	if err := rorch.Exists(ctx); !errors.Is(err, restic.ErrRepoNotFound) {
 		t.Fatalf("Exists() before Init = %v, want ErrRepoNotFound", err)
 	}
-	if err := rorch.Init(ctx); err != nil {
+	if err := rorch.Init(ctx, nil); err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
 	if err := rorch.Exists(ctx); err != nil {
@@ -177,8 +177,12 @@ func TestRepoOrchestrator_RusticLifecycle(t *testing.T) {
 	if err := rorch.UnlockIfAutoEnabled(ctx); err != nil {
 		t.Fatalf("UnlockIfAutoEnabled() error = %v", err)
 	}
-	if err := rorch.Unlock(ctx); err != nil {
+	var unlockOut bytes.Buffer
+	if err := rorch.Unlock(ctx, &unlockOut); err != nil {
 		t.Fatalf("Unlock() error = %v", err)
+	}
+	if !strings.Contains(unlockOut.String(), "lock-free") {
+		t.Fatalf("expected rustic Unlock() output to mention lock-free, got %q", unlockOut.String())
 	}
 
 	plan := &v1.Plan{
@@ -355,7 +359,7 @@ func TestRepoOrchestrator_RusticNegatedExcludes(t *testing.T) {
 				t.Fatalf("NewRepoOrchestratorWithEngine() error = %v", err)
 			}
 			ctx := context.Background()
-			if err := rorch.Init(ctx); err != nil {
+			if err := rorch.Init(ctx, nil); err != nil {
 				t.Fatalf("Init() error = %v", err)
 			}
 

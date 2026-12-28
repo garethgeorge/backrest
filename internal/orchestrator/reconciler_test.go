@@ -14,25 +14,6 @@ import (
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
-type fakeRepoProber struct {
-	existsErr error
-	initErr   error
-	guid      string
-	guidErr   error
-	onExists  func()
-}
-
-func (f *fakeRepoProber) Exists(_ context.Context) error {
-	if f.onExists != nil {
-		f.onExists()
-	}
-	return f.existsErr
-}
-
-func (f *fakeRepoProber) Init(_ context.Context) error { return f.initErr }
-
-func (f *fakeRepoProber) RepoGUID() (string, error) { return f.guid, f.guidErr }
-
 func TestWithoutPendingRepos(t *testing.T) {
 	t.Parallel()
 
@@ -157,7 +138,7 @@ func TestRepoReconcilerReconcileEdgeCases(t *testing.T) {
 	cases := []struct {
 		name            string
 		repo            *v1.Repo
-		prober          func(cfgMgr *config.ConfigManager) *fakeRepoProber
+		ensureInit      func(cfgMgr *config.ConfigManager) ensureRepoInitializedFn
 		wantErrSubstr   string
 		wantHasPending  bool
 		wantNewlyActive int
@@ -165,47 +146,41 @@ func TestRepoReconcilerReconcileEdgeCases(t *testing.T) {
 		{
 			name: "skips stale guid commit if repo uri changed during probe",
 			repo: &v1.Repo{Id: "moving", Uri: "/tmp/old-uri"},
-			prober: func(cfgMgr *config.ConfigManager) *fakeRepoProber {
-				return &fakeRepoProber{
-					guid: strings.Repeat("c", 64),
-					onExists: func() {
-						_ = cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
-							c.Repos[0].Uri = "/tmp/new-uri"
-							return c, nil
-						})
-					},
+			ensureInit: func(cfgMgr *config.ConfigManager) ensureRepoInitializedFn {
+				return func(_ context.Context, _ *v1.Repo, _ bool) (string, error) {
+					_ = cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+						c.Repos[0].Uri = "/tmp/new-uri"
+						return c, nil
+					})
+					return strings.Repeat("c", 64), nil
 				}
 			},
 			wantHasPending:  false,
 			wantNewlyActive: 0,
 		},
 		{
-			name: "RepoGUID failure after Exists keeps repo pending",
-			repo: &v1.Repo{Id: "r1", Uri: "/tmp/r1"},
-			prober: func(*config.ConfigManager) *fakeRepoProber {
-				return &fakeRepoProber{guidErr: errors.New("corrupt config")}
-			},
-			wantErrSubstr:   "corrupt config",
-			wantHasPending:  true,
-			wantNewlyActive: 0,
-		},
-		{
-			name: "Init failure on AutoInitialize keeps repo pending",
+			name: "ensureInit failure keeps repo pending",
 			repo: &v1.Repo{Id: "r1", Uri: "/tmp/r1", AutoInitialize: true},
-			prober: func(*config.ConfigManager) *fakeRepoProber {
-				return &fakeRepoProber{existsErr: restic.ErrRepoNotFound, initErr: errors.New("disk full")}
+			ensureInit: func(*config.ConfigManager) ensureRepoInitializedFn {
+				return func(_ context.Context, _ *v1.Repo, _ bool) (string, error) {
+					return "", errors.New("disk full")
+				}
 			},
 			wantErrSubstr:   "disk full",
 			wantHasPending:  true,
 			wantNewlyActive: 0,
 		},
 		{
-			name: "RepoGUID failure after Init keeps repo pending",
-			repo: &v1.Repo{Id: "r1", Uri: "/tmp/r1", AutoInitialize: true},
-			prober: func(*config.ConfigManager) *fakeRepoProber {
-				return &fakeRepoProber{existsErr: restic.ErrRepoNotFound, guidErr: errors.New("guid unreadable")}
+			name: "ErrRepoNotFound with autoInitialize false keeps repo pending without error",
+			repo: &v1.Repo{Id: "r1", Uri: "/tmp/r1", AutoInitialize: false},
+			ensureInit: func(*config.ConfigManager) ensureRepoInitializedFn {
+				return func(_ context.Context, _ *v1.Repo, allowInit bool) (string, error) {
+					if allowInit {
+						return "", errors.New("unexpected allowInit=true")
+					}
+					return "", restic.ErrRepoNotFound
+				}
 			},
-			wantErrSubstr:   "guid unreadable",
 			wantHasPending:  true,
 			wantNewlyActive: 0,
 		},
@@ -223,10 +198,7 @@ func TestRepoReconcilerReconcileEdgeCases(t *testing.T) {
 					},
 				},
 			}
-			p := tc.prober(cfgMgr)
-			rec := newRepoReconciler(cfgMgr, func(_ *v1.Config, _ *v1.Repo) (repoProber, error) {
-				return p, nil
-			}, nil)
+			rec := newRepoReconciler(cfgMgr, tc.ensureInit(cfgMgr), nil)
 
 			hasPending, newlyActive, err := rec.Reconcile(context.Background())
 			if tc.wantErrSubstr != "" {
@@ -268,9 +240,9 @@ func TestRepoReconcilerWatch(t *testing.T) {
 			},
 		}
 		var calls atomic.Int32
-		rec := newRepoReconciler(cfgMgr, func(_ *v1.Config, _ *v1.Repo) (repoProber, error) {
+		rec := newRepoReconciler(cfgMgr, func(_ context.Context, _ *v1.Repo, _ bool) (string, error) {
 			calls.Add(1)
-			return &fakeRepoProber{}, nil
+			return "", nil
 		}, nil)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -296,13 +268,13 @@ func TestRepoReconcilerWatch(t *testing.T) {
 		firstDone := make(chan struct{})
 		activated := make(chan []*v1.Repo, 1)
 		var probeCount atomic.Int32
-		rec := newRepoReconciler(cfgMgr, func(_ *v1.Config, rp *v1.Repo) (repoProber, error) {
+		rec := newRepoReconciler(cfgMgr, func(_ context.Context, _ *v1.Repo, _ bool) (string, error) {
 			n := probeCount.Add(1)
 			if n == 1 {
 				defer close(firstDone)
-				return &fakeRepoProber{existsErr: errors.New("unreachable")}, nil
+				return "", errors.New("unreachable")
 			}
-			return &fakeRepoProber{guid: strings.Repeat("d", 64)}, nil
+			return strings.Repeat("d", 64), nil
 		}, func(repos []*v1.Repo) {
 			activated <- repos
 		})

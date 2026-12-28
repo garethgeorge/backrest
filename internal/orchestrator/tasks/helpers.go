@@ -124,23 +124,15 @@ func runRepoLogrefTask(ctx context.Context, runner TaskRunner, spec repoLogrefTa
 		return notifyError(fmt.Errorf("auto unlock repo %q: %w", spec.task.RepoID(), err))
 	}
 
-	liveID, writer, err := runner.LogrefWriter()
-	if err != nil {
-		return notifyError(fmt.Errorf("create logref writer: %w", err))
-	}
-	defer writer.Close()
-	spec.attachLogref(spec.op, liveID)
-
-	if err := runner.UpdateOperation(spec.op); err != nil {
-		return notifyError(fmt.Errorf("update operation: %w", err))
-	}
-
-	if err := spec.exec(repo, writer); err != nil {
-		return notifyError(fmt.Errorf("%s: %w", spec.label, err))
-	}
-
-	if err := writer.Close(); err != nil {
-		return notifyError(fmt.Errorf("close logref writer: %w", err))
+	if err := runWithOutputLogref(runner, spec.op, func(liveID string) {
+		spec.attachLogref(spec.op, liveID)
+	}, func(writer io.Writer) error {
+		if err := spec.exec(repo, writer); err != nil {
+			return fmt.Errorf("%s: %w", spec.label, err)
+		}
+		return nil
+	}); err != nil {
+		return notifyError(err)
 	}
 
 	if spec.postSuccess != nil {

@@ -33,7 +33,11 @@ func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tas
 	nextRun.Task = t
 
 	if nextRun.Op != nil {
-		nextRun.Op.InstanceId = o.InstanceID()
+		cfg, err := o.effectiveConfig()
+		if err != nil {
+			return tasks.NeverScheduledTask, fmt.Errorf("get config for task %q: %w", t.Name(), err)
+		}
+		nextRun.Op.InstanceId = cfg.GetInstance()
 		nextRun.Op.PlanId = t.PlanID()
 		nextRun.Op.RepoId = t.Repo().GetId()
 		nextRun.Op.RepoGuid = t.Repo().GetGuid()

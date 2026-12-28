@@ -20,6 +20,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/queue"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
@@ -134,9 +135,7 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 			opt(o)
 		}
 	}
-	o.reconciler = newRepoReconciler(cfgMgr, func(cfg *v1.Config, rp *v1.Repo) (repoProber, error) {
-		return o.NewRepoOrchestrator(cfg, rp)
-	}, func(newlyActive []*v1.Repo) {
+	o.reconciler = newRepoReconciler(cfgMgr, o.EnsureRepoInitialized, func(newlyActive []*v1.Repo) {
 		if refreshErr := o.RefreshConfig(); refreshErr != nil {
 			zap.L().Error("orchestrator failed to refresh config after repo reconciliation", zap.Error(refreshErr))
 		}
@@ -145,17 +144,18 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 
 	// Scrub incomplete operations left over from a prior run.
 	var incompleteRepos []string
+	var hasEmptyGuidInitOp bool
 	if log != nil { // oplog may be nil for testing.
 		var err error
-		incompleteRepos, err = scrubIncompleteOps(log)
+		incompleteRepos, hasEmptyGuidInitOp, err = scrubIncompleteOps(log)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	// Discover GUIDs for existing repos, initialize any pending AutoInitialize
-	// repos, and verify pending URI migrations. Unreachable or uninitialized repos
-	// stay pending and are retried in the background by reconciler.Watch.
+	// Discover GUIDs for existing repos and initialize any pending AutoInitialize
+	// repos. Unreachable or uninitialized repos stay pending and are retried in
+	// the background by reconciler.Watch.
 	_, resolvedStartup, err := o.reconciler.Reconcile(context.Background())
 	if err != nil {
 		zap.L().Error("failed to reconcile some repos on startup, will retry in background", zap.Error(err))
@@ -168,6 +168,9 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 	if err := o.applyConfig(cfg); err != nil {
 		return nil, fmt.Errorf("apply initial config: %w", err)
 	}
+	if hasEmptyGuidInitOp {
+		o.backfillInitializeOpGUID(cfg.GetInstance(), cfg.Repos)
+	}
 	o.scheduleUnlockForRepos(incompleteRepos)
 	o.scheduleSnapshotIndexForRepos(resolvedStartup)
 
@@ -175,15 +178,19 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 	return o, nil
 }
 
-func scrubIncompleteOps(log *oplog.OpLog) ([]string, error) {
+func scrubIncompleteOps(log *oplog.OpLog) ([]string, bool, error) {
 	var incompleteRepos []string
 	var incompleteOps []*v1.Operation
 	var toDelete []int64
+	var hasEmptyGuidInitOp bool
 
 	startTime := time.Now()
 	zap.S().Info("scrubbing operation log for incomplete operations")
 
 	if err := log.Query(oplog.SelectAll, func(op *v1.Operation) error {
+		if op.RepoGuid == "" && op.GetOperationInitialize() != nil {
+			hasEmptyGuidInitOp = true
+		}
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED || op.Status == v1.OperationStatus_STATUS_USER_CANCELLED || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
 			toDelete = append(toDelete, op.Id)
 		} else if op.Status == v1.OperationStatus_STATUS_INPROGRESS {
@@ -194,7 +201,7 @@ func scrubIncompleteOps(log *oplog.OpLog) ([]string, error) {
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("scan oplog: %w", err)
+		return nil, false, fmt.Errorf("scan oplog: %w", err)
 	}
 
 	for _, op := range incompleteOps {
@@ -202,12 +209,12 @@ func scrubIncompleteOps(log *oplog.OpLog) ([]string, error) {
 		op.DisplayMessage = "Operation was incomplete when orchestrator was restarted."
 		op.UnixTimeEndMs = op.UnixTimeStartMs
 		if err := log.Update(op); err != nil {
-			return nil, fmt.Errorf("update incomplete operation: %w", err)
+			return nil, false, fmt.Errorf("update incomplete operation: %w", err)
 		}
 	}
 
 	if err := log.Delete(toDelete...); err != nil {
-		return nil, fmt.Errorf("delete incomplete operations: %w", err)
+		return nil, false, fmt.Errorf("delete incomplete operations: %w", err)
 	}
 
 	zap.L().Info("scrubbed operation log for incomplete operations",
@@ -215,7 +222,7 @@ func scrubIncompleteOps(log *oplog.OpLog) ([]string, error) {
 		zap.Int("incomplete_ops", len(incompleteOps)),
 		zap.Int("incomplete_repos", len(incompleteRepos)),
 		zap.Int("deleted_ops", len(toDelete)))
-	return incompleteRepos, nil
+	return incompleteRepos, hasEmptyGuidInitOp, nil
 }
 
 // Engines returns the orchestrator's EngineRegistry.
@@ -239,13 +246,19 @@ func (o *Orchestrator) NewRepoOrchestrator(cfg *v1.Config, repoProto *v1.Repo) (
 
 // scheduleUnlockForRepos queues the unlock ahead of every other task, so that none runs into a stale lock.
 func (o *Orchestrator) scheduleUnlockForRepos(repoIDs []string) {
+	if o.OpLog == nil || len(repoIDs) == 0 {
+		return
+	}
 	for _, repoID := range repoIDs {
 		r, err := o.GetRepo(repoID)
 		if err != nil {
 			zap.L().Warn("repo not found for incomplete operation. Possibly just deleted.", zap.String("repo", repoID))
 			continue
 		}
-		if _, err := o.ScheduleTask(tasks.NewOneoffUnlockTask(r, o.curTime()), tasks.TaskPriorityUnlock); err != nil {
+		if repo.EngineFromProto(r) == repo.EngineRustic {
+			continue
+		}
+		if _, err := o.ScheduleTask(tasks.NewOneoffUnlockTask(r, o.curTime()), tasks.TaskPriorityUnlock); err != nil && !errors.Is(err, ErrOrchestratorStopped) {
 			zap.L().Error("failed to schedule unlock for repo", zap.String("repo", repoID), zap.Error(err))
 		}
 	}
@@ -263,6 +276,157 @@ func (o *Orchestrator) scheduleSnapshotIndexForRepos(repos []*v1.Repo) {
 			zap.L().Warn("failed to schedule snapshot index for reconciled repo", zap.String("repo", r.Id), zap.Error(err))
 		}
 	}
+}
+
+func (o *Orchestrator) effectiveConfig() (*v1.Config, error) {
+	if cfg := o.Config(); cfg != nil {
+		return cfg, nil
+	}
+	if o.configMgr != nil {
+		return o.configMgr.Get()
+	}
+	return nil, errors.New("config is nil")
+}
+
+// backfillInitializeOpGUID attaches the newly active repo GUID to any
+// empty-GUID OperationInitialize records for the same (instanceID, repoID).
+func (o *Orchestrator) backfillInitializeOpGUID(instanceID string, repos []*v1.Repo) {
+	if o.OpLog == nil || len(repos) == 0 {
+		return
+	}
+	guids := make(map[string]string, len(repos))
+	for _, r := range repos {
+		if r.GetId() != "" && r.GetGuid() != "" {
+			guids[r.GetId()] = r.GetGuid()
+		}
+	}
+	if len(guids) == 0 {
+		return
+	}
+	q := oplog.Query{}.SetInstanceID(instanceID).SetRepoGUID("")
+	if err := o.OpLog.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
+		if op.GetOperationInitialize() != nil {
+			if guid, ok := guids[op.RepoId]; ok {
+				op.RepoGuid = guid
+				return op, nil
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		zap.L().Warn("failed to backfill repo guid on initialize operations", zap.Error(err))
+	}
+}
+
+type repoGUIDChange struct {
+	repoID  string
+	oldGUID string
+	newGUID string
+}
+
+// migrateRepoOpGUIDs rewrites historical operations for repos whose GUID
+// changed (e.g. migrating a legacy sha256(id) placeholder GUID to the real
+// restic GUID) so all operations for (instanceID, repoID) reference newGUID.
+func (o *Orchestrator) migrateRepoOpGUIDs(instanceID string, changes []repoGUIDChange) {
+	if o.OpLog == nil || len(changes) == 0 {
+		return
+	}
+	for _, ch := range changes {
+		if ch.repoID == "" || ch.newGUID == "" || ch.oldGUID == ch.newGUID {
+			continue
+		}
+		migratedCount := 0
+		repoID := ch.repoID
+		q := oplog.Query{}.SetInstanceID(instanceID)
+		q.DeprecatedRepoID = &repoID
+		if err := o.OpLog.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
+			if op.RepoGuid == ch.newGUID {
+				return nil, nil
+			}
+			op.RepoGuid = ch.newGUID
+			migratedCount++
+			return op, nil
+		}); err != nil {
+			zap.L().Warn("failed to migrate repo guid in oplog",
+				zap.String("repo", ch.repoID),
+				zap.String("old_guid", ch.oldGUID),
+				zap.String("new_guid", ch.newGUID),
+				zap.Error(err))
+			continue
+		}
+		zap.S().Infof("updated GUID for repo %q from %q to %q, migrated %d operations to reference the new GUID", ch.repoID, ch.oldGUID, ch.newGUID, migratedCount)
+	}
+}
+
+// EnsureRepoInitialized probes r at its configured URI (via `cat config`) and
+// returns its repository GUID. If a repository already exists there, no
+// OperationInitialize is recorded. If no repository exists (restic.ErrRepoNotFound):
+//   - when allowInit is false, it returns the restic.ErrRepoNotFound error;
+//   - when allowInit is true, it initializes the repository (recording an
+//     OperationInitialize in the oplog when configured) and returns its new GUID.
+//
+// During startup and background reconciliation (reconciler.Reconcile), this is
+// only called for pending repos that do not yet have a GUID (r.Guid == "").
+// AddRepo also calls it on interactive saves/edits to validate credentials and
+// URI before writing config.
+func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, allowInit bool) (string, error) {
+	cfg, err := o.effectiveConfig()
+	if err != nil {
+		return "", fmt.Errorf("get config: %w", err)
+	}
+	rorch, err := o.NewRepoOrchestrator(cfg, r)
+	if err != nil {
+		return "", fmt.Errorf("configure repo %q: %w", r.GetId(), err)
+	}
+
+	existsErr := rorch.Exists(ctx)
+	if existsErr == nil {
+		guid, err := rorch.RepoGUID()
+		if err != nil {
+			return "", fmt.Errorf("get repo %q guid: %w", r.GetId(), err)
+		}
+		return guid, nil
+	}
+
+	if errors.Is(existsErr, restic.ErrRepoNotFound) {
+		if !allowInit {
+			return "", existsErr
+		}
+		return o.InitializeRepo(ctx, r)
+	}
+
+	return "", existsErr
+}
+
+// InitializeRepo initializes repository r, recording an OperationInitialize in the
+// oplog when configured, and returns the resulting repository GUID.
+func (o *Orchestrator) InitializeRepo(ctx context.Context, r *v1.Repo) (string, error) {
+	if o.OpLog != nil {
+		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, o.curTime()), tasks.TaskPriorityInteractive, o.curTime())
+		if err != nil {
+			return "", fmt.Errorf("create initialize task for repo %q: %w", r.GetId(), err)
+		}
+		if err := o.RunTask(ctx, st); err != nil {
+			return "", err
+		}
+		return st.Op.RepoGuid, nil
+	}
+
+	cfg, err := o.effectiveConfig()
+	if err != nil {
+		return "", fmt.Errorf("get config: %w", err)
+	}
+	rorch, err := o.NewRepoOrchestrator(cfg, r)
+	if err != nil {
+		return "", fmt.Errorf("configure repo %q: %w", r.GetId(), err)
+	}
+	if err := rorch.Init(ctx, nil); err != nil {
+		return "", fmt.Errorf("initialize repo %q: %w", r.GetId(), err)
+	}
+	guid, err := rorch.RepoGUID()
+	if err != nil {
+		return "", fmt.Errorf("get repo %q guid: %w", r.GetId(), err)
+	}
+	return guid, nil
 }
 
 func (o *Orchestrator) curTime() time.Time {
@@ -337,6 +501,23 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (bool,
 	}
 
 	o.mu.Lock()
+	prevCfg := o.config
+	var newlyActive []*v1.Repo
+	var guidChanged []repoGUIDChange
+	if prevCfg != nil {
+		for _, r := range clonedCfg.Repos {
+			prev := config.FindRepo(prevCfg, r.Id)
+			if prev == nil {
+				newlyActive = append(newlyActive, r)
+			} else if prev.Guid != "" && prev.Guid != r.Guid {
+				guidChanged = append(guidChanged, repoGUIDChange{
+					repoID:  r.Id,
+					oldGUID: prev.Guid,
+					newGUID: r.Guid,
+				})
+			}
+		}
+	}
 	o.config = clonedCfg
 	o.repoOrchestrators = make(map[string]*repo.RepoOrchestrator)
 	beforePaused := len(o.pausedPlans)
@@ -349,6 +530,8 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (bool,
 	prunedPaused := len(o.pausedPlans) != beforePaused
 	o.mu.Unlock()
 
+	o.migrateRepoOpGUIDs(clonedCfg.GetInstance(), guidChanged)
+	o.backfillInitializeOpGUID(clonedCfg.GetInstance(), newlyActive)
 	o.reconcileManagedLocked(specs)
 	if o.OpLog == nil {
 		o.schedMu.Unlock()
@@ -503,6 +686,7 @@ func (o *Orchestrator) watchForClockJumps(ctx context.Context) {
 		}
 	}
 }
+
 
 func (o *Orchestrator) Config() *v1.Config {
 	o.mu.Lock()

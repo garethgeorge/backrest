@@ -726,6 +726,8 @@ func TestBuiltinOneoffTasksPreservedAcrossScheduleDefaultTasks(t *testing.T) {
 		{"force_forget", tasks.NewScheduledForgetTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityForget},
 		{"force_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityStats},
 		{"followup_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, false), tasks.TaskPriorityStats},
+		{"oneoff_unlock", tasks.NewOneoffUnlockTask(repo1, now), tasks.TaskPriorityUnlock},
+		{"oneoff_initialize", tasks.NewOneoffInitializeTask(repo1, now), tasks.TaskPriorityInteractive},
 	}
 
 	var cbCount atomic.Int32

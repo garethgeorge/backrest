@@ -1510,3 +1510,231 @@ func copyDirForTest(src, dst string) error {
 		return os.WriteFile(target, data, info.Mode())
 	})
 }
+
+func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
+	t.Parallel()
+
+	resticBin, err := resticinstaller.FindOrInstallResticBinary()
+	if err != nil {
+		t.Fatalf("failed to find or install restic binary: %v", err)
+	}
+
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	t.Run("success records OperationInitialize with guid and output logref", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-ok", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+		wantGUID := config.FindRepo(orch.Config(), "repo-ok").GetGuid()
+		if wantGUID == "" {
+			t.Fatal("expected initialized repo guid")
+		}
+
+		var initOps []*v1.Operation
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil {
+				initOps = append(initOps, op)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(initOps) != 1 {
+			t.Fatalf("expected 1 OperationInitialize, got %d", len(initOps))
+		}
+		op := initOps[0]
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			t.Fatalf("expected STATUS_SUCCESS, got %v (msg=%q)", op.Status, op.DisplayMessage)
+		}
+		if op.RepoGuid != wantGUID {
+			t.Fatalf("expected RepoGuid %q, got %q", wantGUID, op.RepoGuid)
+		}
+		logref := op.GetOperationInitialize().GetOutputLogref()
+		if logref == "" {
+			t.Fatal("expected OutputLogref to be populated")
+		}
+		rc, err := ls.Open(logref)
+		if err != nil {
+			t.Fatalf("ls.Open(%q): %v", logref, err)
+		}
+		defer rc.Close()
+		out, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("io.ReadAll: %v", err)
+		}
+		if len(out) == 0 {
+			t.Fatal("expected initialize output log to be non-empty")
+		}
+	})
+
+	t.Run("failure records empty guid and subsequent reconcile backfills it", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-recover", Uri: "nosuchbackend:repo", Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+
+		// Record a failed auto-init attempt directly (since nosuchbackend:repo fails probe before init).
+		if _, err := orch.InitializeRepo(context.Background(), &v1.Repo{
+			Id:             "repo-recover",
+			Uri:            filepath.Join(t.TempDir(), "missing-parent", "child"),
+			Flags:          []string{`--broken "unclosed`},
+			AutoInitialize: true,
+		}); err == nil {
+			t.Fatal("expected failed InitializeRepo")
+		}
+
+		var failedID int64
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationInitialize() != nil {
+				failedID = op.Id
+				if op.Status != v1.OperationStatus_STATUS_ERROR {
+					t.Fatalf("expected STATUS_ERROR, got %v", op.Status)
+				}
+				if op.RepoGuid != "" {
+					t.Fatalf("expected empty RepoGuid on failed init, got %q", op.RepoGuid)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if failedID == 0 {
+			t.Fatal("expected failed OperationInitialize in oplog")
+		}
+
+		reachableDir := t.TempDir()
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos[0].Uri = reachableDir
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		hasPending, newlyActive, err := orch.reconciler.Reconcile(context.Background())
+		if err != nil {
+			t.Fatalf("reconciler.Reconcile: %v", err)
+		}
+		if hasPending || len(newlyActive) != 1 {
+			t.Fatalf("expected resolved repo, got hasPending=%v newlyActive=%d", hasPending, len(newlyActive))
+		}
+		wantGUID := newlyActive[0].Guid
+		if wantGUID == "" {
+			t.Fatal("expected newlyActive repo guid")
+		}
+
+		// RefreshConfig applies the committed config and backfills empty-GUID init ops.
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatalf("RefreshConfig: %v", err)
+		}
+
+		backfilled, err := opLog.Get(failedID)
+		if err != nil {
+			t.Fatalf("opLog.Get(failedID): %v", err)
+		}
+		if backfilled.RepoGuid != wantGUID {
+			t.Fatalf("expected failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
+		}
+	})
+
+	t.Run("startup scan backfills pre-existing empty-guid failed init op", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Instance: "test-instance",
+					Repos: []*v1.Repo{
+						{Id: "repo-restart", Uri: t.TempDir(), Flags: flags, AutoInitialize: true},
+					},
+				},
+			},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorFailed := &v1.Operation{
+			InstanceId:      "test-instance",
+			RepoId:          "repo-restart",
+			RepoGuid:        "",
+			PlanId:          tasks.PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: time.Now().Add(-time.Minute).UnixMilli(),
+			UnixTimeEndMs:   time.Now().Add(-time.Minute).UnixMilli(),
+			Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+		}
+		if err := opLog.Add(priorFailed); err != nil {
+			t.Fatalf("opLog.Add(priorFailed): %v", err)
+		}
+		ls, err := logstore.NewLogStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ls.Close() })
+
+		orch, err := NewOrchestrator(resticBin, cfgMgr, opLog, ls)
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+		wantGUID := config.FindRepo(orch.Config(), "repo-restart").GetGuid()
+		if wantGUID == "" {
+			t.Fatal("expected initialized repo guid")
+		}
+
+		backfilled, err := opLog.Get(priorFailed.Id)
+		if err != nil {
+			t.Fatalf("opLog.Get(priorFailed): %v", err)
+		}
+		if backfilled.RepoGuid != wantGUID {
+			t.Fatalf("expected pre-existing failed init op RepoGuid backfilled to %q, got %q", wantGUID, backfilled.RepoGuid)
+		}
+	})
+}

@@ -22,18 +22,14 @@ const (
 	defaultReconcileMaxBackoff     = 15 * time.Minute
 )
 
-type repoProber interface {
-	Exists(ctx context.Context) error
-	Init(ctx context.Context) error
-	RepoGUID() (string, error)
-}
+type ensureRepoInitializedFn func(ctx context.Context, r *v1.Repo, allowInit bool) (string, error)
 
 // repoReconciler discovers GUIDs for existing pending repos, initializes pending
 // AutoInitialize repos, and retries unreachable repos in the background.
 type repoReconciler struct {
 	mu               sync.Mutex
 	configMgr        *config.ConfigManager
-	newRepoProber    func(*v1.Config, *v1.Repo) (repoProber, error)
+	ensureInit       ensureRepoInitializedFn
 	onReposActivated func([]*v1.Repo)
 	initialBackoff   time.Duration
 	maxBackoff       time.Duration
@@ -42,12 +38,12 @@ type repoReconciler struct {
 
 func newRepoReconciler(
 	cfgMgr *config.ConfigManager,
-	newRepoProber func(*v1.Config, *v1.Repo) (repoProber, error),
+	ensureInit ensureRepoInitializedFn,
 	onReposActivated func([]*v1.Repo),
 ) *repoReconciler {
 	return &repoReconciler{
 		configMgr:        cfgMgr,
-		newRepoProber:    newRepoProber,
+		ensureInit:       ensureInit,
 		onReposActivated: onReposActivated,
 		initialBackoff:   defaultReconcileInitialBackoff,
 		maxBackoff:       defaultReconcileMaxBackoff,
@@ -91,58 +87,21 @@ func (r *repoReconciler) Reconcile(ctx context.Context) (hasPending bool, newlyA
 			continue
 		}
 
-		rorch, err := r.newRepoProber(cfg, rp)
+		attemptCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
+		guid, err := r.ensureInit(attemptCtx, rp, rp.AutoInitialize)
+		cancel()
 		if err != nil {
-			fullErr = multierr.Append(fullErr, fmt.Errorf("configure pending repo %q: %w", rp.Id, err))
+			if errors.Is(err, restic.ErrRepoNotFound) && !rp.AutoInitialize {
+				zap.L().Warn("repository not found at URI and autoInitialize is false; keeping pending", zap.String("repo", rp.Id), zap.String("uri", rp.Uri))
+			} else {
+				fullErr = multierr.Append(fullErr, fmt.Errorf("reconcile pending repo %q: %w", rp.Id, err))
+			}
 			hasPending = true
 			continue
 		}
 
-		probeCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-		existsErr := rorch.Exists(probeCtx)
-		cancel()
-
-		if existsErr == nil {
-			zap.L().Info("discovered existing repo guid", zap.String("repo", rp.Id))
-			guid, err := rorch.RepoGUID()
-			if err != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("get repo %q guid: %w", rp.Id, err))
-				hasPending = true
-				continue
-			}
-			resolved = append(resolved, resolvedRepo{repoID: rp.Id, uri: rp.Uri, guid: guid})
-			continue
-		}
-
-		if errors.Is(existsErr, restic.ErrRepoNotFound) {
-			if !rp.AutoInitialize {
-				zap.L().Warn("repository not found at URI and autoInitialize is false; keeping pending", zap.String("repo", rp.Id), zap.String("uri", rp.Uri))
-				hasPending = true
-				continue
-			}
-
-			zap.L().Info("auto-initializing repo", zap.String("repo", rp.Id))
-			initCtx, cancel := context.WithTimeout(ctx, defaultAutoInitTimeout)
-			initErr := rorch.Init(initCtx)
-			cancel()
-			if initErr != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("auto-initialize repo %q: %w", rp.Id, initErr))
-				hasPending = true
-				continue
-			}
-
-			guid, err := rorch.RepoGUID()
-			if err != nil {
-				fullErr = multierr.Append(fullErr, fmt.Errorf("get repo %q guid: %w", rp.Id, err))
-				hasPending = true
-				continue
-			}
-			resolved = append(resolved, resolvedRepo{repoID: rp.Id, uri: rp.Uri, guid: guid})
-			continue
-		}
-
-		fullErr = multierr.Append(fullErr, fmt.Errorf("probe pending repo %q: %w", rp.Id, existsErr))
-		hasPending = true
+		zap.L().Info("reconciled repo guid", zap.String("repo", rp.Id))
+		resolved = append(resolved, resolvedRepo{repoID: rp.Id, uri: rp.Uri, guid: guid})
 	}
 
 	if len(resolved) > 0 {

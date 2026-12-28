@@ -109,6 +109,10 @@ export const LogView = ({ logref }: { logref: string }) => {
         </Center>
       )}
 
+      {!loading && !error && displayLines.length === 0 && (
+        <Text color="fg.muted">{m.log_view_no_output()}</Text>
+      )}
+
       {lines.length > limit ? (
         <>
           <Button

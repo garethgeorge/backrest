@@ -23,9 +23,7 @@ func TestUnlockTaskGivesUpOnUnresponsiveRepo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		task := NewOneoffUnlockTask(repo, start)
-		st, err := task.Next(start, runner)
-		require.NoError(t, err)
-		st.Task = task
+		st := nextAndCreate(t, task, runner)
 
 		require.ErrorIs(t, task.Run(t.Context(), st, runner), context.DeadlineExceeded)
 		assert.Equal(t, unlockTimeout, time.Since(start))

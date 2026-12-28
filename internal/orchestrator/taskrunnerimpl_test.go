@@ -222,9 +222,12 @@ func TestOrchestratorLookupsScrubAndRuntimeEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		incompleteRepos, err := scrubIncompleteOps(opLog)
+		incompleteRepos, hasEmptyGuidInitOp, err := scrubIncompleteOps(opLog)
 		if err != nil {
 			t.Fatalf("scrubIncompleteOps: %v", err)
+		}
+		if hasEmptyGuidInitOp {
+			t.Fatal("hasEmptyGuidInitOp = true, want false")
 		}
 		if len(incompleteRepos) != 1 || incompleteRepos[0] != repo1.Id {
 			t.Fatalf("incompleteRepos = %v, want [%s]", incompleteRepos, repo1.Id)
