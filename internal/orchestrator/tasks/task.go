@@ -16,6 +16,7 @@ import (
 // RepoOrchestrator is the interface for repo operations that tasks depend on.
 // The concrete implementation is in the repo package.
 type RepoOrchestrator interface {
+	Unlock(ctx context.Context) error
 	UnlockIfAutoEnabled(ctx context.Context) error
 	Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
 	Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error)
@@ -54,7 +55,8 @@ const (
 	TaskPriorityIndexSnapshots = 1 << 3
 	TaskPriorityCheck          = 1 << 4 // check should always run after prune.
 	TaskPriorityPrune          = 1 << 5
-	TaskPriorityInteractive    = 1 << 6 // highest priority
+	TaskPriorityInteractive    = 1 << 6 // highest priority for tasks a user can request
+	TaskPriorityUnlock         = 1 << 7 // stale locks are removed before any other task runs.
 )
 
 // Task type identifiers returned by Task.Type(). These are also used as the
@@ -73,6 +75,7 @@ const (
 	TaskTypeIndexSnapshots  = "index_snapshots"
 	TaskTypeCollectGarbage  = "collect_garbage"
 	TaskTypeHook            = "hook"
+	TaskTypeUnlock          = "unlock"
 )
 
 // TaskRunner is an interface for running tasks. It is used by tasks to create operations and write logs.
