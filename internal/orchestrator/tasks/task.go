@@ -2,7 +2,9 @@ package tasks
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -17,6 +19,9 @@ import (
 // The concrete implementation is in the repo package.
 type RepoOrchestrator interface {
 	UnlockIfAutoEnabled(ctx context.Context) error
+	Unlock(ctx context.Context, output io.Writer) error
+	Init(ctx context.Context, output io.Writer) error
+	RepoGUID() (string, error)
 	Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
 	Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...repo.Option) ([]*v1.ResticSnapshot, error)
 	ForgetSnapshot(ctx context.Context, snapshotId string) error
@@ -54,7 +59,8 @@ const (
 	TaskPriorityIndexSnapshots = 1 << 3
 	TaskPriorityCheck          = 1 << 4 // check should always run after prune.
 	TaskPriorityPrune          = 1 << 5
-	TaskPriorityInteractive    = 1 << 6 // highest priority
+	TaskPriorityInteractive    = 1 << 6 // highest priority for tasks a user can request
+	TaskPriorityUnlock         = 1 << 7 // stale locks are removed before any other task runs.
 )
 
 // Task type identifiers returned by Task.Type(). These are also used as the
@@ -73,6 +79,8 @@ const (
 	TaskTypeIndexSnapshots  = "index_snapshots"
 	TaskTypeCollectGarbage  = "collect_garbage"
 	TaskTypeHook            = "hook"
+	TaskTypeUnlock          = "unlock"
+	TaskTypeInitialize      = "initialize"
 )
 
 // TaskRunner is an interface for running tasks. It is used by tasks to create operations and write logs.
@@ -202,4 +210,61 @@ func (o *GenericOneoffTask) Next(now time.Time, runner TaskRunner) (ScheduledTas
 
 func (g *GenericOneoffTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 	return g.Do(ctx, st, runner)
+}
+
+type lazyOutputLogrefWriter struct {
+	mu        sync.Mutex
+	runner    TaskRunner
+	op        *v1.Operation
+	setLogref func(string)
+	writer    io.WriteCloser
+}
+
+func (l *lazyOutputLogrefWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writer == nil {
+		liveID, w, err := l.runner.LogrefWriter()
+		if err != nil {
+			return 0, fmt.Errorf("create logref writer: %w", err)
+		}
+		l.writer = w
+		if liveID != "" {
+			l.setLogref(liveID)
+			if err := l.runner.UpdateOperation(l.op); err != nil {
+				return 0, fmt.Errorf("update operation: %w", err)
+			}
+		}
+	}
+	return l.writer.Write(p)
+}
+
+func (l *lazyOutputLogrefWriter) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writer == nil {
+		return nil
+	}
+	w := l.writer
+	l.writer = nil
+	return w.Close()
+}
+
+func runWithOutputLogref(runner TaskRunner, op *v1.Operation, setLogref func(string), fn func(io.Writer) error) error {
+	lw := &lazyOutputLogrefWriter{
+		runner:    runner,
+		op:        op,
+		setLogref: setLogref,
+	}
+	defer lw.Close()
+	if err := fn(lw); err != nil {
+		return err
+	}
+	if err := lw.Close(); err != nil {
+		return fmt.Errorf("close logref writer: %w", err)
+	}
+	return nil
 }

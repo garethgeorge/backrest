@@ -171,14 +171,13 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
 
   const handleUnlockNow = async () => {
     try {
-      alerts.info(m.repo_info_unlocking());
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
           repoId: plan.repo!,
           task: DoRepoTaskRequest_Task.UNLOCK,
         }),
       );
-      alerts.success(m.repo_success_unlocked());
+      alerts.success(m.repo_unlock_scheduled());
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }

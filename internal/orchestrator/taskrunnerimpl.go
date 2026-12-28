@@ -47,7 +47,7 @@ func (t *taskRunnerImpl) findPlan() (*v1.Plan, error) {
 }
 
 func (t *taskRunnerImpl) InstanceID() string {
-	return t.config.GetInstance()
+	return t.Config().GetInstance()
 }
 
 func (t *taskRunnerImpl) GetOperation(id int64) (*v1.Operation, error) {
@@ -159,6 +159,13 @@ func (t *taskRunnerImpl) GetPlan(planID string) (*v1.Plan, error) {
 }
 
 func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestrator, error) {
+	if t.t.Type() == tasks.TaskTypeInitialize && repoID == t.t.RepoID() && t.t.Repo() != nil {
+		cfg, err := t.orchestrator.effectiveConfig()
+		if err != nil {
+			return nil, fmt.Errorf("get config for repo %q: %w", repoID, err)
+		}
+		return t.orchestrator.NewRepoOrchestrator(cfg, t.t.Repo())
+	}
 	return t.orchestrator.GetRepoOrchestrator(repoID)
 }
 
@@ -180,10 +187,12 @@ func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {
 }
 
 func (t *taskRunnerImpl) Config() *v1.Config {
-	if t.config != nil {
+	if t.config != nil || t.orchestrator == nil {
 		return t.config
 	}
-	t.config = t.orchestrator.Config()
+	if cfg, err := t.orchestrator.effectiveConfig(); err == nil {
+		t.config = cfg
+	}
 	return t.config
 }
 
@@ -191,7 +200,16 @@ func (t *taskRunnerImpl) Logger(ctx context.Context) *zap.Logger {
 	return logging.Logger(ctx, "[tasklog] ").Named(t.t.Name())
 }
 
+type nopWriteCloser struct {
+	io.Writer
+}
+
+func (nopWriteCloser) Close() error { return nil }
+
 func (t *taskRunnerImpl) LogrefWriter() (string, io.WriteCloser, error) {
+	if t.orchestrator.logStore == nil {
+		return "", nopWriteCloser{Writer: io.Discard}, nil
+	}
 	logID := "c-" + uuid.New().String()
 	writer, err := t.orchestrator.logStore.Create(logID, t.op.GetId(), time.Duration(0))
 	return logID, writer, err
@@ -223,10 +241,6 @@ func (r *readOnlyTaskRunner) ScheduleTask(task tasks.Task, priority int) error {
 func (r *readOnlyTaskRunner) LogrefWriter() (string, io.WriteCloser, error) {
 	return "", &nopWriteCloser{io.Discard}, nil
 }
-
-type nopWriteCloser struct{ io.Writer }
-
-func (nopWriteCloser) Close() error { return nil }
 
 // NewReadOnlyTaskRunner returns a TaskRunner that behaves like a real task
 // runner for hook execution but does not modify state (e.g. oplog, schedule,
