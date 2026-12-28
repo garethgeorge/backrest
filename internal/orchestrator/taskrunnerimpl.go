@@ -47,7 +47,7 @@ func (t *taskRunnerImpl) findPlan() (*v1.Plan, error) {
 }
 
 func (t *taskRunnerImpl) InstanceID() string {
-	return t.config.Instance
+	return t.config.GetInstance()
 }
 
 func (t *taskRunnerImpl) GetOperation(id int64) (*v1.Operation, error) {
@@ -209,6 +209,14 @@ func (r *readOnlyTaskRunner) CreateOperation(op ...*v1.Operation) error { return
 func (r *readOnlyTaskRunner) UpdateOperation(op ...*v1.Operation) error { return nil }
 
 func (r *readOnlyTaskRunner) DeleteOperation(id ...int64) error { return nil }
+
+func (r *readOnlyTaskRunner) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
+	return nil
+}
+
+func (r *readOnlyTaskRunner) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestrator, error) {
+	return nil, errors.New("repo orchestrator is not available in read-only task runner")
+}
 
 func (r *readOnlyTaskRunner) ScheduleTask(task tasks.Task, priority int) error { return nil }
 
