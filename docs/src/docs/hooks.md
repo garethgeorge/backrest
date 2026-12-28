@@ -40,7 +40,7 @@ Backrest supports multiple notification services for hook delivery:
 | Discord  | Send notifications to Discord channels | [Discord Webhooks Guide](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) |
 | Slack    | Send notifications to Slack channels   | [Slack Webhooks Guide](https://api.slack.com/messaging/webhooks)                                    |
 | Gotify   | Send notifications via Gotify server   | [Gotify Documentation](https://github.com/gotify/server)                                            |
-| Shoutrrr | Multi-provider notification service    | [Shoutrrr Documentation](https://containrrr.dev/shoutrrr/v0.8/)                                     |
+| Shoutrrr | Multi-provider notification service, including [email](#email-notifications-smtp) | [Shoutrrr Documentation](https://shoutrrr.nickfedor.com/latest/services/overview/) |
 | Healthchecks | Ping Healthchecks.io monitoring URLs | [Healthchecks API](https://healthchecks.io/docs/http_api/)                                          |
 | Command  | Execute custom commands                | See [command cookbook](../cookbooks/command-hook-examples)                                       |
 | Docker   | Stop/Start or Pause/Unpause Docker containers | See [Docker Backups](./docker-backups#container-lifecycle-hooks)                              |
@@ -74,6 +74,27 @@ For monitoring backups, configure `CONDITION_SNAPSHOT_START`, `CONDITION_SNAPSHO
 :::
 
 Backrest sends the formatted template summary as the HTTP POST body in plain text, which Healthchecks.io captures as the "ping payload". This is particularly useful for reading error messages or backup statistics directly from the Healthchecks.io dashboard.
+
+### Email Notifications (SMTP)
+
+Backrest has no dedicated email hook: email is sent by the Shoutrrr hook through its [SMTP service](https://shoutrrr.nickfedor.com/latest/services/email/smtp/). Add a Shoutrrr hook, pick the conditions to be alerted on (for example `CONDITION_SNAPSHOT_ERROR`, or `CONDITION_ANY_ERROR`), and use a URL of this form:
+
+```text
+smtp://USERNAME:PASSWORD@mail.example.com:587/?from=backrest@example.com&to=admin@example.com&subject=Backrest%20alert&requirestarttls=yes
+```
+
+- **Port 587** is upgraded to TLS with STARTTLS. Keep `requirestarttls=yes`, so that the hook fails if the server does not offer STARTTLS instead of carrying on over an unencrypted connection. For **port 465** (implicit TLS), add `encryption=ImplicitTLS`.
+- **Percent-encode the username and the password.** A password that contains `/`, `?`, `#`, `%` or a space cannot be written as is: the URL is not parsed and the hook fails. Encode these characters (`/` becomes `%2F`, for example). A login such as `alerts@example.com` can be written `alerts%40example.com`.
+- `from` is the sender and `to` the recipient; several recipients are separated by commas and each receives its own mail. `subject` is the subject of the mail. The body is the hook template, or the [default summary](#default-summary-template) when the template is left empty.
+- The server certificate is verified. A server with a self-signed certificate is refused unless `skiptlsverify=yes` is added; use it only for testing.
+
+The URL contains the SMTP password. Instead of storing it in the configuration, write the whole URL to a file that only the Backrest user can read, and reference that file in the hook (see [Secret Indirection](../cookbooks/declarative-config#secret-indirection-password-hashes)):
+
+```text
+${file:/etc/backrest/smtp-url}
+```
+
+If the mail cannot be sent, the hook operation is shown as failed in the operation list, with the error as its message.
 
 ## Error Handling
 
