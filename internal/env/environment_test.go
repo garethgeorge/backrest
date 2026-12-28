@@ -261,3 +261,30 @@ func TestExternalConfigPathEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotCacheSizes(t *testing.T) {
+	tests := []struct {
+		name         string
+		listings     string
+		diffs        string
+		wantListings int
+		wantDiffs    int
+	}{
+		{"defaults", "", "", 512, 32},
+		{"custom", "1000", "64", 1000, 64},
+		{"zero disables", "0", "0", 0, 0},
+		{"invalid falls back", "abc", "-5", 512, 32},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvVarSnapshotCacheListings, tc.listings)
+			t.Setenv(EnvVarSnapshotCacheDiffs, tc.diffs)
+			if got := SnapshotCacheListings(); got != tc.wantListings {
+				t.Errorf("SnapshotCacheListings() = %d, want %d", got, tc.wantListings)
+			}
+			if got := SnapshotCacheDiffs(); got != tc.wantDiffs {
+				t.Errorf("SnapshotCacheDiffs() = %d, want %d", got, tc.wantDiffs)
+			}
+		})
+	}
+}

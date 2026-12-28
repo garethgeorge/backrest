@@ -94,11 +94,50 @@ func TestSnapshotCacheDiffs(t *testing.T) {
 }
 
 func TestSnapshotCacheIsBounded(t *testing.T) {
+	t.Setenv("BACKREST_SNAPSHOT_CACHE_DIFFS", "5")
+	const maxCachedDiffs = 5
 	var c snapshotCache
 	for i := 0; i < maxCachedDiffs+10; i++ {
 		c.putDiff("aaaaaaaa", string(rune('a'+i%26))+string(rune('0'+i/26))+"bbbbbbb", nil)
 	}
 	if n := c.diffs.Len(); n != maxCachedDiffs {
 		t.Fatalf("expected diff cache to be capped at %d, got %d", maxCachedDiffs, n)
+	}
+}
+
+func TestSnapshotCacheCanBeDisabled(t *testing.T) {
+	t.Setenv("BACKREST_SNAPSHOT_CACHE_LISTINGS", "0")
+	t.Setenv("BACKREST_SNAPSHOT_CACHE_DIFFS", "0")
+	client := &countingLsClient{}
+	r := &RepoOrchestrator{repo: client}
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if _, err := r.ListSnapshotFiles(ctx, "aaaaaaaabbbbbbbb", "/data"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.calls != 2 {
+		t.Fatalf("expected no caching when disabled (2 calls), got %d", client.calls)
+	}
+	r.cache.putDiff("aaaaaaaa", "bbbbbbbb", nil)
+	if _, ok := r.cache.getDiff("aaaaaaaa", "bbbbbbbb"); ok {
+		t.Fatal("diff cache should be disabled")
+	}
+}
+
+func TestSnapshotCacheListingsSizeFromEnv(t *testing.T) {
+	t.Setenv("BACKREST_SNAPSHOT_CACHE_LISTINGS", "2")
+	client := &countingLsClient{}
+	r := &RepoOrchestrator{repo: client}
+	ctx := context.Background()
+	// Three distinct listings in a cache of 2: the oldest is evicted.
+	for _, p := range []string{"/a", "/b", "/c", "/a"} {
+		if _, err := r.ListSnapshotFiles(ctx, "aaaaaaaabbbbbbbb", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.calls != 4 {
+		t.Fatalf("expected /a to be evicted and re-fetched (4 calls), got %d", client.calls)
 	}
 }

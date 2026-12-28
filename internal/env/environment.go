@@ -23,6 +23,8 @@ var (
 	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL" // interval for multihost heartbeat messages
 	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                // timeout for the /readyz readiness check
+	EnvVarSnapshotCacheListings      = "BACKREST_SNAPSHOT_CACHE_LISTINGS"      // max cached snapshot folder listings per repo (default 512, 0 disables)
+	EnvVarSnapshotCacheDiffs         = "BACKREST_SNAPSHOT_CACHE_DIFFS"         // max cached snapshot diffs per repo (default 32, 0 disables)
 )
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
@@ -175,6 +177,31 @@ func ReadyTimeout() time.Duration {
 		}
 	}
 	return 10 * time.Second // Default to 10 seconds.
+}
+
+// SnapshotCacheListings returns the maximum number of snapshot folder listings
+// cached in memory per repo. 0 disables the cache.
+func SnapshotCacheListings() int {
+	return nonNegativeIntEnv(EnvVarSnapshotCacheListings, 512)
+}
+
+// SnapshotCacheDiffs returns the maximum number of snapshot diffs cached in
+// memory per repo. 0 disables the cache.
+func SnapshotCacheDiffs() int {
+	return nonNegativeIntEnv(EnvVarSnapshotCacheDiffs, 32)
+}
+
+func nonNegativeIntEnv(name string, def int) int {
+	val := os.Getenv(name)
+	if val == "" {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(val))
+	if err != nil || n < 0 {
+		zap.S().Warnf("Invalid value for %s: %q, using default %d", name, val, def)
+		return def
+	}
+	return n
 }
 
 func LogsPath() string {
