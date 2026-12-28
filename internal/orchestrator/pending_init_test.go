@@ -85,9 +85,9 @@ func readLogStore(ls *logstore.LogStore, id string) (string, error) {
 	return string(data), nil
 }
 
-func queuedInitTasks(orch *Orchestrator, repoID string) []stContainer {
-	var out []stContainer
-	for _, c := range orch.taskQueue.GetAll() {
+func queuedInitTasks(orch *Orchestrator, repoID string) []scheduledEntry {
+	var out []scheduledEntry
+	for _, c := range orch.queue.GetAll() {
 		if c.Task != nil && c.Task.Type() == tasks.TaskTypeInitialize && (repoID == "" || c.Task.RepoID() == repoID) {
 			out = append(out, c)
 		}
@@ -595,13 +595,19 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			t.Fatal(err)
 		}
 
+		initialInits := queuedInitTasks(orch, "ui-pending")
+		if len(initialInits) != 1 || !initialInits[0].isManaged() {
+			t.Fatalf("expected 1 initial managed default init task, got %d", len(initialInits))
+		}
+		initialOpID := initialInits[0].Op.GetId()
+
 		// Queue ephemeral allowInit=true without running orch.Run().
 		if err := orch.SchedulePendingInitialize(cfg.Repos[1]); err != nil {
 			t.Fatalf("SchedulePendingInitialize: %v", err)
 		}
 		inits := queuedInitTasks(orch, "ui-pending")
-		if len(inits) != 1 || inits[0].isDefault {
-			t.Fatalf("expected 1 non-default ephemeral init task, got %d (isDefault=%v)", len(inits), len(inits) > 0 && inits[0].isDefault)
+		if len(inits) != 1 || !inits[0].isManaged() || inits[0].Op.GetId() == initialOpID {
+			t.Fatalf("expected 1 replacement managed ephemeral init task (op != %d), got %d", initialOpID, len(inits))
 		}
 		ephemeralOpID := inits[0].Op.GetId()
 
@@ -621,7 +627,7 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			t.Fatalf("rescheduleOnClockJump: %v", err)
 		}
 		initsAfter := queuedInitTasks(orch, "ui-pending")
-		if len(initsAfter) != 1 || initsAfter[0].isDefault || initsAfter[0].Op.GetId() != ephemeralOpID {
+		if len(initsAfter) != 1 || !initsAfter[0].isManaged() || initsAfter[0].Op.GetId() != ephemeralOpID {
 			t.Fatalf("expected exact same ephemeral init task preserved across unrelated edits, got %d tasks", len(initsAfter))
 		}
 
@@ -636,8 +642,8 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			t.Fatal(err)
 		}
 		restartedInits := queuedInitTasks(restarted, "ui-pending")
-		if len(restartedInits) != 1 || !restartedInits[0].isDefault {
-			t.Fatalf("expected 1 default discovery-only init task after restart, got %d", len(restartedInits))
+		if len(restartedInits) != 1 || !restartedInits[0].isManaged() {
+			t.Fatalf("expected 1 managed discovery-only init task after restart, got %d", len(restartedInits))
 		}
 
 		ctx := startTestOrchestrator(t, restarted)

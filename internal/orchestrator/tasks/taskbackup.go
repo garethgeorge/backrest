@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -25,6 +24,7 @@ type BackupTask struct {
 	force  bool
 	dryRun bool
 	didRun bool
+	runAt  time.Time
 }
 
 var _ Task = &BackupTask{}
@@ -50,6 +50,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 		},
 		force:  true,
 		dryRun: dryRun,
+		runAt:  at,
 	}
 }
 
@@ -59,8 +60,12 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 			return NeverScheduledTask, nil
 		}
 		t.didRun = true
+		runAt := t.runAt
+		if runAt.IsZero() {
+			runAt = now
+		}
 		return ScheduledTask{
-			RunAt: now,
+			RunAt: runAt,
 			Op: &v1.Operation{
 				Op: &v1.Operation_OperationBackup{
 					OperationBackup: &v1.OperationBackup{
@@ -80,24 +85,20 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		return NeverScheduledTask, nil
 	}
 
-	var lastRan time.Time
-	if err := runner.QueryOperations(oplog.Query{}.
+	lastRan, err := findLastCompletedOpTime(runner, oplog.Query{}.
 		SetInstanceID(runner.InstanceID()).
 		SetRepoGUID(t.Repo().GetGuid()).
-		SetPlanID(t.PlanID()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-			return nil
-		}
-		if backup, ok := op.Op.(*v1.Operation_OperationBackup); ok && op.UnixTimeEndMs != 0 && !backup.OperationBackup.DryRun {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		return nil
-	}); err != nil {
+		SetPlanID(t.PlanID()),
+		func(op *v1.Operation) bool {
+			backup, ok := op.Op.(*v1.Operation_OperationBackup)
+			return ok && !backup.OperationBackup.DryRun
+		},
+	)
+	if err != nil {
 		return NeverScheduledTask, fmt.Errorf("finding last backup run time: %w", err)
-	} else if lastRan.IsZero() {
-		lastRan = time.Now()
+	}
+	if lastRan.IsZero() {
+		lastRan = now
 	}
 
 	nextRun, err := protoutil.ResolveSchedule(plan.Schedule, lastRan, now)
@@ -184,54 +185,47 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(fmt.Errorf("resolve backup paths: %w", err), HookVars{})
 	}
 
-	var sendWg sync.WaitGroup
-	lastSent := time.Now() // debounce progress updates, these can endup being very frequent.
+	updater := newDebouncedOpUpdater(time.Second, func() error {
+		return runner.UpdateOperation(op)
+	}, func(err error) {
+		l.Sugar().Errorf("failed to update oplog with progress for backup: %v", err)
+	})
 	var lastFiles []string
 	fileErrorCount := 0
 	summary, err := repo.Backup(ctx, plan, paths, t.dryRun, func(entry *restic.BackupProgressEntry) {
-		sendWg.Wait()
-		if entry.MessageType == "status" {
-			// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
-			if len(entry.CurrentFiles) == 0 {
-				entry.CurrentFiles = lastFiles
-			} else {
-				lastFiles = entry.CurrentFiles
+		updater.Update(func() bool {
+			if entry.MessageType == "status" {
+				// prevents flickering output when a status entry omits the CurrentFiles property. Largely cosmetic.
+				if len(entry.CurrentFiles) == 0 {
+					entry.CurrentFiles = lastFiles
+				} else {
+					lastFiles = entry.CurrentFiles
+				}
+
+				backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(entry)
+			} else if entry.MessageType == "error" {
+				l.Warn("error processing item", zap.String("item", entry.Item), zap.Any("error", entry.Error))
+				fileErrorCount++
+				backupError, err := protoutil.BackupProgressEntryToBackupError(entry)
+				if err != nil {
+					l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
+					return false
+				}
+				if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
+					slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
+						return i.Item == backupError.Item
+					}) {
+					return false
+				}
+				backupOp.OperationBackup.Errors = append(backupOp.OperationBackup.Errors, backupError)
+			} else if entry.MessageType != "summary" && entry.MessageType != "verbose_status" {
+				zap.S().Warnf("unexpected message type %q in backup progress entry", entry.MessageType)
 			}
 
-			backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(entry)
-		} else if entry.MessageType == "error" {
-			l.Warn("error processing item", zap.String("item", entry.Item), zap.Any("error", entry.Error))
-			fileErrorCount++
-			backupError, err := protoutil.BackupProgressEntryToBackupError(entry)
-			if err != nil {
-				l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
-				return
-			}
-			if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
-				slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
-					return i.Item == backupError.Item
-				}) {
-				return
-			}
-			backupOp.OperationBackup.Errors = append(backupOp.OperationBackup.Errors, backupError)
-		} else if entry.MessageType != "summary" && entry.MessageType != "verbose_status" {
-			zap.S().Warnf("unexpected message type %q in backup progress entry", entry.MessageType)
-		}
-
-		if time.Since(lastSent) <= 1000*time.Millisecond {
-			return
-		}
-		lastSent = time.Now()
-
-		sendWg.Add(1)
-		go func() {
-			if err := runner.UpdateOperation(op); err != nil {
-				l.Sugar().Errorf("failed to update oplog with progress for backup: %v", err)
-			}
-			sendWg.Done()
-		}()
+			return true
+		})
 	})
-	sendWg.Wait()
+	updater.Wait()
 
 	if summary == nil {
 		summary = &restic.BackupProgressEntry{}

@@ -14,10 +14,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/garethgeorge/backrest/test/helpers"
 	test "github.com/garethgeorge/backrest/test/helpers"
 	"golang.org/x/sync/errgroup"
@@ -1371,5 +1374,56 @@ func TestValidateRepoPasswordSyntax(t *testing.T) {
 				t.Fatalf("ValidateRepoPasswordSyntax() err = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+type closeableTestBuffer struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	closed bool
+}
+
+func (b *closeableTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, os.ErrClosed
+	}
+	return b.buf.Write(p)
+}
+
+func (b *closeableTestBuffer) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+
+func (b *closeableTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestForwardResticLogsFlushesBeforeReturn(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 20; i++ {
+		buf := &closeableTestBuffer{}
+		ctx, flush := forwardResticLogs(logging.ContextWithWriter(context.Background(), buf))
+		logger := restic.LoggerFromContext(ctx)
+		if logger == nil {
+			t.Fatal("expected restic logger in context")
+		}
+		if _, err := fmt.Fprintln(logger, `{"message_type":"exit_error","code":1,"message":"boom"}`); err != nil {
+			t.Fatalf("write to restic logger: %v", err)
+		}
+		flush()
+		if err := buf.Close(); err != nil {
+			t.Fatalf("close buffer: %v", err)
+		}
+		if got := buf.String(); !strings.Contains(got, `"message_type":"exit_error"`) {
+			t.Fatalf("iteration %d: expected flushed restic log line before writer close, got %q", i, got)
+		}
 	}
 }

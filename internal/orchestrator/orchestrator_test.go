@@ -292,7 +292,7 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 		t.Fatalf("opLog.Update: %v", err)
 	}
 
-	stc := stContainer{
+	entry := scheduledEntry{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
@@ -304,12 +304,12 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.scheduleMu.Lock()
-	orch.retryTaskLocked(&stc, &tasks.TaskRetryError{
+	orch.schedMu.Lock()
+	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	})
-	orch.scheduleMu.Unlock()
+	orch.schedMu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
@@ -321,8 +321,8 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	if stored.UnixTimeEndMs != 0 {
 		t.Fatalf("expected UnixTimeEndMs == 0 during backoff, got %d", stored.UnixTimeEndMs)
 	}
-	if stored.UnixTimeStartMs != stc.RunAt.UnixMilli() {
-		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, stc.RunAt.UnixMilli())
+	if stored.UnixTimeStartMs != entry.RunAt.UnixMilli() {
+		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, entry.RunAt.UnixMilli())
 	}
 	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)
@@ -408,28 +408,22 @@ func TestPrepareOperationForRetryResetsOpCleansLogsAndPreservesIDs(t *testing.T)
 	op.DisplayMessage = "attempt 1 failed\n\nwaiting for retry (attempt 1)"
 	op.UnixTimeEndMs = time.Unix(1_005, 0).UnixMilli()
 
-	stc := stContainer{
-		ScheduledTask: tasks.ScheduledTask{Op: op},
-		retryCount:    1,
-		originalOp:    originalSnapshot,
-	}
+	resetOp := orch.prepareOperationForRetry(op, originalSnapshot, 1)
 
-	orch.prepareOperationForRetry(&stc)
-
-	if stc.Op.Id != assignedID || stc.Op.FlowId != assignedFlowID {
-		t.Fatalf("expected Id=%d FlowId=%d preserved, got Id=%d FlowId=%d", assignedID, assignedFlowID, stc.Op.Id, stc.Op.FlowId)
+	if resetOp.Id != assignedID || resetOp.FlowId != assignedFlowID {
+		t.Fatalf("expected Id=%d FlowId=%d preserved, got Id=%d FlowId=%d", assignedID, assignedFlowID, resetOp.Id, resetOp.FlowId)
 	}
-	if stc.Op.Logref != "" {
-		t.Fatalf("expected Logref cleared before retry, got %q", stc.Op.Logref)
+	if resetOp.Logref != "" {
+		t.Fatalf("expected Logref cleared before retry, got %q", resetOp.Logref)
 	}
-	if got := stc.Op.GetOperationCheck().GetOutputLogref(); got != "" {
+	if got := resetOp.GetOperationCheck().GetOutputLogref(); got != "" {
 		t.Fatalf("expected OutputLogref cleared before retry, got %q", got)
 	}
-	if stc.Op.UnixTimeEndMs != 0 {
-		t.Fatalf("expected UnixTimeEndMs reset to 0, got %d", stc.Op.UnixTimeEndMs)
+	if resetOp.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs reset to 0, got %d", resetOp.UnixTimeEndMs)
 	}
-	if stc.Op.DisplayMessage != "running after 1 retries" {
-		t.Fatalf("expected DisplayMessage %q, got %q", "running after 1 retries", stc.Op.DisplayMessage)
+	if resetOp.DisplayMessage != "running after 1 retries" {
+		t.Fatalf("expected DisplayMessage %q, got %q", "running after 1 retries", resetOp.DisplayMessage)
 	}
 	if logs, err := ls.FindLogsWithParent(assignedID); err != nil || len(logs) != 0 {
 		t.Fatalf("expected superseded logs deleted for op %d, got logs=%v err=%v", assignedID, logs, err)
@@ -586,7 +580,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 	}
 
 	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.taskQueue.GetAll() {
+		for _, c := range o.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
 				return true
 			}
@@ -865,7 +859,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 		if config.FindPlan(orch.Config(), "plan-pending") == nil {
 			return errors.New("plan-pending not active yet")
 		}
-		for _, c := range orch.taskQueue.GetAll() {
+		for _, c := range orch.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
 				return nil
 			}

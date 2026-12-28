@@ -216,7 +216,7 @@ func TestSchedulerWait(t *testing.T) {
 
 	// Arrange
 	orch := newTestOrchestrator(t)
-	orch.taskQueue.Reset()
+	orch.queue.Reset()
 
 	ran := make(chan struct{})
 	didRun := false
