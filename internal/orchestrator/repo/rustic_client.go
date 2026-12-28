@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -110,6 +111,13 @@ func (c *rusticClient) Backup(ctx context.Context, paths []string, progressCallb
 	}
 	for _, tag := range o.Tags {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--tag", tag))
+	}
+	// To rustic a glob without "!" means "include only": once one is given, files
+	// matching no glob are skipped. A negated exclude becomes such a glob, so
+	// include everything first and let the later globs override that.
+	isNegated := func(pattern string) bool { return strings.HasPrefix(pattern, "!") }
+	if slices.ContainsFunc(o.Excludes, isNegated) || slices.ContainsFunc(o.Iexcludes, isNegated) {
+		rusticOpts = append(rusticOpts, rustic.WithFlags("--glob", "**"))
 	}
 	for _, exc := range o.Excludes {
 		rusticOpts = append(rusticOpts, rustic.WithFlags("--glob", negateGlobPattern(exc)))
