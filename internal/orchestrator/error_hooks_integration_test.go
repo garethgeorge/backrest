@@ -784,7 +784,7 @@ esac
 
 	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
 	// Clear default scheduled tasks so queue assertions check only our task.
-	orch.scheduler.queue.Reset()
+	orch.queue.Reset()
 
 	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
 	require.NoError(t, err)
@@ -796,11 +796,10 @@ esac
 	entry := scheduledEntry{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		syncGen:       orch.scheduler.syncGen,
 	}
-	retried := orch.scheduler.handleCompletion(context.Background(), &entry, err, originalOp)
+	retried := orch.handleCompletion(context.Background(), &entry, err, originalOp)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
-	for _, queued := range orch.scheduler.queue.GetAll() {
+	for _, queued := range orch.queue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
 	}
 

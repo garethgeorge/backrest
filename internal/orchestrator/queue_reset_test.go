@@ -247,7 +247,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 	}
 
 	// Verify no duplicate default tasks exist in the queue and one-off ops remain pending.
-	queued := orch.scheduler.queue.GetAll()
+	queued := orch.queue.GetAll()
 	defaultCount := 0
 	for _, c := range queued {
 		if c.isManaged() {
@@ -558,7 +558,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 
 	// Also verify cancelling a queued default scheduled task preserves its default flag across resets.
 	var defaultBackupOpID int64
-	for _, c := range orch.scheduler.queue.GetAll() {
+	for _, c := range orch.queue.GetAll() {
 		if c.isManaged() && c.Task.Type() == tasks.TaskTypeBackup && c.Op != nil {
 			defaultBackupOpID = c.Op.GetId()
 			break
@@ -574,7 +574,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 		t.Fatalf("rescheduleOnClockJump: %v", err)
 	}
 	defaultBackups := 0
-	for _, c := range orch.scheduler.queue.GetAll() {
+	for _, c := range orch.queue.GetAll() {
 		if c.Task.Type() == tasks.TaskTypeBackup && c.isManaged() {
 			defaultBackups++
 		}
@@ -747,7 +747,7 @@ func TestBuiltinOneoffTasksPreservedAcrossScheduleDefaultTasks(t *testing.T) {
 
 	// Verify all preserved non-default tasks are still present in taskQueue.
 	nonDefault := 0
-	for _, c := range orch.scheduler.queue.GetAll() {
+	for _, c := range orch.queue.GetAll() {
 		if !c.isManaged() {
 			nonDefault++
 		}

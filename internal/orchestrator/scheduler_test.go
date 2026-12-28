@@ -64,8 +64,17 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 	oldOpID := initial[0].Op.GetId()
 	setNow(time.Date(2026, 1, 1, 11, 15, 0, 0, time.UTC))
 
-	if err := orch.scheduler.RescheduleManaged(managedKeyBackup("plan1")); err != nil {
-		t.Fatalf("RescheduleManaged(queued): %v", err)
+	rescheduleKey := func(k managedTaskKey) error {
+		orch.schedMu.Lock()
+		discarded, err := orch.rescheduleManagedLocked(k)
+		orch.schedMu.Unlock()
+		notifyDiscardedTasks(discarded)
+		return err
+	}
+	plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
+
+	if err := rescheduleKey(plan1Key); err != nil {
+		t.Fatalf("rescheduleManaged(queued): %v", err)
 	}
 	if _, err := opLog.Get(oldOpID); !errors.Is(err, oplog.ErrNotExist) {
 		t.Fatalf("expected old queued op %d to be deleted, got err=%v", oldOpID, err)
@@ -81,17 +90,17 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 
 	// Case 2: Running (dequeued) managed task is not duplicated; completion reschedules it.
 	running := rescheduled[0]
-	orch.scheduler.queue.Remove(running)
+	orch.queue.Remove(running)
 	setNow(time.Date(2026, 1, 1, 13, 15, 0, 0, time.UTC))
 
-	if err := orch.scheduler.RescheduleManaged(managedKeyBackup("plan1")); err != nil {
-		t.Fatalf("RescheduleManaged(running): %v", err)
+	if err := rescheduleKey(plan1Key); err != nil {
+		t.Fatalf("rescheduleManaged(running): %v", err)
 	}
 	if got := queuedBackups(orch, "plan1"); len(got) != 0 {
 		t.Fatalf("expected 0 queued backups while running, got %d", len(got))
 	}
 
-	orch.scheduler.handleCompletion(context.Background(), &running, nil, nil)
+	orch.handleCompletion(context.Background(), &running, nil, nil)
 	afterComplete := queuedBackups(orch, "plan1")
 	if len(afterComplete) != 1 {
 		t.Fatalf("expected 1 backup after completion, got %d", len(afterComplete))
@@ -100,19 +109,19 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 		t.Fatalf("after completion RunAt = %v, want %v", afterComplete[0].RunAt, want)
 	}
 
-	// Case 3: Key absent from desiredManaged drops any queued instance and schedules nothing.
-	if err := orch.scheduler.RescheduleManaged(managedKeyBackup("does-not-exist")); err != nil {
-		t.Fatalf("RescheduleManaged(absent): %v", err)
+	// Case 3: Key absent from managed drops any queued instance and schedules nothing.
+	if err := rescheduleKey(managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "does-not-exist"}); err != nil {
+		t.Fatalf("rescheduleManaged(absent): %v", err)
 	}
-	orch.scheduler.mu.Lock()
-	delete(orch.scheduler.desiredManaged, managedKeyBackup("plan1"))
-	orch.scheduler.mu.Unlock()
+	orch.schedMu.Lock()
+	delete(orch.managed, plan1Key)
+	orch.schedMu.Unlock()
 
-	if err := orch.scheduler.RescheduleManaged(managedKeyBackup("plan1")); err != nil {
-		t.Fatalf("RescheduleManaged(removed from desired): %v", err)
+	if err := rescheduleKey(plan1Key); err != nil {
+		t.Fatalf("rescheduleManaged(removed from managed): %v", err)
 	}
 	if got := queuedBackups(orch, "plan1"); len(got) != 0 {
-		t.Fatalf("expected 0 queued backups after removal from desiredManaged, got %d", len(got))
+		t.Fatalf("expected 0 queued backups after removal from managed, got %d", len(got))
 	}
 }
 
@@ -136,7 +145,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 			orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
 
 			var running scheduledEntry
-			for _, e := range orch.scheduler.queue.GetAll() {
+			for _, e := range orch.queue.GetAll() {
 				if e.isManaged() && e.Task.Type() == taskType {
 					running = e
 					break
@@ -146,7 +155,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 				t.Fatalf("expected initial managed %s task", taskType)
 			}
 			original := proto.Clone(running.Op).(*v1.Operation)
-			orch.scheduler.queue.Remove(running)
+			orch.queue.Remove(running)
 
 			// Switch repo1 to remote-managed (same ID and GUID, non-empty OriginInstanceId).
 			remoteCfg := proto.Clone(cfg).(*v1.Config)
@@ -159,7 +168,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 				Err:     errors.New("transient error"),
 				Backoff: func(int) time.Duration { return time.Minute },
 			}
-			if retried := orch.scheduler.handleCompletion(context.Background(), &running, retryErr, original); retried {
+			if retried := orch.handleCompletion(context.Background(), &running, retryErr, original); retried {
 				t.Fatalf("managed %s task must not retry after repo becomes remote-managed", taskType)
 			}
 			stored, err := orch.OpLog.Get(running.Op.Id)
@@ -170,7 +179,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 				t.Fatalf("unretried %s op status = %v, want STATUS_SYSTEM_CANCELLED", taskType, stored.Status)
 			}
 
-			for _, e := range orch.scheduler.queue.GetAll() {
+			for _, e := range orch.queue.GetAll() {
 				if e.Task.Type() == taskType {
 					t.Fatalf("unexpected queued %s task for remote-managed repo", taskType)
 				}
@@ -224,16 +233,19 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		Task:     opManagedTask,
 		Priority: tasks.TaskPriorityInteractive,
 	}
-	if _, err := orch.scheduler.SyncManaged([]managedTaskSpec{spec}, cfg, nil); err != nil {
-		t.Fatalf("SyncManaged: %v", err)
+	orch.schedMu.Lock()
+	orch.reconcileManagedLocked([]managedTaskSpec{spec})
+	orch.schedMu.Unlock()
+	if err := orch.resyncClock(); err != nil {
+		t.Fatalf("resyncClock: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		orch.scheduler.RunLoop(ctx)
-		orch.scheduler.Shutdown(ctx)
+		orch.runLoop(ctx)
+		orch.shutdownQueue(ctx)
 	}()
 
 	select {
@@ -361,7 +373,9 @@ func TestSyncMetricSeriesSkippedWhenStoppedOrError(t *testing.T) {
 			Repos:    []*v1.Repo{repo1},
 		}
 		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
-		orch.scheduler.SetStopped(true)
+		orch.schedMu.Lock()
+		orch.stopped = true
+		orch.schedMu.Unlock()
 
 		stoppedRepo := makeTestRepo(t, "metrics-stopped-never-sync")
 		stoppedCfg := &v1.Config{
@@ -449,7 +463,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 
 	findGC := func() scheduledEntry {
 		t.Helper()
-		for _, e := range orch.scheduler.queue.GetAll() {
+		for _, e := range orch.queue.GetAll() {
 			if e.isManaged() && e.Task.Type() == tasks.TaskTypeCollectGarbage {
 				return e
 			}
@@ -464,7 +478,8 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		t.Fatalf("expected initial GC to run shortly after startup, got %v", initialGC.RunAt)
 	}
 
-	// Config reload before initial GC has actually executed keeps the 1s startup delay.
+	// Config reload before initial GC has executed carries forward the exact
+	// queued GC entry without resetting or deferring its startup delay.
 	earlyReloadTime := time.Date(2026, 6, 1, 11, 59, 0, 0, time.UTC)
 	orch.now = func() time.Time { return earlyReloadTime }
 	earlyCfg := proto.Clone(cfg).(*v1.Config)
@@ -473,38 +488,43 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		t.Fatalf("applyConfig(early): %v", err)
 	}
 	earlyGC := findGC()
-	if want := earlyReloadTime.Add(time.Second); !earlyGC.RunAt.Equal(want) {
-		t.Fatalf("GC reloaded before first run RunAt = %v, want %v", earlyGC.RunAt, want)
+	if earlyGC.Task != initialGC.Task || !earlyGC.RunAt.Equal(initialGC.RunAt) {
+		t.Fatalf("GC reloaded before first run = (%p, %v), want unchanged (%p, %v)",
+			earlyGC.Task, earlyGC.RunAt, initialGC.Task, initialGC.RunAt)
 	}
 
-	// Run GC once so ranOnce flips to true.
+	// Simulate dequeuing, running, and completing GC so ranOnce flips to true
+	// and the next run is scheduled for +24h.
+	reloadTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	orch.now = func() time.Time { return reloadTime }
+	orch.queue.Remove(earlyGC)
 	if err := orch.RunTask(context.Background(), earlyGC.ScheduledTask); err != nil {
 		t.Fatalf("RunTask(gc): %v", err)
 	}
+	orch.handleCompletion(context.Background(), &earlyGC, nil, nil)
 
-	// Subsequent config reload must reuse o.gcTask (ranOnce=true -> +24h, not +1s).
-	reloadTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	orch.now = func() time.Time { return reloadTime }
-
+	// Subsequent config reload must keep the carried-forward GC entry untouched.
 	updatedCfg := proto.Clone(cfg).(*v1.Config)
 	updatedCfg.Plans = []*v1.Plan{makeTestPlan("plan1", repo1.Id)}
 	if err := orch.applyConfig(updatedCfg); err != nil {
 		t.Fatalf("applyConfig: %v", err)
 	}
 	reloadedGC := findGC()
-	if want := reloadTime.Add(24 * time.Hour); !reloadedGC.RunAt.Equal(want) {
-		t.Fatalf("GC after config reload RunAt = %v, want %v", reloadedGC.RunAt, want)
+	if want := reloadTime.Add(24 * time.Hour); reloadedGC.Task != initialGC.Task || !reloadedGC.RunAt.Equal(want) {
+		t.Fatalf("GC after config reload = (%p, %v), want (%p, %v)",
+			reloadedGC.Task, reloadedGC.RunAt, initialGC.Task, want)
 	}
 
-	// Clock jump reschedule must also preserve ranOnce=true (+24h).
+	// Clock jump reschedule must also preserve ranOnce=true (+24h) on the same Task.
 	jumpTime := reloadTime.Add(30 * time.Minute)
 	orch.now = func() time.Time { return jumpTime }
 	if err := orch.rescheduleOnClockJump(); err != nil {
 		t.Fatalf("rescheduleOnClockJump: %v", err)
 	}
 	jumpedGC := findGC()
-	if want := jumpTime.Add(24 * time.Hour); !jumpedGC.RunAt.Equal(want) {
-		t.Fatalf("GC after clock jump RunAt = %v, want %v", jumpedGC.RunAt, want)
+	if want := jumpTime.Add(24 * time.Hour); jumpedGC.Task != initialGC.Task || !jumpedGC.RunAt.Equal(want) {
+		t.Fatalf("GC after clock jump = (%p, %v), want (%p, %v)",
+			jumpedGC.Task, jumpedGC.RunAt, initialGC.Task, want)
 	}
 }
 
@@ -540,7 +560,7 @@ func TestCancelQueuedStatsTaskSystemCancelledDoesNotResurrect(t *testing.T) {
 	}
 
 	// Ensure no replacement StatsTask was enqueued or added to the oplog.
-	for _, e := range orch.scheduler.queue.GetAll() {
+	for _, e := range orch.queue.GetAll() {
 		if e.Task.Type() == tasks.TaskTypeStats {
 			t.Fatalf("cancelled StatsTask(force: false) was resurrected in queue: %+v", e)
 		}
@@ -593,12 +613,17 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("ScheduleTask: id=%d err=%v", opID, err)
 	}
 
-	// Simulate RunLoop dequeuing the entry from s.queue before executor.Run registers cancels[opID].
-	entry, removed := orch.scheduler.queue.RemoveFunc(func(e scheduledEntry) bool {
+	// Simulate runLoop dequeuing the entry from o.queue before RunTask registers cancel.
+	entry, removed := orch.queue.RemoveFunc(func(e scheduledEntry) bool {
 		return e.Op != nil && e.Op.GetId() == opID
 	})
 	if !removed {
 		t.Fatalf("expected queued entry for op %d", opID)
+	}
+
+	// Cancelling an unrelated/unknown opID must not leak into activeOps.
+	if err := orch.CancelOperation(999999, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+		t.Fatalf("CancelOperation(unknown): %v", err)
 	}
 
 	// User cancels during the dequeue-to-run window.
@@ -606,10 +631,10 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("CancelOperation: %v", err)
 	}
 
-	// RunLoop now executes the dequeued entry.
+	// runLoop now executes the dequeued entry.
 	origOp := proto.Clone(entry.Op).(*v1.Operation)
-	runErr := orch.executor.Run(context.Background(), entry.ScheduledTask)
-	orch.scheduler.handleCompletion(context.Background(), &entry, runErr, origOp)
+	runErr := orch.RunTask(context.Background(), entry.ScheduledTask)
+	orch.handleCompletion(context.Background(), &entry, runErr, origOp)
 
 	if observedCtxErr != nil {
 		t.Fatalf("expected dequeued pre-cancelled task body not to execute, got ctx.Err()=%v", observedCtxErr)
@@ -621,19 +646,15 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 	if stored.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
 		t.Fatalf("stored status = %v, want STATUS_USER_CANCELLED", stored.Status)
 	}
-
-	orch.scheduler.mu.Lock()
-	_, stillLive := orch.scheduler.liveOps[opID]
-	orch.scheduler.mu.Unlock()
-	if stillLive {
-		t.Fatalf("expected opID %d to be removed from liveOps after completion", opID)
+	if !strings.Contains(stored.DisplayMessage, "note: task was cancelled by user request") {
+		t.Fatalf("DisplayMessage = %q, want user cancellation note", stored.DisplayMessage)
 	}
 
-	orch.executor.cancelMu.Lock()
-	cancelsLen := len(orch.executor.cancels)
-	pendingLen := len(orch.executor.pendingCancels)
-	orch.executor.cancelMu.Unlock()
-	if cancelsLen != 0 || pendingLen != 0 {
-		t.Fatalf("expected clean cancel maps, got cancels=%d pending=%d", cancelsLen, pendingLen)
+	orch.schedMu.Lock()
+	_, stillActive := orch.activeOps[opID]
+	_, unknownLeaked := orch.activeOps[999999]
+	orch.schedMu.Unlock()
+	if stillActive || unknownLeaked {
+		t.Fatalf("expected opID %d and unknown opID removed from activeOps (stillActive=%v unknownLeaked=%v)", opID, stillActive, unknownLeaked)
 	}
 }

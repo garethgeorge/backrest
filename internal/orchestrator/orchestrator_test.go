@@ -243,12 +243,12 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.scheduler.mu.Lock()
-	orch.scheduler.retryEntryLocked(&entry, &tasks.TaskRetryError{
+	orch.schedMu.Lock()
+	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	}, originalOp)
-	orch.scheduler.mu.Unlock()
+	orch.schedMu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
@@ -427,7 +427,7 @@ func TestAutoInitializeReposSkipsFailingRepo(t *testing.T) {
 
 	// Only plan-ok should have a scheduled backup task initially.
 	hasQueuedBackup := func(o *Orchestrator, planID string) bool {
-		for _, c := range o.scheduler.queue.GetAll() {
+		for _, c := range o.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == planID {
 				return true
 			}
@@ -632,7 +632,7 @@ func TestBackgroundRepoReconcilerRetriesPendingRepo(t *testing.T) {
 		if config.FindPlan(orch.Config(), "plan-pending") == nil {
 			return errors.New("plan-pending not active yet")
 		}
-		for _, c := range orch.scheduler.queue.GetAll() {
+		for _, c := range orch.queue.GetAll() {
 			if c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == "plan-pending" {
 				return nil
 			}

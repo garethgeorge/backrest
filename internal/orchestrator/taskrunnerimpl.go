@@ -104,7 +104,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	}
 
 	for _, task := range hookTasks {
-		st, err := t.orchestrator.executor.CreateScheduledTask(task, t.orchestrator.curTime())
+		st, err := t.orchestrator.createScheduledTask(task, t.orchestrator.curTime())
 		if err != nil {
 			return fmt.Errorf("creating task for hook: %w", err)
 		}

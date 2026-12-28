@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestBuildConfigTasks(t *testing.T) {
@@ -21,48 +22,78 @@ func TestBuildConfigTasks(t *testing.T) {
 		Plans:    []*v1.Plan{plan1},
 	}
 
-	gcTask := tasks.NewCollectGarbageTask(nil)
-	specs, err := buildConfigTasks(cfg, gcTask)
+	specs, err := buildConfigTasks(cfg, nil)
 	if err != nil {
 		t.Fatalf("buildConfigTasks: %v", err)
 	}
 
-	got := make(map[managedTaskKey]int, len(specs))
+	byKey := make(map[managedTaskKey]managedTaskSpec, len(specs))
 	for _, sp := range specs {
-		if _, dup := got[sp.Key]; dup {
-			t.Fatalf("duplicate managed task key %s", sp.Key)
+		if _, dup := byKey[sp.Key]; dup {
+			t.Fatalf("duplicate managed task key %+v", sp.Key)
 		}
-		if sp.Key == managedKeyCollectGarbage() && sp.Task != gcTask {
-			t.Fatal("expected buildConfigTasks to reuse passed gcTask instance")
-		}
-		got[sp.Key] = sp.Priority
+		byKey[sp.Key] = sp
 	}
+
+	gcKey := managedTaskKey{taskType: tasks.TaskTypeCollectGarbage}
+	planKey := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
+	pruneKey := managedTaskKey{taskType: tasks.TaskTypePrune, targetID: "repo1"}
+	checkKey := managedTaskKey{taskType: tasks.TaskTypeCheck, targetID: "repo1"}
+	forgetKey := managedTaskKey{taskType: tasks.TaskTypeScheduledForget, targetID: "repo1"}
 
 	want := map[managedTaskKey]int{
-		managedKeyCollectGarbage():        tasks.TaskPriorityDefault,
-		managedKeyBackup("plan1"):         tasks.TaskPriorityDefault,
-		managedKeyPrune("repo1"):          tasks.TaskPriorityPrune,
-		managedKeyCheck("repo1"):          tasks.TaskPriorityCheck,
-		managedKeyScheduledForget("repo1"): tasks.TaskPriorityForget,
+		gcKey:     tasks.TaskPriorityDefault,
+		planKey:   tasks.TaskPriorityDefault,
+		pruneKey:  tasks.TaskPriorityPrune,
+		checkKey:  tasks.TaskPriorityCheck,
+		forgetKey: tasks.TaskPriorityForget,
 	}
-	if len(got) != len(want) {
-		t.Fatalf("got %d specs (%v), want %d (%v)", len(got), got, len(want), want)
+	if len(byKey) != len(want) {
+		t.Fatalf("got %d specs (%v), want %d", len(byKey), byKey, len(want))
 	}
 	for k, wantPrio := range want {
-		if gotPrio, ok := got[k]; !ok || gotPrio != wantPrio {
-			t.Fatalf("key %s: got (%d, %v), want (%d, true)", k, gotPrio, ok, wantPrio)
+		if sp, ok := byKey[k]; !ok || sp.Priority != wantPrio {
+			t.Fatalf("key %+v: got (%+v, %v), want prio %d", k, sp, ok, wantPrio)
 		}
 	}
 
-	// Verify key formatting.
-	if gotStr := managedKeyCollectGarbage().String(); gotStr != tasks.TaskTypeCollectGarbage {
-		t.Fatalf("gc key String() = %q, want %q", gotStr, tasks.TaskTypeCollectGarbage)
+	// Verify sameConfig semantics across unchanged, modified plan, and instance changes.
+	cfg2 := proto.Clone(cfg).(*v1.Config)
+	cfg2.Modno++
+	cfg2.Plans[0].Paths = []string{"/changed"}
+	specs2, err := buildConfigTasks(cfg2, nil)
+	if err != nil {
+		t.Fatalf("buildConfigTasks(cfg2): %v", err)
 	}
-	if gotStr := managedKeyBackup("plan1").String(); gotStr != "backup:plan1" {
-		t.Fatalf("backup key String() = %q, want %q", gotStr, "backup:plan1")
+	byKey2 := make(map[managedTaskKey]managedTaskSpec, len(specs2))
+	for _, sp := range specs2 {
+		byKey2[sp.Key] = sp
 	}
-	if gotStr := managedKeyPrune("repo1").String(); gotStr != "prune:repo1" {
-		t.Fatalf("prune key String() = %q, want %q", gotStr, "prune:repo1")
+	if byKey[planKey].sameConfig(byKey2[planKey]) {
+		t.Fatal("expected modified plan1 sameConfig == false")
+	}
+	if !byKey[gcKey].sameConfig(byKey2[gcKey]) {
+		t.Fatal("expected GC sameConfig == true")
+	}
+	if !byKey[pruneKey].sameConfig(byKey2[pruneKey]) {
+		t.Fatal("expected unchanged repo1 prune sameConfig == true")
+	}
+
+	cfg3 := proto.Clone(cfg).(*v1.Config)
+	cfg3.Instance = "inst2"
+	specs3, err := buildConfigTasks(cfg3, nil)
+	if err != nil {
+		t.Fatalf("buildConfigTasks(cfg3): %v", err)
+	}
+	byKey3 := make(map[managedTaskKey]managedTaskSpec, len(specs3))
+	for _, sp := range specs3 {
+		byKey3[sp.Key] = sp
+	}
+	if !byKey[gcKey].sameConfig(byKey3[gcKey]) {
+		t.Fatal("expected GC sameConfig == true across Instance change")
+	}
+	if byKey[planKey].sameConfig(byKey3[planKey]) || byKey[pruneKey].sameConfig(byKey3[pruneKey]) {
+		t.Fatal("expected plan/repo sameConfig == false when Instance changes")
 	}
 
 	// Missing repo for plan fails cleanly.

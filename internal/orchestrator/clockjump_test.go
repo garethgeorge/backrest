@@ -85,7 +85,7 @@ func newClockJumpBackupFixture(t *testing.T) clockJumpBackupFixture {
 	if !running.RunAt.Before(now) {
 		t.Fatalf("backup was not overdue: %v >= %v", running.RunAt, now)
 	}
-	orch.scheduler.queue.Remove(running) // The task has left the queue and is running.
+	orch.queue.Remove(running) // The task has left the queue and is running.
 	return clockJumpBackupFixture{orch: orch, cfg: cfg, log: log, running: running, now: now}
 }
 
@@ -116,7 +116,7 @@ func TestClockJumpDoesNotDuplicateRunningBackup(t *testing.T) {
 			if err := f.log.Update(f.running.Op); err != nil {
 				t.Fatal(err)
 			}
-			f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+			f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 			backups := queuedBackups(f.orch, "plan1")
 			if len(backups) != 1 {
 				t.Fatalf("expected one next backup after completion, got %d", len(backups))
@@ -141,7 +141,7 @@ func TestQueueResetAfterBackupFinishesDoesNotDuplicateNextRun(t *testing.T) {
 	if err := f.orch.ScheduleDefaultTasks(f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+	f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 {
 		t.Fatalf("expected one next backup, got %d", len(backups))
@@ -168,7 +168,7 @@ func TestQueueResetDoesNotRestoreRemovedBackupPlan(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+	f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 	if backups := queuedBackups(f.orch, "plan1"); len(backups) != 0 {
 		t.Fatalf("removed plan was rescheduled: %d backups", len(backups))
 	}
@@ -189,7 +189,7 @@ func TestQueueResetPreservesBackupRetry(t *testing.T) {
 		Err:     errors.New("temporary backup failure"),
 		Backoff: func(int) time.Duration { return time.Hour },
 	}
-	if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+	if !f.orch.handleCompletion(context.Background(), &f.running, retryErr, original) {
 		t.Fatal("expected the active backup to be retried")
 	}
 	retries := queuedBackups(f.orch, "plan1")
@@ -199,7 +199,7 @@ func TestQueueResetPreservesBackupRetry(t *testing.T) {
 	if delay := retries[0].RunAt.Sub(f.now); delay < 59*time.Minute || delay > 61*time.Minute {
 		t.Fatalf("retry backoff = %v, want about one hour", delay)
 	}
-	f.orch.scheduler.queue.Remove(retries[0])
+	f.orch.queue.Remove(retries[0])
 	retry := retries[0]
 	finished := retry.RunAt.Add(5 * time.Minute)
 	retry.Op.Status = v1.OperationStatus_STATUS_SUCCESS
@@ -207,7 +207,7 @@ func TestQueueResetPreservesBackupRetry(t *testing.T) {
 	if err := f.log.Update(retry.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &retry, nil, nil)
+	f.orch.handleCompletion(context.Background(), &retry, nil, nil)
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 || !backups[0].RunAt.Equal(time.UnixMilli(finished.UnixMilli()).Add(12*time.Hour)) {
 		t.Fatalf("expected one next backup after retry, got %v", backups)
@@ -231,7 +231,7 @@ func TestQueueResetAfterBackupRetryQueuedPreservesUnchangedPlan(t *testing.T) {
 			Err:     errors.New("temporary backup failure"),
 			Backoff: func(int) time.Duration { return time.Hour },
 		}
-		if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+		if !f.orch.handleCompletion(context.Background(), &f.running, retryErr, original) {
 			t.Fatal("expected the active backup to be retried")
 		}
 		initialRetries := queuedBackups(f.orch, "plan1")
@@ -280,14 +280,14 @@ func TestQueueResetAfterBackupRetryQueuedPreservesUnchangedPlan(t *testing.T) {
 
 		// Completing the preserved retry schedules the next regular backup.
 		retry := retries[0]
-		f.orch.scheduler.queue.Remove(retry)
+		f.orch.queue.Remove(retry)
 		finished := retry.RunAt.Add(5 * time.Minute)
 		retry.Op.Status = v1.OperationStatus_STATUS_SUCCESS
 		retry.Op.UnixTimeEndMs = finished.UnixMilli()
 		if err := f.log.Update(retry.Op); err != nil {
 			t.Fatal(err)
 		}
-		f.orch.scheduler.handleCompletion(context.Background(), &retry, nil, nil)
+		f.orch.handleCompletion(context.Background(), &retry, nil, nil)
 		backups := queuedBackups(f.orch, "plan1")
 		if len(backups) != 1 || !backups[0].RunAt.Equal(time.UnixMilli(finished.UnixMilli()).Add(12*time.Hour)) {
 			t.Fatalf("expected one next backup after preserved retry completed, got %v", backups)
@@ -307,7 +307,7 @@ func TestQueueResetAfterBackupRetryQueuedPreservesUnchangedPlan(t *testing.T) {
 			Err:     errors.New("temporary backup failure"),
 			Backoff: func(int) time.Duration { return time.Hour },
 		}
-		if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+		if !f.orch.handleCompletion(context.Background(), &f.running, retryErr, original) {
 			t.Fatal("expected the active backup to be retried")
 		}
 		oldOpID := f.running.Op.GetId()
@@ -331,7 +331,7 @@ func TestQueueResetAfterBackupRetryQueuedPreservesUnchangedPlan(t *testing.T) {
 
 func queuedBackups(orch *Orchestrator, planID string) []scheduledEntry {
 	var backups []scheduledEntry
-	for _, queued := range orch.scheduler.queue.GetAll() {
+	for _, queued := range orch.queue.GetAll() {
 		if queued.Task.Type() == tasks.TaskTypeBackup && queued.Task.PlanID() == planID {
 			backups = append(backups, queued)
 		}
@@ -365,7 +365,7 @@ func TestClockJumpResetKeepsOtherPlansScheduled(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+	f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 	if got := len(queuedBackups(f.orch, "plan1")); got != 1 {
 		t.Fatalf("completed plan was not scheduled once: %d queued", got)
 	}
@@ -403,7 +403,7 @@ func TestClockJumpUsesCurrentPlanAfterScheduleChange(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+	f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 || !backups[0].RunAt.Equal(finished.Add(24*time.Hour)) {
 		t.Fatalf("expected one backup under updated 24h plan, got %v", backups)
@@ -431,7 +431,7 @@ func TestClockJumpReschedulesAfterFailedBackup(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, errors.New("backup failed"), nil)
+	f.orch.handleCompletion(context.Background(), &f.running, errors.New("backup failed"), nil)
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 || !backups[0].RunAt.Equal(finished.Add(12*time.Hour)) {
 		t.Fatalf("expected one next backup after failure, got %v", backups)
@@ -450,7 +450,7 @@ func TestClockJumpConcurrentResetAndCompletion(t *testing.T) {
 		}
 		done := make(chan error, 2)
 		go func() { done <- f.orch.ScheduleDefaultTasks(f.cfg) }()
-		go func() { f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil); done <- nil }()
+		go func() { f.orch.handleCompletion(context.Background(), &f.running, nil, nil); done <- nil }()
 		for j := 0; j < 2; j++ {
 			select {
 			case err := <-done:
@@ -483,7 +483,7 @@ func TestClockJumpTwoActivePlansReset(t *testing.T) {
 		t.Fatalf("expected second plan backup, got %d", len(otherBackups))
 	}
 	other := otherBackups[0]
-	f.orch.scheduler.queue.Remove(other)
+	f.orch.queue.Remove(other)
 	for _, active := range []*scheduledEntry{&f.running, &other} {
 		active.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
 		if err := f.log.Update(active.Op); err != nil {
@@ -508,8 +508,8 @@ func TestClockJumpTwoActivePlansReset(t *testing.T) {
 		}
 	}
 	done := make(chan bool, 2)
-	go func() { done <- f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil) }()
-	go func() { done <- f.orch.scheduler.handleCompletion(context.Background(), &other, nil, nil) }()
+	go func() { done <- f.orch.handleCompletion(context.Background(), &f.running, nil, nil) }()
+	go func() { done <- f.orch.handleCompletion(context.Background(), &other, nil, nil) }()
 	for i := 0; i < 2; i++ {
 		select {
 		case retried := <-done:
@@ -609,7 +609,7 @@ func TestClockJumpPreservedOneoffBackupDoesNotSuppressScheduledBackup(t *testing
 			break
 		}
 	}
-	orch.scheduler.queue.Remove(scheduled)
+	orch.queue.Remove(scheduled)
 
 	scheduled.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
 	if err := log.Update(scheduled.Op); err != nil {
@@ -630,7 +630,7 @@ func TestClockJumpPreservedOneoffBackupDoesNotSuppressScheduledBackup(t *testing
 	if err := log.Update(scheduled.Op); err != nil {
 		t.Fatal(err)
 	}
-	orch.scheduler.handleCompletion(context.Background(), &scheduled, nil, nil)
+	orch.handleCompletion(context.Background(), &scheduled, nil, nil)
 
 	backups = queuedBackups(orch, plan.Id)
 	var oneoffCount, defaultCount int
@@ -669,7 +669,7 @@ func TestClockJumpUserCancelledRunningBackupReschedulesNextRun(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, &tasks.TaskCancelledError{}, original)
+	f.orch.handleCompletion(context.Background(), &f.running, &tasks.TaskCancelledError{}, original)
 
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 {
@@ -872,7 +872,7 @@ func TestClockJumpBackwardDoesNotDuplicateRunningBackup(t *testing.T) {
 	if err := f.log.Update(f.running.Op); err != nil {
 		t.Fatal(err)
 	}
-	f.orch.scheduler.handleCompletion(context.Background(), &f.running, nil, nil)
+	f.orch.handleCompletion(context.Background(), &f.running, nil, nil)
 
 	backups := queuedBackups(f.orch, "plan1")
 	if len(backups) != 1 || !backups[0].RunAt.Equal(finished.Add(24*time.Hour)) {
@@ -885,7 +885,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 
 	f := newClockJumpBackupFixture(t)
 	var gcTask scheduledEntry
-	for _, queued := range f.orch.scheduler.queue.GetAll() {
+	for _, queued := range f.orch.queue.GetAll() {
 		if queued.isManaged() && queued.Task.Type() == tasks.TaskTypeCollectGarbage {
 			gcTask = queued
 			break
@@ -894,7 +894,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 	if gcTask.Task == nil {
 		t.Fatal("expected initial collect_garbage default task")
 	}
-	f.orch.scheduler.queue.Remove(gcTask)
+	f.orch.queue.Remove(gcTask)
 
 	// Backward wall-clock jump + queue reset must not duplicate the in-flight collect_garbage task.
 	f.orch.now = func() time.Time { return f.now.Add(-2 * time.Hour) }
@@ -903,7 +903,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 	}
 	countGC := func() int {
 		n := 0
-		for _, queued := range f.orch.scheduler.queue.GetAll() {
+		for _, queued := range f.orch.queue.GetAll() {
 			if queued.Task.Type() == tasks.TaskTypeCollectGarbage {
 				n++
 			}
@@ -915,7 +915,7 @@ func TestClockJumpBackwardDoesNotDuplicateNonBackupDefaultTask(t *testing.T) {
 	}
 
 	// Completing the pre-reset task reschedules exactly one collect_garbage task.
-	if retried := f.orch.scheduler.handleCompletion(context.Background(), &gcTask, nil, nil); retried {
+	if retried := f.orch.handleCompletion(context.Background(), &gcTask, nil, nil); retried {
 		t.Fatal("collect_garbage task unexpectedly retried")
 	}
 	if got := countGC(); got != 1 {
@@ -954,7 +954,7 @@ func TestClockJumpBackwardDoesNotRestoreDeletedPlan(t *testing.T) {
 			if err := f.log.Update(f.running.Op); err != nil {
 				t.Fatal(err)
 			}
-			if retried := f.orch.scheduler.handleCompletion(context.Background(), &f.running, tc.err, original); retried {
+			if retried := f.orch.handleCompletion(context.Background(), &f.running, tc.err, original); retried {
 				t.Fatal("deleted plan backup must not retry")
 			}
 			if backups := queuedBackups(f.orch, "plan1"); len(backups) != 0 {
@@ -995,16 +995,20 @@ func TestClockJumpRenamedRepoRetryFallsThroughToReschedule(t *testing.T) {
 		Err:     errors.New("temporary failure"),
 		Backoff: func(int) time.Duration { return time.Hour },
 	}
-	if retried := f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original); retried {
+	if retried := f.orch.handleCompletion(context.Background(), &f.running, retryErr, original); retried {
 		t.Fatal("expected stale-repo task not to retry directly")
 	}
 
-	f.orch.scheduler.mu.Lock()
-	liveRunID, backupLive := f.orch.scheduler.liveManaged[managedKeyBackup("plan1")]
+	f.orch.schedMu.Lock()
+	m := f.orch.managed[managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}]
+	var liveRunID uint64
+	if m != nil {
+		liveRunID = m.runID
+	}
 	oldRunID := f.running.runID
-	f.orch.scheduler.mu.Unlock()
-	if !backupLive || liveRunID == oldRunID {
-		t.Fatalf("expected liveManaged entry for plan1 to advance to rescheduled backup (live=%v, liveRunID=%d, oldRunID=%d)", backupLive, liveRunID, oldRunID)
+	f.orch.schedMu.Unlock()
+	if liveRunID == 0 || liveRunID == oldRunID {
+		t.Fatalf("expected managed entry for plan1 to advance to rescheduled backup (liveRunID=%d, oldRunID=%d)", liveRunID, oldRunID)
 	}
 
 	backups := queuedBackups(f.orch, "plan1")
@@ -1068,7 +1072,7 @@ func TestClockJumpTwoReposSharingGUIDReschedulesCorrectRepo(t *testing.T) {
 		t.Fatalf("expected 1 queued backup, got %d", len(queued))
 	}
 	running := queued[0]
-	orch.scheduler.queue.Remove(running)
+	orch.queue.Remove(running)
 
 	running.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
 	if err := log.Update(running.Op); err != nil {
@@ -1087,7 +1091,7 @@ func TestClockJumpTwoReposSharingGUIDReschedulesCorrectRepo(t *testing.T) {
 	if err := log.Update(running.Op); err != nil {
 		t.Fatal(err)
 	}
-	orch.scheduler.handleCompletion(context.Background(), &running, nil, nil)
+	orch.handleCompletion(context.Background(), &running, nil, nil)
 
 	backups := queuedBackups(orch, plan.Id)
 	if len(backups) != 1 {
@@ -1118,7 +1122,7 @@ func TestQueueResetCancelQueuedRetryClearsPendingBackup(t *testing.T) {
 		Err:     errors.New("temporary failure"),
 		Backoff: func(int) time.Duration { return time.Hour },
 	}
-	if !f.orch.scheduler.handleCompletion(context.Background(), &f.running, retryErr, original) {
+	if !f.orch.handleCompletion(context.Background(), &f.running, retryErr, original) {
 		t.Fatal("expected active backup to be retried")
 	}
 
@@ -1127,13 +1131,17 @@ func TestQueueResetCancelQueuedRetryClearsPendingBackup(t *testing.T) {
 		t.Fatalf("CancelOperation: %v", err)
 	}
 
-	f.orch.scheduler.mu.Lock()
-	liveRunID, backupLive := f.orch.scheduler.liveManaged[managedKeyBackup("plan1")]
+	f.orch.schedMu.Lock()
+	m := f.orch.managed[managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}]
+	var liveRunID uint64
+	if m != nil {
+		liveRunID = m.runID
+	}
 	oldRunID := f.running.runID
-	f.orch.scheduler.mu.Unlock()
+	f.orch.schedMu.Unlock()
 
-	if !backupLive || liveRunID == oldRunID {
-		t.Fatalf("expected only new rescheduled backup live (backupLive=%v, liveRunID=%d, oldRunID=%d)", backupLive, liveRunID, oldRunID)
+	if liveRunID == 0 || liveRunID == oldRunID {
+		t.Fatalf("expected only new rescheduled backup live (liveRunID=%d, oldRunID=%d)", liveRunID, oldRunID)
 	}
 
 	backups := queuedBackups(f.orch, "plan1")
