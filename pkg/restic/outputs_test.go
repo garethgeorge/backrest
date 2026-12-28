@@ -72,6 +72,27 @@ func TestReadVerboseBackupProgressEntries(t *testing.T) {
 	}
 }
 
+func TestReadBackupProgressEntries_FractionalSeconds(t *testing.T) {
+	t.Parallel()
+
+	testInput := `{"message_type":"status","seconds_elapsed":1.5,"seconds_remaining":42.75,"percent_done":0.25,"total_files":10,"files_done":2,"total_bytes":1000,"bytes_done":250}
+{"message_type":"summary","total_files_processed":10,"total_bytes_processed":1000,"snapshot_id":"d4558b360cc1b7966e416e010382ab8feb49d14da7832266832d69a43af10147"}`
+
+	var events []BackupProgressEntry
+	_, err := processProgressOutput[*BackupProgressEntry](bytes.NewBufferString(testInput), nil, func(event *BackupProgressEntry) {
+		events = append(events, *event)
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("wanted 2 events (status, summary), got %d", len(events))
+	}
+	if events[0].MessageType != "status" || events[0].SecondsElapsed != 1.5 || events[0].SecondsRemaining != 42.75 {
+		t.Errorf("unexpected status event: elapsed=%v remaining=%v type=%q", events[0].SecondsElapsed, events[0].SecondsRemaining, events[0].MessageType)
+	}
+}
+
 func TestReadLs(t *testing.T) {
 	testInput := `{"time":"2023-11-10T19:14:17.053824063-08:00","tree":"3e2918b261948e69602ee9504b8f475bcc7cdc4dcec0b3f34ecdb014287d07b2","paths":["/backrest"],"hostname":"pop-os","username":"dontpanic","uid":1000,"gid":1000,"id":"db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52","short_id":"db155169","struct_type":"snapshot"}
 {"name":".git","type":"dir","path":"/.git","uid":1000,"gid":1000,"mode":2147484157,"mtime":"2023-11-10T18:32:38.156599473-08:00","atime":"2023-11-10T18:32:38.156599473-08:00","ctime":"2023-11-10T18:32:38.156599473-08:00","struct_type":"node"}

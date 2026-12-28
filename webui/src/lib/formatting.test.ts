@@ -107,30 +107,47 @@ describe("formatCoarseDuration", () => {
   it("keeps seconds under an hour", () => {
     expect(formatCoarseDuration(0)).toBe("0s");
     expect(formatCoarseDuration(45)).toBe("45s");
+    expect(formatCoarseDuration(59)).toBe("59s");
+    expect(formatCoarseDuration(60)).toBe("1m");
     expect(formatCoarseDuration(200)).toBe("3m20s");
     expect(formatCoarseDuration(3599)).toBe("59m59s");
   });
 
   it("drops seconds from one hour up", () => {
     expect(formatCoarseDuration(3600)).toBe("1h");
+    expect(formatCoarseDuration(3659)).toBe("1h");
+    expect(formatCoarseDuration(7199)).toBe("1h59m");
     expect(formatCoarseDuration(8130)).toBe("2h15m");
   });
 
   it("drops minutes from one day up", () => {
+    expect(formatCoarseDuration(86399)).toBe("23h59m");
     expect(formatCoarseDuration(24 * 3600)).toBe("1d");
     expect(formatCoarseDuration(26 * 3600 + 59 * 60)).toBe("1d2h");
+  });
+
+  it("returns an empty string for negative or non-finite inputs", () => {
+    expect(formatCoarseDuration(-1)).toBe("");
+    expect(formatCoarseDuration(-3661)).toBe("");
+    expect(formatCoarseDuration(NaN)).toBe("");
+    expect(formatCoarseDuration(Infinity)).toBe("");
+    expect(formatCoarseDuration(-Infinity)).toBe("");
   });
 });
 
 describe("formatRemainingTime", () => {
   it("returns an empty string when there is no estimate", () => {
     expect(formatRemainingTime(0, 10, 1)).toBe("");
+    expect(formatRemainingTime(0.5, 10, 1)).toBe("");
+    expect(formatRemainingTime(0.99, 10, 1)).toBe("");
     expect(formatRemainingTime(-5, 10, 1)).toBe("");
     expect(formatRemainingTime(NaN, 10, 1)).toBe("");
     expect(formatRemainingTime(Infinity, 10, 1)).toBe("");
+    expect(formatRemainingTime(-Infinity, 10, 1)).toBe("");
   });
 
   it("prefixes the coarse duration with ~", () => {
+    expect(formatRemainingTime(1, 10, 1)).toBe("~1s");
     expect(formatRemainingTime(200, 10, 1)).toBe("~3m20s");
     expect(formatRemainingTime(8130, 10, 1)).toBe("~2h15m");
     expect(formatRemainingTime(26 * 3600, 10, 1)).toBe("~1d2h");

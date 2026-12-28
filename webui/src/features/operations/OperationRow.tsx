@@ -661,7 +661,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
   );
 };
 
-export const BackupOperationStatus = ({
+const BackupOperationStatus = ({
   status,
   operationStatus,
   dryRun,
@@ -680,12 +680,27 @@ export const BackupOperationStatus = ({
       Math.round(
         (Number(st.bytesDone) / Math.max(Number(st.totalBytes), 1)) * 1000,
       ) / 10;
+    const remaining =
+      operationStatus === OperationStatus.STATUS_INPROGRESS
+        ? formatRemainingTime(
+            Number(st.secondsRemaining),
+            Number(st.secondsElapsed),
+            Number(st.bytesDone),
+          )
+        : "";
+    const elapsedDisplay =
+      operationStatus !== OperationStatus.STATUS_INPROGRESS &&
+      st.secondsElapsed === 0n
+        ? "—"
+        : [formatCoarseDuration(Number(st.secondsElapsed)), remaining]
+            .filter(Boolean)
+            .join(" / ");
     return (
       <>
         <ProgressRoot value={progress} max={100} size="sm" mb={4}>
           <ProgressBar />
         </ProgressRoot>
-        <SimpleGrid columns={{ base: 1, sm: 2 }} gap={4}>
+        <SimpleGrid columns={{ base: 1, sm: 3 }} gap={4}>
           <StatCell
             label={m.op_row_bytes_done_total()}
             value={`${formatBytes(Number(st.bytesDone))} / ${formatBytes(Number(st.totalBytes))}`}
@@ -699,19 +714,10 @@ export const BackupOperationStatus = ({
             }
           />
           <StatCell
-            label={m.op_row_elapsed_remaining()}
-            value={[
-              formatCoarseDuration(Number(st.secondsElapsed)),
-              operationStatus === OperationStatus.STATUS_INPROGRESS
-                ? formatRemainingTime(
-                    Number(st.secondsRemaining),
-                    Number(st.secondsElapsed),
-                    Number(st.bytesDone),
-                  )
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" / ")}
+            label={
+              remaining ? m.op_row_elapsed_remaining() : m.op_row_elapsed()
+            }
+            value={elapsedDisplay}
           />
         </SimpleGrid>
         {st.currentFile && st.currentFile.length > 0 && (

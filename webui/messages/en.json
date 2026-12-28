@@ -280,6 +280,7 @@
   "op_row_restored_snapshot_id": "Restored Snapshot ID: {id}",
   "op_row_bytes_done_total": "Bytes Done/Total",
   "op_row_files_done_total": "Files Done/Total",
+  "op_row_elapsed": "Elapsed",
   "op_row_elapsed_remaining": "Elapsed/Remaining",
   "op_row_no_status": "No status yet.",
   "op_row_current_files": "Current Files:",

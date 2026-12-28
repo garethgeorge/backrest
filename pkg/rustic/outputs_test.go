@@ -86,6 +86,32 @@ func TestBackupProgressParser_DryRunMixedAndStringError(t *testing.T) {
 	}
 }
 
+func TestBackupProgressParser_FractionalSeconds(t *testing.T) {
+	stdout := strings.Join([]string{
+		`{"message_type":"status","seconds_elapsed":1.5,"seconds_remaining":12.4,"percent_done":0.5,"total_bytes":100,"bytes_done":50,"error_count":0}`,
+		`{"message_type":"summary","files_new":1,"total_files_processed":1,"total_bytes_processed":100}`,
+	}, "\n")
+
+	var events []*restic.BackupProgressEntry
+	var logs bytes.Buffer
+	p := newBackupProgressParser(&logs, func(e *restic.BackupProgressEntry) {
+		copied := *e
+		events = append(events, &copied)
+	})
+	if err := p.scanStream(strings.NewReader(stdout)); err != nil {
+		t.Fatalf("scan stdout: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events (status, summary), got %d (nonJSON=%q)", len(events), p.nonJSON.Output.String())
+	}
+	if events[0].MessageType != "status" || events[0].SecondsElapsed != 1.5 || events[0].SecondsRemaining != 12.4 {
+		t.Fatalf("unexpected status event: %+v", events[0])
+	}
+	if events[0].BytesDone != 50 || events[0].TotalBytes != 100 {
+		t.Fatalf("expected byte progress preserved, got %+v", events[0])
+	}
+}
+
 func TestRestoreProgressParser(t *testing.T) {
 	stdout := strings.Join([]string{
 		`Files:  4 to restore, 0 unchanged, 0 verified, 0 to modify, 0 additional`,

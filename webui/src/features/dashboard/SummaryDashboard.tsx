@@ -437,7 +437,10 @@ function progressFromOp(op: Operation): LiveProgress | null {
     pct: Math.round(entry.value.percentDone * 100),
     done: Number(entry.value.bytesDone),
     total: Number(entry.value.totalBytes),
-    remainingSeconds: Number(entry.value.secondsRemaining),
+    remainingSeconds:
+      op.status === OperationStatus.STATUS_INPROGRESS
+        ? Number(entry.value.secondsRemaining)
+        : 0,
     elapsedSeconds: Number(entry.value.secondsElapsed),
   };
 }

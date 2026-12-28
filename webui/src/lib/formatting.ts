@@ -130,6 +130,7 @@ export const formatDuration = (ms: number, options?: FormatDurationOptions) => {
 // Formats a duration given in seconds using at most two units, e.g. "3m20s",
 // "2h15m" or "1d2h". Meant for progress readouts where full precision is noise.
 export const formatCoarseDuration = (seconds: number) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
   const minUnit =
     seconds >= 24 * 60 * 60 ? "h" : seconds >= 60 * 60 ? "m" : "s";
   return formatDuration(seconds * 1000, { minUnit });
@@ -145,7 +146,7 @@ export const formatRemainingTime = (
   // Suppress noisy startup estimates until the backup has processed data.
   if (
     !Number.isFinite(seconds) ||
-    seconds <= 0 ||
+    seconds < 1 ||
     !Number.isFinite(secondsElapsed) ||
     secondsElapsed < 10 ||
     !Number.isFinite(bytesDone) ||

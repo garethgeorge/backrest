@@ -106,8 +106,8 @@ type BackupProgressEntry struct {
 	SnapshotId          string  `json:"snapshot_id"`
 
 	// Status fields
-	SecondsElapsed   int64    `json:"seconds_elapsed"`
-	SecondsRemaining int64    `json:"seconds_remaining"` // estimated by restic, omitted (0) until it has an estimate
+	SecondsElapsed   float64  `json:"seconds_elapsed"`
+	SecondsRemaining float64  `json:"seconds_remaining"` // estimated by restic, omitted (0) until it has an estimate
 	PercentDone      float64  `json:"percent_done"`
 	TotalFiles       int64    `json:"total_files"`
 	FilesDone        int64    `json:"files_done"`

@@ -2,6 +2,7 @@ package protoutil
 
 import (
 	"errors"
+	"math"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/pkg/restic"
@@ -82,14 +83,25 @@ func BackupProgressEntryToProto(b *restic.BackupProgressEntry) *v1.BackupProgres
 					TotalBytes:       int64(b.TotalBytes),
 					BytesDone:        int64(b.BytesDone),
 					CurrentFile:      b.CurrentFiles,
-					SecondsElapsed:   b.SecondsElapsed,
-					SecondsRemaining: b.SecondsRemaining,
+					SecondsElapsed:   roundNonNegativeSeconds(b.SecondsElapsed),
+					SecondsRemaining: roundNonNegativeSeconds(b.SecondsRemaining),
 				},
 			},
 		}
 	default:
 		return nil
 	}
+}
+
+func roundNonNegativeSeconds(v float64) int64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	const maxSeconds = float64(1 << 62)
+	if v >= maxSeconds {
+		return int64(maxSeconds)
+	}
+	return int64(math.Round(v))
 }
 
 // BackupProgressEntryToBackupError converts a BackupProgressEntry to a BackupError if it's type is "error"

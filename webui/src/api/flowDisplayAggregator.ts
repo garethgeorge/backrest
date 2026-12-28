@@ -129,18 +129,17 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
                 total: totalBytes,
               }),
             );
-            const remaining = formatRemainingTime(
-              Number(lastStatus.entry.value.secondsRemaining),
-              Number(lastStatus.entry.value.secondsElapsed),
-              Number(lastStatus.entry.value.bytesDone),
-            );
-            if (
-              firstOp.status === OperationStatus.STATUS_INPROGRESS &&
-              remaining
-            ) {
-              info.subtitleComponents.push(
-                m.op_subtitle_remaining({ remaining }),
+            if (firstOp.status === OperationStatus.STATUS_INPROGRESS) {
+              const remaining = formatRemainingTime(
+                Number(lastStatus.entry.value.secondsRemaining),
+                Number(lastStatus.entry.value.secondsElapsed),
+                Number(lastStatus.entry.value.bytesDone),
               );
+              if (remaining) {
+                info.subtitleComponents.push(
+                  m.op_subtitle_remaining({ remaining }),
+                );
+              }
             }
           } else if (lastStatus.entry.case === "summary") {
             const totalBytes = formatBytes(
