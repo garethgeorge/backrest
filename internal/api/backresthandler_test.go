@@ -1703,6 +1703,9 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...H
 	}
 
 	for _, repo := range cfg.Repos {
+		if repo.GetGuid() == "" {
+			continue
+		}
 		rorch, err := orch.GetRepoOrchestrator(repo.Id)
 		if err != nil {
 			t.Fatalf("Failed to get repo %s: %v", repo.Id, err)
@@ -4563,6 +4566,16 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		}
 		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+
+		// Wait for async InitializeTask to initialize r1 and activate p1.
+		if err := testutil.Retry(t, orchCtx, func() error {
+			if _, err := sut.orch.GetRepo("r1"); err != nil {
+				return fmt.Errorf("waiting for r1 initialization: %w", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("r1 did not finish initializing: %v", err)
 		}
 
 		// Operational RPCs (e.g. Backup, DoRepoTask, PausePlan) still work in external config mode.

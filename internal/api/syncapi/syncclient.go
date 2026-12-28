@@ -798,8 +798,14 @@ func (c *syncSessionHandlerClient) HandleSetConfig(ctx context.Context, stream *
 
 		var reposNew, reposUpdated, reposUnchanged, reposSkipped int
 		for _, repo := range item.GetRepos() {
+			if repo.GetGuid() == "" {
+				c.l.Sugar().Warnf("received shared repo %q with empty guid, skipping", repo.GetId())
+				reposSkipped++
+				continue
+			}
+
 			idx := slices.IndexFunc(cfg.Repos, func(r *v1.Repo) bool {
-				return r.Guid == repo.Guid
+				return r.Guid != "" && r.Guid == repo.Guid
 			})
 
 			// Permission check: accept if we have RECEIVE_SHARED_REPOS and the repo

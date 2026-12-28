@@ -547,6 +547,11 @@ func (h *syncSessionHandlerServer) sendSharedReposToClient(stream *bidiSyncComma
 		if !repo.GetShared() {
 			continue
 		}
+		if repo.GetGuid() == "" {
+			// Skip pending uninitialized repos; they will be pushed automatically
+			// on config change once initialized with a real GUID.
+			continue
+		}
 		if !h.permissions.CheckPermissionForRepo(repo.Id, permissions.PermsCanReceiveSharedRepos...) {
 			continue
 		}

@@ -1305,3 +1305,71 @@ func TestRepoSecretFileExpansion(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateRepoPasswordSyntax(t *testing.T) {
+	for _, k := range passwordEnvVars {
+		t.Setenv(k, "")
+	}
+	for _, k := range rusticPasswordEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("TEST_EMPTY_PW", "")
+
+	missingFile := filepath.Join(t.TempDir(), "does-not-exist.txt")
+
+	cases := []struct {
+		name    string
+		repo    *v1.Repo
+		wantErr bool
+	}{
+		{
+			name: "allows unmounted file secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${file:" + missingFile + "}"},
+		},
+		{
+			name: "allows unset env secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${UNSET_PW_VAR}"},
+		},
+		{
+			name: "allows unset env secret in RESTIC_PASSWORD env",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW_VAR}"}},
+		},
+		{
+			name: "allows plaintext password when URI has unmounted secret",
+			repo: &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b", Password: "pw"},
+		},
+		{
+			name:    "rejects missing password even when URI has unmounted secret",
+			repo:    &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects explicitly empty resolved env var in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${TEST_EMPTY_PW}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects malformed secret syntax in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${bad-var}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects rustic insecure-no-password even with unmounted secret",
+			repo:    &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Flags: []string{"--insecure-no-password"}},
+			wantErr: true,
+		},
+		{
+			name: "allows rustic unmounted secret password",
+			repo: &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Password: "${file:" + missingFile + "}"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRepoPasswordSyntax(tc.repo)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateRepoPasswordSyntax() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

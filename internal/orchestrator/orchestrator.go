@@ -444,10 +444,13 @@ func (o *Orchestrator) migrateRepoOpGUIDs(instanceID string, changes []repoGUIDC
 //   - when allowInit is false, it returns the restic.ErrRepoNotFound error;
 //   - when allowInit is true, it initializes the repository (recording an
 //     OperationInitialize in the oplog when configured) and returns its new GUID.
+//     When deleteFailedOp is true and initialization fails, the newly created
+//     failed OperationInitialize row is removed from the oplog so failed saves
+//     of unsaved repos do not leave orphaned operations behind.
 //
 // AddRepo calls this on interactive saves/edits to validate credentials and
 // URI before writing config.
-func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, allowInit bool) (string, error) {
+func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, allowInit bool, deleteFailedOp bool) (string, error) {
 	cfg, err := o.effectiveConfig()
 	if err != nil {
 		return "", fmt.Errorf("get config: %w", err)
@@ -470,7 +473,7 @@ func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, al
 		if !allowInit {
 			return "", existsErr
 		}
-		return o.InitializeRepo(ctx, r)
+		return o.initializeRepo(ctx, r, deleteFailedOp)
 	}
 
 	return "", existsErr
@@ -479,12 +482,26 @@ func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, al
 // InitializeRepo initializes repository r, recording an OperationInitialize in the
 // oplog when configured, and returns the resulting repository GUID.
 func (o *Orchestrator) InitializeRepo(ctx context.Context, r *v1.Repo) (string, error) {
+	return o.initializeRepo(ctx, r, false)
+}
+
+func (o *Orchestrator) initializeRepo(ctx context.Context, r *v1.Repo, deleteFailedOp bool) (string, error) {
 	if o.OpLog != nil {
 		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, o.curTime()), tasks.TaskPriorityInteractive, o.curTime())
 		if err != nil {
 			return "", fmt.Errorf("create initialize task for repo %q: %w", r.GetId(), err)
 		}
 		if err := o.RunTask(ctx, st); err != nil {
+			if deleteFailedOp && st.Op != nil && st.Op.GetId() != 0 {
+				if delErr := o.OpLog.Delete(st.Op.GetId()); delErr != nil && !errors.Is(delErr, oplog.ErrNotExist) {
+					zap.S().Warnf("failed to delete orphaned initialize op %d for repo %q: %v", st.Op.GetId(), r.GetId(), delErr)
+				}
+				if o.logStore != nil {
+					if logErr := o.logStore.DeleteWithParent(st.Op.GetId()); logErr != nil {
+						zap.S().Warnf("failed to delete logs for orphaned initialize op %d: %v", st.Op.GetId(), logErr)
+					}
+				}
+			}
 			return "", err
 		}
 		return st.Op.RepoGuid, nil
