@@ -170,6 +170,8 @@ type RepoClient interface {
 	Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error)
 	Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...Option) (*restic.BackupProgressEntry, error)
 	ListDirectory(ctx context.Context, snapshotID, dirPath string, opts ...Option) ([]*restic.LsEntry, error)
+	// Diff streams every path that differs between two snapshots to onChange.
+	Diff(ctx context.Context, snapshotA, snapshotB string, onChange func(restic.DiffChange), opts ...Option) error
 	Forget(ctx context.Context, policy *restic.RetentionPolicy, opts ...Option) (*restic.ForgetResult, error)
 	ForgetSnapshot(ctx context.Context, snapshotID string, opts ...Option) error
 	Prune(ctx context.Context, output io.Writer, opts ...Option) error

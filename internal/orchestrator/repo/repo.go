@@ -485,6 +485,15 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 	return lsEnts, nil
 }
 
+// Diff streams every path that differs between two snapshots to onChange. Like
+// ListSnapshotFiles it's a read-only call that doesn't take the repo's operation lock.
+func (r *RepoOrchestrator) Diff(ctx context.Context, snapshotA, snapshotB string, onChange func(restic.DiffChange)) error {
+	if err := r.repo.Diff(ctx, snapshotA, snapshotB, onChange); err != nil {
+		return fmt.Errorf("diff snapshots: %w", err)
+	}
+	return nil
+}
+
 func (r *RepoOrchestrator) Forget(ctx context.Context, policy *v1.RetentionPolicy, opts ...Option) ([]*v1.ResticSnapshot, error) {
 	if policy == nil {
 		return nil, fmt.Errorf("repo %q: forget called with nil retention policy", r.repoConfig.Id)

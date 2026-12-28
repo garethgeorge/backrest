@@ -140,6 +140,61 @@ func (DoRepoTaskRequest_Task) EnumDescriptor() ([]byte, []int) {
 	return file_v1_service_proto_rawDescGZIP(), []int{8, 0}
 }
 
+type DiffEntry_Change int32
+
+const (
+	DiffEntry_CHANGE_UNKNOWN  DiffEntry_Change = 0
+	DiffEntry_CHANGE_ADDED    DiffEntry_Change = 1
+	DiffEntry_CHANGE_REMOVED  DiffEntry_Change = 2
+	DiffEntry_CHANGE_MODIFIED DiffEntry_Change = 3
+	DiffEntry_CHANGE_MIXED    DiffEntry_Change = 4 // a directory whose changed descendants don't all share one change type
+)
+
+// Enum value maps for DiffEntry_Change.
+var (
+	DiffEntry_Change_name = map[int32]string{
+		0: "CHANGE_UNKNOWN",
+		1: "CHANGE_ADDED",
+		2: "CHANGE_REMOVED",
+		3: "CHANGE_MODIFIED",
+		4: "CHANGE_MIXED",
+	}
+	DiffEntry_Change_value = map[string]int32{
+		"CHANGE_UNKNOWN":  0,
+		"CHANGE_ADDED":    1,
+		"CHANGE_REMOVED":  2,
+		"CHANGE_MODIFIED": 3,
+		"CHANGE_MIXED":    4,
+	}
+)
+
+func (x DiffEntry_Change) Enum() *DiffEntry_Change {
+	p := new(DiffEntry_Change)
+	*p = x
+	return p
+}
+
+func (x DiffEntry_Change) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DiffEntry_Change) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_service_proto_enumTypes[2].Descriptor()
+}
+
+func (DiffEntry_Change) Type() protoreflect.EnumType {
+	return &file_v1_service_proto_enumTypes[2]
+}
+
+func (x DiffEntry_Change) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DiffEntry_Change.Descriptor instead.
+func (DiffEntry_Change) EnumDescriptor() ([]byte, []int) {
+	return file_v1_service_proto_rawDescGZIP(), []int{18, 0}
+}
+
 type DockerMount_AccessMode int32
 
 const (
@@ -176,11 +231,11 @@ func (x DockerMount_AccessMode) String() string {
 }
 
 func (DockerMount_AccessMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_service_proto_enumTypes[2].Descriptor()
+	return file_v1_service_proto_enumTypes[3].Descriptor()
 }
 
 func (DockerMount_AccessMode) Type() protoreflect.EnumType {
-	return &file_v1_service_proto_enumTypes[2]
+	return &file_v1_service_proto_enumTypes[3]
 }
 
 func (x DockerMount_AccessMode) Number() protoreflect.EnumNumber {
@@ -189,7 +244,7 @@ func (x DockerMount_AccessMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DockerMount_AccessMode.Descriptor instead.
 func (DockerMount_AccessMode) EnumDescriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{29, 0}
+	return file_v1_service_proto_rawDescGZIP(), []int{32, 0}
 }
 
 type BackupRequest struct {
@@ -1130,6 +1185,234 @@ func (x *ListSnapshotFilesResponse) GetEntries() []*LsEntry {
 	return nil
 }
 
+type DiffSnapshotsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RepoId        string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	SnapshotA     string                 `protobuf:"bytes,2,opt,name=snapshot_a,json=snapshotA,proto3" json:"snapshot_a,omitempty"` // the base snapshot, normally the older one: "added" means only in snapshot_b
+	SnapshotB     string                 `protobuf:"bytes,3,opt,name=snapshot_b,json=snapshotB,proto3" json:"snapshot_b,omitempty"`
+	Path          string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"` // directory whose direct children to return; "" or "/" is the root
+	Offset        int32                  `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	Limit         int32                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"` // 0 uses the server default
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiffSnapshotsRequest) Reset() {
+	*x = DiffSnapshotsRequest{}
+	mi := &file_v1_service_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiffSnapshotsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiffSnapshotsRequest) ProtoMessage() {}
+
+func (x *DiffSnapshotsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_service_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiffSnapshotsRequest.ProtoReflect.Descriptor instead.
+func (*DiffSnapshotsRequest) Descriptor() ([]byte, []int) {
+	return file_v1_service_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DiffSnapshotsRequest) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *DiffSnapshotsRequest) GetSnapshotA() string {
+	if x != nil {
+		return x.SnapshotA
+	}
+	return ""
+}
+
+func (x *DiffSnapshotsRequest) GetSnapshotB() string {
+	if x != nil {
+		return x.SnapshotB
+	}
+	return ""
+}
+
+func (x *DiffSnapshotsRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *DiffSnapshotsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *DiffSnapshotsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type DiffSnapshotsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TotalAdded    int64                  `protobuf:"varint,1,opt,name=total_added,json=totalAdded,proto3" json:"total_added,omitempty"` // totals cover the whole diff, not just this page
+	TotalRemoved  int64                  `protobuf:"varint,2,opt,name=total_removed,json=totalRemoved,proto3" json:"total_removed,omitempty"`
+	TotalModified int64                  `protobuf:"varint,3,opt,name=total_modified,json=totalModified,proto3" json:"total_modified,omitempty"`
+	Entries       []*DiffEntry           `protobuf:"bytes,4,rep,name=entries,proto3" json:"entries,omitempty"`
+	TotalEntries  int32                  `protobuf:"varint,5,opt,name=total_entries,json=totalEntries,proto3" json:"total_entries,omitempty"` // direct children of path across all pages
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiffSnapshotsResponse) Reset() {
+	*x = DiffSnapshotsResponse{}
+	mi := &file_v1_service_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiffSnapshotsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiffSnapshotsResponse) ProtoMessage() {}
+
+func (x *DiffSnapshotsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_service_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiffSnapshotsResponse.ProtoReflect.Descriptor instead.
+func (*DiffSnapshotsResponse) Descriptor() ([]byte, []int) {
+	return file_v1_service_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DiffSnapshotsResponse) GetTotalAdded() int64 {
+	if x != nil {
+		return x.TotalAdded
+	}
+	return 0
+}
+
+func (x *DiffSnapshotsResponse) GetTotalRemoved() int64 {
+	if x != nil {
+		return x.TotalRemoved
+	}
+	return 0
+}
+
+func (x *DiffSnapshotsResponse) GetTotalModified() int64 {
+	if x != nil {
+		return x.TotalModified
+	}
+	return 0
+}
+
+func (x *DiffSnapshotsResponse) GetEntries() []*DiffEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *DiffSnapshotsResponse) GetTotalEntries() int32 {
+	if x != nil {
+		return x.TotalEntries
+	}
+	return 0
+}
+
+type DiffEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	IsDir         bool                   `protobuf:"varint,3,opt,name=is_dir,json=isDir,proto3" json:"is_dir,omitempty"`
+	Change        DiffEntry_Change       `protobuf:"varint,4,opt,name=change,proto3,enum=v1.DiffEntry_Change" json:"change,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiffEntry) Reset() {
+	*x = DiffEntry{}
+	mi := &file_v1_service_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiffEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiffEntry) ProtoMessage() {}
+
+func (x *DiffEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_service_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiffEntry.ProtoReflect.Descriptor instead.
+func (*DiffEntry) Descriptor() ([]byte, []int) {
+	return file_v1_service_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DiffEntry) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DiffEntry) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *DiffEntry) GetIsDir() bool {
+	if x != nil {
+		return x.IsDir
+	}
+	return false
+}
+
+func (x *DiffEntry) GetChange() DiffEntry_Change {
+	if x != nil {
+		return x.Change
+	}
+	return DiffEntry_CHANGE_UNKNOWN
+}
+
 type LogDataRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Ref           string                 `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
@@ -1139,7 +1422,7 @@ type LogDataRequest struct {
 
 func (x *LogDataRequest) Reset() {
 	*x = LogDataRequest{}
-	mi := &file_v1_service_proto_msgTypes[16]
+	mi := &file_v1_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1151,7 +1434,7 @@ func (x *LogDataRequest) String() string {
 func (*LogDataRequest) ProtoMessage() {}
 
 func (x *LogDataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[16]
+	mi := &file_v1_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1164,7 +1447,7 @@ func (x *LogDataRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogDataRequest.ProtoReflect.Descriptor instead.
 func (*LogDataRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{16}
+	return file_v1_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *LogDataRequest) GetRef() string {
@@ -1184,7 +1467,7 @@ type GetDownloadURLRequest struct {
 
 func (x *GetDownloadURLRequest) Reset() {
 	*x = GetDownloadURLRequest{}
-	mi := &file_v1_service_proto_msgTypes[17]
+	mi := &file_v1_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1196,7 +1479,7 @@ func (x *GetDownloadURLRequest) String() string {
 func (*GetDownloadURLRequest) ProtoMessage() {}
 
 func (x *GetDownloadURLRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[17]
+	mi := &file_v1_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1209,7 +1492,7 @@ func (x *GetDownloadURLRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDownloadURLRequest.ProtoReflect.Descriptor instead.
 func (*GetDownloadURLRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{17}
+	return file_v1_service_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GetDownloadURLRequest) GetOpId() int64 {
@@ -1244,7 +1527,7 @@ type LsEntry struct {
 
 func (x *LsEntry) Reset() {
 	*x = LsEntry{}
-	mi := &file_v1_service_proto_msgTypes[18]
+	mi := &file_v1_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1256,7 +1539,7 @@ func (x *LsEntry) String() string {
 func (*LsEntry) ProtoMessage() {}
 
 func (x *LsEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[18]
+	mi := &file_v1_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1269,7 +1552,7 @@ func (x *LsEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LsEntry.ProtoReflect.Descriptor instead.
 func (*LsEntry) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{18}
+	return file_v1_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *LsEntry) GetName() string {
@@ -1352,7 +1635,7 @@ type RunCommandRequest struct {
 
 func (x *RunCommandRequest) Reset() {
 	*x = RunCommandRequest{}
-	mi := &file_v1_service_proto_msgTypes[19]
+	mi := &file_v1_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1364,7 +1647,7 @@ func (x *RunCommandRequest) String() string {
 func (*RunCommandRequest) ProtoMessage() {}
 
 func (x *RunCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[19]
+	mi := &file_v1_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1377,7 +1660,7 @@ func (x *RunCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCommandRequest.ProtoReflect.Descriptor instead.
 func (*RunCommandRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{19}
+	return file_v1_service_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RunCommandRequest) GetRepoId() string {
@@ -1403,7 +1686,7 @@ type RunCommandResponse struct {
 
 func (x *RunCommandResponse) Reset() {
 	*x = RunCommandResponse{}
-	mi := &file_v1_service_proto_msgTypes[20]
+	mi := &file_v1_service_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1415,7 +1698,7 @@ func (x *RunCommandResponse) String() string {
 func (*RunCommandResponse) ProtoMessage() {}
 
 func (x *RunCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[20]
+	mi := &file_v1_service_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1428,7 +1711,7 @@ func (x *RunCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCommandResponse.ProtoReflect.Descriptor instead.
 func (*RunCommandResponse) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{20}
+	return file_v1_service_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RunCommandResponse) GetOperationId() int64 {
@@ -1447,7 +1730,7 @@ type RemoveRepoRequest struct {
 
 func (x *RemoveRepoRequest) Reset() {
 	*x = RemoveRepoRequest{}
-	mi := &file_v1_service_proto_msgTypes[21]
+	mi := &file_v1_service_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1459,7 +1742,7 @@ func (x *RemoveRepoRequest) String() string {
 func (*RemoveRepoRequest) ProtoMessage() {}
 
 func (x *RemoveRepoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[21]
+	mi := &file_v1_service_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1472,7 +1755,7 @@ func (x *RemoveRepoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRepoRequest.ProtoReflect.Descriptor instead.
 func (*RemoveRepoRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{21}
+	return file_v1_service_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RemoveRepoRequest) GetRepoId() string {
@@ -1491,7 +1774,7 @@ type CancelOperationRequest struct {
 
 func (x *CancelOperationRequest) Reset() {
 	*x = CancelOperationRequest{}
-	mi := &file_v1_service_proto_msgTypes[22]
+	mi := &file_v1_service_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1503,7 +1786,7 @@ func (x *CancelOperationRequest) String() string {
 func (*CancelOperationRequest) ProtoMessage() {}
 
 func (x *CancelOperationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[22]
+	mi := &file_v1_service_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1516,7 +1799,7 @@ func (x *CancelOperationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOperationRequest.ProtoReflect.Descriptor instead.
 func (*CancelOperationRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{22}
+	return file_v1_service_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CancelOperationRequest) GetOperationId() int64 {
@@ -1538,7 +1821,7 @@ type SummaryDashboardResponse struct {
 
 func (x *SummaryDashboardResponse) Reset() {
 	*x = SummaryDashboardResponse{}
-	mi := &file_v1_service_proto_msgTypes[23]
+	mi := &file_v1_service_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1550,7 +1833,7 @@ func (x *SummaryDashboardResponse) String() string {
 func (*SummaryDashboardResponse) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[23]
+	mi := &file_v1_service_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1563,7 +1846,7 @@ func (x *SummaryDashboardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SummaryDashboardResponse.ProtoReflect.Descriptor instead.
 func (*SummaryDashboardResponse) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{23}
+	return file_v1_service_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *SummaryDashboardResponse) GetRepoSummaries() []*SummaryDashboardResponse_Summary {
@@ -1606,7 +1889,7 @@ type GeneratePairingTokenRequest struct {
 
 func (x *GeneratePairingTokenRequest) Reset() {
 	*x = GeneratePairingTokenRequest{}
-	mi := &file_v1_service_proto_msgTypes[24]
+	mi := &file_v1_service_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1618,7 +1901,7 @@ func (x *GeneratePairingTokenRequest) String() string {
 func (*GeneratePairingTokenRequest) ProtoMessage() {}
 
 func (x *GeneratePairingTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[24]
+	mi := &file_v1_service_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1631,7 +1914,7 @@ func (x *GeneratePairingTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePairingTokenRequest.ProtoReflect.Descriptor instead.
 func (*GeneratePairingTokenRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{24}
+	return file_v1_service_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GeneratePairingTokenRequest) GetLabel() string {
@@ -1671,7 +1954,7 @@ type GeneratePairingTokenResponse struct {
 
 func (x *GeneratePairingTokenResponse) Reset() {
 	*x = GeneratePairingTokenResponse{}
-	mi := &file_v1_service_proto_msgTypes[25]
+	mi := &file_v1_service_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1966,7 @@ func (x *GeneratePairingTokenResponse) String() string {
 func (*GeneratePairingTokenResponse) ProtoMessage() {}
 
 func (x *GeneratePairingTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[25]
+	mi := &file_v1_service_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1979,7 @@ func (x *GeneratePairingTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePairingTokenResponse.ProtoReflect.Descriptor instead.
 func (*GeneratePairingTokenResponse) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{25}
+	return file_v1_service_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *GeneratePairingTokenResponse) GetToken() string {
@@ -1715,7 +1998,7 @@ type ListDockerContainersRequest struct {
 
 func (x *ListDockerContainersRequest) Reset() {
 	*x = ListDockerContainersRequest{}
-	mi := &file_v1_service_proto_msgTypes[26]
+	mi := &file_v1_service_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1727,7 +2010,7 @@ func (x *ListDockerContainersRequest) String() string {
 func (*ListDockerContainersRequest) ProtoMessage() {}
 
 func (x *ListDockerContainersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[26]
+	mi := &file_v1_service_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1740,7 +2023,7 @@ func (x *ListDockerContainersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDockerContainersRequest.ProtoReflect.Descriptor instead.
 func (*ListDockerContainersRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{26}
+	return file_v1_service_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListDockerContainersRequest) GetForceRefresh() bool {
@@ -1763,7 +2046,7 @@ type ListDockerContainersResponse struct {
 
 func (x *ListDockerContainersResponse) Reset() {
 	*x = ListDockerContainersResponse{}
-	mi := &file_v1_service_proto_msgTypes[27]
+	mi := &file_v1_service_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1775,7 +2058,7 @@ func (x *ListDockerContainersResponse) String() string {
 func (*ListDockerContainersResponse) ProtoMessage() {}
 
 func (x *ListDockerContainersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[27]
+	mi := &file_v1_service_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1788,7 +2071,7 @@ func (x *ListDockerContainersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDockerContainersResponse.ProtoReflect.Descriptor instead.
 func (*ListDockerContainersResponse) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{27}
+	return file_v1_service_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListDockerContainersResponse) GetAvailable() bool {
@@ -1844,7 +2127,7 @@ type DockerContainer struct {
 
 func (x *DockerContainer) Reset() {
 	*x = DockerContainer{}
-	mi := &file_v1_service_proto_msgTypes[28]
+	mi := &file_v1_service_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1856,7 +2139,7 @@ func (x *DockerContainer) String() string {
 func (*DockerContainer) ProtoMessage() {}
 
 func (x *DockerContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[28]
+	mi := &file_v1_service_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1869,7 +2152,7 @@ func (x *DockerContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DockerContainer.ProtoReflect.Descriptor instead.
 func (*DockerContainer) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{28}
+	return file_v1_service_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DockerContainer) GetId() string {
@@ -1960,7 +2243,7 @@ type DockerMount struct {
 
 func (x *DockerMount) Reset() {
 	*x = DockerMount{}
-	mi := &file_v1_service_proto_msgTypes[29]
+	mi := &file_v1_service_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1972,7 +2255,7 @@ func (x *DockerMount) String() string {
 func (*DockerMount) ProtoMessage() {}
 
 func (x *DockerMount) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[29]
+	mi := &file_v1_service_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1985,7 +2268,7 @@ func (x *DockerMount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DockerMount.ProtoReflect.Descriptor instead.
 func (*DockerMount) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{29}
+	return file_v1_service_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DockerMount) GetType() string {
@@ -2068,7 +2351,7 @@ type CapabilitiesResponse struct {
 
 func (x *CapabilitiesResponse) Reset() {
 	*x = CapabilitiesResponse{}
-	mi := &file_v1_service_proto_msgTypes[30]
+	mi := &file_v1_service_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2080,7 +2363,7 @@ func (x *CapabilitiesResponse) String() string {
 func (*CapabilitiesResponse) ProtoMessage() {}
 
 func (x *CapabilitiesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[30]
+	mi := &file_v1_service_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2093,7 +2376,7 @@ func (x *CapabilitiesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilitiesResponse.ProtoReflect.Descriptor instead.
 func (*CapabilitiesResponse) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{30}
+	return file_v1_service_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *CapabilitiesResponse) GetEngines() []*CapabilitiesResponse_EngineInfo {
@@ -2120,7 +2403,7 @@ type PausePlanRequest struct {
 
 func (x *PausePlanRequest) Reset() {
 	*x = PausePlanRequest{}
-	mi := &file_v1_service_proto_msgTypes[31]
+	mi := &file_v1_service_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2132,7 +2415,7 @@ func (x *PausePlanRequest) String() string {
 func (*PausePlanRequest) ProtoMessage() {}
 
 func (x *PausePlanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[31]
+	mi := &file_v1_service_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2145,7 +2428,7 @@ func (x *PausePlanRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PausePlanRequest.ProtoReflect.Descriptor instead.
 func (*PausePlanRequest) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{31}
+	return file_v1_service_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *PausePlanRequest) GetPlanId() string {
@@ -2178,7 +2461,7 @@ type RuntimeState struct {
 
 func (x *RuntimeState) Reset() {
 	*x = RuntimeState{}
-	mi := &file_v1_service_proto_msgTypes[32]
+	mi := &file_v1_service_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2190,7 +2473,7 @@ func (x *RuntimeState) String() string {
 func (*RuntimeState) ProtoMessage() {}
 
 func (x *RuntimeState) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[32]
+	mi := &file_v1_service_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2203,7 +2486,7 @@ func (x *RuntimeState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeState.ProtoReflect.Descriptor instead.
 func (*RuntimeState) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{32}
+	return file_v1_service_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *RuntimeState) GetPausedPlansUntilMs() map[string]int64 {
@@ -2243,7 +2526,7 @@ type StateEvent struct {
 
 func (x *StateEvent) Reset() {
 	*x = StateEvent{}
-	mi := &file_v1_service_proto_msgTypes[33]
+	mi := &file_v1_service_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2255,7 +2538,7 @@ func (x *StateEvent) String() string {
 func (*StateEvent) ProtoMessage() {}
 
 func (x *StateEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[33]
+	mi := &file_v1_service_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2268,7 +2551,7 @@ func (x *StateEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateEvent.ProtoReflect.Descriptor instead.
 func (*StateEvent) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{33}
+	return file_v1_service_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *StateEvent) GetInvalidated() []StateTopic {
@@ -2300,7 +2583,7 @@ type SummaryDashboardResponse_Summary struct {
 
 func (x *SummaryDashboardResponse_Summary) Reset() {
 	*x = SummaryDashboardResponse_Summary{}
-	mi := &file_v1_service_proto_msgTypes[34]
+	mi := &file_v1_service_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2312,7 +2595,7 @@ func (x *SummaryDashboardResponse_Summary) String() string {
 func (*SummaryDashboardResponse_Summary) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_Summary) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[34]
+	mi := &file_v1_service_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2325,7 +2608,7 @@ func (x *SummaryDashboardResponse_Summary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SummaryDashboardResponse_Summary.ProtoReflect.Descriptor instead.
 func (*SummaryDashboardResponse_Summary) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{23, 0}
+	return file_v1_service_proto_rawDescGZIP(), []int{26, 0}
 }
 
 func (x *SummaryDashboardResponse_Summary) GetId() string {
@@ -2432,7 +2715,7 @@ type SummaryDashboardResponse_BackupChart struct {
 
 func (x *SummaryDashboardResponse_BackupChart) Reset() {
 	*x = SummaryDashboardResponse_BackupChart{}
-	mi := &file_v1_service_proto_msgTypes[35]
+	mi := &file_v1_service_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2444,7 +2727,7 @@ func (x *SummaryDashboardResponse_BackupChart) String() string {
 func (*SummaryDashboardResponse_BackupChart) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_BackupChart) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[35]
+	mi := &file_v1_service_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2457,7 +2740,7 @@ func (x *SummaryDashboardResponse_BackupChart) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use SummaryDashboardResponse_BackupChart.ProtoReflect.Descriptor instead.
 func (*SummaryDashboardResponse_BackupChart) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{23, 1}
+	return file_v1_service_proto_rawDescGZIP(), []int{26, 1}
 }
 
 func (x *SummaryDashboardResponse_BackupChart) GetFlowId() []int64 {
@@ -2508,7 +2791,7 @@ type SummaryDashboardResponse_DayStatusBucket struct {
 
 func (x *SummaryDashboardResponse_DayStatusBucket) Reset() {
 	*x = SummaryDashboardResponse_DayStatusBucket{}
-	mi := &file_v1_service_proto_msgTypes[36]
+	mi := &file_v1_service_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2520,7 +2803,7 @@ func (x *SummaryDashboardResponse_DayStatusBucket) String() string {
 func (*SummaryDashboardResponse_DayStatusBucket) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_DayStatusBucket) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[36]
+	mi := &file_v1_service_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2533,7 +2816,7 @@ func (x *SummaryDashboardResponse_DayStatusBucket) ProtoReflect() protoreflect.M
 
 // Deprecated: Use SummaryDashboardResponse_DayStatusBucket.ProtoReflect.Descriptor instead.
 func (*SummaryDashboardResponse_DayStatusBucket) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{23, 2}
+	return file_v1_service_proto_rawDescGZIP(), []int{26, 2}
 }
 
 func (x *SummaryDashboardResponse_DayStatusBucket) GetTimestampMs() int64 {
@@ -2581,7 +2864,7 @@ type SummaryDashboardResponse_StatusAndCount struct {
 
 func (x *SummaryDashboardResponse_StatusAndCount) Reset() {
 	*x = SummaryDashboardResponse_StatusAndCount{}
-	mi := &file_v1_service_proto_msgTypes[37]
+	mi := &file_v1_service_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2593,7 +2876,7 @@ func (x *SummaryDashboardResponse_StatusAndCount) String() string {
 func (*SummaryDashboardResponse_StatusAndCount) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_StatusAndCount) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[37]
+	mi := &file_v1_service_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2606,7 +2889,7 @@ func (x *SummaryDashboardResponse_StatusAndCount) ProtoReflect() protoreflect.Me
 
 // Deprecated: Use SummaryDashboardResponse_StatusAndCount.ProtoReflect.Descriptor instead.
 func (*SummaryDashboardResponse_StatusAndCount) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{23, 3}
+	return file_v1_service_proto_rawDescGZIP(), []int{26, 3}
 }
 
 func (x *SummaryDashboardResponse_StatusAndCount) GetCount() int64 {
@@ -2634,7 +2917,7 @@ type CapabilitiesResponse_EngineInfo struct {
 
 func (x *CapabilitiesResponse_EngineInfo) Reset() {
 	*x = CapabilitiesResponse_EngineInfo{}
-	mi := &file_v1_service_proto_msgTypes[38]
+	mi := &file_v1_service_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2646,7 +2929,7 @@ func (x *CapabilitiesResponse_EngineInfo) String() string {
 func (*CapabilitiesResponse_EngineInfo) ProtoMessage() {}
 
 func (x *CapabilitiesResponse_EngineInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_service_proto_msgTypes[38]
+	mi := &file_v1_service_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2659,7 +2942,7 @@ func (x *CapabilitiesResponse_EngineInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilitiesResponse_EngineInfo.ProtoReflect.Descriptor instead.
 func (*CapabilitiesResponse_EngineInfo) Descriptor() ([]byte, []int) {
-	return file_v1_service_proto_rawDescGZIP(), []int{30, 0}
+	return file_v1_service_proto_rawDescGZIP(), []int{33, 0}
 }
 
 func (x *CapabilitiesResponse_EngineInfo) GetEngine() Repo_Engine {
@@ -2779,7 +3062,34 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x04path\x18\x03 \x01(\tR\x04path\"V\n" +
 	"\x19ListSnapshotFilesResponse\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12%\n" +
-	"\aentries\x18\x02 \x03(\v2\v.v1.LsEntryR\aentries\"\"\n" +
+	"\aentries\x18\x02 \x03(\v2\v.v1.LsEntryR\aentries\"\xaf\x01\n" +
+	"\x14DiffSnapshotsRequest\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12\x1d\n" +
+	"\n" +
+	"snapshot_a\x18\x02 \x01(\tR\tsnapshotA\x12\x1d\n" +
+	"\n" +
+	"snapshot_b\x18\x03 \x01(\tR\tsnapshotB\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\x12\x16\n" +
+	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x14\n" +
+	"\x05limit\x18\x06 \x01(\x05R\x05limit\"\xd2\x01\n" +
+	"\x15DiffSnapshotsResponse\x12\x1f\n" +
+	"\vtotal_added\x18\x01 \x01(\x03R\n" +
+	"totalAdded\x12#\n" +
+	"\rtotal_removed\x18\x02 \x01(\x03R\ftotalRemoved\x12%\n" +
+	"\x0etotal_modified\x18\x03 \x01(\x03R\rtotalModified\x12'\n" +
+	"\aentries\x18\x04 \x03(\v2\r.v1.DiffEntryR\aentries\x12#\n" +
+	"\rtotal_entries\x18\x05 \x01(\x05R\ftotalEntries\"\xe3\x01\n" +
+	"\tDiffEntry\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12\x15\n" +
+	"\x06is_dir\x18\x03 \x01(\bR\x05isDir\x12,\n" +
+	"\x06change\x18\x04 \x01(\x0e2\x14.v1.DiffEntry.ChangeR\x06change\"i\n" +
+	"\x06Change\x12\x12\n" +
+	"\x0eCHANGE_UNKNOWN\x10\x00\x12\x10\n" +
+	"\fCHANGE_ADDED\x10\x01\x12\x12\n" +
+	"\x0eCHANGE_REMOVED\x10\x02\x12\x13\n" +
+	"\x0fCHANGE_MODIFIED\x10\x03\x12\x10\n" +
+	"\fCHANGE_MIXED\x10\x04\"\"\n" +
 	"\x0eLogDataRequest\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\tR\x03ref\"I\n" +
 	"\x15GetDownloadURLRequest\x12\x13\n" +
@@ -2926,7 +3236,7 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x12STATE_TOPIC_CONFIG\x10\x01\x12\x1d\n" +
 	"\x19STATE_TOPIC_RUNTIME_STATE\x10\x02\x12\x1b\n" +
 	"\x17STATE_TOPIC_PEER_STATES\x10\x03\x12!\n" +
-	"\x1dSTATE_TOPIC_DOCKER_CONTAINERS\x10\x042\xdd\r\n" +
+	"\x1dSTATE_TOPIC_DOCKER_CONTAINERS\x10\x042\xa5\x0e\n" +
 	"\bBackrest\x121\n" +
 	"\tGetConfig\x12\x16.google.protobuf.Empty\x1a\n" +
 	".v1.Config\"\x00\x12%\n" +
@@ -2943,7 +3253,8 @@ const file_v1_service_proto_rawDesc = "" +
 	"\x12GetOperationEvents\x12\x16.google.protobuf.Empty\x1a\x12.v1.OperationEvent\"\x000\x01\x12>\n" +
 	"\rGetOperations\x12\x18.v1.GetOperationsRequest\x1a\x11.v1.OperationList\"\x00\x12C\n" +
 	"\rListSnapshots\x12\x18.v1.ListSnapshotsRequest\x1a\x16.v1.ResticSnapshotList\"\x00\x12R\n" +
-	"\x11ListSnapshotFiles\x12\x1c.v1.ListSnapshotFilesRequest\x1a\x1d.v1.ListSnapshotFilesResponse\"\x00\x125\n" +
+	"\x11ListSnapshotFiles\x12\x1c.v1.ListSnapshotFilesRequest\x1a\x1d.v1.ListSnapshotFilesResponse\"\x00\x12F\n" +
+	"\rDiffSnapshots\x12\x18.v1.DiffSnapshotsRequest\x1a\x19.v1.DiffSnapshotsResponse\"\x00\x125\n" +
 	"\x06Backup\x12\x11.v1.BackupRequest\x1a\x16.google.protobuf.Empty\"\x00\x12?\n" +
 	"\n" +
 	"DoRepoTask\x12\x15.v1.DoRepoTaskRequest\x1a\x18.v1.ScheduleTaskResponse\"\x00\x127\n" +
@@ -2976,146 +3287,154 @@ func file_v1_service_proto_rawDescGZIP() []byte {
 	return file_v1_service_proto_rawDescData
 }
 
-var file_v1_service_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
+var file_v1_service_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_v1_service_proto_goTypes = []any{
 	(StateTopic)(0),                                  // 0: v1.StateTopic
 	(DoRepoTaskRequest_Task)(0),                      // 1: v1.DoRepoTaskRequest.Task
-	(DockerMount_AccessMode)(0),                      // 2: v1.DockerMount.AccessMode
-	(*BackupRequest)(nil),                            // 3: v1.BackupRequest
-	(*ScheduleTaskResponse)(nil),                     // 4: v1.ScheduleTaskResponse
-	(*OpSelector)(nil),                               // 5: v1.OpSelector
-	(*SetupSftpRequest)(nil),                         // 6: v1.SetupSftpRequest
-	(*SetupSftpResponse)(nil),                        // 7: v1.SetupSftpResponse
-	(*CheckRepoExistsRequest)(nil),                   // 8: v1.CheckRepoExistsRequest
-	(*CheckRepoExistsResponse)(nil),                  // 9: v1.CheckRepoExistsResponse
-	(*AddRepoRequest)(nil),                           // 10: v1.AddRepoRequest
-	(*DoRepoTaskRequest)(nil),                        // 11: v1.DoRepoTaskRequest
-	(*ClearHistoryRequest)(nil),                      // 12: v1.ClearHistoryRequest
-	(*ForgetRequest)(nil),                            // 13: v1.ForgetRequest
-	(*ListSnapshotsRequest)(nil),                     // 14: v1.ListSnapshotsRequest
-	(*GetOperationsRequest)(nil),                     // 15: v1.GetOperationsRequest
-	(*RestoreSnapshotRequest)(nil),                   // 16: v1.RestoreSnapshotRequest
-	(*ListSnapshotFilesRequest)(nil),                 // 17: v1.ListSnapshotFilesRequest
-	(*ListSnapshotFilesResponse)(nil),                // 18: v1.ListSnapshotFilesResponse
-	(*LogDataRequest)(nil),                           // 19: v1.LogDataRequest
-	(*GetDownloadURLRequest)(nil),                    // 20: v1.GetDownloadURLRequest
-	(*LsEntry)(nil),                                  // 21: v1.LsEntry
-	(*RunCommandRequest)(nil),                        // 22: v1.RunCommandRequest
-	(*RunCommandResponse)(nil),                       // 23: v1.RunCommandResponse
-	(*RemoveRepoRequest)(nil),                        // 24: v1.RemoveRepoRequest
-	(*CancelOperationRequest)(nil),                   // 25: v1.CancelOperationRequest
-	(*SummaryDashboardResponse)(nil),                 // 26: v1.SummaryDashboardResponse
-	(*GeneratePairingTokenRequest)(nil),              // 27: v1.GeneratePairingTokenRequest
-	(*GeneratePairingTokenResponse)(nil),             // 28: v1.GeneratePairingTokenResponse
-	(*ListDockerContainersRequest)(nil),              // 29: v1.ListDockerContainersRequest
-	(*ListDockerContainersResponse)(nil),             // 30: v1.ListDockerContainersResponse
-	(*DockerContainer)(nil),                          // 31: v1.DockerContainer
-	(*DockerMount)(nil),                              // 32: v1.DockerMount
-	(*CapabilitiesResponse)(nil),                     // 33: v1.CapabilitiesResponse
-	(*PausePlanRequest)(nil),                         // 34: v1.PausePlanRequest
-	(*RuntimeState)(nil),                             // 35: v1.RuntimeState
-	(*StateEvent)(nil),                               // 36: v1.StateEvent
-	(*SummaryDashboardResponse_Summary)(nil),         // 37: v1.SummaryDashboardResponse.Summary
-	(*SummaryDashboardResponse_BackupChart)(nil),     // 38: v1.SummaryDashboardResponse.BackupChart
-	(*SummaryDashboardResponse_DayStatusBucket)(nil), // 39: v1.SummaryDashboardResponse.DayStatusBucket
-	(*SummaryDashboardResponse_StatusAndCount)(nil),  // 40: v1.SummaryDashboardResponse.StatusAndCount
-	(*CapabilitiesResponse_EngineInfo)(nil),          // 41: v1.CapabilitiesResponse.EngineInfo
-	nil,                                              // 42: v1.RuntimeState.PausedPlansUntilMsEntry
-	(*Repo)(nil),                                     // 43: v1.Repo
-	(*Multihost_Permission)(nil),                     // 44: v1.Multihost.Permission
-	(OperationStatus)(0),                             // 45: v1.OperationStatus
-	(Repo_Engine)(0),                                 // 46: v1.Repo.Engine
-	(*emptypb.Empty)(nil),                            // 47: google.protobuf.Empty
-	(*Config)(nil),                                   // 48: v1.Config
-	(*types.StringValue)(nil),                        // 49: types.StringValue
-	(*OperationEvent)(nil),                           // 50: v1.OperationEvent
-	(*OperationList)(nil),                            // 51: v1.OperationList
-	(*ResticSnapshotList)(nil),                       // 52: v1.ResticSnapshotList
-	(*types.BytesValue)(nil),                         // 53: types.BytesValue
-	(*types.StringList)(nil),                         // 54: types.StringList
+	(DiffEntry_Change)(0),                            // 2: v1.DiffEntry.Change
+	(DockerMount_AccessMode)(0),                      // 3: v1.DockerMount.AccessMode
+	(*BackupRequest)(nil),                            // 4: v1.BackupRequest
+	(*ScheduleTaskResponse)(nil),                     // 5: v1.ScheduleTaskResponse
+	(*OpSelector)(nil),                               // 6: v1.OpSelector
+	(*SetupSftpRequest)(nil),                         // 7: v1.SetupSftpRequest
+	(*SetupSftpResponse)(nil),                        // 8: v1.SetupSftpResponse
+	(*CheckRepoExistsRequest)(nil),                   // 9: v1.CheckRepoExistsRequest
+	(*CheckRepoExistsResponse)(nil),                  // 10: v1.CheckRepoExistsResponse
+	(*AddRepoRequest)(nil),                           // 11: v1.AddRepoRequest
+	(*DoRepoTaskRequest)(nil),                        // 12: v1.DoRepoTaskRequest
+	(*ClearHistoryRequest)(nil),                      // 13: v1.ClearHistoryRequest
+	(*ForgetRequest)(nil),                            // 14: v1.ForgetRequest
+	(*ListSnapshotsRequest)(nil),                     // 15: v1.ListSnapshotsRequest
+	(*GetOperationsRequest)(nil),                     // 16: v1.GetOperationsRequest
+	(*RestoreSnapshotRequest)(nil),                   // 17: v1.RestoreSnapshotRequest
+	(*ListSnapshotFilesRequest)(nil),                 // 18: v1.ListSnapshotFilesRequest
+	(*ListSnapshotFilesResponse)(nil),                // 19: v1.ListSnapshotFilesResponse
+	(*DiffSnapshotsRequest)(nil),                     // 20: v1.DiffSnapshotsRequest
+	(*DiffSnapshotsResponse)(nil),                    // 21: v1.DiffSnapshotsResponse
+	(*DiffEntry)(nil),                                // 22: v1.DiffEntry
+	(*LogDataRequest)(nil),                           // 23: v1.LogDataRequest
+	(*GetDownloadURLRequest)(nil),                    // 24: v1.GetDownloadURLRequest
+	(*LsEntry)(nil),                                  // 25: v1.LsEntry
+	(*RunCommandRequest)(nil),                        // 26: v1.RunCommandRequest
+	(*RunCommandResponse)(nil),                       // 27: v1.RunCommandResponse
+	(*RemoveRepoRequest)(nil),                        // 28: v1.RemoveRepoRequest
+	(*CancelOperationRequest)(nil),                   // 29: v1.CancelOperationRequest
+	(*SummaryDashboardResponse)(nil),                 // 30: v1.SummaryDashboardResponse
+	(*GeneratePairingTokenRequest)(nil),              // 31: v1.GeneratePairingTokenRequest
+	(*GeneratePairingTokenResponse)(nil),             // 32: v1.GeneratePairingTokenResponse
+	(*ListDockerContainersRequest)(nil),              // 33: v1.ListDockerContainersRequest
+	(*ListDockerContainersResponse)(nil),             // 34: v1.ListDockerContainersResponse
+	(*DockerContainer)(nil),                          // 35: v1.DockerContainer
+	(*DockerMount)(nil),                              // 36: v1.DockerMount
+	(*CapabilitiesResponse)(nil),                     // 37: v1.CapabilitiesResponse
+	(*PausePlanRequest)(nil),                         // 38: v1.PausePlanRequest
+	(*RuntimeState)(nil),                             // 39: v1.RuntimeState
+	(*StateEvent)(nil),                               // 40: v1.StateEvent
+	(*SummaryDashboardResponse_Summary)(nil),         // 41: v1.SummaryDashboardResponse.Summary
+	(*SummaryDashboardResponse_BackupChart)(nil),     // 42: v1.SummaryDashboardResponse.BackupChart
+	(*SummaryDashboardResponse_DayStatusBucket)(nil), // 43: v1.SummaryDashboardResponse.DayStatusBucket
+	(*SummaryDashboardResponse_StatusAndCount)(nil),  // 44: v1.SummaryDashboardResponse.StatusAndCount
+	(*CapabilitiesResponse_EngineInfo)(nil),          // 45: v1.CapabilitiesResponse.EngineInfo
+	nil,                                              // 46: v1.RuntimeState.PausedPlansUntilMsEntry
+	(*Repo)(nil),                                     // 47: v1.Repo
+	(*Multihost_Permission)(nil),                     // 48: v1.Multihost.Permission
+	(OperationStatus)(0),                             // 49: v1.OperationStatus
+	(Repo_Engine)(0),                                 // 50: v1.Repo.Engine
+	(*emptypb.Empty)(nil),                            // 51: google.protobuf.Empty
+	(*Config)(nil),                                   // 52: v1.Config
+	(*types.StringValue)(nil),                        // 53: types.StringValue
+	(*OperationEvent)(nil),                           // 54: v1.OperationEvent
+	(*OperationList)(nil),                            // 55: v1.OperationList
+	(*ResticSnapshotList)(nil),                       // 56: v1.ResticSnapshotList
+	(*types.BytesValue)(nil),                         // 57: types.BytesValue
+	(*types.StringList)(nil),                         // 58: types.StringList
 }
 var file_v1_service_proto_depIdxs = []int32{
-	43, // 0: v1.CheckRepoExistsRequest.repo:type_name -> v1.Repo
-	43, // 1: v1.AddRepoRequest.repo:type_name -> v1.Repo
+	47, // 0: v1.CheckRepoExistsRequest.repo:type_name -> v1.Repo
+	47, // 1: v1.AddRepoRequest.repo:type_name -> v1.Repo
 	1,  // 2: v1.DoRepoTaskRequest.task:type_name -> v1.DoRepoTaskRequest.Task
-	5,  // 3: v1.ClearHistoryRequest.selector:type_name -> v1.OpSelector
-	5,  // 4: v1.GetOperationsRequest.selector:type_name -> v1.OpSelector
-	21, // 5: v1.ListSnapshotFilesResponse.entries:type_name -> v1.LsEntry
-	37, // 6: v1.SummaryDashboardResponse.repo_summaries:type_name -> v1.SummaryDashboardResponse.Summary
-	37, // 7: v1.SummaryDashboardResponse.plan_summaries:type_name -> v1.SummaryDashboardResponse.Summary
-	44, // 8: v1.GeneratePairingTokenRequest.permissions:type_name -> v1.Multihost.Permission
-	31, // 9: v1.ListDockerContainersResponse.containers:type_name -> v1.DockerContainer
-	32, // 10: v1.DockerContainer.mounts:type_name -> v1.DockerMount
-	2,  // 11: v1.DockerMount.access_mode:type_name -> v1.DockerMount.AccessMode
-	41, // 12: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
-	42, // 13: v1.RuntimeState.paused_plans_until_ms:type_name -> v1.RuntimeState.PausedPlansUntilMsEntry
-	0,  // 14: v1.StateEvent.invalidated:type_name -> v1.StateTopic
-	38, // 15: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
-	39, // 16: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
-	45, // 17: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
-	40, // 18: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
-	45, // 19: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
-	46, // 20: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
-	47, // 21: v1.Backrest.GetConfig:input_type -> google.protobuf.Empty
-	48, // 22: v1.Backrest.SetConfig:input_type -> v1.Config
-	6,  // 23: v1.Backrest.SetupSftp:input_type -> v1.SetupSftpRequest
-	8,  // 24: v1.Backrest.CheckRepoExists:input_type -> v1.CheckRepoExistsRequest
-	10, // 25: v1.Backrest.AddRepo:input_type -> v1.AddRepoRequest
-	24, // 26: v1.Backrest.RemoveRepo:input_type -> v1.RemoveRepoRequest
-	47, // 27: v1.Backrest.GetOperationEvents:input_type -> google.protobuf.Empty
-	15, // 28: v1.Backrest.GetOperations:input_type -> v1.GetOperationsRequest
-	14, // 29: v1.Backrest.ListSnapshots:input_type -> v1.ListSnapshotsRequest
-	17, // 30: v1.Backrest.ListSnapshotFiles:input_type -> v1.ListSnapshotFilesRequest
-	3,  // 31: v1.Backrest.Backup:input_type -> v1.BackupRequest
-	11, // 32: v1.Backrest.DoRepoTask:input_type -> v1.DoRepoTaskRequest
-	13, // 33: v1.Backrest.Forget:input_type -> v1.ForgetRequest
-	16, // 34: v1.Backrest.Restore:input_type -> v1.RestoreSnapshotRequest
-	25, // 35: v1.Backrest.Cancel:input_type -> v1.CancelOperationRequest
-	19, // 36: v1.Backrest.GetLogs:input_type -> v1.LogDataRequest
-	22, // 37: v1.Backrest.RunCommand:input_type -> v1.RunCommandRequest
-	20, // 38: v1.Backrest.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
-	12, // 39: v1.Backrest.ClearHistory:input_type -> v1.ClearHistoryRequest
-	49, // 40: v1.Backrest.PathAutocomplete:input_type -> types.StringValue
-	47, // 41: v1.Backrest.GetSummaryDashboard:input_type -> google.protobuf.Empty
-	27, // 42: v1.Backrest.GeneratePairingToken:input_type -> v1.GeneratePairingTokenRequest
-	29, // 43: v1.Backrest.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
-	47, // 44: v1.Backrest.GetCapabilities:input_type -> google.protobuf.Empty
-	34, // 45: v1.Backrest.PausePlan:input_type -> v1.PausePlanRequest
-	47, // 46: v1.Backrest.GetRuntimeState:input_type -> google.protobuf.Empty
-	47, // 47: v1.Backrest.GetStateEvents:input_type -> google.protobuf.Empty
-	48, // 48: v1.Backrest.GetConfig:output_type -> v1.Config
-	48, // 49: v1.Backrest.SetConfig:output_type -> v1.Config
-	7,  // 50: v1.Backrest.SetupSftp:output_type -> v1.SetupSftpResponse
-	9,  // 51: v1.Backrest.CheckRepoExists:output_type -> v1.CheckRepoExistsResponse
-	48, // 52: v1.Backrest.AddRepo:output_type -> v1.Config
-	48, // 53: v1.Backrest.RemoveRepo:output_type -> v1.Config
-	50, // 54: v1.Backrest.GetOperationEvents:output_type -> v1.OperationEvent
-	51, // 55: v1.Backrest.GetOperations:output_type -> v1.OperationList
-	52, // 56: v1.Backrest.ListSnapshots:output_type -> v1.ResticSnapshotList
-	18, // 57: v1.Backrest.ListSnapshotFiles:output_type -> v1.ListSnapshotFilesResponse
-	47, // 58: v1.Backrest.Backup:output_type -> google.protobuf.Empty
-	4,  // 59: v1.Backrest.DoRepoTask:output_type -> v1.ScheduleTaskResponse
-	4,  // 60: v1.Backrest.Forget:output_type -> v1.ScheduleTaskResponse
-	4,  // 61: v1.Backrest.Restore:output_type -> v1.ScheduleTaskResponse
-	47, // 62: v1.Backrest.Cancel:output_type -> google.protobuf.Empty
-	53, // 63: v1.Backrest.GetLogs:output_type -> types.BytesValue
-	23, // 64: v1.Backrest.RunCommand:output_type -> v1.RunCommandResponse
-	49, // 65: v1.Backrest.GetDownloadURL:output_type -> types.StringValue
-	47, // 66: v1.Backrest.ClearHistory:output_type -> google.protobuf.Empty
-	54, // 67: v1.Backrest.PathAutocomplete:output_type -> types.StringList
-	26, // 68: v1.Backrest.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
-	28, // 69: v1.Backrest.GeneratePairingToken:output_type -> v1.GeneratePairingTokenResponse
-	30, // 70: v1.Backrest.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
-	33, // 71: v1.Backrest.GetCapabilities:output_type -> v1.CapabilitiesResponse
-	35, // 72: v1.Backrest.PausePlan:output_type -> v1.RuntimeState
-	35, // 73: v1.Backrest.GetRuntimeState:output_type -> v1.RuntimeState
-	36, // 74: v1.Backrest.GetStateEvents:output_type -> v1.StateEvent
-	48, // [48:75] is the sub-list for method output_type
-	21, // [21:48] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	6,  // 3: v1.ClearHistoryRequest.selector:type_name -> v1.OpSelector
+	6,  // 4: v1.GetOperationsRequest.selector:type_name -> v1.OpSelector
+	25, // 5: v1.ListSnapshotFilesResponse.entries:type_name -> v1.LsEntry
+	22, // 6: v1.DiffSnapshotsResponse.entries:type_name -> v1.DiffEntry
+	2,  // 7: v1.DiffEntry.change:type_name -> v1.DiffEntry.Change
+	41, // 8: v1.SummaryDashboardResponse.repo_summaries:type_name -> v1.SummaryDashboardResponse.Summary
+	41, // 9: v1.SummaryDashboardResponse.plan_summaries:type_name -> v1.SummaryDashboardResponse.Summary
+	48, // 10: v1.GeneratePairingTokenRequest.permissions:type_name -> v1.Multihost.Permission
+	35, // 11: v1.ListDockerContainersResponse.containers:type_name -> v1.DockerContainer
+	36, // 12: v1.DockerContainer.mounts:type_name -> v1.DockerMount
+	3,  // 13: v1.DockerMount.access_mode:type_name -> v1.DockerMount.AccessMode
+	45, // 14: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
+	46, // 15: v1.RuntimeState.paused_plans_until_ms:type_name -> v1.RuntimeState.PausedPlansUntilMsEntry
+	0,  // 16: v1.StateEvent.invalidated:type_name -> v1.StateTopic
+	42, // 17: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
+	43, // 18: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
+	49, // 19: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
+	44, // 20: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
+	49, // 21: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
+	50, // 22: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
+	51, // 23: v1.Backrest.GetConfig:input_type -> google.protobuf.Empty
+	52, // 24: v1.Backrest.SetConfig:input_type -> v1.Config
+	7,  // 25: v1.Backrest.SetupSftp:input_type -> v1.SetupSftpRequest
+	9,  // 26: v1.Backrest.CheckRepoExists:input_type -> v1.CheckRepoExistsRequest
+	11, // 27: v1.Backrest.AddRepo:input_type -> v1.AddRepoRequest
+	28, // 28: v1.Backrest.RemoveRepo:input_type -> v1.RemoveRepoRequest
+	51, // 29: v1.Backrest.GetOperationEvents:input_type -> google.protobuf.Empty
+	16, // 30: v1.Backrest.GetOperations:input_type -> v1.GetOperationsRequest
+	15, // 31: v1.Backrest.ListSnapshots:input_type -> v1.ListSnapshotsRequest
+	18, // 32: v1.Backrest.ListSnapshotFiles:input_type -> v1.ListSnapshotFilesRequest
+	20, // 33: v1.Backrest.DiffSnapshots:input_type -> v1.DiffSnapshotsRequest
+	4,  // 34: v1.Backrest.Backup:input_type -> v1.BackupRequest
+	12, // 35: v1.Backrest.DoRepoTask:input_type -> v1.DoRepoTaskRequest
+	14, // 36: v1.Backrest.Forget:input_type -> v1.ForgetRequest
+	17, // 37: v1.Backrest.Restore:input_type -> v1.RestoreSnapshotRequest
+	29, // 38: v1.Backrest.Cancel:input_type -> v1.CancelOperationRequest
+	23, // 39: v1.Backrest.GetLogs:input_type -> v1.LogDataRequest
+	26, // 40: v1.Backrest.RunCommand:input_type -> v1.RunCommandRequest
+	24, // 41: v1.Backrest.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
+	13, // 42: v1.Backrest.ClearHistory:input_type -> v1.ClearHistoryRequest
+	53, // 43: v1.Backrest.PathAutocomplete:input_type -> types.StringValue
+	51, // 44: v1.Backrest.GetSummaryDashboard:input_type -> google.protobuf.Empty
+	31, // 45: v1.Backrest.GeneratePairingToken:input_type -> v1.GeneratePairingTokenRequest
+	33, // 46: v1.Backrest.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
+	51, // 47: v1.Backrest.GetCapabilities:input_type -> google.protobuf.Empty
+	38, // 48: v1.Backrest.PausePlan:input_type -> v1.PausePlanRequest
+	51, // 49: v1.Backrest.GetRuntimeState:input_type -> google.protobuf.Empty
+	51, // 50: v1.Backrest.GetStateEvents:input_type -> google.protobuf.Empty
+	52, // 51: v1.Backrest.GetConfig:output_type -> v1.Config
+	52, // 52: v1.Backrest.SetConfig:output_type -> v1.Config
+	8,  // 53: v1.Backrest.SetupSftp:output_type -> v1.SetupSftpResponse
+	10, // 54: v1.Backrest.CheckRepoExists:output_type -> v1.CheckRepoExistsResponse
+	52, // 55: v1.Backrest.AddRepo:output_type -> v1.Config
+	52, // 56: v1.Backrest.RemoveRepo:output_type -> v1.Config
+	54, // 57: v1.Backrest.GetOperationEvents:output_type -> v1.OperationEvent
+	55, // 58: v1.Backrest.GetOperations:output_type -> v1.OperationList
+	56, // 59: v1.Backrest.ListSnapshots:output_type -> v1.ResticSnapshotList
+	19, // 60: v1.Backrest.ListSnapshotFiles:output_type -> v1.ListSnapshotFilesResponse
+	21, // 61: v1.Backrest.DiffSnapshots:output_type -> v1.DiffSnapshotsResponse
+	51, // 62: v1.Backrest.Backup:output_type -> google.protobuf.Empty
+	5,  // 63: v1.Backrest.DoRepoTask:output_type -> v1.ScheduleTaskResponse
+	5,  // 64: v1.Backrest.Forget:output_type -> v1.ScheduleTaskResponse
+	5,  // 65: v1.Backrest.Restore:output_type -> v1.ScheduleTaskResponse
+	51, // 66: v1.Backrest.Cancel:output_type -> google.protobuf.Empty
+	57, // 67: v1.Backrest.GetLogs:output_type -> types.BytesValue
+	27, // 68: v1.Backrest.RunCommand:output_type -> v1.RunCommandResponse
+	53, // 69: v1.Backrest.GetDownloadURL:output_type -> types.StringValue
+	51, // 70: v1.Backrest.ClearHistory:output_type -> google.protobuf.Empty
+	58, // 71: v1.Backrest.PathAutocomplete:output_type -> types.StringList
+	30, // 72: v1.Backrest.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
+	32, // 73: v1.Backrest.GeneratePairingToken:output_type -> v1.GeneratePairingTokenResponse
+	34, // 74: v1.Backrest.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
+	37, // 75: v1.Backrest.GetCapabilities:output_type -> v1.CapabilitiesResponse
+	39, // 76: v1.Backrest.PausePlan:output_type -> v1.RuntimeState
+	39, // 77: v1.Backrest.GetRuntimeState:output_type -> v1.RuntimeState
+	40, // 78: v1.Backrest.GetStateEvents:output_type -> v1.StateEvent
+	51, // [51:79] is the sub-list for method output_type
+	23, // [23:51] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_v1_service_proto_init() }
@@ -3133,8 +3452,8 @@ func file_v1_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_service_proto_rawDesc), len(file_v1_service_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   40,
+			NumEnums:      4,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

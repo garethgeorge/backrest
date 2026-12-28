@@ -447,3 +447,58 @@ func TestResticRusticCrossCompatibility(t *testing.T) {
 		}
 	})
 }
+
+func TestRusticDiffIntegration(t *testing.T) {
+	bin := helpers.RusticBinary(t)
+	tmp := canonicalTempDir(t)
+	srcDir := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		if err := os.WriteFile(filepath.Join(srcDir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("keep.txt", "unchanged")
+	write("gone.txt", "removed later")
+	write("edit.txt", "v1")
+
+	repo := rustic.NewRepo(bin, filepath.Join(tmp, "repo"), rustic.WithEnviron(), rustic.WithEnv("RUSTIC_PASSWORD=integration-secret"))
+	ctx := context.Background()
+	if err := repo.Init(ctx); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	first, err := repo.Backup(ctx, []string{srcDir}, nil)
+	if err != nil {
+		t.Fatalf("first backup: %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(srcDir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	write("edit.txt", "v2 with different content")
+	write(`new "file".txt`, "added")
+	second, err := repo.Backup(ctx, []string{srcDir}, nil)
+	if err != nil {
+		t.Fatalf("second backup: %v", err)
+	}
+
+	got := map[string]string{}
+	if err := repo.Diff(ctx, first.SnapshotId, second.SnapshotId, func(c restic.DiffChange) { got[c.Path] = c.Modifier }); err != nil {
+		t.Fatalf("diff: %v", err)
+	}
+	snapSrc := toSnapshotPath(srcDir)
+	for p, mod := range map[string]string{
+		snapSrc + "/gone.txt":       "-",
+		snapSrc + "/edit.txt":       "M",
+		snapSrc + `/new "file".txt`: "+",
+	} {
+		if got[p] != mod {
+			t.Errorf("%s: got modifier %q, want %q (all changes: %v)", p, got[p], mod, got)
+		}
+	}
+	if _, ok := got[snapSrc+"/keep.txt"]; ok {
+		t.Errorf("unchanged keep.txt reported as changed")
+	}
+}

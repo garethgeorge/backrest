@@ -33,6 +33,7 @@ import {
   ResticSnapshot,
 } from "../../../gen/ts/v1/restic_pb";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
+import { SnapshotDiff } from "../repositories/SnapshotDiff";
 import {
   formatBytes,
   formatDuration,
@@ -244,6 +245,18 @@ export const OperationRow = ({
           repoId={currentRepoId}
           planId={operation.planId}
           snapshotPaths={snapshotOp.snapshot!.paths}
+        />
+      ),
+    });
+    bodyItems.push({
+      key: "compare",
+      label: m.op_row_compare_snapshots(),
+      testId: "snapshot-compare",
+      children: (
+        <SnapshotDiff
+          repoId={currentRepoId}
+          planId={operation.planId}
+          snapshot={snapshotOp.snapshot!}
         />
       ),
     });
