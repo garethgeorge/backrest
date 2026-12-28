@@ -32,6 +32,7 @@ import {
   BackupProgressEntrySchema,
   ResticSnapshot,
 } from "../../../gen/ts/v1/restic_pb";
+import { EnumSelector, EnumOption } from "../../components/common/EnumSelector";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
   formatBytes,
@@ -462,15 +463,13 @@ const StatCell = ({
     <Text fontSize="xs" fontWeight="medium" color="fg.muted">
       {label}
     </Text>
-    <Text
-      fontSize="sm"
-      fontWeight="semibold"
-      fontVariantNumeric="tabular-nums"
-    >
+    <Text fontSize="sm" fontWeight="semibold" fontVariantNumeric="tabular-nums">
       {value}
     </Text>
   </Box>
 );
+
+const DIFF_PARENT = "__parent__";
 
 const changeColor = (change: DiffChange) => {
   switch (change) {
@@ -495,15 +494,40 @@ const SnapshotDetails = ({
   const summary = snapshot.summary;
   const [diff, setDiff] = useState<DiffEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
+  // Snapshot to compare against; DIFF_PARENT means the snapshot's own parent.
+  const [compareWith, setCompareWith] = useState<string>(DIFF_PARENT);
+  const [otherSnapshots, setOtherSnapshots] = useState<ResticSnapshot[] | null>(
+    null,
+  );
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+
+  const fromId = compareWith === DIFF_PARENT ? snapshot.parent : compareWith;
+
+  const loadOtherSnapshots = async () => {
+    if (otherSnapshots !== null || loadingSnapshots) return;
+    setLoadingSnapshots(true);
+    try {
+      const resp = await backrestService.listSnapshots({ repoId });
+      setOtherSnapshots(
+        resp.snapshots
+          .filter((s) => s.id !== snapshot.id)
+          .sort((a, b) => Number(b.unixTimeMs) - Number(a.unixTimeMs)),
+      );
+    } catch (e: any) {
+      alerts.error(e.message || m.op_row_diff_failed());
+    } finally {
+      setLoadingSnapshots(false);
+    }
+  };
 
   const loadDiff = async () => {
-    if (diff !== null) return;
+    if (!fromId) return;
     setLoading(true);
     try {
       const resp = await backrestService.diffSnapshot(
         create(DiffSnapshotRequestSchema, {
           repoId,
-          parentId: snapshot.parent,
+          parentId: fromId,
           snapshotId: snapshot.id,
         }),
       );
@@ -514,6 +538,16 @@ const SnapshotDetails = ({
       setLoading(false);
     }
   };
+
+  const compareOptions: EnumOption<string>[] = [
+    ...(snapshot.parent
+      ? [{ value: DIFF_PARENT, label: m.op_row_compare_parent() }]
+      : []),
+    ...(otherSnapshots ?? []).map((s) => ({
+      value: s.id!,
+      label: `${normalizeSnapshotId(s.id!)} — ${formatTime(Number(s.unixTimeMs))}`,
+    })),
+  ];
 
   return (
     <>
@@ -607,11 +641,32 @@ const SnapshotDetails = ({
         </>
       )}
 
-      {snapshot.parent && (
+      {(snapshot.parent ||
+        otherSnapshots === null ||
+        otherSnapshots.length > 0) && (
         <Box mt={4}>
-          <Button onClick={loadDiff} disabled={loading}>
-            {m.op_row_show_diff()}
-          </Button>
+          <Flex gap={2} align="center" wrap="wrap">
+            <Button onClick={loadDiff} disabled={loading || !fromId}>
+              {m.op_row_show_diff()}
+            </Button>
+            <Box
+              minW="260px"
+              onMouseEnter={loadOtherSnapshots}
+              onFocus={loadOtherSnapshots}
+            >
+              <EnumSelector<string>
+                value={compareWith}
+                options={compareOptions}
+                onChange={(v) => {
+                  setCompareWith(v as string);
+                  setDiff(null);
+                }}
+                placeholder={m.op_row_compare_with()}
+                ariaLabel={m.op_row_compare_with()}
+                disabled={loadingSnapshots}
+              />
+            </Box>
+          </Flex>
           {diff !== null && (
             <Box
               mt={2}
