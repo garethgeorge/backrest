@@ -36,6 +36,8 @@ var flagRusticBinPath = flag.String("rustic-cmd", "", "path to rustic binary, de
 var flagEnableRustic = flag.Bool("enable-rustic", false, "experimental: enable rustic backup engine support and auto-install rustic if needed. Overrides BACKREST_ENABLE_RUSTIC environment variable.")
 var flagMultihostHeartbeatInterval = flag.Duration("multihost-heartbeat-interval", 600*time.Second, "interval in seconds to send heartbeat messages to other hosts in a multihost setup. Defaults to 600 seconds, but can be set lower to keep connections alive with reverse proxies that aggressively timeout idle connections.")
 var flagReadyTimeout = flag.Duration("ready-timeout", 0, "timeout for the /readyz readiness check to query the operation log. Defaults to 10 seconds. Overrides the BACKREST_READY_TIMEOUT environment variable.")
+var flagSnapshotCacheListings = flag.Int("snapshot-cache-listings", -1, "maximum number of snapshot folder listings cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 512. Overrides the BACKREST_SNAPSHOT_CACHE_LISTINGS environment variable.")
+var flagSnapshotCacheDiffs = flag.Int("snapshot-cache-diffs", -1, "maximum number of snapshot diffs cached in memory per repo, 0 disables the cache. -1 (unset) uses the environment variable or the default of 32. Overrides the BACKREST_SNAPSHOT_CACHE_DIFFS environment variable.")
 
 // ConfigFilePath
 // - *nix systems use $XDG_CONFIG_HOME/backrest/config.json
@@ -182,12 +184,18 @@ func ReadyTimeout() time.Duration {
 // SnapshotCacheListings returns the maximum number of snapshot folder listings
 // cached in memory per repo. 0 disables the cache.
 func SnapshotCacheListings() int {
+	if *flagSnapshotCacheListings >= 0 {
+		return *flagSnapshotCacheListings
+	}
 	return nonNegativeIntEnv(EnvVarSnapshotCacheListings, 512)
 }
 
 // SnapshotCacheDiffs returns the maximum number of snapshot diffs cached in
 // memory per repo. 0 disables the cache.
 func SnapshotCacheDiffs() int {
+	if *flagSnapshotCacheDiffs >= 0 {
+		return *flagSnapshotCacheDiffs
+	}
 	return nonNegativeIntEnv(EnvVarSnapshotCacheDiffs, 32)
 }
 

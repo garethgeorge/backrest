@@ -288,3 +288,29 @@ func TestSnapshotCacheSizes(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotCacheSizesFlagOverridesEnv(t *testing.T) {
+	orig := [2]int{*flagSnapshotCacheListings, *flagSnapshotCacheDiffs}
+	t.Cleanup(func() {
+		*flagSnapshotCacheListings, *flagSnapshotCacheDiffs = orig[0], orig[1]
+	})
+	t.Setenv(EnvVarSnapshotCacheListings, "100")
+	t.Setenv(EnvVarSnapshotCacheDiffs, "10")
+
+	*flagSnapshotCacheListings, *flagSnapshotCacheDiffs = 7, 0
+	if got := SnapshotCacheListings(); got != 7 {
+		t.Errorf("flag should override env: SnapshotCacheListings() = %d, want 7", got)
+	}
+	if got := SnapshotCacheDiffs(); got != 0 {
+		t.Errorf("flag value 0 should disable the cache: SnapshotCacheDiffs() = %d, want 0", got)
+	}
+
+	// -1 means "flag not set": fall back to the environment variable.
+	*flagSnapshotCacheListings, *flagSnapshotCacheDiffs = -1, -1
+	if got := SnapshotCacheListings(); got != 100 {
+		t.Errorf("SnapshotCacheListings() = %d, want 100 from env", got)
+	}
+	if got := SnapshotCacheDiffs(); got != 10 {
+		t.Errorf("SnapshotCacheDiffs() = %d, want 10 from env", got)
+	}
+}
