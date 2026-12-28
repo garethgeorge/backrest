@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -107,8 +105,7 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error initializing config", zap.Error(err))
 	}
-	cfg, err := configMgr.Get()
-	if err != nil {
+	if _, err := configMgr.Get(); err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
 	}
 	if configMgr.IsReadOnly() {
@@ -126,7 +123,7 @@ func runApp() {
 		})
 	}
 
-	opLog, opLogStore, err := newOpLog(cfg)
+	opLog, opLogStore, err := newOpLog()
 	if err != nil {
 		zap.L().Fatal("error creating oplog", zap.Error(err))
 	}
@@ -278,20 +275,17 @@ func validateConfigOffline() error {
 	return config.ValidateConfig(cfg)
 }
 
-func newOpLog(cfg *v1.Config) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+func newOpLog() (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
 	oplogFile := filepath.Join(env.DataDir(), "oplog.sqlite")
-	opLog, opstore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	opLog, opstore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if errors.Is(err, sqlitestore.ErrLocked) {
 		zap.L().Fatal("oplog is locked by another instance of backrest", zap.String("data_dir", env.DataDir()))
 	}
 	return opLog, opstore, err
 }
 
-func openOpLog(oplogFile string, cfg *v1.Config, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+func openOpLog(oplogFile string, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
 	opstore, err := sqlitestore.OpenSqliteStoreWithMigration(oplogFile, func(store *sqlitestore.SqliteStore) error {
-		if err := migratePopulateGuids(store, cfg); err != nil {
-			return fmt.Errorf("populate repo GUIDs: %w", err)
-		}
 		log, err := oplog.NewOpLog(store)
 		if err != nil {
 			return fmt.Errorf("create oplog: %w", err)
@@ -531,42 +525,4 @@ func installLoggers(version, commit string) {
 
 	zap.ReplaceGlobals(zap.New(zapcore.NewTee(pretty, ugly)))
 	zap.L().Info("backrest starting", zap.String("version", version), zap.String("commit", commit), zap.String("log_dir", logsDir))
-}
-
-func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) error {
-	repoToGUID := make(map[string]string)
-	if cfg != nil {
-		for _, repo := range cfg.Repos {
-			if repo.Guid != "" {
-				repoToGUID[repo.Id] = repo.Guid
-			}
-		}
-	}
-	getGuid := func(id string) string {
-		if guid, ok := repoToGUID[id]; ok {
-			return guid
-		}
-		h := sha256.New()
-		h.Write([]byte(id))
-		newGuid := hex.EncodeToString(h.Sum(nil))
-		repoToGUID[id] = newGuid
-		return newGuid
-	}
-
-	migratedOpCount := 0
-	inscopeOperations := 0
-	if err := logstore.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
-		inscopeOperations++
-		if op.RepoGuid != "" {
-			return nil, nil
-		}
-		op.RepoGuid = getGuid(op.RepoId)
-		migratedOpCount++
-		return op, nil
-	}); err != nil {
-		return fmt.Errorf("error populating repo GUIDs for existing operations: %w", err)
-	} else if migratedOpCount > 0 {
-		zap.L().Info("populated repo GUIDs for existing operations", zap.Int("count", migratedOpCount))
-	}
-	return nil
 }

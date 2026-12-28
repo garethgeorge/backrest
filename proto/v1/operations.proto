@@ -124,9 +124,20 @@ message OperationUnlock {
   string output_logref = 1; // logref of the unlock output.
 }
 
-// OperationInitialize tracks a repository initialization operation.
+// OperationInitialize tracks a repository initialization or discovery operation.
 message OperationInitialize {
-  string output_logref = 1; // logref of the initialize output.
+  enum Action {
+    ACTION_UNKNOWN = 0;
+    ACTION_INITIALIZED = 1;        // Created and initialized a new repository.
+    ACTION_CONNECTED_EXISTING = 2; // Discovered and connected to an already-initialized repository.
+  }
+
+  Action action = 1;
+  string repository_id = 2;  // Repository ID/GUID when resolved.
+  string repository_uri = 3; // Repository URI probed or initialized.
+  int32 error_code = 4;      // Exit code from the last failed attempt (0 when unset or succeeded).
+  string error_message = 5;  // Parsed human-readable error message from the last failed attempt (empty on success).
+  string output_logref = 6;  // Optional logref for non-JSON / engine output (e.g. rustic plain-text output or unexpected warnings); raw JSON lives in Operation.logref.
 }
 
 // OperationRunCommand tracks a long running command. Commands are grouped into a flow ID for each session.

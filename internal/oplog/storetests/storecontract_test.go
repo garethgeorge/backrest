@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -643,6 +644,249 @@ func TestTransform(t *testing.T) {
 						t.Errorf("unexpected diff: %v", diff)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestQueryByRepoID_PendingInitIsolation(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		store := store
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			log, err := oplog.NewOpLog(store)
+			if err != nil {
+				t.Fatalf("error creating oplog: %v", err)
+			}
+
+			seed := []*v1.Operation{
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "",
+					UnixTimeStartMs: 1000,
+					DisplayMessage:  "pending-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-b",
+					RepoGuid:        "",
+					UnixTimeStartMs: 2000,
+					DisplayMessage:  "pending-b-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "guid-a",
+					UnixTimeStartMs: 3000,
+					DisplayMessage:  "active-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst2",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "",
+					UnixTimeStartMs: 4000,
+					DisplayMessage:  "other-inst-pending-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+			}
+			for _, op := range seed {
+				if err := log.Add(proto.Clone(op).(*v1.Operation)); err != nil {
+					t.Fatalf("add %q: %v", op.DisplayMessage, err)
+				}
+			}
+
+			queryMsgs := func(q oplog.Query) []string {
+				var ops []*v1.Operation
+				if err := log.Query(q, func(op *v1.Operation) error {
+					ops = append(ops, op)
+					return nil
+				}); err != nil {
+					t.Fatalf("query: %v", err)
+				}
+				return collectMessages(ops)
+			}
+
+			// Pending repo isolation: instance + empty repo_guid + repo_id returns only pending-a for inst1.
+			pendingAQuery := oplog.Query{}.SetInstanceID("inst1").SetRepoGUID("").SetRepoID("pending-a")
+			if got := queryMsgs(pendingAQuery); !slices.Equal(got, []string{"pending-a-init"}) {
+				t.Errorf("pending-a query got %v, want [pending-a-init]", got)
+			}
+
+			// Verify QueryMetadata also filters by RepoID accurately.
+			var metaRepoIDs []string
+			if err := log.QueryMetadata(pendingAQuery, func(m oplog.OpMetadata) error {
+				metaRepoIDs = append(metaRepoIDs, m.RepoID+":"+m.RepoGUID+":"+m.InstanceID)
+				return nil
+			}); err != nil {
+				t.Fatalf("query metadata: %v", err)
+			}
+			if !slices.Equal(metaRepoIDs, []string{"pending-a::inst1"}) {
+				t.Errorf("pending-a QueryMetadata got %v, want [pending-a::inst1]", metaRepoIDs)
+			}
+
+			// RepoID alone returns all ops for pending-a regardless of RepoGuid/InstanceId.
+			if got := queryMsgs(oplog.Query{}.SetRepoID("pending-a")); !slices.Equal(got, []string{"pending-a-init", "active-a-init", "other-inst-pending-a-init"}) {
+				t.Errorf("SetRepoID(pending-a) got %v, want [pending-a-init active-a-init other-inst-pending-a-init]", got)
+			}
+
+			// Backwards compatibility with DeprecatedRepoID.
+			depID := "pending-b"
+			if got := queryMsgs(oplog.Query{DeprecatedRepoID: &depID}.SetRepoGUID("")); !slices.Equal(got, []string{"pending-b-init"}) {
+				t.Errorf("DeprecatedRepoID(pending-b) got %v, want [pending-b-init]", got)
+			}
+		})
+	}
+}
+
+func TestTransformNotifications(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		store := store
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			log, err := oplog.NewOpLog(store)
+			if err != nil {
+				t.Fatalf("error creating oplog: %v", err)
+			}
+
+			opA := &v1.Operation{
+				InstanceId:      "inst1",
+				PlanId:          "_system_",
+				RepoId:          "pending-a",
+				RepoGuid:        "",
+				UnixTimeStartMs: 1000,
+				DisplayMessage:  "init-a",
+				Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+			}
+			opB := &v1.Operation{
+				InstanceId:      "inst1",
+				PlanId:          "_system_",
+				RepoId:          "pending-b",
+				RepoGuid:        "",
+				UnixTimeStartMs: 2000,
+				DisplayMessage:  "init-b",
+				Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+			}
+			if err := log.Add(opA, opB); err != nil {
+				t.Fatalf("add ops: %v", err)
+			}
+			initialModnoA := opA.Modno
+
+			type notification struct {
+				ops   []*v1.Operation
+				event oplog.OperationEvent
+			}
+			var allEvents []notification
+			var guidAEvents []notification
+			var otherGuidEvents []notification
+
+			allSub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+				allEvents = append(allEvents, notification{ops: ops, event: event})
+				// Mutate delivered op to verify aliasing isolation for subsequent subscribers & store.
+				for _, op := range ops {
+					op.DisplayMessage = "mutated-by-subscriber"
+				}
+			})
+			guidASub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+				guidAEvents = append(guidAEvents, notification{ops: ops, event: event})
+			})
+			otherGuidSub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+				otherGuidEvents = append(otherGuidEvents, notification{ops: ops, event: event})
+			})
+
+			log.Subscribe(oplog.SelectAll, &allSub)
+			log.Subscribe(oplog.Query{}.SetRepoGUID("guid-a"), &guidASub)
+			log.Subscribe(oplog.Query{}.SetRepoGUID("guid-other"), &otherGuidSub)
+			defer func() {
+				_ = log.Unsubscribe(&allSub)
+				_ = log.Unsubscribe(&guidASub)
+				_ = log.Unsubscribe(&otherGuidSub)
+			}()
+
+			// 1. No-op transform (returns nil, nil) must not emit notifications.
+			if err := log.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
+				return nil, nil
+			}); err != nil {
+				t.Fatalf("no-op transform: %v", err)
+			}
+			if len(allEvents) != 0 {
+				t.Fatalf("expected 0 events for no-op transform, got %d", len(allEvents))
+			}
+
+			// 2. Failing transform after mutating an earlier row must roll back and emit 0 notifications.
+			boom := errors.New("transform failed")
+			seen := 0
+			err = log.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
+				seen++
+				if seen == 1 {
+					op.RepoGuid = "should-rollback"
+					return op, nil
+				}
+				return nil, boom
+			})
+			if !errors.Is(err, boom) {
+				t.Fatalf("expected transform error %v, got %v", boom, err)
+			}
+			if len(allEvents) != 0 {
+				t.Fatalf("expected 0 events when transform errors, got %d", len(allEvents))
+			}
+			gotAfterErr, err := log.Get(opA.Id)
+			if err != nil {
+				t.Fatalf("get opA after failed transform: %v", err)
+			}
+			if gotAfterErr.RepoGuid != "" {
+				t.Fatalf("expected opA RepoGuid rolled back to empty, got %q", gotAfterErr.RepoGuid)
+			}
+
+			// 3. Backfilling RepoGuid emits OPERATION_UPDATED with post-commit Modno and updated RepoGuid.
+			if err := log.Transform(oplog.Query{}.SetRepoGUID("").SetRepoID("pending-a"), func(op *v1.Operation) (*v1.Operation, error) {
+				op.RepoGuid = "guid-a"
+				return op, nil
+			}); err != nil {
+				t.Fatalf("backfill transform: %v", err)
+			}
+
+			storedA, err := log.Get(opA.Id)
+			if err != nil {
+				t.Fatalf("get opA: %v", err)
+			}
+			if storedA.RepoGuid != "guid-a" {
+				t.Fatalf("stored opA RepoGuid = %q, want guid-a", storedA.RepoGuid)
+			}
+			if storedA.DisplayMessage != "init-a" {
+				t.Fatalf("stored opA DisplayMessage was corrupted by subscriber mutation: %q", storedA.DisplayMessage)
+			}
+
+			if len(allEvents) != 1 {
+				t.Fatalf("allSub expected 1 event, got %d", len(allEvents))
+			}
+			if allEvents[0].event != oplog.OPERATION_UPDATED {
+				t.Errorf("allSub event = %v, want OPERATION_UPDATED", allEvents[0].event)
+			}
+			if len(allEvents[0].ops) != 1 || allEvents[0].ops[0].Id != opA.Id || allEvents[0].ops[0].RepoGuid != "guid-a" {
+				t.Fatalf("allSub unexpected ops: %+v", allEvents[0].ops)
+			}
+			if allEvents[0].ops[0].Modno != storedA.Modno || allEvents[0].ops[0].Modno <= initialModnoA {
+				t.Errorf("allSub notified Modno = %d, want post-commit Modno %d (> %d)", allEvents[0].ops[0].Modno, storedA.Modno, initialModnoA)
+			}
+
+			if len(guidAEvents) != 1 || guidAEvents[0].event != oplog.OPERATION_UPDATED {
+				t.Fatalf("guidASub expected 1 OPERATION_UPDATED event, got %+v", guidAEvents)
+			}
+			if len(guidAEvents[0].ops) != 1 || guidAEvents[0].ops[0].Id != opA.Id || guidAEvents[0].ops[0].DisplayMessage != "init-a" {
+				t.Fatalf("guidASub unexpected ops (aliasing check): %+v", guidAEvents[0].ops)
+			}
+			if len(otherGuidEvents) != 0 {
+				t.Fatalf("otherGuidSub expected 0 events, got %d", len(otherGuidEvents))
 			}
 		})
 	}

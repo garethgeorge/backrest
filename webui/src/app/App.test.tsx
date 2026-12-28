@@ -369,4 +369,90 @@ describe("Sidebar navigation items", () => {
       within(repoRow).getByRole("button", { name: m.app_menu_view_repo() }),
     ).toBeInTheDocument();
   });
+
+  it("renders pending status icons for pending repos and plans targeting them, and safely handles multiple pending peer repos", async () => {
+    const config = makeConfig({
+      repos: [
+        makeRepo({ id: "pending-local", guid: "" }),
+        makeRepo({ id: "active-local", guid: "active-guid" }),
+      ],
+      plans: [
+        makePlan({ id: "plan-on-pending", repo: "pending-local" }),
+        makePlan({ id: "plan-on-active", repo: "active-local" }),
+      ],
+      multihost: {
+        authorizedClients: [
+          create(Multihost_PeerSchema, {
+            instanceId: "peer-host",
+            keyid: "peer-key-pending",
+          }),
+        ],
+      },
+    });
+
+    vi.spyOn(peerStates, "useSyncStates").mockReturnValue([
+      create(PeerStateSchema, {
+        peerInstanceId: "peer-host",
+        peerKeyid: "peer-key-pending",
+        knownRepos: [
+          { id: "peer-pending-1", guid: "" },
+          { id: "peer-pending-2", guid: "" },
+        ],
+        remoteConfig: {
+          repos: [
+            makeRepo({ id: "peer-pending-1", guid: "", uri: "/tmp/p1" }),
+            makeRepo({ id: "peer-pending-2", guid: "", uri: "/tmp/p2" }),
+          ],
+        },
+      }),
+    ]);
+
+    const { user } = renderWithProviders(<SidebarContent />, { config });
+
+    const pendingRepoRow = await screen.findByTestId(
+      "sidebar-item-repo-pending-local",
+    );
+    expect(
+      within(pendingRepoRow).getByTestId("resource-status-pending"),
+    ).toBeInTheDocument();
+
+    const activeRepoRow = screen.getByTestId("sidebar-item-repo-active-local");
+    expect(
+      within(activeRepoRow).queryByTestId("resource-status-pending"),
+    ).not.toBeInTheDocument();
+
+    const pendingPlanRow = screen.getByTestId(
+      "sidebar-item-plan-plan-on-pending",
+    );
+    expect(
+      within(pendingPlanRow).getByTestId("resource-status-pending"),
+    ).toBeInTheDocument();
+
+    const activePlanRow = screen.getByTestId(
+      "sidebar-item-plan-plan-on-active",
+    );
+    expect(
+      within(activePlanRow).queryByTestId("resource-status-pending"),
+    ).not.toBeInTheDocument();
+
+    // Expand peer with two empty-GUID repos: both render cleanly with unique keys
+    // and edit button opens the matching repo (not the first "" match).
+    await user.click(screen.getByRole("button", { name: "peer-host" }));
+    const peerRepo2Row = await screen.findByTestId(
+      "sidebar-item-peer-peer-host-repo-peer-pending-2",
+    );
+    expect(
+      within(peerRepo2Row).getByTestId("resource-status-pending"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(peerRepo2Row).getByRole("button", {
+        name: m.app_menu_edit_repo(),
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("add-repo-name")).toHaveValue(
+      "peer-pending-2",
+    );
+  });
 });

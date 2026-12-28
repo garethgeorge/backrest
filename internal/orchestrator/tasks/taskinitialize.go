@@ -2,11 +2,23 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/pkg/restic"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	initializeTimeout = 30 * time.Second
+
+	// DefaultInitializeRetryBackoff is the initial retry delay for pending repository initialization.
+	DefaultInitializeRetryBackoff = 15 * time.Second
+	// DefaultInitializeMaxBackoff is the maximum retry delay for pending repository initialization.
+	DefaultInitializeMaxBackoff = 15 * time.Minute
 )
 
 func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
@@ -20,7 +32,9 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 		RunAt: at,
 		ProtoOp: &v1.Operation{
 			Op: &v1.Operation_OperationInitialize{
-				OperationInitialize: &v1.OperationInitialize{},
+				OperationInitialize: &v1.OperationInitialize{
+					RepositoryUri: repo.GetUri(),
+				},
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
@@ -29,37 +43,286 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 	}
 }
 
+type initializeAttemptOpts struct {
+	repoCfg    *v1.Repo
+	allowInit  bool
+	onResolved func(ctx context.Context, repoID, uri, guid string) error
+}
+
 func initializeHelper(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	repo, err := runner.GetRepoOrchestrator(st.Task.RepoID())
-	if err != nil {
-		return fmt.Errorf("couldn't get repo %q: %w", st.Task.RepoID(), err)
+	return runInitializeAttempt(ctx, ctx, st, runner, initializeAttemptOpts{
+		repoCfg:   st.Task.Repo(),
+		allowInit: true,
+	})
+}
+
+func recordInitializeFailure(runner TaskRunner, op *v1.Operation, repoURI string, err error) {
+	if op == nil {
+		return
+	}
+	code, msg := restic.ExtractErrorDetails(err)
+	opInit := ensureOperationInitialize(op)
+	opInit.Action = v1.OperationInitialize_ACTION_UNKNOWN
+	opInit.RepositoryId = ""
+	opInit.RepositoryUri = repoURI
+	opInit.ErrorCode = int32(code)
+	opInit.ErrorMessage = msg
+	if op.GetId() != 0 {
+		_ = runner.UpdateOperation(op)
+	}
+}
+
+func runInitializeAttempt(
+	parentCtx context.Context,
+	attemptCtx context.Context,
+	st ScheduledTask,
+	runner TaskRunner,
+	opts initializeAttemptOpts,
+) error {
+	repoID := st.Task.RepoID()
+	if opts.repoCfg != nil && opts.repoCfg.GetId() != "" {
+		repoID = opts.repoCfg.GetId()
+	}
+	repoURI := opts.repoCfg.GetUri()
+
+	if st.Op != nil {
+		opInit := ensureOperationInitialize(st.Op)
+		opInit.RepositoryUri = repoURI
 	}
 
-	opInit := st.Op.GetOperationInitialize()
-	if opInit == nil {
-		opInit = &v1.OperationInitialize{}
-		st.Op.Op = &v1.Operation_OperationInitialize{OperationInitialize: opInit}
-	}
-
-	if err := runWithOutputLogref(runner, st.Op, func(id string) {
-		opInit.OutputLogref = id
-	}, func(writer io.Writer) error {
-		if err := repo.Init(ctx, writer); err != nil {
-			return fmt.Errorf("initialize repo %q: %w", st.Task.RepoID(), err)
+	fail := func(err error) error {
+		if parentCtx.Err() == nil {
+			recordInitializeFailure(runner, st.Op, repoURI, err)
 		}
-		return nil
-	}); err != nil {
 		return err
 	}
 
-	guid, err := repo.RepoGUID()
+	rorch, err := runner.GetRepoOrchestrator(repoID)
 	if err != nil {
-		return fmt.Errorf("get repo %q guid: %w", st.Task.RepoID(), err)
+		return fail(fmt.Errorf("couldn't get repo %q: %w", repoID, err))
+	}
+
+	var action v1.OperationInitialize_Action
+	existsErr := rorch.Exists(attemptCtx)
+	switch {
+	case existsErr == nil:
+		action = v1.OperationInitialize_ACTION_CONNECTED_EXISTING
+	case errors.Is(existsErr, restic.ErrRepoNotFound):
+		if !opts.allowInit {
+			return fail(fmt.Errorf("repository not found at %q (auto-initialize disabled)", repoURI))
+		}
+		if st.Op != nil {
+			opInit := ensureOperationInitialize(st.Op)
+			if err := runWithOutputLogref(runner, st.Op, func(id string) {
+				opInit.OutputLogref = id
+			}, func(writer io.Writer) error {
+				if err := rorch.Init(attemptCtx, writer); err != nil {
+					return fmt.Errorf("initialize repo %q: %w", repoID, err)
+				}
+				return nil
+			}); err != nil {
+				return fail(err)
+			}
+		} else if err := rorch.Init(attemptCtx, io.Discard); err != nil {
+			return fail(fmt.Errorf("initialize repo %q: %w", repoID, err))
+		}
+		action = v1.OperationInitialize_ACTION_INITIALIZED
+	default:
+		// Never run init on non-ErrRepoNotFound probe errors (offline NAS,
+		// wrong password, SFTP timeout, S3 403, untrusted host key).
+		return fail(existsErr)
+	}
+
+	guid, err := rorch.RepoGUID()
+	if err != nil {
+		return fail(fmt.Errorf("get repo %q guid: %w", repoID, err))
 	}
 	if guid == "" {
-		return fmt.Errorf("get repo %q guid: empty guid", st.Task.RepoID())
+		return fail(fmt.Errorf("get repo %q guid: empty guid", repoID))
 	}
-	st.Op.RepoGuid = guid
+
+	var prevGUID, prevMsg string
+	if st.Op != nil {
+		prevGUID = st.Op.RepoGuid
+		prevMsg = st.Op.DisplayMessage
+		opInit := ensureOperationInitialize(st.Op)
+		opInit.Action = action
+		opInit.RepositoryId = guid
+		opInit.RepositoryUri = repoURI
+		opInit.ErrorCode = 0
+		opInit.ErrorMessage = ""
+		st.Op.RepoGuid = guid
+		st.Op.DisplayMessage = ""
+		if st.Op.GetId() != 0 {
+			if err := runner.UpdateOperation(st.Op); err != nil {
+				st.Op.RepoGuid = prevGUID
+				st.Op.DisplayMessage = prevMsg
+				return fail(fmt.Errorf("update operation: %w", err))
+			}
+		}
+	}
+
+	if opts.onResolved != nil {
+		if err := opts.onResolved(parentCtx, opts.repoCfg.GetId(), repoURI, guid); err != nil {
+			if st.Op != nil {
+				st.Op.RepoGuid = prevGUID
+				st.Op.DisplayMessage = prevMsg
+				if errors.Is(err, TaskCancelledError{}) || parentCtx.Err() != nil {
+					opInit := ensureOperationInitialize(st.Op)
+					opInit.Action = v1.OperationInitialize_ACTION_UNKNOWN
+					opInit.RepositoryId = ""
+					opInit.ErrorCode = 0
+					opInit.ErrorMessage = ""
+					if st.Op.GetId() != 0 {
+						_ = runner.UpdateOperation(st.Op)
+					}
+				} else {
+					recordInitializeFailure(runner, st.Op, repoURI, err)
+				}
+			}
+			return err
+		}
+	}
 
 	return nil
+}
+
+func ensureOperationInitialize(op *v1.Operation) *v1.OperationInitialize {
+	if op == nil {
+		return nil
+	}
+	opInit := op.GetOperationInitialize()
+	if opInit == nil {
+		opInit = &v1.OperationInitialize{}
+		op.Op = &v1.Operation_OperationInitialize{OperationInitialize: opInit}
+	}
+	return opInit
+}
+
+func exponentialBackoff(initial, maxBackoff time.Duration) RetryBackoffPolicy {
+	if initial <= 0 {
+		initial = DefaultInitializeRetryBackoff
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = DefaultInitializeMaxBackoff
+	}
+	if maxBackoff < initial {
+		maxBackoff = initial
+	}
+	return func(attempt int) time.Duration {
+		if attempt <= 1 {
+			return initial
+		}
+		d := initial
+		for i := 1; i < attempt; i++ {
+			if d > maxBackoff-d {
+				return maxBackoff
+			}
+			d += d
+		}
+		return d
+	}
+}
+
+type pendingInitializeTask struct {
+	BaseTask
+	allowInit      bool
+	initialBackoff time.Duration
+	maxBackoff     time.Duration
+	onResolved     func(ctx context.Context, repoID, uri, guid string) error
+	didSchedule    bool
+}
+
+var _ Task = &pendingInitializeTask{}
+
+// NewPendingInitializeTask creates a self-retrying TaskTypeInitialize task for a
+// pending repository (Guid == ""). It probes Exists() first, optionally runs
+// Init() when allowInit is true and Exists() returns restic.ErrRepoNotFound,
+// persists the discovered GUID via onResolved, and returns *TaskRetryError with
+// exponential backoff on transient/retryable errors.
+func NewPendingInitializeTask(
+	repo *v1.Repo,
+	allowInit bool,
+	initialBackoff, maxBackoff time.Duration,
+	onResolved func(ctx context.Context, repoID, uri, guid string) error,
+) Task {
+	var repoCopy *v1.Repo
+	var repoID string
+	if repo != nil {
+		repoCopy = proto.Clone(repo).(*v1.Repo)
+		repoID = repoCopy.GetId()
+	}
+	return &pendingInitializeTask{
+		BaseTask: BaseTask{
+			TaskType:   TaskTypeInitialize,
+			TaskName:   fmt.Sprintf("initialize repo %q", repoID),
+			TaskRepo:   repoCopy,
+			TaskPlanID: PlanForSystemTasks,
+		},
+		allowInit:      allowInit,
+		initialBackoff: initialBackoff,
+		maxBackoff:     maxBackoff,
+		onResolved:     onResolved,
+	}
+}
+
+func (t *pendingInitializeTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+	if t.didSchedule {
+		return NeverScheduledTask, nil
+	}
+	t.didSchedule = true
+
+	return ScheduledTask{
+		RunAt: now,
+		Op: &v1.Operation{
+			Op: &v1.Operation_OperationInitialize{
+				OperationInitialize: &v1.OperationInitialize{
+					RepositoryUri: t.Repo().GetUri(),
+				},
+			},
+		},
+	}, nil
+}
+
+func (t *pendingInitializeTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+	err := t.runPendingInitialize(ctx, st, runner)
+	var retryErr *TaskRetryError
+	if err != nil && !errors.As(err, &retryErr) && st.Op != nil && st.Op.GetRepoGuid() != "" {
+		return NotifyError(ctx, runner, t.Name(), err)
+	}
+	return err
+}
+
+func (t *pendingInitializeTask) runPendingInitialize(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	repoCfg := t.Repo()
+	if repoCfg == nil {
+		return errors.New("initialize task has nil repo")
+	}
+
+	backoff := exponentialBackoff(t.initialBackoff, t.maxBackoff)
+	attemptCtx, cancel := context.WithTimeout(ctx, initializeTimeout)
+	defer cancel()
+
+	err := runInitializeAttempt(ctx, attemptCtx, st, runner, initializeAttemptOpts{
+		repoCfg:    repoCfg,
+		allowInit:  t.allowInit,
+		onResolved: t.onResolved,
+	})
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, TaskCancelledError{}) {
+		return err
+	}
+	return &TaskRetryError{
+		Err:     err,
+		Backoff: backoff,
+	}
 }

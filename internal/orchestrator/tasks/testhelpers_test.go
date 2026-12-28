@@ -15,8 +15,13 @@ type fakeRepoOrchestrator struct {
 	unlockErr    error
 	unlockOutput string
 	onUnlock     func(ctx context.Context) error
+	existsErr    error
+	onExists     func(ctx context.Context) error
+	existsCalls  int
 	initErr      error
 	initOutput   string
+	onInit       func(ctx context.Context, output io.Writer) error
+	initCalls    int
 	repoGUID     string
 	guidErr      error
 
@@ -66,7 +71,19 @@ func (f *fakeRepoOrchestrator) Unlock(ctx context.Context, output io.Writer) err
 	return f.unlockErr
 }
 
+func (f *fakeRepoOrchestrator) Exists(ctx context.Context) error {
+	f.existsCalls++
+	if f.onExists != nil {
+		return f.onExists(ctx)
+	}
+	return f.existsErr
+}
+
 func (f *fakeRepoOrchestrator) Init(ctx context.Context, output io.Writer) error {
+	f.initCalls++
+	if f.onInit != nil {
+		return f.onInit(ctx, output)
+	}
 	if f.initOutput != "" && output != nil {
 		if _, err := io.WriteString(output, f.initOutput); err != nil {
 			return err
