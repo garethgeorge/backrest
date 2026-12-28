@@ -6,7 +6,8 @@ import {
   OperationSchema,
   OperationStatus,
 } from "../../gen/ts/v1/operations_pb";
-import { OplogState } from "./logState";
+import { OpSelectorSchema } from "../../gen/ts/v1/service_pb";
+import { matchSelector, OplogState } from "./logState";
 
 const makeSnapOp = (
   id: bigint,
@@ -100,5 +101,79 @@ describe("OplogState", () => {
 
     state.removeIDs(999n);
     expect(calls).toBe(0);
+  });
+});
+
+describe("matchSelector", () => {
+  const makeInitOp = (
+    id: bigint,
+    repoId: string,
+    repoGuid: string,
+    instanceId = "inst1",
+    modno = 1n,
+  ): Operation =>
+    create(OperationSchema, {
+      id,
+      flowId: id,
+      modno,
+      repoId,
+      repoGuid,
+      planId: "_system_",
+      instanceId,
+      unixTimeStartMs: 1_700_000_000_000n,
+      status: OperationStatus.STATUS_PENDING,
+      op: {
+        case: "operationInitialize",
+        value: {},
+      },
+    });
+
+  it("matches and isolates pending repo operations by repoId and empty repoGuid", () => {
+    const pendingA = makeInitOp(1n, "pending-a", "", "inst1");
+    const pendingB = makeInitOp(2n, "pending-b", "", "inst1");
+    const activeA = makeInitOp(3n, "pending-a", "guid-a", "inst1");
+    const otherInstA = makeInitOp(4n, "pending-a", "", "inst2");
+
+    const selector = create(OpSelectorSchema, {
+      instanceId: "inst1",
+      repoGuid: "",
+      repoId: "pending-a",
+    });
+
+    expect(matchSelector(selector, pendingA)).toBe(true);
+    expect(matchSelector(selector, pendingB)).toBe(false);
+    expect(matchSelector(selector, activeA)).toBe(false);
+    expect(matchSelector(selector, otherInstA)).toBe(false);
+  });
+
+  it("matches by repoId alone", () => {
+    const opA = makeInitOp(1n, "repo-a", "guid-a");
+    const opB = makeInitOp(2n, "repo-b", "guid-b");
+    const selector = create(OpSelectorSchema, { repoId: "repo-a" });
+
+    expect(matchSelector(selector, opA)).toBe(true);
+    expect(matchSelector(selector, opB)).toBe(false);
+  });
+
+  it("ignores optional fields explicitly set to undefined", () => {
+    const op = makeInitOp(1n, "pending-a", "", "inst1");
+    const selector = create(OpSelectorSchema, {
+      instanceId: undefined,
+      repoGuid: "",
+      repoId: "pending-a",
+    });
+
+    expect(matchSelector(selector, op)).toBe(true);
+  });
+
+  it("filters by modnoGte", () => {
+    const opLow = makeInitOp(1n, "repo-a", "guid-a", "inst1", 5n);
+    const opEq = makeInitOp(2n, "repo-a", "guid-a", "inst1", 10n);
+    const opHigh = makeInitOp(3n, "repo-a", "guid-a", "inst1", 15n);
+    const selector = create(OpSelectorSchema, { modnoGte: 10n });
+
+    expect(matchSelector(selector, opLow)).toBe(false);
+    expect(matchSelector(selector, opEq)).toBe(true);
+    expect(matchSelector(selector, opHigh)).toBe(true);
   });
 });

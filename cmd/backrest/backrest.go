@@ -560,6 +560,13 @@ func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) error {
 		if op.RepoGuid != "" {
 			return nil, nil
 		}
+		// Pending OperationInitialize rows legitimately have an empty RepoGuid
+		// until the repository is initialized or discovered. OperationInitialize
+		// did not exist prior to GUID migration, so never stamp a synthetic
+		// sha256(repo_id) placeholder GUID onto it.
+		if op.GetOperationInitialize() != nil {
+			return nil, nil
+		}
 		op.RepoGuid = getGuid(op.RepoId)
 		migratedOpCount++
 		return op, nil

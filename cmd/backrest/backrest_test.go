@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +19,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/ncruces/go-sqlite3"
 	_ "github.com/ncruces/go-sqlite3/driver"
+	"google.golang.org/protobuf/proto"
 )
 
 func testOperation(msg string) *v1.Operation {
@@ -365,4 +369,146 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("newAppConfigManager without external config error = %v, want ErrExternalConfigRequired", err)
 		}
 	})
+}
+
+func TestMigratePopulateGuids_SkipsPendingOperationInitialize(t *testing.T) {
+	dir := t.TempDir()
+	oplogFile := filepath.Join(dir, "oplog.sqlite")
+
+	// Seed an oplog containing pending OperationInitialize rows (empty RepoGuid)
+	// alongside backup operations that we then downgrade to pre-GUID empty-GUID rows.
+	log1, store1, err := openOpLog(oplogFile, &v1.Config{}, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("initial openOpLog: %v", err)
+	}
+
+	pendingConfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_000,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	pendingUnconfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "orphan-pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_100,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "orphan pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	legacyConfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "legacy-repo",
+		RepoGuid:        "placeholder-1",
+		PlanId:          "plan-1",
+		UnixTimeStartMs: 1_200,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		DisplayMessage:  "legacy configured backup",
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+	legacyOrphan := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "legacy-orphan",
+		RepoGuid:        "placeholder-2",
+		PlanId:          "plan-1",
+		UnixTimeStartMs: 1_300,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		DisplayMessage:  "legacy orphan backup",
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+
+	for _, op := range []*v1.Operation{pendingConfigured, pendingUnconfigured, legacyConfigured, legacyOrphan} {
+		if err := log1.Add(op); err != nil {
+			t.Fatalf("add op %q: %v", op.DisplayMessage, err)
+		}
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatalf("close store1: %v", err)
+	}
+
+	// Simulate pre-GUID legacy rows by clearing RepoGuid on the two backup operations
+	// directly in SQLite (bypassing current ValidateOperation rules).
+	rawDB, err := sql.Open("sqlite3", oplogFile)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	for _, opID := range []int64{legacyConfigured.Id, legacyOrphan.Id} {
+		var opBytes []byte
+		if err := rawDB.QueryRow("SELECT operation FROM operations WHERE id = ?", opID).Scan(&opBytes); err != nil {
+			t.Fatalf("read op %d: %v", opID, err)
+		}
+		var op v1.Operation
+		if err := proto.Unmarshal(opBytes, &op); err != nil {
+			t.Fatalf("unmarshal op %d: %v", opID, err)
+		}
+		op.RepoGuid = ""
+		updatedBytes, err := proto.Marshal(&op)
+		if err != nil {
+			t.Fatalf("marshal op %d: %v", opID, err)
+		}
+		if _, err := rawDB.Exec("UPDATE operations SET operation = ? WHERE id = ?", updatedBytes, opID); err != nil {
+			t.Fatalf("update op %d: %v", opID, err)
+		}
+	}
+	if _, err := rawDB.Exec("UPDATE operation_groups SET repo_guid = '' WHERE repo_id IN ('legacy-repo', 'legacy-orphan')"); err != nil {
+		t.Fatalf("clear legacy operation_groups repo_guid: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+
+	// Reopen via openOpLog (runs migratePopulateGuids on startup).
+	restartCfg := &v1.Config{
+		Repos: []*v1.Repo{
+			{Id: "pending-repo", Guid: ""},
+			{Id: "legacy-repo", Guid: "real-configured-guid"},
+		},
+	}
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, restartCfg, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("reopen openOpLog: %v", err)
+	}
+	defer reopenedStore.Close()
+
+	// Pending OperationInitialize rows must keep RepoGuid == "".
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{name: "configured pending repo", id: pendingConfigured.Id},
+		{name: "unconfigured pending repo", id: pendingUnconfigured.Id},
+	} {
+		got, err := reopenedLog.Get(tc.id)
+		if err != nil {
+			t.Fatalf("get %s (%d): %v", tc.name, tc.id, err)
+		}
+		if got.RepoGuid != "" {
+			t.Errorf("%s: got RepoGuid = %q, want empty string", tc.name, got.RepoGuid)
+		}
+	}
+
+	// Legacy non-initialize rows must still be populated.
+	gotConfigured, err := reopenedLog.Get(legacyConfigured.Id)
+	if err != nil {
+		t.Fatalf("get legacy configured op: %v", err)
+	}
+	if gotConfigured.RepoGuid != "real-configured-guid" {
+		t.Errorf("legacy configured op: got RepoGuid = %q, want %q", gotConfigured.RepoGuid, "real-configured-guid")
+	}
+
+	sum := sha256.Sum256([]byte("legacy-orphan"))
+	wantOrphanGUID := hex.EncodeToString(sum[:])
+	gotOrphan, err := reopenedLog.Get(legacyOrphan.Id)
+	if err != nil {
+		t.Fatalf("get legacy orphan op: %v", err)
+	}
+	if gotOrphan.RepoGuid != wantOrphanGUID {
+		t.Errorf("legacy orphan op: got RepoGuid = %q, want %q", gotOrphan.RepoGuid, wantOrphanGUID)
+	}
 }
