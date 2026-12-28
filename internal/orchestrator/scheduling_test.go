@@ -33,7 +33,7 @@ func newTestTask(onRun func() error, onNext func(curTime time.Time) *time.Time) 
 	}
 }
 
-func (t *testTask) Next(curTime time.Time, runner tasks.TaskRunner) (tasks.ScheduledTask, error) {
+func (t *testTask) Next(curTime time.Time, sctx tasks.ScheduleContext) (tasks.ScheduledTask, error) {
 	at := t.onNext(curTime)
 	if at == nil {
 		return tasks.NeverScheduledTask, nil

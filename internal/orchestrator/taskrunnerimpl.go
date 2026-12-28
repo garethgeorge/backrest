@@ -25,49 +25,45 @@ type taskRunnerImpl struct {
 }
 
 var (
-	_ tasks.TaskRunner        = &taskRunnerImpl{}
-	_ tasks.PlanPauseProvider = &taskRunnerImpl{}
-	_ tasks.TaskRunner        = lockedTaskRunner{}
-	_ tasks.PlanPauseProvider = lockedTaskRunner{}
+	_ tasks.TaskRunner      = &taskRunnerImpl{}
+	_ tasks.ScheduleContext = lockedScheduleContext{}
 )
 
-// lockedTaskRunner is used exclusively during Task.Next while o.mu is already
-// held. It reads o.config and o.pausedPlans directly without cloning o.config
-// or re-acquiring o.mu.
-type lockedTaskRunner struct {
-	*taskRunnerImpl
+// lockedScheduleContext is the narrow read-only ScheduleContext passed to
+// Task.Next while o.mu is already held. It reads o.config and o.pausedPlans
+// directly without cloning o.config or re-acquiring o.mu.
+type lockedScheduleContext struct {
+	o *Orchestrator
+	t tasks.Task
 }
 
-func (r lockedTaskRunner) InstanceID() string {
-	if cfg, err := r.orchestrator.effectiveConfigLocked(); err == nil {
+func (s lockedScheduleContext) InstanceID() string {
+	if cfg, err := s.o.effectiveConfigLocked(); err == nil {
 		return cfg.GetInstance()
 	}
 	return ""
 }
 
-func (r lockedTaskRunner) GetRepo(repoID string) (*v1.Repo, error) {
-	if repo, err := r.orchestrator.getRepoLocked(repoID); err == nil {
+func (s lockedScheduleContext) GetRepo(repoID string) (*v1.Repo, error) {
+	if repo, err := s.o.getRepoLocked(repoID); err == nil {
 		return repo, nil
 	}
-	if repoID == r.t.RepoID() && r.t.Repo() != nil {
-		return r.t.Repo(), nil
+	if repoID == s.t.RepoID() && s.t.Repo() != nil {
+		return s.t.Repo(), nil
 	}
 	return nil, fmt.Errorf("get repo %q: %w", repoID, ErrRepoNotFound)
 }
 
-func (r lockedTaskRunner) GetPlan(planID string) (*v1.Plan, error) {
-	return r.orchestrator.getPlanLocked(planID)
+func (s lockedScheduleContext) GetPlan(planID string) (*v1.Plan, error) {
+	return s.o.getPlanLocked(planID)
 }
 
-func (r lockedTaskRunner) PlanPausedUntil(planID string) time.Time {
-	return r.orchestrator.planPausedUntilLocked(planID)
+func (s lockedScheduleContext) PlanPausedUntil(planID string) time.Time {
+	return s.o.planPausedUntilLocked(planID)
 }
 
-func (r lockedTaskRunner) Config() *v1.Config {
-	if cfg, err := r.orchestrator.effectiveConfigLocked(); err == nil {
-		return cfg
-	}
-	return nil
+func (s lockedScheduleContext) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
+	return s.o.OpLog.Query(q, fn)
 }
 
 func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Operation) *taskRunnerImpl {
@@ -128,9 +124,9 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 		vars.Duration = time.Since(time.UnixMilli(t.op.UnixTimeStartMs))
 	}
 
-	vars.CurTime = time.Now()
+	vars.CurTime = t.orchestrator.curTime()
 
-	cfg := t.orchestrator.Config()
+	cfg, _ := t.orchestrator.effectiveConfig()
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()

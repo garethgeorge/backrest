@@ -239,8 +239,8 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 	orch.mu.Lock()
 	orch.reconcileManagedLocked([]managedTaskSpec{spec})
 	orch.mu.Unlock()
-	if err := orch.resyncClock(); err != nil {
-		t.Fatalf("resyncClock: %v", err)
+	if err := orch.rescheduleOnClockJump(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -301,8 +301,8 @@ func (t *opProducingTask) RequiresPlanInConfig() bool { return t.inner.RequiresP
 func (t *opProducingTask) Run(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
 	return t.inner.Run(ctx, st, runner)
 }
-func (t *opProducingTask) Next(now time.Time, runner tasks.TaskRunner) (tasks.ScheduledTask, error) {
-	st, err := t.inner.Next(now, runner)
+func (t *opProducingTask) Next(now time.Time, sctx tasks.ScheduleContext) (tasks.ScheduledTask, error) {
+	st, err := t.inner.Next(now, sctx)
 	if err != nil || st.Eq(tasks.NeverScheduledTask) {
 		return st, err
 	}
@@ -475,11 +475,11 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		return scheduledEntry{}
 	}
 
-	// Anchor startup clock deterministically via resyncClock before GC has run.
+	// Anchor startup clock deterministically via rescheduleOnClockJump before GC has run.
 	startupTime := time.Date(2026, 6, 1, 11, 58, 0, 0, time.UTC)
 	orch.now = func() time.Time { return startupTime }
-	if err := orch.resyncClock(); err != nil {
-		t.Fatalf("resyncClock(startup): %v", err)
+	if err := orch.rescheduleOnClockJump(); err != nil {
+		t.Fatalf("rescheduleOnClockJump(startup): %v", err)
 	}
 	initialGC := findGC()
 	if want := startupTime.Add(time.Second); !initialGC.RunAt.Equal(want) {

@@ -122,7 +122,6 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 	// Run a one-off backup task and a stats task through Orchestrator.RunTask.
 	st, err := orch.CreateUnscheduledTask(
 		tasks.NewOneoffBackupTask(rusticRepo, rusticPlan, time.Now(), false),
-		tasks.TaskPriorityInteractive,
 		time.Now(),
 	)
 	if err != nil {
@@ -134,7 +133,6 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 
 	statsTask, err := orch.CreateUnscheduledTask(
 		tasks.NewStatsTask(rusticRepo, tasks.PlanForSystemTasks, true),
-		tasks.TaskPriorityInteractive,
 		time.Now(),
 	)
 	if err != nil {

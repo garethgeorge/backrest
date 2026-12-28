@@ -911,7 +911,7 @@ func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v
 	}
 
 	task := tasks.NewOneoffRunCommandTask(repo, tasks.PlanForSystemTasks, flowID, time.Now(), req.Msg.Command)
-	st, err := s.orchestrator.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+	st, err := s.orchestrator.CreateUnscheduledTask(task, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create task: %w", err)
 	}

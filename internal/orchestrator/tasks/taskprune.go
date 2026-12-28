@@ -29,7 +29,7 @@ func NewPruneTask(repo *v1.Repo, planID string, force bool) Task {
 	}
 }
 
-func (t *PruneTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *PruneTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.force {
 		if t.didRun {
 			return NeverScheduledTask, nil
@@ -43,7 +43,7 @@ func (t *PruneTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 		}, nil
 	}
 
-	runAt, err := resolveRepoTaskSchedule(runner, repoTaskScheduleSpec{
+	runAt, err := resolveRepoTaskSchedule(sctx, repoTaskScheduleSpec{
 		repoID:         t.RepoID(),
 		taskLabel:      "prune",
 		instanceScoped: true,

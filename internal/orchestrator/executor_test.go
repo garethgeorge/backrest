@@ -177,7 +177,7 @@ func TestExecutorCancelRunningVsParentCtxShutdown(t *testing.T) {
 				},
 			}
 
-			st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, fixedNow)
+			st, err := orch.CreateUnscheduledTask(task, fixedNow)
 			if err != nil {
 				t.Fatalf("CreateUnscheduledTask: %v", err)
 			}
@@ -254,7 +254,7 @@ func TestExecutorCancelSuppressesTaskRetryError(t *testing.T) {
 		},
 	}
 
-	st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, fixedNow)
+	st, err := orch.CreateUnscheduledTask(task, fixedNow)
 	if err != nil {
 		t.Fatalf("CreateUnscheduledTask: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestExecutorCurTimeAndNilGuards(t *testing.T) {
 				return nil
 			},
 		}
-		st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, startTime)
+		st, err := orch.CreateUnscheduledTask(task, startTime)
 		if err != nil {
 			t.Fatalf("CreateUnscheduledTask: %v", err)
 		}

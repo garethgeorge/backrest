@@ -3371,7 +3371,7 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 
 	// Run CollectGarbageTask.
 	gcTask := tasks.NewCollectGarbageTask(sut.logStore)
-	st, err := sut.orch.CreateUnscheduledTask(gcTask, tasks.TaskPriorityDefault, now)
+	st, err := sut.orch.CreateUnscheduledTask(gcTask, now)
 	if err != nil {
 		t.Fatalf("CreateUnscheduledTask(gc): %v", err)
 	}

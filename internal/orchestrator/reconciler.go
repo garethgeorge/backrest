@@ -168,14 +168,10 @@ func (r *repoReconciler) Watch(ctx context.Context) {
 		maxBackoff = defaultReconcileMaxBackoff
 	}
 	backoff := initial
-	lastSnap := r.pendingSnapshot()
 
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		hasPending := r.pendingSnapshot() != ""
-		if hasPending {
+	for ctx.Err() == nil {
+		var hasPending bool
+		if r.pendingSnapshot() != "" {
 			var newlyActive []*v1.Repo
 			var err error
 			hasPending, newlyActive, err = r.Reconcile(ctx)
@@ -185,7 +181,6 @@ func (r *repoReconciler) Watch(ctx context.Context) {
 			if len(newlyActive) > 0 && r.onReposActivated != nil {
 				r.onReposActivated(newlyActive)
 			}
-			lastSnap = r.pendingSnapshot()
 		}
 
 		if !hasPending {
@@ -194,32 +189,37 @@ func (r *repoReconciler) Watch(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-r.trigger:
-				lastSnap = r.pendingSnapshot()
 			}
 			continue
 		}
 
-		timer := time.NewTimer(backoff)
-		backoff = min(backoff*2, maxBackoff)
+		if r.waitBackoff(ctx, backoff, r.pendingSnapshot()) {
+			backoff = initial
+		} else {
+			backoff = min(backoff*2, maxBackoff)
+		}
+	}
+}
 
-		for {
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				goto nextAttempt
-			case <-r.trigger:
-				curSnap := r.pendingSnapshot()
-				if curSnap == "" || curSnap != lastSnap {
-					timer.Stop()
-					backoff = initial
-					lastSnap = curSnap
-					goto nextAttempt
-				}
+// waitBackoff waits until delay elapses, ctx is cancelled, or a trigger arrives
+// indicating the pending repo set changed. Returns true when interrupted by a
+// pending-set change so the caller resets backoff.
+func (r *repoReconciler) waitBackoff(ctx context.Context, delay time.Duration, lastSnap string) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-r.trigger:
+			curSnap := r.pendingSnapshot()
+			if curSnap == "" || curSnap != lastSnap {
+				return true
 			}
 		}
-	nextAttempt:
 	}
 }
 

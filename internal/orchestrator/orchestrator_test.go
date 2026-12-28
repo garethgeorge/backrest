@@ -358,7 +358,6 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 
 	st, err := orch.CreateUnscheduledTask(
 		tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"),
-		tasks.TaskPriorityInteractive,
 		time.Now(),
 	)
 	if err != nil {

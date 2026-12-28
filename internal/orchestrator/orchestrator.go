@@ -79,8 +79,6 @@ type Orchestrator struct {
 	reconciler *repoReconciler
 }
 
-var _ tasks.TaskExecutor = &Orchestrator{}
-
 // Option configures optional dependencies on an Orchestrator during construction.
 type Option func(*Orchestrator)
 
@@ -262,7 +260,7 @@ func (o *Orchestrator) scheduleSnapshotIndexForRepos(repos []*v1.Repo) {
 		if r == nil || isPendingRepo(r) {
 			continue
 		}
-		if _, err := o.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(r, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots); err != nil && !errors.Is(err, ErrOrchestratorStopped) {
+		if _, err := o.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(r, o.curTime()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots); err != nil && !errors.Is(err, ErrOrchestratorStopped) {
 			zap.L().Warn("failed to schedule snapshot index for reconciled repo", zap.String("repo", r.Id), zap.Error(err))
 		}
 	}
@@ -399,7 +397,7 @@ func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, al
 // oplog when configured, and returns the resulting repository GUID.
 func (o *Orchestrator) InitializeRepo(ctx context.Context, r *v1.Repo) (string, error) {
 	if o.OpLog != nil {
-		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, o.curTime()), tasks.TaskPriorityInteractive, o.curTime())
+		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, o.curTime()), o.curTime())
 		if err != nil {
 			return "", fmt.Errorf("create initialize task for repo %q: %w", r.GetId(), err)
 		}
@@ -490,7 +488,7 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (*v1.C
 		if !resetClock {
 			return nil, false, nil
 		}
-		return nil, false, o.resyncClockLocked()
+		return nil, false, o.rescheduleOnClockJumpLocked()
 	}
 
 	clonedCfg := proto.Clone(cfg).(*v1.Config)
@@ -550,10 +548,6 @@ func (o *Orchestrator) ScheduleDefaultTasks(cfg *v1.Config) error {
 		return nil
 	}
 	return o.commitConfig(cfg, true)
-}
-
-func (o *Orchestrator) rescheduleOnClockJump() error {
-	return o.resyncClock()
 }
 
 func (o *Orchestrator) GetRepoOrchestrator(repoId string) (*repo.RepoOrchestrator, error) {

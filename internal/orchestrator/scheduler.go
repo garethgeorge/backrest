@@ -188,15 +188,15 @@ func (o *Orchestrator) syncQueueLocked(cfg *v1.Config, resetClock bool) error {
 	return scheduleErr
 }
 
-// resyncClock re-evaluates non-retrying managed entries against the current
-// clock while preserving carried-forward Task instances and queued retries.
-func (o *Orchestrator) resyncClock() error {
+// rescheduleOnClockJump re-evaluates non-retrying managed entries against the
+// current clock while preserving carried-forward Task instances and queued retries.
+func (o *Orchestrator) rescheduleOnClockJump() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.resyncClockLocked()
+	return o.rescheduleOnClockJumpLocked()
 }
 
-func (o *Orchestrator) resyncClockLocked() error {
+func (o *Orchestrator) rescheduleOnClockJumpLocked() error {
 	if o.stopped || o.OpLog == nil || len(o.managed) == 0 {
 		return nil
 	}

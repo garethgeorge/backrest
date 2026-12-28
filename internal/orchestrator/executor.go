@@ -18,7 +18,7 @@ import (
 
 // CreateUnscheduledTask asks t for its next scheduled execution at curTime and
 // persists any produced operation as STATUS_PENDING without enqueuing it.
-func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, priority int, curTime time.Time) (tasks.ScheduledTask, error) {
+func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
 	return o.createScheduledTask(t, curTime)
 }
 
@@ -30,9 +30,9 @@ func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tas
 
 // createScheduledTaskLocked computes t's next run and persists its pending
 // operation. Caller must hold o.mu; t.Next reads o.config and o.pausedPlans
-// directly via lockedTaskRunner without cloning o.config or re-acquiring o.mu.
+// directly via lockedScheduleContext without cloning o.config or re-acquiring o.mu.
 func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
-	nextRun, err := t.Next(curTime, lockedTaskRunner{newTaskRunnerImpl(o, t, nil)})
+	nextRun, err := t.Next(curTime, lockedScheduleContext{o: o, t: t})
 	if err != nil {
 		return tasks.NeverScheduledTask, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
 	}

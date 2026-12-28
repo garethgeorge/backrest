@@ -206,7 +206,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 	planProto := cfg.Plans[0]
 
 	runTask := func(task tasks.Task) (*v1.Operation, error) {
-		st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(task, time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		return st.Op, err
@@ -407,7 +407,7 @@ exit 1
 		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
 	}))
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), tasks.TaskPriorityDefault, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, st.Op)
 
@@ -487,7 +487,7 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	}
 
 	orch, _ := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	err = orch.RunTask(context.Background(), st)
@@ -585,7 +585,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 
 	t.Run("ON_ERROR_CANCEL does not trigger error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -601,7 +601,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 
 	t.Run("ON_ERROR_FATAL triggers error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -690,7 +690,7 @@ esac
 	}
 
 	orch, opLog := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	runDone := make(chan error, 1)
@@ -786,7 +786,7 @@ esac
 	// Clear default scheduled tasks so queue assertions check only our task.
 	orch.queue.Reset()
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 	originalOp := proto.Clone(st.Op).(*v1.Operation)
 
