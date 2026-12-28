@@ -17,6 +17,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
@@ -319,5 +320,134 @@ func TestTasksTriggeredByEvent_NilAndPointerVarsDoNotPanic(t *testing.T) {
 	}
 	if seenBody != "static" {
 		t.Fatalf("seenBody = %q, want static", seenBody)
+	}
+}
+
+type funcHookHandler struct {
+	name       string
+	actionType reflect.Type
+	fn         func(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error
+}
+
+func (f *funcHookHandler) Name() string             { return f.name }
+func (f *funcHookHandler) ActionType() reflect.Type { return f.actionType }
+func (f *funcHookHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
+	return f.fn(ctx, hook, vars, logger, event)
+}
+
+func TestRunHookTaskOnErrorWithCancelledContext(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		onError     v1.Hook_OnError
+		wantHalting bool
+		wantFatal   bool
+		wantCancel  bool
+	}{
+		{
+			name:        "ON_ERROR_IGNORE returns non-halting context error",
+			onError:     v1.Hook_ON_ERROR_IGNORE,
+			wantHalting: false,
+		},
+		{
+			name:        "ON_ERROR_FATAL wraps as HookErrorFatal",
+			onError:     v1.Hook_ON_ERROR_FATAL,
+			wantHalting: true,
+			wantFatal:   true,
+		},
+		{
+			name:        "ON_ERROR_CANCEL wraps as HookErrorRequestCancel",
+			onError:     v1.Hook_ON_ERROR_CANCEL,
+			wantHalting: true,
+			wantCancel:  true,
+		},
+		{
+			name:        "ON_ERROR_RETRY_1MINUTE downgrades to HookErrorRequestCancel",
+			onError:     v1.Hook_ON_ERROR_RETRY_1MINUTE,
+			wantHalting: true,
+			wantCancel:  true,
+		},
+		{
+			name:        "ON_ERROR_RETRY_10MINUTES downgrades to HookErrorRequestCancel",
+			onError:     v1.Hook_ON_ERROR_RETRY_10MINUTES,
+			wantHalting: true,
+			wantCancel:  true,
+		},
+		{
+			name:        "ON_ERROR_RETRY_EXPONENTIAL_BACKOFF downgrades to HookErrorRequestCancel",
+			onError:     v1.Hook_ON_ERROR_RETRY_EXPONENTIAL_BACKOFF,
+			wantHalting: true,
+			wantCancel:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reg := types.DefaultRegistry().Clone()
+			reg.RegisterHandler(&funcHookHandler{
+				name:       "fake-cmd",
+				actionType: reflect.TypeOf(&v1.Hook_ActionCommand{}),
+				fn: func(ctx context.Context, _ *v1.Hook, _ interface{}, _ *zap.Logger, _ v1.Hook_Condition) error {
+					return ctx.Err()
+				},
+			})
+
+			cfg := &v1.Config{
+				Instance: "test-instance",
+				Repos: []*v1.Repo{
+					{
+						Id: "repo1",
+						Hooks: []*v1.Hook{
+							{
+								Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+								OnError:    tc.onError,
+								Action: &v1.Hook_ActionCommand{
+									ActionCommand: &v1.Hook_Command{Command: "noop"},
+								},
+							},
+						},
+					},
+				},
+			}
+
+			hookTasks, err := TasksTriggeredByEventWithRegistry(
+				reg, cfg, "repo1", "plan1",
+				&v1.Operation{Id: 1, FlowId: 1},
+				[]v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				tasks.HookVars{},
+			)
+			if err != nil || len(hookTasks) != 1 {
+				t.Fatalf("TasksTriggeredByEventWithRegistry = (%d tasks, %v), want 1 task", len(hookTasks), err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			runErr := hookTasks[0].Run(ctx, tasks.ScheduledTask{Task: hookTasks[0], Op: &v1.Operation{}}, hookTestRunner{})
+			if !errors.Is(runErr, context.Canceled) {
+				t.Fatalf("Run error = %v, want wrapping context.Canceled", runErr)
+			}
+			if got := IsHaltingError(runErr); got != tc.wantHalting {
+				t.Fatalf("IsHaltingError(%v) = %v, want %v", runErr, got, tc.wantHalting)
+			}
+
+			var retryErr *HookErrorRetry
+			if errors.As(runErr, &retryErr) {
+				t.Fatalf("cancelled hook must never return HookErrorRetry, got %v", runErr)
+			}
+
+			var fatalErr *HookErrorFatal
+			if got := errors.As(runErr, &fatalErr); got != tc.wantFatal {
+				t.Fatalf("errors.As(HookErrorFatal) = %v, want %v (err=%v)", got, tc.wantFatal, runErr)
+			}
+
+			var cancelErr *HookErrorRequestCancel
+			if got := errors.As(runErr, &cancelErr); got != tc.wantCancel {
+				t.Fatalf("errors.As(HookErrorRequestCancel) = %v, want %v (err=%v)", got, tc.wantCancel, runErr)
+			}
+		})
 	}
 }

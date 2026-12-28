@@ -580,11 +580,17 @@ type Config struct {
 	Version int32 `protobuf:"varint,6,opt,name=version,proto3" json:"version,omitempty"` // version of the config file format. Used to determine when to run migrations.
 	// The instance name for the Backrest installation.
 	// This identifies backups created by this instance and is displayed in the UI.
-	Instance            string               `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
-	Repos               []*Repo              `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
-	Plans               []*Plan              `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
-	Auth                *Auth                `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
-	Multihost           *Multihost           `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
+	Instance  string     `protobuf:"bytes,2,opt,name=instance,proto3" json:"instance,omitempty"`
+	Repos     []*Repo    `protobuf:"bytes,3,rep,name=repos,proto3" json:"repos,omitempty"`
+	Plans     []*Plan    `protobuf:"bytes,4,rep,name=plans,proto3" json:"plans,omitempty"`
+	Auth      *Auth      `protobuf:"bytes,5,opt,name=auth,proto3" json:"auth,omitempty"`
+	Multihost *Multihost `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
+	// Bookkeeping metadata persisted in config.json when running in external config mode.
+	// Serves two purposes:
+	//  1. Its presence marks config.json as sparse external-mode state so Backrest refuses
+	//     to start without --external-config / BACKREST_EXTERNAL_CONFIG.
+	//  2. Stores SHA-256 digests of repo URIs for unpinned discovered GUIDs so URI changes
+	//     across restarts fail fast without writing raw credential-bearing URIs to config.json.
 	ExternalConfigState *ExternalConfigState `protobuf:"bytes,8,opt,name=external_config_state,json=externalConfigState,proto3" json:"external_config_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
@@ -676,9 +682,11 @@ func (x *Config) GetExternalConfigState() *ExternalConfigState {
 	return nil
 }
 
+// Bookkeeping state for external config mode (not a generic bag for runtime fields).
 type ExternalConfigState struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RepoUriHashes map[string]string      `protobuf:"bytes,1,rep,name=repo_uri_hashes,json=repoUriHashes,proto3" json:"repo_uri_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Maps repo ID -> SHA-256 hex digest of the URI for which Backrest discovered an unpinned guid.
+	RepoUriHashes map[string]string `protobuf:"bytes,1,rep,name=repo_uri_hashes,json=repoUriHashes,proto3" json:"repo_uri_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
