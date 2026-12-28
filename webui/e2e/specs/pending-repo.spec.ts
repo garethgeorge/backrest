@@ -5,13 +5,13 @@ const GOOD_PASSWORD = 'test-password-12345';
 const WRONG_PASSWORD = 'totally-wrong-password';
 
 /**
- * End-to-end coverage for the two-step "Save as pending anyway" repository
+ * End-to-end coverage for the two-step "Save Anyway (Pending)" repository
  * creation flow and live recovery to an active repository:
  *
  * 1. Attempting to add a repo with wrong credentials fails synchronously,
- *    keeping AddRepoModal open with an inline error banner and revealing
- *    "Save as pending anyway".
- * 2. Clicking "Save as pending anyway" persists the repo as pending (guid=""),
+ *    keeping AddRepoModal open and switching the footer Submit button to
+ *    "Save Anyway (Pending)" (without an inline error banner in the modal body).
+ * 2. Clicking Submit again persists the repo as pending (guid=""),
  *    closes the modal, and navigates directly to the pending RepoView.
  * 3. The pending RepoView hides normal repo actions & Stats tab, renders the
  *    pending banner, and displays the isolated live retrying OperationInitialize
@@ -46,18 +46,19 @@ test.describe('pending repository lifecycle', () => {
     await dialog.getByTestId('add-repo-name').click();
     await dialog.getByTestId('add-repo-password').fill(WRONG_PASSWORD);
 
-    await dialog.getByTestId('add-repo-submit').click();
+    const submitButton = dialog.getByTestId('add-repo-submit');
+    await submitButton.click();
 
-    // Inline error banner + "Save as pending anyway" appear; repo is not added yet.
-    await expect(dialog.getByTestId('add-repo-init-error')).toBeVisible({
+    // Footer Submit button transitions to "Save Anyway (Pending)" without an
+    // inline error banner in the modal body; repo is not added yet.
+    await expect(submitButton).toContainText(/save anyway/i, {
       timeout: 15_000,
     });
-    const savePendingButton = dialog.getByTestId('add-repo-save-pending');
-    await expect(savePendingButton).toBeVisible();
+    await expect(dialog.getByTestId('add-repo-init-error')).toHaveCount(0);
     await expect(page.getByTestId('sidebar-item-repo-pending-repo')).toHaveCount(0);
 
-    // 2. Save as pending -> closes modal and navigates to pending RepoView.
-    await savePendingButton.click();
+    // 2. Click Submit again to save as pending -> closes modal and navigates to pending RepoView.
+    await submitButton.click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page).toHaveURL(/#\/repo\/pending-repo$/);
 

@@ -158,13 +158,6 @@ const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
 const isPendingSaveEligibleError = (err: unknown): boolean =>
   err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
 
-const INIT_ERROR_PREFIX_RE = /^failed to initialize repo "[^"]*":\s*/i;
-
-const formatInitErrorDetail = (message: string): string => {
-  const stripped = message.replace(INIT_ERROR_PREFIX_RE, "").trim();
-  return stripped || message;
-};
-
 export const AddRepoModal = ({
   template,
   onSaveOverride,
@@ -174,7 +167,6 @@ export const AddRepoModal = ({
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const initErrorRef = useRef<HTMLDivElement>(null);
   const showModal = useShowModal();
   const navigate = useNavigate();
   const [config, setConfig] = useConfig();
@@ -228,12 +220,6 @@ export const AddRepoModal = ({
       setSftpKnownHostsPath("");
     }
   }, [template]);
-
-  useEffect(() => {
-    if (initError) {
-      initErrorRef.current?.scrollIntoView?.({ block: "nearest" });
-    }
-  }, [initError]);
 
   useEffect(() => {
     const wasSftp = prevIsSftpRef.current;
@@ -466,6 +452,7 @@ export const AddRepoModal = ({
       }
 
       if (response.exists) {
+        setInitError(null);
         alerts.success(
           m.add_repo_modal_test_success_existing({ uri: repo.uri }),
         );
@@ -474,6 +461,7 @@ export const AddRepoModal = ({
           m.add_repo_modal_test_error_not_found_on_edit({ uri: repo.uri }),
         );
       } else {
+        setInitError(null);
         alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
       }
     } catch (e: any) {
@@ -610,8 +598,15 @@ export const AddRepoModal = ({
             {m.add_repo_modal_test_config()}
           </Button>
         }
-        onSubmit={handleOk}
-        submitLabel={m.add_plan_modal_button_submit()}
+        onSubmit={initError ? handleSavePending : handleOk}
+        submitLabel={
+          initError
+            ? m.add_repo_modal_save_pending()
+            : m.add_plan_modal_button_submit()
+        }
+        submitColorPalette={initError ? "orange" : undefined}
+        submitIcon={initError ? <FiAlertTriangle /> : undefined}
+        submitTitle={initError ?? undefined}
         submitting={confirmLoading}
         readOnly={isReadOnly}
         readOnlyBanner={
@@ -634,47 +629,6 @@ export const AddRepoModal = ({
         }
         submitTestId="add-repo-submit"
       >
-        {initError && !isReadOnly && (
-          <Box ref={initErrorRef} mb={4}>
-            <StatusBanner
-              status="error"
-              icon={<FiAlertTriangle />}
-              data-testid="add-repo-init-error"
-            >
-              <Stack gap={2}>
-                <CText fontWeight="semibold">
-                  {m.add_repo_modal_init_failed_title()}
-                </CText>
-                <Code
-                  display="block"
-                  whiteSpace="pre-wrap"
-                  wordBreak="break-word"
-                  fontSize="xs"
-                  bg="transparent"
-                  color="inherit"
-                  p={0}
-                >
-                  {formatInitErrorDetail(initError)}
-                </Code>
-                <CText fontSize="xs">
-                  {m.add_repo_modal_init_failed_hint()}
-                </CText>
-                <Flex pt={1}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    loading={confirmLoading}
-                    onClick={handleSavePending}
-                    data-testid="add-repo-save-pending"
-                  >
-                    {m.add_repo_modal_save_pending()}
-                  </Button>
-                </Flex>
-              </Stack>
-            </StatusBanner>
-          </Box>
-        )}
-
         <ReadOnlyFieldset disabled={isReadOnly}>
           {/* Identity Section */}
           <TwoPaneSection id="identity">
