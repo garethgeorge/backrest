@@ -60,14 +60,12 @@ export const RepoView = ({
 
   const handleUnlockNow = async () => {
     try {
-      alerts.info(m.repo_info_unlocking());
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
           repoId: repo.id!,
           task: DoRepoTaskRequest_Task.UNLOCK,
         }),
       );
-      alerts.success(m.repo_success_unlocked());
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }

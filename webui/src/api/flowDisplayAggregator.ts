@@ -14,6 +14,8 @@ export enum DisplayType {
   FORGET,
   PRUNE,
   CHECK,
+  UNLOCK,
+  INITIALIZE,
   RESTORE,
   STATS,
   RUNHOOK,
@@ -49,6 +51,8 @@ const primaryOpRank = (op: Operation): number => {
     case "operationRestore":
     case "operationPrune":
     case "operationCheck":
+    case "operationUnlock":
+    case "operationInitialize":
     case "operationForget":
     case "operationStats":
     case "operationRunCommand":
@@ -254,6 +258,10 @@ export const getTypeForDisplay = (op: Operation) => {
       return DisplayType.PRUNE;
     case "operationCheck":
       return DisplayType.CHECK;
+    case "operationUnlock":
+      return DisplayType.UNLOCK;
+    case "operationInitialize":
+      return DisplayType.INITIALIZE;
     case "operationRestore":
       return DisplayType.RESTORE;
     case "operationStats":
@@ -281,6 +289,10 @@ export const displayTypeToString = (type: DisplayType) => {
       return m.op_type_prune();
     case DisplayType.CHECK:
       return m.op_type_check();
+    case DisplayType.UNLOCK:
+      return m.op_type_unlock();
+    case DisplayType.INITIALIZE:
+      return m.op_type_initialize();
     case DisplayType.RESTORE:
       return m.op_type_restore();
     case DisplayType.STATS:

@@ -12,7 +12,13 @@ import (
 // fakeRepoOrchestrator is a test double for the RepoOrchestrator interface.
 // Each method returns the corresponding configured result/error fields.
 type fakeRepoOrchestrator struct {
-	unlockErr error
+	unlockErr    error
+	unlockOutput string
+	onUnlock     func(ctx context.Context) error
+	initErr      error
+	initOutput   string
+	repoGUID     string
+	guidErr      error
 
 	backupResult *restic.BackupProgressEntry
 	backupErr    error
@@ -23,8 +29,10 @@ type fakeRepoOrchestrator struct {
 
 	forgetSnapshotErr error
 
-	pruneErr error
-	checkErr error
+	pruneErr    error
+	pruneOutput string
+	checkErr    error
+	checkOutput string
 
 	statsResult *v1.RepoStats
 	statsErr    error
@@ -46,6 +54,31 @@ func (f *fakeRepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 	return f.unlockErr
 }
 
+func (f *fakeRepoOrchestrator) Unlock(ctx context.Context, output io.Writer) error {
+	if f.onUnlock != nil {
+		return f.onUnlock(ctx)
+	}
+	if f.unlockOutput != "" && output != nil {
+		if _, err := io.WriteString(output, f.unlockOutput); err != nil {
+			return err
+		}
+	}
+	return f.unlockErr
+}
+
+func (f *fakeRepoOrchestrator) Init(ctx context.Context, output io.Writer) error {
+	if f.initOutput != "" && output != nil {
+		if _, err := io.WriteString(output, f.initOutput); err != nil {
+			return err
+		}
+	}
+	return f.initErr
+}
+
+func (f *fakeRepoOrchestrator) RepoGUID() (string, error) {
+	return f.repoGUID, f.guidErr
+}
+
 func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, cb func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error) {
 	if f.onBackup != nil {
 		f.onBackup(plan, paths)
@@ -65,10 +98,20 @@ func (f *fakeRepoOrchestrator) ForgetSnapshot(ctx context.Context, snapshotId st
 }
 
 func (f *fakeRepoOrchestrator) Prune(ctx context.Context, output io.Writer) error {
+	if f.pruneOutput != "" && output != nil {
+		if _, err := io.WriteString(output, f.pruneOutput); err != nil {
+			return err
+		}
+	}
 	return f.pruneErr
 }
 
 func (f *fakeRepoOrchestrator) Check(ctx context.Context, output io.Writer) error {
+	if f.checkOutput != "" && output != nil {
+		if _, err := io.WriteString(output, f.checkOutput); err != nil {
+			return err
+		}
+	}
 	return f.checkErr
 }
 

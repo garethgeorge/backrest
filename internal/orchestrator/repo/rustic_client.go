@@ -88,9 +88,8 @@ func (c *rusticClient) Config(ctx context.Context, opts ...Option) (restic.RepoC
 	return c.repo.Config(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Init(ctx context.Context, opts ...Option) error {
-	o := ResolveOptions(opts...)
-	return c.repo.Init(ctx, passthroughGenericOpts(o)...)
+func (c *rusticClient) Init(ctx context.Context, output io.Writer, opts ...Option) error {
+	return c.repo.Init(ctx, genericOptsWithOutput(output, opts...)...)
 }
 
 func (c *rusticClient) Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error) {
@@ -224,8 +223,8 @@ func (c *rusticClient) AddTags(ctx context.Context, snapshotIDs, tags []string, 
 	return c.repo.AddTags(ctx, snapshotIDs, tags, passthroughGenericOpts(o)...)
 }
 
-func (c *rusticClient) Unlock(ctx context.Context, opts ...Option) error {
-	return nil
+func (c *rusticClient) Unlock(ctx context.Context, output io.Writer, opts ...Option) error {
+	return c.repo.Unlock(ctx, genericOptsWithOutput(output, opts...)...)
 }
 
 func (c *rusticClient) GenericCommand(ctx context.Context, args []string, opts ...Option) error {

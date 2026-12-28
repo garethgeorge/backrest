@@ -120,6 +120,10 @@ func (q *Query) Match(op *v1.Operation) bool {
 		return false
 	}
 
+	if q.DeprecatedRepoID != nil && op.RepoId != *q.DeprecatedRepoID {
+		return false
+	}
+
 	if q.SnapshotID != nil && op.SnapshotId != *q.SnapshotID {
 		return false
 	}

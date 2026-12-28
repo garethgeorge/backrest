@@ -166,7 +166,7 @@ func WithEnv(env ...string) Option {
 type RepoClient interface {
 	Exists(ctx context.Context, opts ...Option) error
 	Config(ctx context.Context, opts ...Option) (restic.RepoConfig, error)
-	Init(ctx context.Context, opts ...Option) error
+	Init(ctx context.Context, output io.Writer, opts ...Option) error
 	Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error)
 	Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...Option) (*restic.BackupProgressEntry, error)
 	ListDirectory(ctx context.Context, snapshotID, dirPath string, opts ...Option) ([]*restic.LsEntry, error)
@@ -178,6 +178,6 @@ type RepoClient interface {
 	Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error
 	Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error)
 	AddTags(ctx context.Context, snapshotIDs, tags []string, opts ...Option) error
-	Unlock(ctx context.Context, opts ...Option) error
+	Unlock(ctx context.Context, output io.Writer, opts ...Option) error
 	GenericCommand(ctx context.Context, args []string, opts ...Option) error
 }
