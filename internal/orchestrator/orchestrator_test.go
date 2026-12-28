@@ -283,13 +283,23 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	}
 	originalOp := proto.Clone(op).(*v1.Operation)
 
+	// Simulate a failed attempt having mutated status, end time, and log references.
+	op.Status = v1.OperationStatus_STATUS_INPROGRESS
+	op.UnixTimeEndMs = initialRunAt.Add(5 * time.Second).UnixMilli()
+	op.Logref = "t-attempt-1"
+	op.GetOperationCheck().OutputLogref = "c-attempt-1"
+	if err := opLog.Update(op); err != nil {
+		t.Fatalf("opLog.Update: %v", err)
+	}
+
 	stc := stContainer{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
 			Op:    op,
 		},
-		priority: tasks.TaskPriorityCheck,
+		priority:   tasks.TaskPriorityCheck,
+		originalOp: originalOp,
 	}
 
 	delay := 30 * time.Second
@@ -298,18 +308,134 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	orch.retryTaskLocked(&stc, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
-	}, originalOp)
+	})
 	orch.scheduleMu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
 		t.Fatalf("opLog.Get: %v", err)
 	}
+	if stored.Status != v1.OperationStatus_STATUS_PENDING {
+		t.Fatalf("expected Status STATUS_PENDING during backoff, got %v", stored.Status)
+	}
+	if stored.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs == 0 during backoff, got %d", stored.UnixTimeEndMs)
+	}
 	if stored.UnixTimeStartMs != stc.RunAt.UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, stc.RunAt.UnixMilli())
 	}
 	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)
+	}
+	if stored.Logref != "t-attempt-1" {
+		t.Fatalf("expected Logref %q preserved during backoff, got %q", "t-attempt-1", stored.Logref)
+	}
+	if got := stored.GetOperationCheck().GetOutputLogref(); got != "c-attempt-1" {
+		t.Fatalf("expected OutputLogref %q preserved during backoff, got %q", "c-attempt-1", got)
+	}
+}
+
+func TestPrepareOperationForRetryResetsOpCleansLogsAndPreservesIDs(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+	}
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLogStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+	orch.logStore = ls
+
+	// Simulate an op cloned before attempt 1 with Id == 0 and FlowId == 0,
+	// then assigned Id/FlowId during attempt 1 via OpLog.Add.
+	preAttemptOp := &v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo1.Id,
+		RepoGuid:        repo1.Guid,
+		PlanId:          tasks.PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_PENDING,
+		UnixTimeStartMs: time.Unix(1_000, 0).UnixMilli(),
+		Op:              &v1.Operation_OperationCheck{OperationCheck: &v1.OperationCheck{}},
+	}
+	originalSnapshot := proto.Clone(preAttemptOp).(*v1.Operation)
+
+	op := proto.Clone(preAttemptOp).(*v1.Operation)
+	if err := opLog.Add(op); err != nil {
+		t.Fatalf("opLog.Add: %v", err)
+	}
+	assignedID := op.Id
+	assignedFlowID := op.FlowId
+
+	// Write superseded task + output logs owned by assignedID.
+	for _, id := range []string{"t-attempt-1", "c-attempt-1"} {
+		w, err := ls.Create(id, assignedID, 0)
+		if err != nil {
+			t.Fatalf("ls.Create(%q): %v", id, err)
+		}
+		if _, err := w.Write([]byte("attempt 1 log")); err != nil {
+			t.Fatalf("write %q: %v", id, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("close %q: %v", id, err)
+		}
+	}
+
+	// Add a child OperationRunHook execution from attempt 1.
+	hookOp := &v1.Operation{
+		InstanceId:      cfg.Instance,
+		RepoId:          repo1.Id,
+		RepoGuid:        repo1.Guid,
+		PlanId:          tasks.PlanForSystemTasks,
+		FlowId:          assignedFlowID,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: time.Unix(1_001, 0).UnixMilli(),
+		UnixTimeEndMs:   time.Unix(1_002, 0).UnixMilli(),
+		Op:              &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: assignedID, Name: "hook1"}},
+	}
+	if err := opLog.Add(hookOp); err != nil {
+		t.Fatalf("opLog.Add(hookOp): %v", err)
+	}
+
+	// Mutate op with attempt 1 runtime fields.
+	op.Logref = "t-attempt-1"
+	op.GetOperationCheck().OutputLogref = "c-attempt-1"
+	op.DisplayMessage = "attempt 1 failed\n\nwaiting for retry (attempt 1)"
+	op.UnixTimeEndMs = time.Unix(1_005, 0).UnixMilli()
+
+	stc := stContainer{
+		ScheduledTask: tasks.ScheduledTask{Op: op},
+		retryCount:    1,
+		originalOp:    originalSnapshot,
+	}
+
+	orch.prepareOperationForRetry(&stc)
+
+	if stc.Op.Id != assignedID || stc.Op.FlowId != assignedFlowID {
+		t.Fatalf("expected Id=%d FlowId=%d preserved, got Id=%d FlowId=%d", assignedID, assignedFlowID, stc.Op.Id, stc.Op.FlowId)
+	}
+	if stc.Op.Logref != "" {
+		t.Fatalf("expected Logref cleared before retry, got %q", stc.Op.Logref)
+	}
+	if got := stc.Op.GetOperationCheck().GetOutputLogref(); got != "" {
+		t.Fatalf("expected OutputLogref cleared before retry, got %q", got)
+	}
+	if stc.Op.UnixTimeEndMs != 0 {
+		t.Fatalf("expected UnixTimeEndMs reset to 0, got %d", stc.Op.UnixTimeEndMs)
+	}
+	if stc.Op.DisplayMessage != "running after 1 retries" {
+		t.Fatalf("expected DisplayMessage %q, got %q", "running after 1 retries", stc.Op.DisplayMessage)
+	}
+	if logs, err := ls.FindLogsWithParent(assignedID); err != nil || len(logs) != 0 {
+		t.Fatalf("expected superseded logs deleted for op %d, got logs=%v err=%v", assignedID, logs, err)
+	}
+	if _, err := opLog.Get(hookOp.Id); !errors.Is(err, oplog.ErrNotExist) {
+		t.Fatalf("expected previous hook execution %d deleted, got err=%v", hookOp.Id, err)
 	}
 }
 

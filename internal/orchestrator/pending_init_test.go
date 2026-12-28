@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,55 @@ import (
 	"github.com/garethgeorge/backrest/pkg/restic"
 	"google.golang.org/protobuf/proto"
 )
+
+type backoffSnapshot struct {
+	seen           bool
+	opID           int64
+	status         v1.OperationStatus
+	unixTimeEnd    int64
+	displayMessage string
+	taskLogref     string
+	taskLog        string
+	taskLogErr     error
+	outputLogref   string
+	outputLog      string
+	outputLogErr   error
+	ownedLogs      []string
+	ownedLogsErr   error
+}
+
+func captureBackoffSnapshot(op *v1.Operation, ls *logstore.LogStore) backoffSnapshot {
+	snap := backoffSnapshot{
+		seen:           true,
+		opID:           op.Id,
+		status:         op.Status,
+		unixTimeEnd:    op.UnixTimeEndMs,
+		displayMessage: op.DisplayMessage,
+		taskLogref:     op.Logref,
+		outputLogref:   op.GetOperationInitialize().GetOutputLogref(),
+	}
+	if snap.taskLogref != "" {
+		snap.taskLog, snap.taskLogErr = readLogStore(ls, snap.taskLogref)
+	}
+	if snap.outputLogref != "" {
+		snap.outputLog, snap.outputLogErr = readLogStore(ls, snap.outputLogref)
+	}
+	snap.ownedLogs, snap.ownedLogsErr = ls.FindLogsWithParent(op.Id)
+	return snap
+}
+
+func readLogStore(ls *logstore.LogStore, id string) (string, error) {
+	rc, err := ls.Open(id)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
 
 func queuedInitTasks(orch *Orchestrator, repoID string) []stContainer {
 	var out []stContainer
@@ -133,7 +183,7 @@ case "$cmd" in
       exit 1
     fi
     touch "` + initedMarker + `"
-    echo "created restic repository ` + wantGUID + `"
+    echo '{"id":"` + wantGUID + `","repository":"flaky-repo","message_type":"initialized"}'
     exit 0
     ;;
   snapshots)
@@ -170,8 +220,7 @@ esac
 
 	var obsMu sync.Mutex
 	var observedOpIDs = map[int64]bool{}
-	var sawAttempt1, sawAttempt2 bool
-	var retryLogref string
+	var attempt1, attempt2 backoffSnapshot
 	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
 		obsMu.Lock()
 		defer obsMu.Unlock()
@@ -180,16 +229,18 @@ esac
 				continue
 			}
 			observedOpIDs[op.Id] = true
-			if strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") &&
-				strings.Contains(op.DisplayMessage, "next retry in 40ms") {
-				sawAttempt1 = true
-				if lr := op.GetOperationInitialize().GetOutputLogref(); lr != "" {
-					retryLogref = lr
-				}
+			if op.Status != v1.OperationStatus_STATUS_PENDING {
+				continue
 			}
-			if strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") &&
+			if !attempt1.seen &&
+				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") &&
+				strings.Contains(op.DisplayMessage, "next retry in 40ms") {
+				attempt1 = captureBackoffSnapshot(op, ls)
+			}
+			if !attempt2.seen &&
+				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") &&
 				strings.Contains(op.DisplayMessage, "next retry in 80ms") {
-				sawAttempt2 = true
+				attempt2 = captureBackoffSnapshot(op, ls)
 			}
 		}
 	})
@@ -237,34 +288,68 @@ esac
 	if len(allInitOps) != 1 {
 		t.Fatalf("expected exactly 1 OperationInitialize row reused in-place, got %d", len(allInitOps))
 	}
+	finalOp := allInitOps[0]
 
 	obsMu.Lock()
 	gotIDCount := len(observedOpIDs)
-	gotAttempt1 := sawAttempt1
-	gotAttempt2 := sawAttempt2
-	gotRetryLogref := retryLogref
+	gotAttempt1 := attempt1
+	gotAttempt2 := attempt2
 	obsMu.Unlock()
 
 	if gotIDCount != 1 {
 		t.Fatalf("expected single OperationInitialize ID across all retries, saw %d distinct IDs", gotIDCount)
 	}
-	if !gotAttempt1 || !gotAttempt2 {
-		t.Fatalf("expected exponential backoff attempts 1 (40ms) and 2 (80ms) in DisplayMessage, got attempt1=%v attempt2=%v", gotAttempt1, gotAttempt2)
+	if !gotAttempt1.seen || !gotAttempt2.seen {
+		t.Fatalf("expected exponential backoff attempts 1 (40ms) and 2 (80ms) in DisplayMessage, got attempt1=%v attempt2=%v", gotAttempt1.seen, gotAttempt2.seen)
 	}
-	if gotRetryLogref == "" {
-		t.Fatal("expected failed attempt OutputLogref to be preserved during retry backoff")
+
+	// Verify attempt 1 backoff preserved both task Logref and OutputLogref with readable content.
+	if gotAttempt1.unixTimeEnd != 0 {
+		t.Fatalf("expected attempt 1 backoff UnixTimeEndMs == 0, got %d", gotAttempt1.unixTimeEnd)
 	}
-	rc, err := ls.Open(gotRetryLogref)
+	if !strings.HasPrefix(gotAttempt1.taskLogref, "t-") {
+		t.Fatalf("expected attempt 1 backoff task Logref with t- prefix, got %q", gotAttempt1.taskLogref)
+	}
+	if gotAttempt1.taskLogErr != nil || !strings.Contains(gotAttempt1.taskLog, "task failed") {
+		t.Fatalf("expected readable attempt 1 task log, got err=%v content=%q", gotAttempt1.taskLogErr, gotAttempt1.taskLog)
+	}
+	if !strings.HasPrefix(gotAttempt1.outputLogref, "c-") {
+		t.Fatalf("expected attempt 1 backoff OutputLogref with c- prefix, got %q", gotAttempt1.outputLogref)
+	}
+	if gotAttempt1.outputLogErr != nil || !strings.Contains(gotAttempt1.outputLog, "transient init output attempt 1") {
+		t.Fatalf("expected readable attempt 1 OutputLogref, got err=%v content=%q", gotAttempt1.outputLogErr, gotAttempt1.outputLog)
+	}
+
+	// Verify attempt 2 backoff got fresh logs and readable attempt 2 output.
+	if gotAttempt2.unixTimeEnd != 0 {
+		t.Fatalf("expected attempt 2 backoff UnixTimeEndMs == 0, got %d", gotAttempt2.unixTimeEnd)
+	}
+	if gotAttempt2.taskLogref == "" || gotAttempt2.taskLogref == gotAttempt1.taskLogref {
+		t.Fatalf("expected fresh task Logref on attempt 2, got %q (attempt 1 was %q)", gotAttempt2.taskLogref, gotAttempt1.taskLogref)
+	}
+	if gotAttempt2.outputLogErr != nil || !strings.Contains(gotAttempt2.outputLog, "transient init output attempt 2") {
+		t.Fatalf("expected readable attempt 2 OutputLogref, got err=%v content=%q", gotAttempt2.outputLogErr, gotAttempt2.outputLog)
+	}
+
+	// After attempt 3 succeeds, superseded failed-attempt logs must have been cleaned up.
+	for _, oldRef := range []string{gotAttempt1.taskLogref, gotAttempt1.outputLogref, gotAttempt2.taskLogref, gotAttempt2.outputLogref} {
+		if _, err := ls.Open(oldRef); !errors.Is(err, logstore.ErrLogNotFound) {
+			t.Fatalf("expected superseded log %q to be deleted, got err=%v", oldRef, err)
+		}
+	}
+	remainingLogs, err := ls.FindLogsWithParent(finalOp.Id)
 	if err != nil {
-		t.Fatalf("ls.Open(%q): %v", gotRetryLogref, err)
+		t.Fatalf("ls.FindLogsWithParent(%d): %v", finalOp.Id, err)
 	}
-	defer rc.Close()
-	out, err := io.ReadAll(rc)
-	if err != nil {
-		t.Fatal(err)
+	wantLogs := []string{finalOp.Logref, finalOp.GetOperationInitialize().GetOutputLogref()}
+	slices.Sort(remainingLogs)
+	slices.Sort(wantLogs)
+	if !slices.Equal(remainingLogs, wantLogs) {
+		t.Fatalf("expected only final attempt logs %v owned by op %d, got %v", wantLogs, finalOp.Id, remainingLogs)
 	}
-	if !strings.Contains(string(out), "transient init output attempt 1") {
-		t.Fatalf("expected preserved retry log output, got %q", string(out))
+	finalOut, err := readLogStore(ls, finalOp.GetOperationInitialize().GetOutputLogref())
+	if err != nil || !strings.Contains(finalOut, wantGUID) {
+		t.Fatalf("expected final attempt OutputLogref to contain success output, got err=%v content=%q", err, finalOut)
 	}
 }
 
@@ -1075,6 +1160,150 @@ func TestCancelPendingInitializeOperation(t *testing.T) {
 	}
 	if got := len(queuedInitTasks(orch, "cancel-repo")); got != 0 {
 		t.Fatalf("expected cancelled pending init task not to respawn, got %d queued", got)
+	}
+}
+
+func TestPendingInitializeRetryClearsStaleOutputLogrefWhenLaterAttemptFailsInExists(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	dir := t.TempDir()
+	initCountFile := filepath.Join(dir, "init_count")
+	fakeRestic := filepath.Join(dir, "restic")
+
+	// Attempt 1: before init has run, `cat` returns exit 10 (ErrRepoNotFound) -> `init` runs,
+	// writes output, records initCountFile, and fails.
+	// Attempt 2+: once initCountFile exists, `cat` returns exit 1 (transient backend error) ->
+	// fails inside Exists without running `init`.
+	script := `#!/bin/sh
+cmd="$1"
+case "$cmd" in
+  cat)
+    if [ ! -f "` + initCountFile + `" ]; then
+      echo "Fatal: unable to open config file: stat /config: no such file or directory" >&2
+      exit 10
+    fi
+    echo "backend offline during exists probe" >&2
+    exit 1
+    ;;
+  init)
+    n=0
+    if [ -f "` + initCountFile + `" ]; then
+      n=$(cat "` + initCountFile + `")
+    fi
+    n=$((n + 1))
+    echo "$n" > "` + initCountFile + `"
+    echo "attempt 1 init output"
+    echo "attempt 1 init failure" >&2
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "stale-output-inst",
+		Repos: []*v1.Repo{
+			{Id: "flaky-exists-repo", Uri: t.TempDir(), Password: "pw", AutoInitialize: true},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	var obsMu sync.Mutex
+	var attempt1, attempt2 backoffSnapshot
+	attempt2Done := make(chan struct{})
+
+	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
+		obsMu.Lock()
+		defer obsMu.Unlock()
+		for _, op := range ops {
+			if op.GetOperationInitialize() == nil || op.Status != v1.OperationStatus_STATUS_PENDING {
+				continue
+			}
+			if !attempt1.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
+				attempt1 = captureBackoffSnapshot(op, ls)
+			}
+			if !attempt2.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") {
+				attempt2 = captureBackoffSnapshot(op, ls)
+				close(attempt2Done)
+			}
+		}
+	})
+	opLog.Subscribe(oplog.SelectAll, &sub)
+	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
+
+	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(40*time.Millisecond, 10*time.Second))
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+	ctx := startTestOrchestrator(t, orch)
+
+	select {
+	case <-attempt2Done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for attempt 2 backoff")
+	}
+
+	obsMu.Lock()
+	got1 := attempt1
+	got2 := attempt2
+	obsMu.Unlock()
+
+	if !strings.HasPrefix(got1.outputLogref, "c-") || got1.outputLogErr != nil || !strings.Contains(got1.outputLog, "attempt 1 init output") {
+		t.Fatalf("expected attempt 1 OutputLogref with init output, got ref=%q err=%v content=%q", got1.outputLogref, got1.outputLogErr, got1.outputLog)
+	}
+	if !strings.HasPrefix(got1.taskLogref, "t-") || got1.taskLogErr != nil {
+		t.Fatalf("expected attempt 1 readable task Logref, got ref=%q err=%v", got1.taskLogref, got1.taskLogErr)
+	}
+
+	if got2.opID != got1.opID {
+		t.Fatalf("expected same op ID reused across retries, got attempt1=%d attempt2=%d", got1.opID, got2.opID)
+	}
+	if got2.status != v1.OperationStatus_STATUS_PENDING || got2.unixTimeEnd != 0 {
+		t.Fatalf("expected attempt 2 backoff STATUS_PENDING with UnixTimeEndMs=0, got status=%v end=%d", got2.status, got2.unixTimeEnd)
+	}
+	if got2.outputLogref != "" {
+		t.Fatalf("expected empty OutputLogref when attempt 2 fails in Exists without Init, got stale %q", got2.outputLogref)
+	}
+	if !strings.HasPrefix(got2.taskLogref, "t-") || got2.taskLogref == got1.taskLogref {
+		t.Fatalf("expected fresh task Logref on attempt 2, got %q (attempt 1 was %q)", got2.taskLogref, got1.taskLogref)
+	}
+	if got2.taskLogErr != nil || !strings.Contains(got2.taskLog, "backend offline during exists probe") {
+		t.Fatalf("expected readable attempt 2 task log, got err=%v content=%q", got2.taskLogErr, got2.taskLog)
+	}
+	if !strings.Contains(got2.displayMessage, "backend offline during exists probe") {
+		t.Fatalf("expected attempt 2 error in DisplayMessage, got %q", got2.displayMessage)
+	}
+	if got2.ownedLogsErr != nil || !slices.Equal(got2.ownedLogs, []string{got2.taskLogref}) {
+		t.Fatalf("expected only attempt 2 task log [%q] in logStore, got %v (err=%v)", got2.taskLogref, got2.ownedLogs, got2.ownedLogsErr)
+	}
+	if _, err := ls.Open(got1.outputLogref); !errors.Is(err, logstore.ErrLogNotFound) {
+		t.Fatalf("expected stale attempt 1 OutputLogref %q deleted from logStore, got err=%v", got1.outputLogref, err)
+	}
+
+	rawInitCount, err := os.ReadFile(initCountFile)
+	if err != nil {
+		t.Fatalf("read initCountFile: %v", err)
+	}
+	if got := strings.TrimSpace(string(rawInitCount)); got != "1" {
+		t.Fatalf("expected restic init to run once (attempt 1 only), got %q", got)
 	}
 }
 

@@ -169,8 +169,9 @@ type stContainer struct {
 	tasks.ScheduledTask
 	priority   int
 	isDefault  bool
-	retryCount int    // number of times this task has been retried.
-	resetGen   uint64 // queueResetGen when scheduled or last preserved across a reset.
+	retryCount int           // number of times this task has been retried.
+	resetGen   uint64        // queueResetGen when scheduled or last preserved across a reset.
+	originalOp *v1.Operation // clean pre-attempt-1 snapshot used to reset Op before each retry.
 	callbacks  []func(error)
 }
 
@@ -1326,10 +1327,9 @@ func (o *Orchestrator) Run(ctx context.Context) {
 			continue
 		}
 
-		// Clone the operation in case we need to reset changes and reschedule the task for a retry
-		var originalOp *v1.Operation
-		if t.Op != nil {
-			originalOp = proto.Clone(t.Op).(*v1.Operation)
+		// Capture the clean pre-attempt-1 operation snapshot once so retries can reset from it.
+		if t.retryCount == 0 && t.originalOp == nil && t.Op != nil {
+			t.originalOp = proto.Clone(t.Op).(*v1.Operation)
 		}
 		o.prepareOperationForRetry(&t)
 
@@ -1337,7 +1337,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		err := o.runTask(ctx, t.ScheduledTask, isPendingInitializeTask(t.Task))
 
 		// Handle task completion, including potential retry
-		if o.handleTaskCompletion(&t, err, originalOp) {
+		if o.handleTaskCompletion(&t, err) {
 			continue // Skip callbacks for retried tasks
 		}
 
@@ -1431,37 +1431,58 @@ func (o *Orchestrator) watchForClockJumps(ctx context.Context) {
 	}
 }
 
-// prepareOperationForRetry prepares a task's operation for a retry by updating its display message
-// and cleaning up previous hook executions if necessary
+// prepareOperationForRetry resets a retried task's operation to its pre-attempt-1
+// snapshot, cleans up superseded logs and previous hook executions, and updates its
+// display message before the next attempt runs.
 func (o *Orchestrator) prepareOperationForRetry(t *stContainer) {
 	if t.Op == nil || t.retryCount == 0 {
 		return
 	}
 
+	if t.originalOp != nil {
+		prevID := t.Op.GetId()
+		prevFlowID := t.Op.GetFlowId()
+		t.Op = proto.Clone(t.originalOp).(*v1.Operation)
+		if t.Op.Id == 0 && prevID != 0 {
+			t.Op.Id = prevID
+		}
+		if t.Op.FlowId == 0 && prevFlowID != 0 {
+			t.Op.FlowId = prevFlowID
+		}
+	}
+
+	if o.logStore != nil && t.Op.GetId() != 0 {
+		if err := o.logStore.DeleteWithParent(t.Op.Id); err != nil {
+			zap.L().Warn("failed to delete superseded logs for retried operation", zap.Int64("op_id", t.Op.Id), zap.Error(err))
+		}
+	}
+
 	t.Op.DisplayMessage = fmt.Sprintf("running after %d retries", t.retryCount)
 
 	// Delete any previous hook executions for this operation in case this is a retry
-	prevHookExecutionIDs := []int64{}
-	if err := o.OpLog.Query(oplog.Query{FlowID: &t.Op.FlowId}, func(op *v1.Operation) error {
-		if hookOp, ok := op.Op.(*v1.Operation_OperationRunHook); ok && hookOp.OperationRunHook.GetParentOp() == t.Op.Id {
-			prevHookExecutionIDs = append(prevHookExecutionIDs, op.Id)
+	if o.OpLog != nil && t.Op.GetId() != 0 {
+		prevHookExecutionIDs := []int64{}
+		if err := o.OpLog.Query(oplog.Query{FlowID: &t.Op.FlowId}, func(op *v1.Operation) error {
+			if hookOp, ok := op.Op.(*v1.Operation_OperationRunHook); ok && hookOp.OperationRunHook.GetParentOp() == t.Op.Id {
+				prevHookExecutionIDs = append(prevHookExecutionIDs, op.Id)
+			}
+			return nil
+		}); err != nil {
+			zap.L().Error("failed to collect previous hook execution IDs", zap.Error(err))
 		}
-		return nil
-	}); err != nil {
-		zap.L().Error("failed to collect previous hook execution IDs", zap.Error(err))
-	}
 
-	if len(prevHookExecutionIDs) > 0 {
-		zap.S().Debugf("deleting previous hook execution IDs: %v", prevHookExecutionIDs)
-		if err := o.OpLog.Delete(prevHookExecutionIDs...); err != nil {
-			zap.L().Error("failed to delete previous hook execution IDs", zap.Error(err))
+		if len(prevHookExecutionIDs) > 0 {
+			zap.S().Debugf("deleting previous hook execution IDs: %v", prevHookExecutionIDs)
+			if err := o.OpLog.Delete(prevHookExecutionIDs...); err != nil {
+				zap.L().Error("failed to delete previous hook execution IDs", zap.Error(err))
+			}
 		}
 	}
 }
 
 // handleTaskCompletion processes task completion, handling retry logic or rescheduling as needed.
 // Returns true if the task was requeued for retry.
-func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalOp *v1.Operation) bool {
+func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error) bool {
 	o.scheduleMu.Lock()
 	defer o.scheduleMu.Unlock()
 
@@ -1497,7 +1518,7 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 				o.clearPendingInitAfterResetLocked(t.Op)
 				t.resetGen = o.queueResetGen
 			}
-			o.retryTaskLocked(t, retryErr, originalOp)
+			o.retryTaskLocked(t, retryErr)
 			return true // Skip callbacks for retried tasks
 		}
 		// updateOperationStatus optimistically set Status=STATUS_PENDING for
@@ -1575,28 +1596,23 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 }
 
 // retryTaskLocked sets up a task for retry with backoff. Must be called with o.scheduleMu held.
-func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetryError, originalOp *v1.Operation) {
+func (o *Orchestrator) retryTaskLocked(t *stContainer, retryErr *tasks.TaskRetryError) {
 	t.retryCount++
 	delay := retryErr.Backoff(t.retryCount)
 	t.RunAt = time.Now().Add(delay)
 
-	// Update operation state if present
+	// Update operation in place so the last failed attempt's fields (Logref, payload
+	// OutputLogref, etc.) remain inspectable during the backoff window; the op is reset
+	// from t.originalOp in prepareOperationForRetry right before the next attempt runs.
 	if t.Op != nil {
-		lastInitLogref := t.Op.GetOperationInitialize().GetOutputLogref()
-		if originalOp != nil {
-			t.Op = proto.Clone(originalOp).(*v1.Operation)
-		}
-		if lastInitLogref != "" {
-			if opInit := t.Op.GetOperationInitialize(); opInit != nil {
-				opInit.OutputLogref = lastInitLogref
-			}
-		}
+		t.Op.Status = v1.OperationStatus_STATUS_PENDING
+		t.Op.UnixTimeStartMs = t.RunAt.UnixMilli()
+		t.Op.UnixTimeEndMs = 0
 		if retryErr.Err != nil {
 			t.Op.DisplayMessage = fmt.Sprintf("%s\n\nwaiting for retry (attempt %d), next retry in %v", retryErr.Err.Error(), t.retryCount, delay)
 		} else {
 			t.Op.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
 		}
-		t.Op.UnixTimeStartMs = t.RunAt.UnixMilli()
 		if o.OpLog != nil {
 			if err := o.OpLog.Update(t.Op); err != nil {
 				zap.S().Errorf("failed to update operation in oplog: %v", err)

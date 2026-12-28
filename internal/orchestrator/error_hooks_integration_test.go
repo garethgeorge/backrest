@@ -25,7 +25,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 type recordedHookPing struct {
@@ -788,7 +787,6 @@ esac
 
 	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
 	require.NoError(t, err)
-	originalOp := proto.Clone(st.Op).(*v1.Operation)
 
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
@@ -798,7 +796,7 @@ esac
 		priority:      tasks.TaskPriorityInteractive,
 		resetGen:      orch.queueResetGen,
 	}
-	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	retried := orch.handleTaskCompletion(&stc, err)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
 	for _, queued := range orch.taskQueue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
