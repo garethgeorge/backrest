@@ -3,18 +3,22 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
+	"github.com/garethgeorge/backrest/internal/hook"
 	"github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -272,6 +276,308 @@ func TestOrchestratorLookupsScrubAndRuntimeEvents(t *testing.T) {
 		case <-ch:
 		case <-time.After(2 * time.Second):
 			t.Fatal("expected OnRuntimeStateChange emission when paused plan removed")
+		}
+	})
+}
+
+type testHookHandler struct {
+	fn func(ctx context.Context, h *v1.Hook) error
+}
+
+func (h *testHookHandler) Name() string             { return "test" }
+func (h *testHookHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
+func (h *testHookHandler) Execute(ctx context.Context, hk *v1.Hook, _ interface{}, _ *zap.Logger, _ v1.Hook_Condition) error {
+	return h.fn(ctx, hk)
+}
+
+func TestExecuteHooksCancellation(t *testing.T) {
+	t.Parallel()
+
+	countHookOps := func(t *testing.T, opLog *oplog.OpLog) int {
+		t.Helper()
+		var n int
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationRunHook() != nil {
+				n++
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("opLog.Query: %v", err)
+		}
+		return n
+	}
+
+	findRunningHookOpID := func(t *testing.T, opLog *oplog.OpLog) int64 {
+		t.Helper()
+		var id int64
+		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationRunHook() != nil {
+				id = op.GetId()
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("opLog.Query: %v", err)
+		}
+		if id == 0 {
+			t.Fatal("expected persisted OperationRunHook in oplog")
+		}
+		return id
+	}
+
+	newHookOrch := func(t *testing.T, hooks []*v1.Hook, fn func(ctx context.Context, h *v1.Hook) error) (*Orchestrator, *oplog.OpLog, *v1.Repo, *v1.Plan) {
+		t.Helper()
+		repo1 := makeTestRepo(t, "repo1")
+		plan1 := makeTestPlan("plan1", repo1.Id)
+		plan1.Hooks = hooks
+		cfg := &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo1},
+			Plans:    []*v1.Plan{plan1},
+		}
+		opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := types.DefaultRegistry().Clone()
+		reg.RegisterHandler(&testHookHandler{fn: fn})
+		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+		orch, err := NewOrchestrator("", cfgMgr, opLog, nil, WithHookRegistry(reg))
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+		return orch, opLog, repo1, plan1
+	}
+
+	makeStartHooks := func(firstPolicy v1.Hook_OnError) []*v1.Hook {
+		return []*v1.Hook{
+			{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				OnError:    firstPolicy,
+				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "hook1"}},
+			},
+			{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				OnError:    v1.Hook_ON_ERROR_IGNORE,
+				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "hook2"}},
+			},
+		}
+	}
+
+	t.Run("parent ctx cancelled during first hook stops remaining hooks", func(t *testing.T) {
+		t.Parallel()
+		policies := []v1.Hook_OnError{
+			v1.Hook_ON_ERROR_IGNORE,
+			v1.Hook_ON_ERROR_FATAL,
+			v1.Hook_ON_ERROR_CANCEL,
+			v1.Hook_ON_ERROR_RETRY_1MINUTE,
+		}
+		for _, policy := range policies {
+			t.Run(policy.String(), func(t *testing.T) {
+				t.Parallel()
+				started := make(chan struct{})
+				var calls atomic.Int32
+				orch, opLog, repo1, plan1 := newHookOrch(t, makeStartHooks(policy), func(ctx context.Context, _ *v1.Hook) error {
+					if calls.Add(1) == 1 {
+						close(started)
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				})
+
+				parentCtx, parentCancel := context.WithCancel(context.Background())
+				defer parentCancel()
+
+				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 10, FlowId: 10})
+				done := make(chan error, 1)
+				go func() {
+					done <- runner.ExecuteHooks(parentCtx, []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, tasks.HookVars{})
+				}()
+
+				select {
+				case <-started:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for hook 1 to start")
+				}
+				parentCancel()
+
+				var execErr error
+				select {
+				case execErr = <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for ExecuteHooks")
+				}
+
+				if !errors.Is(execErr, context.Canceled) {
+					t.Fatalf("ExecuteHooks error = %v, want wrapping context.Canceled", execErr)
+				}
+				if errors.Is(execErr, tasks.TaskCancelledError{}) {
+					t.Fatalf("parent cancellation must not be misclassified as TaskCancelledError: %v", execErr)
+				}
+				var retryErr *tasks.TaskRetryError
+				if errors.As(execErr, &retryErr) {
+					t.Fatalf("parent cancellation must never return TaskRetryError: %v", execErr)
+				}
+				if got := calls.Load(); got != 1 {
+					t.Fatalf("hook calls = %d, want 1 (second hook must not run)", got)
+				}
+				if got := countHookOps(t, opLog); got != 1 {
+					t.Fatalf("hook oplog entries = %d, want 1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("pre-cancelled parent ctx skips creating hook ops when hooks match and returns nil when none match", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			events      []v1.Hook_Condition
+			wantErr     error
+			wantHookOps int
+		}{
+			{
+				name:        "matching hooks aborted before creating oplog entries",
+				events:      []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				wantErr:     context.Canceled,
+				wantHookOps: 0,
+			},
+			{
+				name:        "no matching hooks returns nil",
+				events:      []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+				wantErr:     nil,
+				wantHookOps: 0,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var calls atomic.Int32
+				orch, opLog, repo1, plan1 := newHookOrch(t, makeStartHooks(v1.Hook_ON_ERROR_FATAL), func(ctx context.Context, _ *v1.Hook) error {
+					calls.Add(1)
+					return nil
+				})
+
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+
+				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 11, FlowId: 11})
+				err := runner.ExecuteHooks(ctx, tc.events, tasks.HookVars{})
+				if tc.wantErr == nil {
+					if err != nil {
+						t.Fatalf("ExecuteHooks error = %v, want nil", err)
+					}
+				} else if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("ExecuteHooks error = %v, want %v", err, tc.wantErr)
+				}
+				if calls.Load() != 0 {
+					t.Fatalf("expected 0 hook calls, got %d", calls.Load())
+				}
+				if got := countHookOps(t, opLog); got != tc.wantHookOps {
+					t.Fatalf("hook oplog entries = %d, want %d", got, tc.wantHookOps)
+				}
+			})
+		}
+	})
+
+	t.Run("direct CancelOperation on running hook honors OnError policy", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name           string
+			policy         v1.Hook_OnError
+			wantCalls      int32
+			wantErrNil     bool
+			wantFatal      bool
+			wantTaskCancel bool
+		}{
+			{
+				name:           "ON_ERROR_FATAL halts with HookErrorFatal",
+				policy:         v1.Hook_ON_ERROR_FATAL,
+				wantCalls:      1,
+				wantFatal:      true,
+			},
+			{
+				name:           "ON_ERROR_CANCEL halts with TaskCancelledError",
+				policy:         v1.Hook_ON_ERROR_CANCEL,
+				wantCalls:      1,
+				wantTaskCancel: true,
+			},
+			{
+				name:           "ON_ERROR_RETRY_1MINUTE downgrades to TaskCancelledError",
+				policy:         v1.Hook_ON_ERROR_RETRY_1MINUTE,
+				wantCalls:      1,
+				wantTaskCancel: true,
+			},
+			{
+				name:       "ON_ERROR_IGNORE continues to second hook and returns nil",
+				policy:     v1.Hook_ON_ERROR_IGNORE,
+				wantCalls:  2,
+				wantErrNil: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				started := make(chan struct{})
+				var calls atomic.Int32
+				orch, opLog, repo1, plan1 := newHookOrch(t, makeStartHooks(tc.policy), func(ctx context.Context, _ *v1.Hook) error {
+					if calls.Add(1) == 1 {
+						close(started)
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				})
+
+				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 12, FlowId: 12})
+				done := make(chan error, 1)
+				go func() {
+					done <- runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, tasks.HookVars{})
+				}()
+
+				select {
+				case <-started:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for hook 1 to start")
+				}
+
+				hookOpID := findRunningHookOpID(t, opLog)
+				if err := orch.CancelOperation(hookOpID, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+					t.Fatalf("CancelOperation(%d): %v", hookOpID, err)
+				}
+
+				var execErr error
+				select {
+				case execErr = <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for ExecuteHooks")
+				}
+
+				if tc.wantErrNil {
+					if execErr != nil {
+						t.Fatalf("ExecuteHooks error = %v, want nil", execErr)
+					}
+				} else if execErr == nil {
+					t.Fatal("ExecuteHooks error = nil, want halting error")
+				}
+
+				var retryErr *tasks.TaskRetryError
+				if errors.As(execErr, &retryErr) {
+					t.Fatalf("directly cancelled hook must never return TaskRetryError: %v", execErr)
+				}
+				var fatalErr *hook.HookErrorFatal
+				if got := errors.As(execErr, &fatalErr); got != tc.wantFatal {
+					t.Fatalf("errors.As(HookErrorFatal) = %v, want %v (err=%v)", got, tc.wantFatal, execErr)
+				}
+				if got := errors.Is(execErr, tasks.TaskCancelledError{}); got != tc.wantTaskCancel {
+					t.Fatalf("errors.Is(TaskCancelledError) = %v, want %v (err=%v)", got, tc.wantTaskCancel, execErr)
+				}
+				if got := calls.Load(); got != tc.wantCalls {
+					t.Fatalf("hook calls = %d, want %d", got, tc.wantCalls)
+				}
+			})
 		}
 	})
 }

@@ -104,11 +104,18 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	}
 
 	for _, task := range hookTasks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		st, err := t.orchestrator.createScheduledTask(task, t.orchestrator.curTime())
 		if err != nil {
 			return fmt.Errorf("creating task for hook: %w", err)
 		}
-		if err := t.orchestrator.RunTask(ctx, st); hook.IsHaltingError(err) {
+		err = t.orchestrator.RunTask(ctx, st)
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("%v: %w", task.Name(), err)
+		}
+		if hook.IsHaltingError(err) {
 			var cancelErr *hook.HookErrorRequestCancel
 			var retryErr *hook.HookErrorRetry
 			if errors.As(err, &cancelErr) {

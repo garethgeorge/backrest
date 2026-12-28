@@ -12,6 +12,8 @@ import (
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
@@ -497,4 +499,120 @@ func TestPrepareRetryAttempt(t *testing.T) {
 			t.Fatalf("DisplayMessage = %q, want %q", op.DisplayMessage, "running after 1 retries")
 		}
 	})
+
+	t.Run("cancelled in dequeue-to-run window skips prepareRetryAttempt and preserves prior hooks", func(t *testing.T) {
+		t.Parallel()
+		repo1 := makeTestRepo(t, "repo1")
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo1},
+		})
+
+		parentOp := &v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          "plan1",
+			FlowId:          200,
+			Status:          v1.OperationStatus_STATUS_PENDING,
+			UnixTimeStartMs: 1000,
+			DisplayMessage:  "waiting for retry",
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}
+		if err := opLog.Add(parentOp); err != nil {
+			t.Fatal(err)
+		}
+		priorHook := &v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          "plan1",
+			FlowId:          200,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: 1001,
+			Op:              &v1.Operation_OperationRunHook{OperationRunHook: &v1.OperationRunHook{ParentOp: parentOp.Id}},
+		}
+		if err := opLog.Add(priorHook); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate user cancel arriving in the dequeue-to-run window.
+		orch.schedMu.Lock()
+		orch.activeOps[parentOp.Id] = &activeOp{fromQueue: true, cancelStatus: v1.OperationStatus_STATUS_USER_CANCELLED}
+		orch.schedMu.Unlock()
+
+		var ran bool
+		err := orch.runTask(context.Background(), tasks.ScheduledTask{
+			Task: &tasks.GenericOneoffTask{
+				BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "retry task", TaskRepo: repo1, TaskPlanID: "plan1"},
+				Do: func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
+					ran = true
+					return nil
+				},
+			},
+			RunAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+			Op:    parentOp,
+		}, 1)
+		if !errors.Is(err, tasks.TaskCancelledError{}) {
+			t.Fatalf("runTask error = %v, want TaskCancelledError", err)
+		}
+		if ran {
+			t.Fatal("cancelled retry task body must not execute")
+		}
+		if _, err := opLog.Get(priorHook.Id); err != nil {
+			t.Fatalf("prior attempt hook op must be preserved when retry is cancelled before running: %v", err)
+		}
+		stored, err := opLog.Get(parentOp.Id)
+		if err != nil {
+			t.Fatalf("opLog.Get: %v", err)
+		}
+		if stored.Status != v1.OperationStatus_STATUS_USER_CANCELLED {
+			t.Fatalf("status = %v, want STATUS_USER_CANCELLED", stored.Status)
+		}
+		if strings.Contains(stored.DisplayMessage, "running after 1 retries") {
+			t.Fatalf("DisplayMessage must not claim retry ran, got %q", stored.DisplayMessage)
+		}
+	})
+}
+
+// TestFinalizeOpSkipsUpdateWhenOpIDZero runs non-parallel because it swaps the global zap logger.
+func TestFinalizeOpSkipsUpdateWhenOpIDZero(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
+	undo := zap.ReplaceGlobals(zap.New(core))
+	defer undo()
+
+	repo1 := makeTestRepo(t, "repo1")
+	orch, _, _ := newTestOrchestratorWithOpLog(t, &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+	})
+
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus v1.OperationStatus
+	}{
+		{"success op with zero ID", nil, v1.OperationStatus_STATUS_SUCCESS},
+		{"failed op with zero ID", errors.New("boom"), v1.OperationStatus_STATUS_ERROR},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			op := &v1.Operation{
+				Status: v1.OperationStatus_STATUS_INPROGRESS,
+				Op:     &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+			}
+			orch.finalizeOp(context.Background(), op, tc.err, v1.OperationStatus_STATUS_UNKNOWN)
+			if op.Status != tc.wantStatus {
+				t.Fatalf("op.Status = %v, want %v", op.Status, tc.wantStatus)
+			}
+			if op.UnixTimeEndMs == 0 {
+				t.Fatal("expected UnixTimeEndMs to be stamped")
+			}
+		})
+	}
+
+	if logs.Len() != 0 {
+		t.Fatalf("expected 0 error logs for op.Id == 0, got %d: %+v", logs.Len(), logs.All())
+	}
 }

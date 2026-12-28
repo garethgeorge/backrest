@@ -981,3 +981,119 @@ func TestScheduledEntryLess(t *testing.T) {
 		})
 	}
 }
+
+func TestRunLoopDeclinedRetryWrapsCallbackErrorAsCancelled(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name              string
+		declineBeforeExit func(t *testing.T, orch *Orchestrator, repo1 *v1.Repo, loopCancel context.CancelFunc)
+		wantOpStatus      v1.OperationStatus
+	}{
+		{
+			name: "plan removed while task running declines retry",
+			declineBeforeExit: func(t *testing.T, orch *Orchestrator, repo1 *v1.Repo, _ context.CancelFunc) {
+				if err := orch.applyConfig(&v1.Config{Instance: "inst1", Repos: []*v1.Repo{repo1}}); err != nil {
+					t.Errorf("applyConfig: %v", err)
+				}
+			},
+			wantOpStatus: v1.OperationStatus_STATUS_SYSTEM_CANCELLED,
+		},
+		{
+			name: "orchestrator shutdown while task running declines retry",
+			declineBeforeExit: func(_ *testing.T, orch *Orchestrator, _ *v1.Repo, loopCancel context.CancelFunc) {
+				loopCancel()
+				orch.shutdownQueue(context.Background())
+			},
+			wantOpStatus: v1.OperationStatus_STATUS_SYSTEM_CANCELLED,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			repo1 := makeTestRepo(t, "repo1")
+			plan1 := makeTestPlan("plan1", repo1.Id)
+			orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+				Instance: "inst1",
+				Repos:    []*v1.Repo{repo1},
+				Plans:    []*v1.Plan{plan1},
+			})
+			// Clear default managed tasks so runLoop only runs our test task.
+			orch.queue.Reset()
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			task := &tasks.GenericOneoffTask{
+				BaseTask: tasks.BaseTask{
+					TaskType:   tasks.TaskTypeBackup,
+					TaskName:   "declined retry task",
+					TaskRepo:   repo1,
+					TaskPlanID: plan1.Id,
+				},
+				RunAt:   time.Now().Add(-time.Second),
+				ProtoOp: &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+				Do: func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
+					close(started)
+					<-release
+					return &tasks.TaskRetryError{
+						Err:     errors.New("transient hook failure"),
+						Backoff: func(int) time.Duration { return time.Minute },
+					}
+				},
+			}
+
+			cbErrCh := make(chan error, 1)
+			opID, err := orch.ScheduleTask(task, tasks.TaskPriorityInteractive, func(err error) {
+				cbErrCh <- err
+			})
+			if err != nil || opID == 0 {
+				t.Fatalf("ScheduleTask: id=%d err=%v", opID, err)
+			}
+
+			loopCtx, loopCancel := context.WithCancel(context.Background())
+			loopDone := make(chan struct{})
+			go func() {
+				defer close(loopDone)
+				orch.runLoop(loopCtx)
+			}()
+			t.Cleanup(func() {
+				loopCancel()
+				<-loopDone
+			})
+
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for task to start")
+			}
+
+			tc.declineBeforeExit(t, orch, repo1, loopCancel)
+			close(release)
+
+			var cbErr error
+			select {
+			case cbErr = <-cbErrCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for task callback")
+			}
+
+			var retryErr *tasks.TaskRetryError
+			if errors.As(cbErr, &retryErr) {
+				t.Fatalf("declined retry callback must not expose TaskRetryError, got %v", cbErr)
+			}
+			if !errors.Is(cbErr, tasks.TaskCancelledError{}) {
+				t.Fatalf("callback error = %v, want TaskCancelledError", cbErr)
+			}
+
+			stored, err := opLog.Get(opID)
+			if err != nil {
+				t.Fatalf("opLog.Get(%d): %v", opID, err)
+			}
+			if stored.Status != tc.wantOpStatus {
+				t.Fatalf("stored status = %v, want %v", stored.Status, tc.wantOpStatus)
+			}
+		})
+	}
+}

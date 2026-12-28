@@ -312,12 +312,16 @@ func (o *Orchestrator) runLoop(ctx context.Context) {
 		if entry.Op != nil {
 			originalOp = proto.Clone(entry.Op).(*v1.Operation)
 		}
-		o.prepareRetryAttempt(entry.Op, entry.retryCount)
 
-		err := o.RunTask(ctx, entry.ScheduledTask)
+		err := o.runTask(ctx, entry.ScheduledTask, entry.retryCount)
 
 		if o.handleCompletion(ctx, &entry, err, originalOp) {
 			continue // Skip callbacks for retried tasks
+		}
+
+		var retryErr *tasks.TaskRetryError
+		if errors.As(err, &retryErr) {
+			err = fmt.Errorf("%w: %v", tasks.TaskCancelledError{}, err)
 		}
 
 		for _, cb := range entry.callbacks {

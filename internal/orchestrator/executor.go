@@ -52,6 +52,10 @@ func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tas
 // RunTask executes a single task attempt, managing cancellation registration,
 // live log streaming, metrics, and operation status updates.
 func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
+	return o.runTask(parentCtx, st, 0)
+}
+
+func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask, retryCount int) error {
 	zap.L().Info("running task", zap.String("task", st.Task.Name()), zap.String("runAt", st.RunAt.Format(time.RFC3339)))
 
 	op := st.Op
@@ -117,6 +121,8 @@ func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask
 			ao.cancel = cancel
 			o.schedMu.Unlock()
 		}
+
+		o.prepareRetryAttempt(op, retryCount)
 
 		if o.logStore != nil {
 			logID := "t-" + uuid.New().String()
@@ -187,7 +193,7 @@ func (o *Orchestrator) prepareRetryAttempt(op *v1.Operation, retryCount int) {
 		return
 	}
 	op.DisplayMessage = fmt.Sprintf("running after %d retries", retryCount)
-	if o.OpLog == nil {
+	if o.OpLog == nil || op.Id == 0 {
 		return
 	}
 
@@ -277,7 +283,7 @@ func (o *Orchestrator) finalizeOp(ctx context.Context, op *v1.Operation, err err
 		op.Status = v1.OperationStatus_STATUS_SUCCESS
 	}
 
-	if o.OpLog == nil {
+	if o.OpLog == nil || op.Id == 0 {
 		return
 	}
 	// Ignore ErrNotExist when a task (e.g. forgetSnapshotHelper) intentionally

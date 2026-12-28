@@ -33,9 +33,9 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	if t.didRun {
 		return NeverScheduledTask, nil
 	}
-	t.didRun = true
 
 	if t.force {
+		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
 			Op: &v1.Operation{
@@ -53,6 +53,7 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	if err != nil {
 		return NeverScheduledTask, fmt.Errorf("finding last stats run time: %w", err)
 	}
+	t.didRun = true
 
 	// Runs at most once per day.
 	if !lastRan.IsZero() && now.Sub(lastRan) < 24*time.Hour {

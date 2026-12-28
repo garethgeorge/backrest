@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"errors"
 	"os"
 	"runtime"
 	"testing"
@@ -1060,5 +1061,56 @@ func TestSchedulingMatrix(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStatsTaskNextTransientErrorDoesNotPoisonDidRun(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	repo := &v1.Repo{
+		Id:   "repo1",
+		Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+	}
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo},
+	}
+
+	opstore, err := sqlitestore.NewMemorySqliteStore(t)
+	if err != nil {
+		t.Fatalf("NewMemorySqliteStore: %v", err)
+	}
+	log, err := oplog.NewOpLog(opstore)
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	runner := newTestTaskRunner(t, cfg, log)
+
+	task := NewStatsTask(repo, PlanForSystemTasks, false)
+
+	// First call hits a transient oplog query error; didRun must remain false.
+	runner.queryOpsErr = errors.New("transient sqlite busy")
+	if _, err := task.Next(now, runner); err == nil {
+		t.Fatal("expected error from StatsTask.Next on transient query failure")
+	}
+
+	// Second call after error clears must still schedule the stats task.
+	runner.queryOpsErr = nil
+	st, err := task.Next(now, runner)
+	if err != nil {
+		t.Fatalf("StatsTask.Next after recovery: %v", err)
+	}
+	if _, ok := st.Op.GetOp().(*v1.Operation_OperationStats); !st.RunAt.Equal(now) || !ok {
+		t.Fatalf("unexpected ScheduledTask after recovery: %+v", st)
+	}
+
+	// Subsequent call after a successful Next must return NeverScheduledTask.
+	st2, err := task.Next(now.Add(48*time.Hour), runner)
+	if err != nil {
+		t.Fatalf("StatsTask.Next second call: %v", err)
+	}
+	if !st2.Eq(NeverScheduledTask) {
+		t.Fatalf("expected NeverScheduledTask on repeat call, got %+v", st2)
 	}
 }
