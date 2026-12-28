@@ -19,7 +19,7 @@ import (
 func ValidateConfig(c *v1.Config) error {
 	var err error
 
-	if e := validationutil.ValidateID(c.Instance, validationutil.IDMaxLen); e != nil {
+	if e := validationutil.ValidateInstanceID(c.Instance, validationutil.IDMaxLen); e != nil {
 		if errors.Is(e, validationutil.ErrEmpty) {
 			zap.L().Warn("ACTION REQUIRED: instance ID is empty, will be required in a future update. Please open the backrest UI to set a unique instance ID. Until fixed this warning (and related errors) will print periodically.")
 		} else {
@@ -420,7 +420,7 @@ func validateMultihost(config *v1.Config) (err error) {
 }
 
 func validatePeer(peer *v1.Multihost_Peer, isKnownHost bool) error {
-	if e := validationutil.ValidateID(peer.InstanceId, validationutil.IDMaxLen); e != nil {
+	if e := validationutil.ValidateInstanceID(peer.InstanceId, validationutil.IDMaxLen); e != nil {
 		return fmt.Errorf("id %q invalid: %w", peer.InstanceId, e)
 	}
 
