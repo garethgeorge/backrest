@@ -20,6 +20,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/google/shlex"
+	"go.uber.org/zap"
 )
 
 type commandExecFunc func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -40,7 +41,7 @@ func (h commandHandler) targetOS() string {
 	return runtime.GOOS
 }
 
-func (h commandHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (h commandHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, _ *zap.Logger, event v1.Hook_Condition) error {
 	rawTemplate := hook.GetActionCommand().GetCommand()
 	goos := h.targetOS()
 
