@@ -5,9 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/env"
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -118,5 +121,47 @@ func TestLoginRawBcryptAndSecretExpansion(t *testing.T) {
 	}
 	if u, err := a.Login("fileuser", "secret-pw"); err != nil || u.Name != "fileuser" {
 		t.Fatalf("fileuser valid login: user=%v err=%v", u, err)
+	}
+}
+
+func TestCreateJWTSessionLifetime(t *testing.T) {
+	user := &v1.User{Name: "test"}
+	key := []byte("key")
+	a := NewAuthenticator(key, &config.MemoryStore{
+		Config: &v1.Config{Auth: &v1.Auth{Users: []*v1.User{user}}},
+	})
+
+	tests := []struct {
+		name  string
+		hours string
+		want  time.Duration
+	}{
+		{"default", "", 7 * 24 * time.Hour},
+		{"configured", "720", 720 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(env.EnvVarAuthSessionHours, tt.hours)
+
+			// The expiry is stored in whole seconds.
+			before := time.Now().Truncate(time.Second)
+			token, err := a.CreateJWT(user)
+			after := time.Now()
+			if err != nil {
+				t.Fatalf("CreateJWT: %v", err)
+			}
+			if _, err := a.VerifyJWT(token); err != nil {
+				t.Fatalf("VerifyJWT: %v", err)
+			}
+
+			claims := &jwt.RegisteredClaims{}
+			if _, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return key, nil }); err != nil {
+				t.Fatalf("parse token: %v", err)
+			}
+			expiry := claims.ExpiresAt.Time
+			if expiry.Before(before.Add(tt.want)) || expiry.After(after.Add(tt.want)) {
+				t.Errorf("token expires at %v, want %v after login", expiry, tt.want)
+			}
+		})
 	}
 }

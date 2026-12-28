@@ -3,6 +3,7 @@ package env
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,7 @@ var (
 	EnvVarEnableRustic               = "BACKREST_ENABLE_RUSTIC"                // experimental: enable rustic backup engine support
 	EnvVarMultihostHeartbeatInterval = "BACKREST_MULTIHOST_HEARTBEAT_INTERVAL" // interval for multihost heartbeat messages
 	EnvVarReadyTimeout               = "BACKREST_READY_TIMEOUT"                // timeout for the /readyz readiness check
+	EnvVarAuthSessionHours           = "BACKREST_AUTH_SESSION_HOURS"           // hours a login stays valid (default 168)
 )
 
 var flagDataDir = flag.String("data-dir", "", "path to data directory, defaults to XDG_DATA_HOME/.local/backrest. Overrides BACKREST_DATA environment variable.")
@@ -175,6 +177,26 @@ func ReadyTimeout() time.Duration {
 		}
 	}
 	return 10 * time.Second // Default to 10 seconds.
+}
+
+const defaultAuthSessionHours = 7 * 24
+
+// maxAuthSessionHours is the longest lifetime a time.Duration can hold.
+const maxAuthSessionHours = int(math.MaxInt64 / int64(time.Hour))
+
+// AuthSessionLifetime returns how long a login stays valid. It is set in whole
+// hours with BACKREST_AUTH_SESSION_HOURS and defaults to 7 days.
+func AuthSessionLifetime() time.Duration {
+	hours := defaultAuthSessionHours
+	if val := os.Getenv(EnvVarAuthSessionHours); val != "" {
+		parsed, err := strconv.Atoi(val)
+		if err != nil || parsed < 1 || parsed > maxAuthSessionHours {
+			zap.S().Warnf("Invalid number of hours for %s: %q, using default %d hours", EnvVarAuthSessionHours, val, defaultAuthSessionHours)
+		} else {
+			hours = parsed
+		}
+	}
+	return time.Duration(hours) * time.Hour
 }
 
 func LogsPath() string {
