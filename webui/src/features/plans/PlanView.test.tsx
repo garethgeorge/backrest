@@ -457,4 +457,19 @@ describe("PlanView", () => {
       expect(screen.queryByTestId("plan-resume")).not.toBeInTheDocument();
     });
   });
+
+  it("renders the plan description under the header when set", async () => {
+    const describedPlan = makePlan({
+      id: "described-plan",
+      repo: "test-repo",
+      description: "Daily backup of photos",
+    });
+    renderWithProviders(<PlanView plan={describedPlan} />, {
+      config: makeConfig({ repos: config.repos, plans: [describedPlan] }),
+    });
+
+    expect(
+      await screen.findByText("Daily backup of photos"),
+    ).toBeInTheDocument();
+  });
 });

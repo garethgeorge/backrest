@@ -619,6 +619,7 @@ export const AddRepoModal = ({
                     }
                     placeholder={m.add_repo_modal_field_description_placeholder()}
                     rows={3}
+                    maxLength={1024}
                   />
                 </Field>
 

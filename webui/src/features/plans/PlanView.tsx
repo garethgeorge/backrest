@@ -38,7 +38,6 @@ import {
 import { MAX_OPERATION_HISTORY } from "../../constants";
 import { formatTime } from "../../lib/formatting";
 import * as m from "../../paraglide/messages";
-import { nl2br } from "../../lib/util";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
 import { DockerContainerBanner } from "../containers/DockerPlanControls";
@@ -414,8 +413,8 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
 
       {plan.description && (
         <Box mb={4}>
-          <Text color="fg.muted" fontSize="sm">
-            {nl2br(plan.description)}
+          <Text color="fg.muted" fontSize="sm" whiteSpace="pre-line">
+            {plan.description}
           </Text>
         </Box>
       )}

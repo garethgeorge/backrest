@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -712,6 +713,74 @@ func TestValidateDockerPlan(t *testing.T) {
 			}
 			if tc.check != nil && err == nil {
 				tc.check(t, tc.plan)
+			}
+		})
+	}
+}
+
+func TestValidateDescriptionLength(t *testing.T) {
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name        string
+		description string
+		wantErr     bool
+	}{
+		{
+			name:        "empty description",
+			description: "",
+		},
+		{
+			name:        "multiline unicode description",
+			description: "Daily backup of 📸 photos\nIncludes family archives — café & résumé",
+		},
+		{
+			name:        "exact max length in unicode runes",
+			description: strings.Repeat("é", MaxDescriptionLength),
+		},
+		{
+			name:        "exceeds max length by one rune",
+			description: strings.Repeat("é", MaxDescriptionLength+1),
+			wantErr:     true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run("repo/"+tc.name, func(t *testing.T) {
+			cfg := &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{
+						Id:          "repo1",
+						Uri:         "file:///tmp/repo",
+						Guid:        validGUID,
+						Description: tc.description,
+					},
+				},
+			}
+			err := ValidateConfig(cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+
+		t.Run("plan/"+tc.name, func(t *testing.T) {
+			cfg := &v1.Config{
+				Instance: "test",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{
+						Id:          "plan1",
+						Repo:        "repo1",
+						Paths:       []string{"/data"},
+						Description: tc.description,
+					},
+				},
+			}
+			err := ValidateConfig(cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
 	}

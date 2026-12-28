@@ -1655,4 +1655,18 @@ describe("AddRepoModal SFTP behavior", () => {
       screen.getByTestId("add-repo-flags-secret-hint-0"),
     ).toHaveTextContent("Env: CREDS_DIR");
   });
+
+  it("renders the description field with maxLength and template value", async () => {
+    const template = makeRepo({
+      id: "described-repo",
+      description: "Offsite S3 archive",
+    });
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+    });
+
+    const descInput = await screen.findByTestId("add-repo-description");
+    expect(descInput).toHaveValue("Offsite S3 archive");
+    expect(descInput).toHaveAttribute("maxlength", "1024");
+  });
 });

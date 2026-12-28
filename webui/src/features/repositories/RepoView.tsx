@@ -30,7 +30,6 @@ import {
 } from "../../components/ui/tabs";
 import { MAX_OPERATION_HISTORY } from "../../constants";
 import * as m from "../../paraglide/messages";
-import { nl2br } from "../../lib/util";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
@@ -273,8 +272,8 @@ export const RepoView = ({
 
       {repoInConfig.description && (
         <Box mb={4}>
-          <Text color="fg.muted" fontSize="sm">
-            {nl2br(repoInConfig.description)}
+          <Text color="fg.muted" fontSize="sm" whiteSpace="pre-line">
+            {repoInConfig.description}
           </Text>
         </Box>
       )}
