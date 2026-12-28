@@ -193,4 +193,54 @@ describe("HooksFormList", () => {
       screen.getByText("File: /run/secrets/gotify-token"),
     ).toBeInTheDocument();
   });
+
+  it("toggles Telegram disableNotification via the Send silently checkbox", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        conditions: [],
+        actionTelegram: {
+          botToken: "tok",
+          chatId: "123",
+          template: "{{ .Summary }}",
+        },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={onChange} />,
+    );
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: m.hooks_field_telegram_silent(),
+    });
+    expect(checkbox).not.toBeChecked();
+
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        conditions: [],
+        actionTelegram: {
+          botToken: "tok",
+          chatId: "123",
+          template: "{{ .Summary }}",
+          disableNotification: true,
+        },
+      },
+    ]);
+
+    await user.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        conditions: [],
+        actionTelegram: {
+          botToken: "tok",
+          chatId: "123",
+          template: "{{ .Summary }}",
+          disableNotification: false,
+        },
+      },
+    ]);
+  });
 });

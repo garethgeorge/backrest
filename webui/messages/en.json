@@ -745,6 +745,7 @@
   "hooks_field_priority": "Priority",
   "hooks_field_bot_token": "Bot Token",
   "hooks_field_chat_id": "Chat ID",
+  "hooks_field_telegram_silent": "Send silently",
   "hooks_field_ping_url": "Ping URL",
   "hooks_on_error_ignore": "Ignore error (continue)",
   "hooks_on_error_cancel": "Cancel operation",

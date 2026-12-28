@@ -747,7 +747,7 @@ const hookTypes: {
     },
     oneofKey: "actionTelegram",
     component: ({ hook, onChange }) => {
-      const updateTelegram = (field: string, val: string) => {
+      const updateTelegram = (field: string, val: string | boolean) => {
         onChange({
           ...hook,
           actionTelegram: { ...hook.actionTelegram, [field]: val },
@@ -780,6 +780,15 @@ const hookTypes: {
               size="sm"
             />
           </Field>
+          <Checkbox
+            checked={!!hook.actionTelegram?.disableNotification}
+            onCheckedChange={(details) =>
+              updateTelegram("disableNotification", details.checked === true)
+            }
+            data-testid="hook-telegram-silent"
+          >
+            {m.hooks_field_telegram_silent()}
+          </Checkbox>
         </Stack>
       );
     },

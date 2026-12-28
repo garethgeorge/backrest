@@ -14,6 +14,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var telegramAPIBaseURL = "https://api.telegram.org"
+
 type telegramHandler struct{}
 
 func (telegramHandler) Name() string {
@@ -31,13 +33,15 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 	l := runner.Logger(ctx)
 
 	message := struct {
-		ChatID    string `json:"chat_id"`
-		Text      string `json:"text"`
-		ParseMode string `json:"parse_mode"`
+		ChatID              string `json:"chat_id"`
+		Text                string `json:"text"`
+		ParseMode           string `json:"parse_mode"`
+		DisableNotification bool   `json:"disable_notification,omitempty"`
 	}{
-		ChatID:    t.GetChatId(),
-		Text:      payload,
-		ParseMode: "HTML",
+		ChatID:              t.GetChatId(),
+		Text:                payload,
+		ParseMode:           "HTML",
+		DisableNotification: t.GetDisableNotification(),
 	}
 
 	l.Sugar().Infof("Sending telegram message to chat ID %s", t.GetChatId())
@@ -54,7 +58,7 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 		return fmt.Errorf("expanding telegram bot token: %w", err)
 	}
 
-	postUrl := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+	postUrl := fmt.Sprintf("%s/bot%s/sendMessage", telegramAPIBaseURL, botToken)
 
 	body, err := hookutil.PostRequestContext(ctx, postUrl, "application/json", bytes.NewReader(b))
 	if err != nil {

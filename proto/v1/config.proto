@@ -333,6 +333,7 @@ message Hook {
     string bot_token = 1 [json_name="botToken", (v1.field_meta).allow_secret_expansion = true];
     string chat_id = 2 [json_name="chatId"];
     string template = 3 [json_name="template"]; // template for the message text.
+    bool disable_notification = 4 [json_name="disableNotification"]; // send the message silently.
   }
 
   message Docker {
