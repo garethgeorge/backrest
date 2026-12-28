@@ -158,7 +158,7 @@ func TestDiff(t *testing.T) {
 				t.Fatalf("NewRepoOrchestratorWithEngine: %v", err)
 			}
 			ctx := context.Background()
-			if err := rorch.Init(ctx); err != nil {
+			if err := rorch.Init(ctx, nil); err != nil {
 				t.Fatalf("Init: %v", err)
 			}
 			plan := &v1.Plan{Id: "plan", Repo: repoProto.Id, Paths: []string{srcDir}}
