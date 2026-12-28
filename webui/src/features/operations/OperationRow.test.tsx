@@ -23,6 +23,28 @@ const waitForInteractOutsideReady = () =>
   );
 
 describe("OperationRow", () => {
+  it("allows horizontal scrolling of long file paths during a backup", async () => {
+    const directory = `/${"subdirectory/".repeat(12)}`;
+    const currentFile = [`${directory}first.txt`, `${directory}second.txt`];
+    const operation = create(OperationSchema, {
+      status: OperationStatus.STATUS_INPROGRESS,
+      op: {
+        case: "operationBackup",
+        value: {
+          lastStatus: { entry: { case: "status", value: { currentFile } } },
+        },
+      },
+    });
+
+    renderWithProviders(<OperationRow operation={operation} />);
+
+    const code = await screen.findByText(/first\.txt/);
+    expect(code.textContent).toBe(currentFile.join("\n"));
+    const style = getComputedStyle(code);
+    expect(style.whiteSpace).toBe("pre");
+    expect(style.overflowX).toBe("auto");
+  });
+
   it("opens View Logs modal with closeOnInteractOutside enabled and closes cleanly on outside click", async () => {
     vi.mocked(backrestService.getLogs).mockImplementation(async function* () {
       yield create(BytesValueSchema, {
