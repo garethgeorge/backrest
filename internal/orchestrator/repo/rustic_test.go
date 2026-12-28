@@ -325,6 +325,11 @@ func TestRepoOrchestrator_RusticNegatedExcludes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
+			// Expand symlinks and Windows 8.3 short names (e.g. RUNNER~1) so
+			// snapSrcDir matches the canonical path rustic records in the tree.
+			if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+				tmp = resolved
+			}
 			srcDir := filepath.Join(tmp, "src")
 			if err := os.MkdirAll(srcDir, 0755); err != nil {
 				t.Fatal(err)
