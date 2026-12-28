@@ -6,6 +6,7 @@ import {
   groupBy,
   keyBy,
   namePattern,
+  naturalCompare,
   setAtPath,
 } from "./util";
 
@@ -160,5 +161,25 @@ describe("getAtPath and setAtPath", () => {
   it("creates intermediate objects along missing paths", () => {
     const updated = setAtPath({} as any, ["auth", "users"], ["alice"]);
     expect(updated).toEqual({ auth: { users: ["alice"] } });
+  });
+});
+
+describe("naturalCompare", () => {
+  it("orders embedded numbers by value", () => {
+    const names = ["10", "2", "1", "file10.txt", "file2.txt", "file1.txt"];
+    expect([...names].sort(naturalCompare)).toEqual([
+      "1",
+      "2",
+      "10",
+      "file1.txt",
+      "file2.txt",
+      "file10.txt",
+    ]);
+  });
+
+  it("is deterministic for names that differ only in case", () => {
+    expect(naturalCompare("a", "A")).not.toBe(0);
+    expect(naturalCompare("a", "A")).toBe(-naturalCompare("A", "a"));
+    expect(naturalCompare("same", "same")).toBe(0);
   });
 });
