@@ -36,6 +36,16 @@ All build dependencies are defined in `flake.nix` and wired into `.envrc` (`use 
 - `nix develop .#proto`: minimal shell with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
 - `nix develop .#e2e`: opt-in shell that adds nixpkgs `playwright-driver.browsers` (setting `PLAYWRIGHT_BROWSERS_PATH` and `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true`), `act`, and `docker`. Use this shell when running Playwright E2E tests on NixOS (stock downloaded browsers do not run on NixOS).
 
+### Dev Container (No Local Nix Required)
+
+If you don't have Nix installed locally (e.g., Windows, GitHub Codespaces, or VS Code Dev Containers), `.devcontainer/devcontainer.json` provides a minimal Ubuntu container with Nix flakes and `direnv`/`nix-direnv` preinstalled—no custom Dockerfile required.
+
+Contributors and coding agents should use either `nix develop` directly or the dev container, **especially when updating `proto/`**. Inside the dev container (and from non-interactive `devcontainer exec`, which does not source shell `direnv` hooks), run:
+
+```sh
+nix develop .#proto --command sh -c 'cd proto && buf generate'
+```
+
 ### Manual Setup (Non-Nix)
 
 - Go 1.27+
@@ -56,7 +66,7 @@ cd docs && pnpm install --frozen-lockfile
 cd proto && buf generate
 ```
 
-CI's `Test` workflow (`verify-protos`) verifies that `gen/go/` and `webui/gen/ts/` match `nix develop .#proto --command sh -c 'cd proto && buf generate'`.
+CI's `Test` workflow (`verify-protos`) verifies that `gen/go/` and `webui/gen/ts/` match `nix develop .#proto --command sh -c 'cd proto && buf generate'`. Prefer running code generation via `nix develop .#proto` (or `nix develop`) directly or inside the dev container so your compiler and plugin versions match CI.
 
 Never hand-edit generated files in `gen/go/`, `webui/gen/ts/`, or `webui/src/paraglide/`. If you need helper methods or extended types, add wrappers in `internal/` or `webui/src/lib/` / `webui/src/api/`.
 

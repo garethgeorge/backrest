@@ -225,6 +225,10 @@ All build dependencies are defined in [flake.nix](./flake.nix) and can be activa
 3. Clone the repo and `cd` into it
 4. Run `direnv allow` to trust `.envrc` — or run `nix develop` directly — to get Go, Node.js, pnpm, protoc, buf, `protoc-gen-es`, restic, rclone, and more. For Playwright E2E tests (and `act`/`docker`), enter `nix develop .#e2e`.
 
+### Using a Dev Container (No Local Nix)
+
+If you don't have Nix installed locally, open the repo in VS Code Dev Containers or GitHub Codespaces using [`.devcontainer/devcontainer.json`](./.devcontainer/devcontainer.json) — it installs Nix with flakes and `direnv`/`nix-direnv` so you can use `flake.nix` directly (especially helpful when regenerating protobuf definitions). See [AGENTS.md](./AGENTS.md) for commands.
+
 ### Manual Setup
 
 If you prefer not to use Nix, install the following manually:
