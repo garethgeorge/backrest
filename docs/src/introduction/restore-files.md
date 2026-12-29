@@ -42,3 +42,6 @@ Once you have selected a location, click "Restore". Backrest will begin the rest
 
 <img src="/screenshots/restore-progress.png" alt="Restore Progress" style="width: 700px; height: auto;" />
 
+::: tip Restoring Docker Volumes and Compose Stacks
+If you are restoring Docker named volumes, `:ro` bind mounts, or migrating a Docker Compose stack to a new host, see [Restoring Docker Volumes and Compose Stacks](../docs/docker-backups#restoring-docker-volumes-and-compose-stacks).
+:::
