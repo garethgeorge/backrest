@@ -976,5 +976,12 @@
   "cron_next_runs_local": "Next runs (Local):",
   "cron_next_runs_last_run": "Example runs from now (Last Run clock):",
   "cron_next_runs_last_run_server": "Example runs from now (Last Run · {tz}):",
-  "cron_placeholder": "0 */4 * * *"
+  "cron_placeholder": "0 */4 * * *",
+  "repo_forget_confirm_title": "Confirm Forget",
+  "repo_forget_confirm_message": "This will run a repository-wide forget on {repo} using the active retention policy. Matching snapshots will be permanently removed.",
+  "add_repo_modal_error_sftp_port_invalid": "SFTP port must be an integer between 1 and 65535",
+  "add_repo_modal_error_sftp_path_quotes": "Paths containing quotes are not supported here. Configure sftp.args manually in Advanced Flags.",
+  "add_repo_modal_clipboard_failed": "Failed to copy to clipboard",
+  "add_repo_modal_copied": "Copied!",
+  "add_repo_modal_shared_hint": "If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
 }

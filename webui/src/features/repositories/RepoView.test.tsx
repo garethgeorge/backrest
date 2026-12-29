@@ -1,11 +1,12 @@
 import { create } from "@bufbuild/protobuf";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationListSchema,
   OperationSchema,
   OperationStatus,
 } from "../../../gen/ts/v1/operations_pb";
+import { DoRepoTaskRequest_Task } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
 import * as m from "../../paraglide/messages";
@@ -146,6 +147,38 @@ describe("RepoView", () => {
     );
     const firstCall = vi.mocked(backrestService.getOperations).mock.calls[0][0];
     expect(firstCall.selector?.repoId).toBeUndefined();
+  });
+
+  it("gates Forget Now on enabled schedule + retention and requires confirmation", async () => {
+    vi.mocked(backrestService.doRepoTask).mockResolvedValue({} as any);
+    const openMenu = async (u: typeof first.user) => u.click(await screen.findByRole("button", { name: m.plan_view_more_actions() }));
+    const disabled = makeRepo({ id: "off", guid: "b".repeat(64), forgetPolicy: { schedule: { schedule: { case: "disabled", value: true } }, retention: { policy: { case: "policyKeepLastN", value: 3 } } } });
+    const first = renderWithProviders(<RepoView repo={disabled} />, { config: makeConfig({ repos: [disabled] }) });
+    await openMenu(first.user);
+    expect(screen.queryByRole("menuitem", { name: m.repo_button_forget() })).not.toBeInTheDocument();
+    first.unmount();
+
+    const noRet = makeRepo({ id: "nr", guid: "c".repeat(64), forgetPolicy: { schedule: { schedule: { case: "cron", value: "0 2 * * *" } } } });
+    const second = renderWithProviders(<RepoView repo={noRet} />, { config: makeConfig({ repos: [noRet] }) });
+    await openMenu(second.user);
+    expect(screen.queryByRole("menuitem", { name: m.repo_button_forget() })).not.toBeInTheDocument();
+    second.unmount();
+
+    const active = makeRepo({ id: "forget-repo", guid: "d".repeat(64), forgetPolicy: { schedule: { schedule: { case: "cron", value: "0 2 * * *" } }, retention: { policy: { case: "policyKeepLastN", value: 7 } } } });
+    const third = renderWithProviders(<RepoView repo={active} />, { config: makeConfig({ repos: [active] }) });
+    await openMenu(third.user);
+    await third.user.click(await screen.findByRole("menuitem", { name: m.repo_button_forget() }));
+    expect(backrestService.doRepoTask).not.toHaveBeenCalled();
+    const dlg = await screen.findByRole("dialog");
+    expect(dlg).toHaveTextContent(m.repo_forget_confirm_title());
+    expect(dlg).toHaveTextContent(m.dashboard_retention_keep_last_n({ count: 7 }));
+    await third.user.click(within(dlg).getByRole("button", { name: m.button_cancel() }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(backrestService.doRepoTask).not.toHaveBeenCalled();
+    await openMenu(third.user);
+    await third.user.click(await screen.findByRole("menuitem", { name: m.repo_button_forget() }));
+    await third.user.click(within(await screen.findByRole("dialog")).getByTestId("repo-forget-confirm"));
+    await waitFor(() => expect(backrestService.doRepoTask).toHaveBeenCalledWith(expect.objectContaining({ repoId: "forget-repo", task: DoRepoTaskRequest_Task.FORGET })));
   });
 });
 

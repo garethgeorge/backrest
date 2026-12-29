@@ -913,6 +913,7 @@ describe("getMissingSchemeEnvVarsHint", () => {
         env: ["AWS_SHARED_CREDENTIALS_FILE="],
       }),
     ).not.toBeNull();
+    expect(getMissingSchemeEnvVarsHint({ uri: "s3:https://example/bucket", env: [" AWS_SHARED_CREDENTIALS_FILE=/etc/aws/creds"] })).not.toBeNull();
     expect(
       getMissingSchemeEnvVarsHint({
         uri: "b2:my-bucket",
@@ -1145,6 +1146,13 @@ describe("SFTP helpers", () => {
       user: "user",
       host: "",
     });
+    for (const [uri, expected] of [
+      ["sftp://host:22abc/path", { user: undefined, host: "host" }],
+      ["sftp://host:0/path", { user: undefined, host: "host" }],
+      ["sftp://host:99999/path", { user: undefined, host: "host" }],
+      ["sftp://[::1/path", { user: undefined, host: "" }],
+      ["sftp:user@[::1:/repo", { user: "user", host: "" }],
+    ] as const) expect(parseSftpUri(uri)).toEqual(expected);
   });
 
   it("detects custom SFTP flags vs Backrest-managed sftp.args and updates flags without clobbering custom configs", () => {
@@ -1275,6 +1283,10 @@ describe("SFTP helpers", () => {
         },
       ),
     ).toEqual(["--no-cache"]);
+
+    expect(applySftpConfigToFlags([], { identityFile: "/k", port: 65536, knownHostsPath: "" })).toEqual([`--option=sftp.args='-oBatchMode=yes -i /k'`]);
+    expect(applySftpConfigToFlags([], { identityFile: "/k", port: 22.5, knownHostsPath: "" })).toEqual([`--option=sftp.args='-oBatchMode=yes -i /k'`]);
+    expect(applySftpConfigToFlags([], { identityFile: "/o'b/id", port: 2222, knownHostsPath: '/t/k"h' })).toEqual([`--option=sftp.args='-oBatchMode=yes -p 2222'`]);
   });
 });
 
@@ -1691,6 +1703,79 @@ describe("AddRepoModal SFTP behavior", () => {
     expect(
       screen.getByTestId("add-repo-flags-secret-hint-0"),
     ).toHaveTextContent("Env: CREDS_DIR");
+  });
+
+  it("validates SFTP port/quotes, guards setupSftp races, strips flags on Rustic, and handles clipboard errors", async () => {
+    let resolveFirst!: (v: any) => void, resolveSecond!: (v: any) => void;
+    vi.mocked(backrestService.setupSftp)
+      .mockReturnValueOnce(new Promise((r) => { resolveFirst = r; }) as any)
+      .mockReturnValueOnce(new Promise((r) => { resolveSecond = r; }) as any);
+    const warningSpy = vi.spyOn(alerts, "warning"), errorSpy = vi.spyOn(alerts, "error");
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderWithProviders(<AddRepoModal template={null} />, { config: makeConfig(), capabilities: makeCapabilities({ rusticAvailable: true }) });
+    await fillCreateForm(user, { id: "sftp-val", uri: "sftp:user@host-a:/repo", password: "secret" });
+    const portInput = within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton");
+    const idInput = screen.getByTestId("add-repo-sftp-identity");
+    const submitBtn = screen.getByTestId("add-repo-submit");
+    await user.click(portInput); await user.paste("65536");
+    expect(await screen.findByText(m.add_repo_modal_error_sftp_port_invalid())).toBeInTheDocument();
+    expect(idInput).toBeEnabled();
+    await user.click(submitBtn);
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(backrestService.addRepo).not.toHaveBeenCalled();
+    await user.clear(portInput); await user.click(idInput); await user.paste("/o'b/id");
+    expect(await screen.findByText(m.add_repo_modal_error_sftp_path_quotes())).toBeInTheDocument();
+    errorSpy.mockClear(); await user.click(submitBtn);
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    await user.clear(idInput);
+    await user.click(screen.getByText(m.add_repo_modal_setup_ssh_key_optional()));
+    await user.click(screen.getByTestId("add-repo-sftp-generate-key"));
+    const uriInput = getUriInput();
+    await user.clear(uriInput); await user.paste("sftp:user@host-b:/repo");
+    resolveFirst(create(SetupSftpResponseSchema, { publicKey: "k1", keyPath: "/stale" }));
+    await Promise.resolve();
+    expect(screen.getByTestId("add-repo-sftp-identity")).toHaveValue("");
+    await user.click(screen.getByTestId("add-repo-sftp-generate-key"));
+    await user.click(within(screen.getByTestId("add-repo-sftp-port")).getByRole("spinbutton")); await user.paste("2222");
+    resolveSecond(create(SetupSftpResponseSchema, { publicKey: "k2", keyPath: "/ssh/second", error: "scan failed" }));
+    await waitFor(() => expect(screen.getByTestId("add-repo-sftp-identity")).toHaveValue("/ssh/second"));
+    expect(warningSpy).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: m.add_repo_modal_preview_json() }));
+    expect(await screen.findByText(/--option=sftp\.args='-oBatchMode=yes -i \/ssh\/second -p 2222'/)).toBeInTheDocument();
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
+    try {
+      await user.click(screen.getByRole("button", { name: m.settings_modal_copy() }));
+      await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    } finally { Object.defineProperty(navigator, "clipboard", { value: origClipboard, configurable: true }); }
+    await user.click(screen.getByRole("combobox", { name: m.add_repo_modal_field_engine() }));
+    await user.click(await screen.findByRole("option", { name: /Rustic \(Experimental\)/i }));
+    expect((await screen.findByText(/"engine": "ENGINE_RUSTIC"/)).textContent).not.toContain("sftp.args");
+  });
+
+  it("hides Retention without forgetPolicy, clamps percentages, and rejects leading-whitespace env vars", async () => {
+    const legacy = makeRepo({ id: "legacy", uri: "/tmp/l", password: "s", prunePolicy: { maxUnusedPercent: 10 }, checkPolicy: { mode: { case: "readDataSubsetPercent", value: 25 } } });
+    vi.mocked(backrestService.addRepo).mockResolvedValue(makeConfig({ repos: [legacy] }));
+    const errorSpy = vi.spyOn(alerts, "error");
+    const { user } = renderWithProviders(<AddRepoModal template={legacy} />, { config: makeConfig({ repos: [legacy] }) });
+    await screen.findByDisplayValue("legacy");
+    expect(screen.queryByText(m.add_repo_modal_retention_policy_label())).not.toBeInTheDocument();
+    const envGroup = screen.getByTestId("add-repo-env");
+    await user.click(within(envGroup).getByRole("button", { name: m.add_plan_modal_field_add() }));
+    const envInput = within(envGroup).getByTestId("add-repo-env-input");
+    await user.click(envInput); await user.paste(" FOO=bar");
+    await user.click(screen.getByTestId("add-repo-submit"));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(backrestService.addRepo).not.toHaveBeenCalled();
+    await user.clear(envInput); await user.paste("FOO=bar");
+    await user.clear(screen.getByRole("spinbutton", { name: m.add_repo_modal_field_max_unused() }));
+    const rd = screen.getByRole("spinbutton", { name: m.add_repo_modal_field_read_data() });
+    await user.clear(rd); await user.paste("150");
+    await user.click(screen.getByTestId("add-repo-submit"));
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    const repo = vi.mocked(backrestService.addRepo).mock.calls[0][0].repo!;
+    expect(repo.prunePolicy?.maxUnusedPercent).toBe(0);
+    expect(repo.checkPolicy?.mode).toEqual({ case: "readDataSubsetPercent", value: 100 });
   });
 });
 

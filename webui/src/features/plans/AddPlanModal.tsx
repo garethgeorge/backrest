@@ -34,7 +34,7 @@ import {
   FiSliders,
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { flagPattern, getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { isSubHourlyCron } from "../../lib/cronUtil";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import {
@@ -138,6 +138,7 @@ export const AddPlanModal = ({
   onSaveOverride?: (plan: Plan) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
   const capabilities = useCapabilities();
@@ -217,6 +218,7 @@ export const AddPlanModal = ({
     selectedRepo.forgetPolicy.schedule.schedule.case !== "disabled";
 
   useEffect(() => {
+    setSubmitted(false);
     setFormData(
       buildInitialPlanFormData(
         template,
@@ -264,6 +266,7 @@ export const AddPlanModal = ({
   };
 
   const handleOk = async () => {
+    setSubmitted(true);
     setConfirmLoading(true);
     try {
       if (!formData.id?.trim()) {
@@ -280,7 +283,7 @@ export const AddPlanModal = ({
       }
       if (
         formData.backup_flags &&
-        formData.backup_flags.some((f: string) => !/^\-\-?.*$/.test(f))
+        formData.backup_flags.some((f: string) => !flagPattern.test(f.trim()))
       ) {
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
@@ -296,6 +299,7 @@ export const AddPlanModal = ({
       );
 
       if (
+        !repoHasScheduledForget &&
         isSubHourly &&
         formData.retention?.policyTimeBucketed &&
         !(formData.retention.policyTimeBucketed.keepLastN > 1)
@@ -523,12 +527,13 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_repository()}
               helperText={m.add_plan_modal_field_repository_tooltip()}
               required
-              invalid={!getField(["repo"]) && confirmLoading}
+              invalid={submitted && !getField(["repo"])}
+              errorText={submitted && !getField(["repo"]) ? m.add_plan_modal_validation_repository_required() : undefined}
             >
               <SelectRoot
                 collection={repoOptions}
                 size="sm"
-                value={[getField(["repo"])]}
+                value={getField(["repo"]) ? [getField(["repo"])] : []}
                 onValueChange={(e: any) => updateField(["repo"], e.value[0])}
                 disabled={!!template}
                 width="full"
