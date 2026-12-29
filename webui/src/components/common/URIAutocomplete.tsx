@@ -28,6 +28,13 @@ export const URIAutocomplete = (props: any) => {
   // value is string
   const [items, setItems] = useState<{ label: string; value: string }[]>([]);
   const lastQueryRef = useRef<string>("");
+  // Zag.js fires onOpenChange in the same turn as onInputValueChange before
+  // React commits the updated `value` prop; track the latest value in a ref so
+  // onOpenChange doesn't re-fetch with a stale value and clobber lastQueryRef.
+  const latestValueRef = useRef<string>(value || "");
+  useEffect(() => {
+    latestValueRef.current = value || "";
+  }, [value]);
 
   // Create collection for Combobox
   const collection = useMemo(
@@ -81,6 +88,7 @@ export const URIAutocomplete = (props: any) => {
 
   const handleInputValueChange = (e: any) => {
     const val = e.inputValue;
+    latestValueRef.current = val;
     if (onChange) onChange(val);
 
     // If typing a separator, fetch immediately. Otherwise debounce.
@@ -95,7 +103,7 @@ export const URIAutocomplete = (props: any) => {
   const handleOpenChange = (e: any) => {
     if (e.open) {
       debouncedFetch.cancel();
-      doFetch(value || "");
+      doFetch(latestValueRef.current);
     }
   };
 
