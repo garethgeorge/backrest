@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"unicode/utf16"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
+
+const telegramMaxUTF16Units = 4096
 
 type telegramHandler struct{}
 
@@ -26,6 +29,7 @@ func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
+	payload = truncateByWeight(payload, telegramMaxUTF16Units, messageTruncateSuffix, utf16.RuneLen)
 
 	l := hookLogger(logger)
 

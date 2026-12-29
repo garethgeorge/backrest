@@ -451,3 +451,41 @@ func TestRunHookTaskOnErrorWithCancelledContext(t *testing.T) {
 		})
 	}
 }
+
+func TestHookErrorHelpersAndPolicy(t *testing.T) {
+	sentinel := errors.New("boom")
+	fatal, cancel, retry := &HookErrorFatal{Err: sentinel}, &HookErrorRequestCancel{Err: sentinel}, &HookErrorRetry{Err: sentinel}
+	if !errors.Is(retry, sentinel) || applyHookErrorPolicy(v1.Hook_ON_ERROR_CANCEL, fatal) != fatal || applyHookErrorPolicy(v1.Hook_ON_ERROR_FATAL, cancel) != cancel || applyHookErrorPolicy(v1.Hook_ON_ERROR_FATAL, retry) != retry {
+		t.Fatal("unexpected HookErrorRetry unwrap or halting error policy behavior")
+	}
+	var retryErr *HookErrorRetry
+	if !errors.As(applyHookErrorPolicy(v1.Hook_ON_ERROR_RETRY_EXPONENTIAL_BACKOFF, sentinel), &retryErr) ||
+		retryErr.Backoff(0) != 10*time.Second || retryErr.Backoff(1) != 10*time.Second || retryErr.Backoff(31) != time.Hour || retryErr.Backoff(100) != time.Hour {
+		t.Fatal("unexpected exponential backoff behavior")
+	}
+}
+
+type rollbackRecordingHandler struct {
+	funcHookHandler
+	gotPlanID string
+	gotFlowID int64
+	err       error
+}
+
+func (r *rollbackRecordingHandler) RollbackFlow(_ context.Context, planID string, flowID int64) error {
+	r.gotPlanID, r.gotFlowID = planID, flowID
+	return r.err
+}
+
+func TestRollbackFlow(t *testing.T) {
+	reg := types.DefaultRegistry().Clone()
+	rec := &rollbackRecordingHandler{funcHookHandler: funcHookHandler{name: "fake-rollback", actionType: reflect.TypeOf(&v1.Hook_ActionDocker{})}}
+	reg.RegisterHandler(rec)
+	if err := RollbackFlow(context.Background(), reg, "plan-a", 77); err != nil || rec.gotPlanID != "plan-a" || rec.gotFlowID != 77 {
+		t.Fatalf("RollbackFlow err=%v got=(%q,%d)", err, rec.gotPlanID, rec.gotFlowID)
+	}
+	rec.err = errors.New("restore failed")
+	if err := RollbackFlow(context.Background(), reg, "plan-a", 77); !errors.Is(err, rec.err) {
+		t.Fatalf("RollbackFlow err=%v, want %v", err, rec.err)
+	}
+}

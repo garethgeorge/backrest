@@ -35,7 +35,7 @@ func (slackHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{},
 	l := hookLogger(logger)
 
 	var requestBytes []byte
-	if json.Valid([]byte(payload)) {
+	if isJSONObject(payload) {
 		l.Sugar().Infof("Sending advanced slack message to %s", redactedURL)
 		l.Sugar().Debugf("Sending advanced slack message: %s", payload)
 		requestBytes = []byte(payload)
@@ -57,6 +57,11 @@ func (slackHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{},
 
 	l.Debug("Slack response", zap.String("body", body))
 	return nil
+}
+
+func isJSONObject(s string) bool {
+	var obj map[string]any
+	return json.Unmarshal([]byte(s), &obj) == nil && obj != nil
 }
 
 func (slackHandler) ActionType() reflect.Type {
