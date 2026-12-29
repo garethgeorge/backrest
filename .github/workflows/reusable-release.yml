@@ -28,21 +28,31 @@ on:
         required: false
 
 jobs:
-  goreleaser:
-    needs: [macos-bundle]
-    permissions:
-      contents: write
-      packages: write
+  validate:
+    name: Validate release ref
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Validate release tag format
-        if: ${{ !inputs.snapshot && startsWith(github.ref, 'refs/tags/') }}
+        if: ${{ !inputs.snapshot }}
         run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Non-snapshot release must run on a refs/tags/v* tag (got '${GITHUB_REF}'). Use release-preview.yml for branch snapshot builds."
+            exit 1
+          fi
           if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
             echo "::error::Tag '${GITHUB_REF_NAME}' must match vX.Y.Z or vX.Y.Z-beta.N (e.g. v1.15.0 or v1.15.0-beta.1)."
             exit 1
           fi
 
+  goreleaser:
+    needs: [validate, macos-bundle]
+    permissions:
+      contents: write
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -154,47 +164,58 @@ jobs:
       - name: Download restic
         shell: powershell
         run: |
-           # Get the latest release from GitHub API
-           $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/restic/restic/releases/latest"
-           $tag = $latest.tag_name
-           if ($tag.StartsWith("v")) {
-             $tag = $tag.Substring(1)
-           }
-           Write-Host "Latest restic version: $tag"
+          $ErrorActionPreference = 'Stop'
+          $content = Get-Content -Raw "internal/resticinstaller/resticinstaller.go"
+          if ($content -notmatch 'RequiredResticVersion\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw "Failed to parse RequiredResticVersion from internal/resticinstaller/resticinstaller.go"
+          }
+          $tag = $Matches[1]
+          Write-Host "Pinned restic version: $tag"
 
-           # Function to download and unzip
-           function Download-Restic {
-               param (
-                   [string]$arch,
-                   [string]$resticArch
-               )
-               $url = "https://github.com/restic/restic/releases/download/v$tag/restic_${tag}_windows_${resticArch}.zip"
-               $output = "restic_${tag}_windows_${resticArch}.zip"
-               
-               Write-Host "Downloading $url..."
-               try {
-                   Invoke-WebRequest -Uri $url -OutFile $output
-                   Expand-Archive $output -DestinationPath . -Force
-                   
-                   # Find the extracted exe (it might be in a subdir or just in root of zip)
-                   $extracted = Get-ChildItem -Recurse -Filter "restic*.exe" | Where-Object { $_.FullName -like "*${tag}_windows_${resticArch}*" } | Select-Object -First 1
-                   
-                   if ($extracted) {
-                       Move-Item $extracted.FullName -Destination "restic_${arch}.exe" -Force
-                       Write-Host "Successfully prepared restic_${arch}.exe"
-                   } else {
-                       Write-Error "Could not find extracted executable for $arch"
-                   }
-               } catch {
-                   Write-Warning "Failed to download or extract for ${arch}: $_"
-               }
-           }
+          $sumsUrl = "https://github.com/restic/restic/releases/download/v$tag/SHA256SUMS"
+          Write-Host "Downloading $sumsUrl..."
+          Invoke-WebRequest -Uri $sumsUrl -OutFile "SHA256SUMS"
+          $sumsLines = Get-Content "SHA256SUMS"
 
-           Download-Restic -arch "x86_64" -resticArch "amd64"
+          function Download-Restic {
+            param (
+              [string]$arch,
+              [string]$resticArch
+            )
+            $fileName = "restic_${tag}_windows_${resticArch}.zip"
+            $url = "https://github.com/restic/restic/releases/download/v$tag/$fileName"
+            $escapedFile = [regex]::Escape($fileName)
+            $pattern = '^([0-9a-fA-F]{64})\s+\*?' + $escapedFile + '$'
+            $matchLine = $sumsLines | Where-Object { $_ -match $pattern } | Select-Object -First 1
+            if (-not $matchLine) {
+              throw "Could not find SHA256SUMS entry for $fileName"
+            }
+            $expectedHash = ($matchLine -split '\s+')[0].ToLowerInvariant()
+
+            Write-Host "Downloading $url..."
+            Invoke-WebRequest -Uri $url -OutFile $fileName
+            $actualHash = (Get-FileHash -Path $fileName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "SHA256 mismatch for ${fileName}: expected $expectedHash, got $actualHash"
+            }
+
+            Expand-Archive $fileName -DestinationPath . -Force
+
+            # Find the extracted exe (it might be in a subdir or just in root of zip)
+            $extracted = Get-ChildItem -Recurse -Filter "restic*.exe" | Where-Object { $_.FullName -like "*${tag}_windows_${resticArch}*" } | Select-Object -First 1
+            if (-not $extracted) {
+              throw "Could not find extracted executable for $arch"
+            }
+            Move-Item $extracted.FullName -Destination "restic_${arch}.exe" -Force
+            Write-Host "Successfully prepared restic_${arch}.exe"
+          }
+
+          Download-Restic -arch "x86_64" -resticArch "amd64"
 
       - name: Unzip artifacts and compile Inno Setup installers
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME.Substring(1)
           } else {
@@ -208,6 +229,9 @@ jobs:
             cp build\windows\* $src
             cp "restic_${arch}.exe" "${src}\restic.exe"
             & "c:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DArch=$arch" "/DBackrestVersion=$version" "/DNumericVersion=$numericVersion" "${src}\installer.iss"
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC.exe failed for $arch with exit code $LASTEXITCODE"
+            }
             cp "$src\Output\*" windows_installers
           }
 
@@ -236,7 +260,10 @@ jobs:
 
   macos-bundle:
     name: macOS app bundle (${{ matrix.goarch }})
+    needs: [validate]
     runs-on: macos-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
         goarch: [amd64, arm64]
