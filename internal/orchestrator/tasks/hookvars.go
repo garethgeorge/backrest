@@ -9,6 +9,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
@@ -133,7 +134,7 @@ func (v HookVars) FormatSizeBytes(val any) string {
 }
 
 func (v HookVars) IsError(cond v1.Hook_Condition) bool {
-	return cond == v1.Hook_CONDITION_ANY_ERROR || cond == v1.Hook_CONDITION_SNAPSHOT_ERROR
+	return protoutil.IsErrorCondition(cond)
 }
 
 func (v HookVars) ShellEscape(s string) string {

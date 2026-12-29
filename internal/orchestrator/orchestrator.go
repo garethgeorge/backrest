@@ -330,7 +330,7 @@ func (o *Orchestrator) migrateRepoOpGUIDs(instanceID string, changes []repoGUIDC
 		migratedCount := 0
 		q := oplog.Query{}.SetInstanceID(instanceID).SetRepoID(ch.repoID)
 		if err := o.OpLog.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
-			if op.RepoGuid == ch.newGUID {
+			if op.RepoGuid != ch.oldGUID && !(op.RepoGuid == "" && op.GetOperationInitialize() != nil) {
 				return nil, nil
 			}
 			op.RepoGuid = ch.newGUID
@@ -516,7 +516,7 @@ func (o *Orchestrator) applyConfigLocked(fullCfg *v1.Config, resetClock bool, sk
 			prev := config.FindRepo(prevCfg, r.Id)
 			if prev == nil {
 				newlyActive = append(newlyActive, r)
-			} else if prev.Guid != "" && prev.Guid != r.Guid {
+			} else if prev.Guid != "" && prev.Guid != r.Guid && config.IsLegacyPlaceholderGUID(prev) {
 				guidChanged = append(guidChanged, repoGUIDChange{
 					repoID:  r.Id,
 					oldGUID: prev.Guid,
@@ -629,6 +629,9 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	o.mu.Unlock()
 	defer o.shutdownQueue(ctx)
 
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
 	// Buffer notifications emitted while applying an earlier config change so
 	// they are not dropped.
 	configCh := o.configMgr.OnChange.SubscribeWithCapacity(1)
@@ -637,8 +640,8 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		zap.S().Errorf("orchestrator failed to refresh config on run: %v", err)
 	}
 
-	go o.watchConfigChanges(ctx, configCh)
-	go o.watchForClockJumps(ctx)
+	wg.Go(func() { o.watchConfigChanges(ctx, configCh) })
+	wg.Go(func() { o.watchForClockJumps(ctx) })
 
 	o.runLoop(ctx)
 }
@@ -648,7 +651,10 @@ func (o *Orchestrator) watchConfigChanges(ctx context.Context, configCh <-chan s
 		select {
 		case <-ctx.Done():
 			return
-		case <-configCh:
+		case _, ok := <-configCh:
+			if !ok {
+				return
+			}
 			if err := o.RefreshConfig(); err != nil {
 				zap.S().Errorf("orchestrator failed to apply config: %v", err)
 			}

@@ -160,7 +160,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 	var updateOps []*v1.Operation
 	curTime := time.Now().UnixMilli()
 
-	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid int
+	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid, deletedBySystemCancelled int
 	deletedByType := make(map[string]int)
 	counts := make(map[groupByKey]int)
 	recordDelete := func(op *v1.Operation, counter *int) {
@@ -179,6 +179,26 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 				recordDelete(op, &deletedByUnknownPeerKeyid)
 				return nil
 			}
+		}
+
+		// Never delete active or scheduled operations, and do not count them
+		// toward keepMin/keepMax retention budgets.
+		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_INPROGRESS {
+			return nil
+		}
+
+		// System-cancelled operations are transient (hidden in the UI and scrubbed
+		// on restart); never count them toward keepMin/keepMax, and delete them
+		// directly once past a 1h grace window.
+		if op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+			opTime := op.UnixTimeStartMs
+			if op.UnixTimeEndMs > 0 {
+				opTime = op.UnixTimeEndMs
+			}
+			if curTime-opTime > time.Hour.Milliseconds() {
+				recordDelete(op, &deletedBySystemCancelled)
+			}
+			return nil
 		}
 
 		forgot, hasSnapshot := snapshotForgottenForFlow[op.FlowId]
@@ -265,6 +285,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		zap.Int("removed_by_age", deletedByMaxAge),
 		zap.Int("removed_by_limit", deletedByMaxCount),
 		zap.Int("removed_by_snapshot_forgotten", deletedByForgottenSnapshot),
+		zap.Int("removed_by_system_cancelled", deletedBySystemCancelled),
 		zap.Any("removed_by_type", deletedByType),
 		zap.Any("removed_by_unknown_peer_keyid", deletedByUnknownPeerKeyid))
 

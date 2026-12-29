@@ -46,7 +46,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			}
 
 			tags := []string{repo.TagForPlan(t.PlanID())}
-			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID()); err != nil {
+			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID(), runner.Config().GetInstance()); err != nil {
 				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("check legacy compat mode: %w", err), v1.Hook_CONDITION_FORGET_ERROR)
 			} else if !compat {
 				tags = append(tags, repo.TagForInstance(runner.Config().Instance))
@@ -102,9 +102,12 @@ func (t *ScheduledForgetTask) Next(now time.Time, sctx ScheduleContext) (Schedul
 	runAt, err := resolveRepoTaskSchedule(sctx, repoTaskScheduleSpec{
 		repoID:         t.RepoID(),
 		taskLabel:      "scheduled forget",
-		instanceScoped: false,
-		matchOp:        func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationForget); return ok },
-		getSchedule:    func(r *v1.Repo) *v1.Schedule { return r.GetForgetPolicy().GetSchedule() },
+		instanceScoped: true,
+		matchOp: func(op *v1.Operation) bool {
+			_, ok := op.Op.(*v1.Operation_OperationForget)
+			return ok && op.PlanId == PlanForSystemTasks
+		},
+		getSchedule: func(r *v1.Repo) *v1.Schedule { return r.GetForgetPolicy().GetSchedule() },
 	}, now)
 	if err != nil || runAt.IsZero() {
 		return NeverScheduledTask, err
@@ -233,8 +236,8 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 }
 
 // UseLegacyCompatMode checks if there are any snapshots that were created without a `created-by` tag still exist in the repo.
-// The property is overridden if mixed `created-by` tag values are found.
-func UseLegacyCompatMode(l *zap.Logger, taskRunner TaskRunner, repoGUID, planID string) (bool, error) {
+// The property is overridden if snapshots from another instance ID are found.
+func UseLegacyCompatMode(l *zap.Logger, taskRunner TaskRunner, repoGUID, planID, currentInstanceID string) (bool, error) {
 	instanceIDs := make(map[string]struct{})
 	if err := taskRunner.QueryOperations(oplog.Query{}.SetRepoGUID(repoGUID).SetPlanID(planID).SetReversed(true), func(op *v1.Operation) error {
 		if snapshotOp, ok := op.Op.(*v1.Operation_OperationIndexSnapshot); ok && !snapshotOp.OperationIndexSnapshot.GetForgot() {
@@ -249,9 +252,11 @@ func UseLegacyCompatMode(l *zap.Logger, taskRunner TaskRunner, repoGUID, planID 
 		return false, nil
 	}
 	delete(instanceIDs, "")
-	if len(instanceIDs) > 1 {
-		l.Sugar().Warn("found mixed instance IDs in indexed snapshots, overriding legacy forget behavior to include instance ID tags. This may result in unexpected behavior -- please inspect the tags on your snapshots.")
-		return false, nil
+	for id := range instanceIDs {
+		if id != currentInstanceID {
+			l.Sugar().Warn("found mixed instance IDs in indexed snapshots, overriding legacy forget behavior to include instance ID tags. This may result in unexpected behavior -- please inspect the tags on your snapshots.")
+			return false, nil
+		}
 	}
 	l.Sugar().Warn("found legacy snapshots without instance ID, recommending legacy forget behavior.")
 	return true, nil

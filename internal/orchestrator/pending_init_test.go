@@ -965,13 +965,13 @@ exit 1
 			return nil
 		})
 
-		// Stale op must NOT be STATUS_SUCCESS and no op may have wrongGUID.
+		// Stale op must be STATUS_SYSTEM_CANCELLED and no op may have wrongGUID.
 		staleOp, err := opLog.Get(staleOpID)
 		if err != nil {
 			t.Fatalf("opLog.Get(staleOpID): %v", err)
 		}
-		if staleOp.Status == v1.OperationStatus_STATUS_SUCCESS {
-			t.Fatalf("expected stale init op NOT to succeed, got STATUS_SUCCESS (guid=%q)", staleOp.RepoGuid)
+		if staleOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+			t.Fatalf("expected stale init op to be STATUS_SYSTEM_CANCELLED, got %v (guid=%q)", staleOp.Status, staleOp.RepoGuid)
 		}
 		if err := opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
 			if op.RepoGuid == wrongGUID {
@@ -1058,8 +1058,8 @@ exit 0
 			if op.Status == v1.OperationStatus_STATUS_INPROGRESS || op.Status == v1.OperationStatus_STATUS_PENDING {
 				return errors.New("waiting for stale op to finish")
 			}
-			if op.Status == v1.OperationStatus_STATUS_SUCCESS {
-				t.Fatalf("expected deleted-repo init op NOT to be STATUS_SUCCESS")
+			if op.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+				t.Fatalf("expected deleted-repo init op to be STATUS_SYSTEM_CANCELLED, got %v", op.Status)
 			}
 			if op.RepoGuid != "" {
 				t.Fatalf("expected empty RepoGuid on cancelled deleted-repo init op, got %q", op.RepoGuid)
