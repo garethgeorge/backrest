@@ -2,6 +2,7 @@ package restic
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,8 +119,8 @@ type BackupProgressEntry struct {
 	Action string `json:"action"`
 
 	// Exit error fields
-	ExitError string `json:"exit_error"`
-	Message   string `json:"message"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 var validBackupMessageTypes = map[string]struct{}{
@@ -143,11 +144,18 @@ func (b *BackupProgressEntry) Validate() error {
 	return nil
 }
 
-func (b *BackupProgressEntry) IsFatalError() error {
-	if b.MessageType == "exit_error" {
-		return errors.New(b.Message)
+func exitErrorFromEntry(messageType string, code int, msg string) error {
+	if messageType != "exit_error" {
+		return nil
 	}
-	return nil
+	if msg == "" {
+		msg = fmt.Sprintf("restic exited with code %d", code)
+	}
+	return &ErrorWithOutput{Err: errors.New(msg), Code: code}
+}
+
+func (b *BackupProgressEntry) IsFatalError() error {
+	return exitErrorFromEntry(b.MessageType, b.Code, b.Message)
 }
 
 func (b *BackupProgressEntry) IsSummary() bool {
@@ -167,8 +175,8 @@ type RestoreProgressEntry struct {
 	Action string `json:"action"`
 
 	// Exit error fields
-	ExitError string `json:"exit_error"`
-	Message   string `json:"message"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 var validRestoreMessageTypes = map[string]struct{}{
@@ -185,10 +193,7 @@ func (e *RestoreProgressEntry) Validate() error {
 	return nil
 }
 func (e *RestoreProgressEntry) IsFatalError() error {
-	if e.MessageType == "exit_error" {
-		return errors.New(e.Message)
-	}
-	return nil
+	return exitErrorFromEntry(e.MessageType, e.Code, e.Message)
 }
 
 func (r *RestoreProgressEntry) IsSummary() bool {
@@ -221,7 +226,7 @@ func processProgressOutput[T ProgressEntryValidator](
 
 	scanner := NewLineScanner(output)
 
-	nonJSONOutput := &errorMessageCollector{}
+	nonJSONOutput := &ErrorMessageCollector{}
 	var captureNonJSON io.Writer = nonJSONOutput
 	if logger != nil {
 		captureNonJSON = io.MultiWriter(nonJSONOutput, logger)
@@ -232,9 +237,15 @@ func processProgressOutput[T ProgressEntryValidator](
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		var event T
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			captureNonJSON.Write(line)
+			captureNonJSON.Write([]byte("\n"))
+			continue
+		}
 
-		if err := json.Unmarshal(line, &event); err != nil {
+		var event T
+		if err := json.Unmarshal(trimmed, &event); err != nil {
 			captureNonJSON.Write(line)
 			captureNonJSON.Write([]byte("\n"))
 			continue
@@ -309,14 +320,20 @@ func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
 	}
 
 	var snapshot *Snapshot
-	if err := json.Unmarshal(scanner.Bytes(), &snapshot); err != nil {
+	if err := json.Unmarshal(scanner.Bytes(), &snapshot); err != nil || snapshot == nil {
+		if err == nil {
+			err = errors.New("expected snapshot object, got null")
+		}
 		return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 	}
 
 	var entries []*LsEntry
 	for scanner.Scan() {
 		var entry *LsEntry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil || entry == nil {
+			if err == nil {
+				err = errors.New("expected ls entry object, got null")
+			}
 			return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 		}
 		entries = append(entries, entry)

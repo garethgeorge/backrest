@@ -157,51 +157,56 @@ func (r *Repo) handleOutput(cmd *exec.Cmd, opts ...func(cmd *exec.Cmd, opts *out
 // executeWithJSONOutput runs a command and parses its JSON output
 func (r *Repo) executeWithJSONOutput(ctx context.Context, args []string, result interface{}, opts ...GenericOption) error {
 	// Create a pipe
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	stdoutOutput := bytes.NewBuffer(nil)
 
 	// Run the command
 	cmd := r.commandWithContext(ctx, args, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(stdoutOutput), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdErrTo(&errorCollector), withStdOutTo(stdoutOutput), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
+		errorCollector.Fallback(stdoutOutput.Bytes())
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
 
 	stdOutBytes := stdoutOutput.Bytes()
 
-	parsedOutput, skippedWarnings, err := parseJSONSkippingWarnings(stdOutBytes, result)
+	_, skippedWarnings, err := ParseJSONSkippingWarnings(stdOutBytes, result)
 	if err == nil {
-		if skippedWarnings {
-			zap.S().Warnf("Command %v output may have contained a skipped warning from restic that was not valid JSON: %s", args, string(parsedOutput))
+		if len(skippedWarnings) > 0 {
+			warning := string(skippedWarnings)
+			if len(warning) > outputBufferLimit {
+				warning = warning[:outputBufferLimit] + "..."
+			}
+			zap.S().Warnf("Command %v output may have contained a skipped warning from restic that was not valid JSON: %s", args, warning)
 		}
 		return nil
 	}
 
+	errorCollector.Fallback(stdOutBytes)
 	return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 }
 
-func parseJSONSkippingWarnings(stdOutBytes []byte, result interface{}) ([]byte, bool, error) {
+func ParseJSONSkippingWarnings(stdOutBytes []byte, result interface{}) ([]byte, []byte, error) {
 	firstErr := json.Unmarshal(stdOutBytes, result)
 	if firstErr == nil {
-		return stdOutBytes, false, nil
+		return stdOutBytes, nil, nil
 	}
 
 	trimmed := bytes.TrimRightFunc(stdOutBytes, unicode.IsSpace)
-	skipped := false
-	for len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, result); err == nil {
-			return trimmed, skipped, nil
+	offset := 0
+	for offset < len(trimmed) {
+		if err := json.Unmarshal(trimmed[offset:], result); err == nil {
+			return trimmed[offset:], bytes.TrimSpace(trimmed[:offset]), nil
 		}
 
-		newlineIdx := bytes.IndexByte(trimmed, '\n')
+		newlineIdx := bytes.IndexByte(trimmed[offset:], '\n')
 		if newlineIdx == -1 {
 			break
 		}
-		trimmed = trimmed[newlineIdx+1:]
-		skipped = true
+		offset += newlineIdx + 1
 	}
 
-	return nil, skipped, firstErr
+	return nil, nil, firstErr
 }
 
 // Exists checks if the repository exists.
@@ -218,19 +223,21 @@ func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
 	}
 
 	output := bytes.NewBuffer(nil)
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"cat", "config"}, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdErrTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 10 {
 			err = ErrRepoNotFound
 		}
+		errorCollector.Fallback(output.Bytes())
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
 
 	var cfg RepoConfig
-	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+	if _, _, err := ParseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+		errorCollector.Fallback(output.Bytes())
 		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 	}
 
@@ -292,7 +299,7 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 	}
 
 	var cfg RepoConfig
-	if _, _, err := parseJSONSkippingWarnings(stdoutBuf.Bytes(), &cfg); err != nil {
+	if _, _, err := ParseJSONSkippingWarnings(stdoutBuf.Bytes(), &cfg); err != nil {
 		r.existsCached = false
 		if out := strings.TrimSpace(combined); out != "" {
 			return newCmdError(cmd, &ErrorWithOutput{
@@ -325,7 +332,7 @@ func (r *Repo) Config(ctx context.Context, opts ...GenericOption) (RepoConfig, e
 func handleResticExitError(err error, failureErr error) error {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		if exitErr.ExitCode() == 3 {
+		if exitErr.ExitCode() == 3 && errors.Is(failureErr, ErrBackupFailed) {
 			return ErrPartialBackup
 		}
 		return fmt.Errorf("exit code %d: %w", exitErr.ExitCode(), failureErr)
@@ -358,10 +365,12 @@ func runCommandWithProgress[T ProgressEntryValidator](ctx context.Context, r *Re
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer reader.Close()
 		result, err := processProgressOutput[T](reader, logger, callback)
 		summary = result
 		if err != nil {
 			readErr = fmt.Errorf("output processing: %w", err)
+			cancel()
 		}
 	}()
 
@@ -408,6 +417,9 @@ func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*Snapsho
 	}
 
 	for _, snapshot := range snapshots {
+		if snapshot == nil {
+			return nil, fmt.Errorf("invalid snapshot: unexpected null entry")
+		}
 		if err := snapshot.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid snapshot: %w", err)
 		}
@@ -451,7 +463,7 @@ func (r *Repo) Forget(ctx context.Context, policy *RetentionPolicy, opts ...Gene
 func (r *Repo) ForgetSnapshot(ctx context.Context, snapshotId string, opts ...GenericOption) error {
 	args := []string{"forget", "--json", snapshotId}
 	cmd := r.commandWithContext(ctx, args, opts...)
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
@@ -471,7 +483,7 @@ func (r *Repo) Dump(ctx context.Context, snapshotID string, file string, dumpOut
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 
 	// Dump writes binary output to stdout, we should only ever capture and print stderr
 	r.handleOutput(cmd, withStdOutTo(dumpOutput), withStdErrTo(logWriter), withStdErrTo(&errorCollector))
@@ -493,9 +505,11 @@ func (r *Repo) Check(ctx context.Context, checkOutput io.Writer, opts ...Generic
 // runSimpleCommand executes a command with optional output capture
 func (r *Repo) runSimpleCommand(ctx context.Context, args []string, outputWriter io.Writer, opts ...GenericOption) error {
 	cmd := r.commandWithContext(ctx, args, opts...)
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	if outputWriter != nil {
 		r.handleOutput(cmd, withStdOutTo(outputWriter), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	} else {
+		r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	}
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
@@ -510,22 +524,24 @@ func (r *Repo) ListDirectory(ctx context.Context, snapshot string, path string, 
 	}
 
 	cmd := r.commandWithContext(ctx, []string{"ls", "--json", snapshot, path}, opts...)
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	output := bytes.NewBuffer(nil)
-	r.handleOutput(cmd, withStdOutTo(output), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdOutTo(output), withStdErrTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
+		errorCollector.Fallback(output.Bytes())
 		return nil, nil, errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("error running command: %w", err))
 	}
 
-	snap, entries, err := readLs(output)
+	snap, entries, err := readLs(bytes.NewReader(output.Bytes()))
 	if err != nil {
+		errorCollector.Fallback(output.Bytes())
 		return nil, nil, errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("error parsing JSON: %w", err))
 	}
 	return snap, entries, nil
 }
 
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"unlock"}, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -549,7 +565,7 @@ func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string,
 	args = append(args, "--add", strings.Join(tags, ","))
 	args = append(args, snapshotIDs...)
 
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, args, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -687,7 +703,7 @@ var EnvToPropagate = []string{
 func WithPropagatedEnvVars(extras ...string) GenericOption {
 	var extension []string
 
-	for _, env := range EnvToPropagate {
+	for _, env := range slices.Concat(EnvToPropagate, extras) {
 		if val, ok := os.LookupEnv(env); ok {
 			extension = append(extension, env+"="+val)
 		}

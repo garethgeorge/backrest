@@ -106,14 +106,26 @@ func (w *SizeTrackingWriter) Size() uint64 {
 type SizeLimitedWriter struct {
 	SizeTrackingWriter
 	Limit uint64
+	mu    sync.Mutex
 }
 
 var _ io.Writer = &SizeLimitedWriter{}
 
 func (w *SizeLimitedWriter) Write(p []byte) (n int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	size := w.Size()
-	if size+uint64(len(p)) > w.Limit {
-		p = p[:w.Limit-size]
+	if size >= w.Limit {
+		if len(p) == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("size limit exceeded: %d bytes written, limit is %d bytes", size, w.Limit)
+	}
+
+	remaining := w.Limit - size
+	if uint64(len(p)) > remaining {
+		p = p[:remaining]
 		err = fmt.Errorf("size limit exceeded: %d bytes written, limit is %d bytes", size, w.Limit)
 	}
 

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 
 	"github.com/garethgeorge/backrest/internal/env"
@@ -39,9 +38,15 @@ func findHelper() (string, error) {
 		}
 	}
 
-	// Windows specific logic: look for restic.exe adjacent to the executable.
-	// We use os.Args[0] to determine the location of the running binary.
-	resticInstallPath, _ := filepath.Abs(path.Join(path.Dir(os.Args[0]), "restic.exe"))
+	// Windows specific logic: look for restic.exe adjacent to the running executable.
+	execPath, err := os.Executable()
+	if err != nil {
+		execPath = os.Args[0]
+	}
+	resticInstallPath := filepath.Join(filepath.Dir(execPath), "restic.exe")
+	if absPath, err := filepath.Abs(resticInstallPath); err == nil {
+		resticInstallPath = absPath
+	}
 	if _, err := os.Stat(resticInstallPath); err == nil {
 		// Found it. Check version but don't fail, just warn.
 		if err := assertResticVersion(resticInstallPath, false /* strict */); err != nil {
