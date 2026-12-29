@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -98,8 +97,7 @@ func runOSCommand(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		ctx = context.Background()
 	}
 	execCmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	platformutil.SetPlatformOptions(execCmd)
-	execCmd.WaitDelay = 5 * time.Second
+	platformutil.SetPlatformOptionsKillGroup(execCmd)
 	execCmd.Stdin = stdin
 	execCmd.Stderr = stderr
 	execCmd.Stdout = stdout
@@ -228,6 +226,10 @@ func preparePowerShellArgs(shell []string, psIdx int) ([]string, bool) {
 			return shell, false
 		case "executionpolicy", "ep":
 			hasExecutionPolicy = true
+			fallthrough
+		case "windowstyle", "w", "outputformat", "of", "o", "inputformat", "if", "i",
+			"workingdirectory", "wd", "configurationname", "config", "settingsfile",
+			"version", "v", "psconsolefile", "custompipename":
 			out = append(out, arg)
 			if !hasColon && i+1 < len(args) {
 				i++

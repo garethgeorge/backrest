@@ -284,13 +284,20 @@ func TestOrchestratorLookupsScrubAndRuntimeEvents(t *testing.T) {
 }
 
 type testHookHandler struct {
-	fn func(ctx context.Context, h *v1.Hook) error
+	fn         func(ctx context.Context, h *v1.Hook) error
+	rollbackFn func(ctx context.Context, planID string, flowID int64) error
 }
 
 func (h *testHookHandler) Name() string             { return "test" }
 func (h *testHookHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
 func (h *testHookHandler) Execute(ctx context.Context, hk *v1.Hook, _ interface{}, _ *zap.Logger, _ v1.Hook_Condition) error {
 	return h.fn(ctx, hk)
+}
+func (h *testHookHandler) RollbackFlow(ctx context.Context, planID string, flowID int64) error {
+	if h.rollbackFn != nil {
+		return h.rollbackFn(ctx, planID, flowID)
+	}
+	return nil
 }
 
 func TestExecuteHooksCancellation(t *testing.T) {
@@ -591,6 +598,32 @@ func TestExecuteHooksCancellation(t *testing.T) {
 		runner := newTaskRunnerImpl(bare, tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true), nil)
 		if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_ERROR}, tasks.HookVars{}); err == nil {
 			t.Fatal("expected error from ExecuteHooks when config is nil")
+		}
+	})
+
+	t.Run("mid-SNAPSHOT_START failure triggers RollbackFlow", func(t *testing.T) {
+		t.Parallel()
+		var calls, rollbacks atomic.Int32
+		var gotPlan string
+		var gotFlow int64
+		hooks := makeStartHooks(v1.Hook_ON_ERROR_FATAL)
+		hooks[1].OnError = v1.Hook_ON_ERROR_FATAL
+		orch, _, repo1, plan1 := newHookOrch(t, hooks, nil)
+		orch.hookRegistry.RegisterHandler(&testHookHandler{
+			fn: func(context.Context, *v1.Hook) error {
+				if calls.Add(1) == 2 {
+					return errors.New("boom")
+				}
+				return nil
+			},
+			rollbackFn: func(_ context.Context, p string, f int64) error { gotPlan, gotFlow = p, f; rollbacks.Add(1); return nil },
+		})
+		runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 20, FlowId: 99})
+		if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, tasks.HookVars{}); err == nil {
+			t.Fatal("expected error from failing start hook")
+		}
+		if calls.Load() != 2 || rollbacks.Load() != 1 || gotPlan != plan1.Id || gotFlow != 99 {
+			t.Fatalf("got (%d,%d,%q,%d), want (2,1,%q,99)", calls.Load(), rollbacks.Load(), gotPlan, gotFlow, plan1.Id)
 		}
 	})
 }

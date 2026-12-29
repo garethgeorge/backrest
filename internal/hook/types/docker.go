@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,10 +37,22 @@ type dockerFlowKey struct {
 	flowID int64
 }
 
+type dockerFlowRef struct {
+	ref    string
+	target string
+}
+
 type dockerFlowState struct {
-	stopped   []string
-	paused    []string
+	stopped   []dockerFlowRef
+	paused    []dockerFlowRef
 	updatedAt time.Time
+}
+
+func (s *dockerFlowState) refs(stopped bool) *[]dockerFlowRef {
+	if stopped {
+		return &s.stopped
+	}
+	return &s.paused
 }
 
 const dockerFlowStateTTL = 24 * time.Hour
@@ -52,6 +65,8 @@ type dockerHandler struct {
 	flowMu sync.Mutex
 	flows  map[dockerFlowKey]*dockerFlowState
 }
+
+var _ FlowRollbackHandler = (*dockerHandler)(nil)
 
 // NewDockerHandler creates an isolated Docker hook handler using the given client
 // (or a lazy env-configured client when client is nil).
@@ -89,6 +104,20 @@ func (h *dockerHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionDocker{})
 }
 
+func dockerHookLogger(ctx context.Context, logger *zap.Logger, planID string, flowID int64) (string, func(string, ...any)) {
+	if planID == "" {
+		planID = "_unknown_"
+	}
+	logWriter, l := logging.WriterFromContext(ctx), hookLogger(logger)
+	return planID, func(format string, args ...any) {
+		msg := fmt.Sprintf("[docker-hook] "+format, args...)
+		if logWriter != nil {
+			_, _ = fmt.Fprintln(logWriter, msg)
+		}
+		l.Info(msg, zap.String("plan", planID), zap.Int64("flow_id", flowID))
+	}
+}
+
 func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	d := hook.GetActionDocker()
 	if d == nil {
@@ -99,40 +128,68 @@ func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interfa
 	}
 
 	plan := extractPlanFromVars(vars)
-	planID := plan.GetId()
-	if planID == "" {
-		planID = "_unknown_"
-	}
-	key := dockerFlowKey{
-		planID: planID,
-		flowID: FlowIDFromContext(ctx),
-	}
-
-	logWriter := logging.WriterFromContext(ctx)
-	logger = hookLogger(logger)
-	logf := func(format string, args ...any) {
-		msg := fmt.Sprintf("[docker-hook] "+format, args...)
-		if logWriter != nil {
-			_, _ = fmt.Fprintln(logWriter, msg)
-		}
-		logger.Info(msg, zap.String("plan", planID), zap.Int64("flow_id", key.flowID))
-	}
-
+	flowID := FlowIDFromContext(ctx)
+	planID, logf := dockerHookLogger(ctx, logger, plan.GetId(), flowID)
+	key := dockerFlowKey{planID: planID, flowID: flowID}
 	client := h.getClient()
 	targets := resolveDockerHookTargets(d, plan)
 
 	switch d.Action {
-	case v1.Hook_Docker_ACTION_STOP:
-		return h.executeStop(ctx, client, d, key, targets, logf)
-	case v1.Hook_Docker_ACTION_START:
-		return h.executeStart(ctx, client, d, key, targets, logf)
-	case v1.Hook_Docker_ACTION_PAUSE:
-		return h.executePause(ctx, client, key, targets, logf)
-	case v1.Hook_Docker_ACTION_UNPAUSE:
-		return h.executeUnpause(ctx, client, d, key, targets, logf)
+	case v1.Hook_Docker_ACTION_STOP, v1.Hook_Docker_ACTION_PAUSE:
+		return h.executeQuiesce(ctx, client, d, key, d.Action == v1.Hook_Docker_ACTION_STOP, targets, logf)
+	case v1.Hook_Docker_ACTION_START, v1.Hook_Docker_ACTION_UNPAUSE:
+		return h.restoreAffected(ctx, client, d, key, d.Action == v1.Hook_Docker_ACTION_START, targets, logf)
 	default:
 		return fmt.Errorf("unsupported docker hook action %v", d.Action)
 	}
+}
+
+// RollbackFlow restores containers recorded as stopped or paused for {planID, flowID}.
+func (h *dockerHandler) RollbackFlow(ctx context.Context, planID string, flowID int64) error {
+	if flowID == 0 {
+		return nil
+	}
+	planID, logf := dockerHookLogger(ctx, zap.L(), planID, flowID)
+	key := dockerFlowKey{planID: planID, flowID: flowID}
+	paused, stopped := h.peekBatch(key, false, nil), h.peekBatch(key, true, nil)
+	if len(paused) == 0 && len(stopped) == 0 {
+		return nil
+	}
+	client := h.getClient()
+	return multierror.Append(
+		h.restoreFlowRefs(ctx, key, false, paused, true, logf, client.UnpauseContainer),
+		h.restoreFlowRefs(ctx, key, true, stopped, true, logf, client.StartContainer),
+	).ErrorOrNil()
+}
+
+func (h *dockerHandler) restoreFlowRefs(ctx context.Context, key dockerFlowKey, stopped bool, pending []dockerFlowRef, rollback bool, logf func(string, ...any), restore func(context.Context, string) error) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	action, label, verb := "STOP", "starting", "start"
+	if !stopped {
+		action, label, verb = "PAUSE", "unpausing", "unpause"
+	}
+	if rollback {
+		label, verb = "rolling back "+action+" for", "rollback "+action
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+	}
+	var multiErr error
+	var restored []string
+	for i := len(pending) - 1; i >= 0; i-- {
+		ref := pending[i].ref
+		logf("%s container %q", label, ref)
+		if err := restore(ctx, ref); err != nil {
+			logf("warning: failed to %s container %q: %v", verb, ref, err)
+			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", verb, ref, err))
+			continue
+		}
+		restored = append(restored, ref)
+	}
+	h.removeRefs(key, stopped, restored)
+	return multiErr
 }
 
 func extractPlanFromVars(vars interface{}) *v1.Plan {
@@ -173,7 +230,7 @@ func resolveDockerHookTargets(d *v1.Hook_Docker, plan *v1.Plan) []string {
 	return out
 }
 
-func (h *dockerHandler) recordBatch(key dockerFlowKey, stopped bool, refs []string) {
+func (h *dockerHandler) recordBatch(key dockerFlowKey, stopped bool, refs []dockerFlowRef) {
 	if key.flowID == 0 || len(refs) == 0 {
 		return
 	}
@@ -192,14 +249,10 @@ func (h *dockerHandler) recordBatch(key dockerFlowKey, stopped bool, refs []stri
 		h.flows[key] = st
 	}
 	st.updatedAt = now
-	if stopped {
-		st.stopped = append(st.stopped, refs...)
-	} else {
-		st.paused = append(st.paused, refs...)
-	}
+	*st.refs(stopped) = append(*st.refs(stopped), refs...)
 }
 
-func (h *dockerHandler) popBatch(key dockerFlowKey, stopped bool) []string {
+func (h *dockerHandler) peekBatch(key dockerFlowKey, stopped bool, targets []string) []dockerFlowRef {
 	if key.flowID == 0 {
 		return nil
 	}
@@ -210,212 +263,136 @@ func (h *dockerHandler) popBatch(key dockerFlowKey, stopped bool) []string {
 	if !ok {
 		return nil
 	}
-	var out []string
-	if stopped {
-		out = st.stopped
-		st.stopped = nil
-	} else {
-		out = st.paused
-		st.paused = nil
+	src := *st.refs(stopped)
+	if len(targets) == 0 {
+		return slices.Clone(src)
 	}
-	if len(st.stopped) == 0 && len(st.paused) == 0 {
-		delete(h.flows, key)
+	var out []dockerFlowRef
+	for _, item := range src {
+		if slices.Contains(targets, item.ref) || (item.target != "" && slices.Contains(targets, item.target)) {
+			out = append(out, item)
+		}
 	}
 	return out
 }
 
-func (h *dockerHandler) executeStop(
-	ctx context.Context,
-	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
+func (h *dockerHandler) removeRefs(key dockerFlowKey, stopped bool, refs []string) {
+	if key.flowID == 0 || len(refs) == 0 {
+		return
+	}
+	h.flowMu.Lock()
+	defer h.flowMu.Unlock()
+
+	st, ok := h.flows[key]
+	if !ok {
+		return
+	}
+	*st.refs(stopped) = slices.DeleteFunc(*st.refs(stopped), func(item dockerFlowRef) bool {
+		return slices.Contains(refs, item.ref)
+	})
+	if len(st.stopped) == 0 && len(st.paused) == 0 {
+		delete(h.flows, key)
+	}
+}
+
+func (h *dockerHandler) executeQuiesce(ctx context.Context, client *docker.Client, d *v1.Hook_Docker, key dockerFlowKey, stopped bool, targets []string, logf func(string, ...any)) error {
+	action, verb, restore := "STOP", "stop", client.StartContainer
+	quiesce := func(id string) error {
+		timeout := int(d.StopTimeoutSeconds)
+		if timeout <= 0 {
+			timeout = 10
+		}
+		return client.StopContainer(ctx, id, timeout)
+	}
+	if !stopped {
+		action, verb, restore = "PAUSE", "pause", client.UnpauseContainer
+		quiesce = func(id string) error { return client.PauseContainer(ctx, id) }
+	}
 	if len(targets) == 0 {
-		logf("no target containers configured for ACTION_STOP")
+		logf("no target containers configured for ACTION_%s", action)
 		return nil
 	}
-	timeout := int(d.StopTimeoutSeconds)
-	if timeout <= 0 {
-		timeout = 10
-	}
 
-	var stopped []string
-	rollback := func() {
-		for i := len(stopped) - 1; i >= 0; i-- {
-			logf("rolling back STOP for container %q", stopped[i])
-			_ = client.StartContainer(ctx, stopped[i])
-		}
+	var affected []dockerFlowRef
+	rollback := func(primaryErr error) error {
+		h.recordBatch(key, stopped, affected)
+		return multierror.Append(primaryErr, h.restoreFlowRefs(ctx, key, stopped, affected, true, logf, restore)).ErrorOrNil()
 	}
 
 	for _, target := range targets {
 		insp, err := client.InspectContainer(ctx, target)
 		if err != nil {
 			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping STOP for %q: container not found", target)
+				logf("skipping %s for %q: container not found", action, target)
 				continue
 			}
-			rollback()
-			return fmt.Errorf("inspect container %q before STOP: %w", target, err)
+			return rollback(fmt.Errorf("inspect container %q before %s: %w", target, action, err))
 		}
 		if h.checkSelf(*insp) {
-			logf("warning: skipping STOP for %q: refusing to stop Backrest's own container", target)
-			continue
-		}
-		if !insp.State.Running {
-			logf("skipping STOP for %q: already stopped (state=%s)", target, insp.State.Status)
-			continue
-		}
-		logf("stopping container %q (timeout=%ds)", target, timeout)
-		if err := client.StopContainer(ctx, insp.ID, timeout); err != nil {
-			rollback()
-			return fmt.Errorf("stop container %q: %w", target, err)
-		}
-		ref := docker.NormalizeContainerName(insp.Name)
-		if ref == "" {
-			ref = insp.ID
-		}
-		stopped = append(stopped, ref)
-	}
-
-	h.recordBatch(key, true, stopped)
-	return nil
-}
-
-func (h *dockerHandler) executeStart(
-	ctx context.Context,
-	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
-	var toStart []string
-	if d.OnlyRestoreAffected && key.flowID != 0 {
-		popped := h.popBatch(key, true)
-		if len(popped) == 0 {
-			logf("no containers were stopped by this flow; nothing to START")
-			return nil
-		}
-		for i := len(popped) - 1; i >= 0; i-- {
-			toStart = append(toStart, popped[i])
-		}
-	} else {
-		toStart = targets
-	}
-
-	if len(toStart) == 0 {
-		return nil
-	}
-
-	var multiErr error
-	for _, target := range toStart {
-		logf("starting container %q", target)
-		if err := client.StartContainer(ctx, target); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("start container %q: %w", target, err))
-		}
-	}
-	return multiErr
-}
-
-func (h *dockerHandler) executePause(
-	ctx context.Context,
-	client *docker.Client,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
-	if len(targets) == 0 {
-		logf("no target containers configured for ACTION_PAUSE")
-		return nil
-	}
-
-	var paused []string
-	rollback := func() {
-		for i := len(paused) - 1; i >= 0; i-- {
-			logf("rolling back PAUSE for container %q", paused[i])
-			_ = client.UnpauseContainer(ctx, paused[i])
-		}
-	}
-
-	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping PAUSE for %q: container not found", target)
-				continue
-			}
-			rollback()
-			return fmt.Errorf("inspect container %q before PAUSE: %w", target, err)
-		}
-		if h.checkSelf(*insp) {
-			logf("warning: skipping PAUSE for %q: refusing to pause Backrest's own container", target)
+			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", action, target, verb)
 			continue
 		}
 		if !insp.State.Running || insp.State.Paused {
-			logf("skipping PAUSE for %q (running=%v, paused=%v)", target, insp.State.Running, insp.State.Paused)
+			logf("skipping %s for %q (state=%s, running=%v, paused=%v)", action, target, insp.State.Status, insp.State.Running, insp.State.Paused)
 			continue
 		}
-		logf("pausing container %q", target)
-		if err := client.PauseContainer(ctx, insp.ID); err != nil {
-			rollback()
-			return fmt.Errorf("pause container %q: %w", target, err)
+		logf("%s container %q", verb, target)
+		if err := quiesce(insp.ID); err != nil {
+			return rollback(fmt.Errorf("%s container %q: %w", verb, target, err))
 		}
 		ref := docker.NormalizeContainerName(insp.Name)
 		if ref == "" {
 			ref = insp.ID
 		}
-		paused = append(paused, ref)
+		affected = append(affected, dockerFlowRef{ref: ref, target: target})
 	}
 
-	h.recordBatch(key, false, paused)
+	h.recordBatch(key, stopped, affected)
 	return nil
 }
 
-func (h *dockerHandler) executeUnpause(
-	ctx context.Context,
-	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
-	if d.OnlyRestoreAffected && key.flowID != 0 {
-		popped := h.popBatch(key, false)
-		if len(popped) == 0 {
-			logf("no containers were paused by this flow; nothing to UNPAUSE")
+func (h *dockerHandler) restoreAffected(ctx context.Context, client *docker.Client, d *v1.Hook_Docker, key dockerFlowKey, stopped bool, targets []string, logf func(string, ...any)) error {
+	action, verb, restore := "START", "start", client.StartContainer
+	if !stopped {
+		action, verb, restore = "UNPAUSE", "unpause", client.UnpauseContainer
+	}
+	if d.OnlyRestoreAffected {
+		if key.flowID == 0 {
+			logf("warning: skipping %s with only_restore_affected because operation has no flow ID", action)
 			return nil
 		}
-		var multiErr error
-		for i := len(popped) - 1; i >= 0; i-- {
-			target := popped[i]
-			logf("unpausing container %q", target)
-			if err := client.UnpauseContainer(ctx, target); err != nil {
-				multiErr = multierror.Append(multiErr, fmt.Errorf("unpause container %q: %w", target, err))
-			}
+		if len(d.GetContainers()) == 0 {
+			targets = nil
 		}
-		return multiErr
+		pending := h.peekBatch(key, stopped, targets)
+		if len(pending) == 0 {
+			logf("no containers were affected by this flow; nothing to %s", action)
+			return nil
+		}
+		return h.restoreFlowRefs(ctx, key, stopped, pending, false, logf, restore)
 	}
 
 	var multiErr error
 	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping UNPAUSE for %q: container not found", target)
+		if !stopped {
+			insp, err := client.InspectContainer(ctx, target)
+			if err != nil {
+				if errors.Is(err, docker.ErrContainerNotFound) {
+					logf("skipping UNPAUSE for %q: container not found", target)
+					continue
+				}
+				multiErr = multierror.Append(multiErr, fmt.Errorf("inspect container %q before UNPAUSE: %w", target, err))
 				continue
 			}
-			multiErr = multierror.Append(multiErr, fmt.Errorf("inspect container %q before UNPAUSE: %w", target, err))
-			continue
+			if !insp.State.Paused {
+				logf("skipping UNPAUSE for %q: not paused", target)
+				continue
+			}
+			target = insp.ID
 		}
-		if !insp.State.Paused {
-			logf("skipping UNPAUSE for %q: not paused", target)
-			continue
-		}
-		logf("unpausing container %q", target)
-		if err := client.UnpauseContainer(ctx, insp.ID); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("unpause container %q: %w", target, err))
+		logf("%s container %q", verb, target)
+		if err := restore(ctx, target); err != nil {
+			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", verb, target, err))
 		}
 	}
 	return multiErr

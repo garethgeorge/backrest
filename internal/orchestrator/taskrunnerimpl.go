@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -123,7 +124,7 @@ func (t *taskRunnerImpl) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 	return t.orchestrator.OpLog.Query(q, fn)
 }
 
-func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
+func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) (retErr error) {
 	vars.Task = t.t.Name()
 	vars.CurTime = t.orchestrator.curTime()
 	if t.op != nil {
@@ -154,6 +155,16 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	hookTasks, err := hook.TasksTriggeredByEventWithRegistry(t.orchestrator.hookRegistry, cfg, repoID, planID, t.op, events, vars)
 	if err != nil {
 		return err
+	}
+
+	if t.op != nil && slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_START) {
+		defer func() {
+			if retErr != nil {
+				if rbErr := hook.RollbackFlow(ctx, t.orchestrator.hookRegistry, planID, t.op.GetFlowId()); rbErr != nil {
+					t.Logger(ctx).Sugar().Errorf("failed to roll back hook flow state: %v", rbErr)
+				}
+			}
+		}()
 	}
 
 	for _, task := range hookTasks {
