@@ -43,7 +43,7 @@ func signDownloadToken(payload DownloadTokenPayload) (string, error) {
 func verifyDownloadToken(tokenString string) (*DownloadTokenPayload, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &jwt.RegisteredClaims{}, func(token *jwt.Token) (interface{}, error) {
 		return secret, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse token: %w", err)

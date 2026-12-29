@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
 	"strings"
@@ -17,9 +18,10 @@ func main() {
 	// Auto-enable tray mode when launched from a .app bundle
 	inBundle := strings.Contains(os.Args[0], ".app/Contents/MacOS/")
 	if *darwinTray || inBundle {
-		startTray()
-	} else {
-		runApp()
+		os.Exit(startTray())
+	}
+	if err := runApp(context.Background()); err != nil {
+		os.Exit(1)
 	}
 }
 
