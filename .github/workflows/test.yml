@@ -248,3 +248,24 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+  verify-protos:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Verify generated protobuf files
+        run: |
+          nix develop .#proto --command sh -c 'cd proto && buf generate'
+          if [ -n "$(git status --porcelain -- gen/ webui/gen/)" ]; then
+            echo "::error::Generated protobuf files are out of date with proto/ and the Nix dev shell compilers."
+            echo "Run 'nix develop .#proto --command sh -c \"cd proto && buf generate\"' (or 'cd proto && buf generate' inside 'nix develop') and commit the result."
+            git status --short -- gen/ webui/gen/
+            git diff -- gen/ webui/gen/
+            exit 1
+          fi
