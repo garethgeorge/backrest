@@ -1,26 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Flex,
   Heading,
   Text,
-  createTreeCollection,
   EmptyState,
   VStack,
   Center,
   Spinner,
 } from "@chakra-ui/react";
-import {
-  TreeViewRoot,
-  TreeViewTree,
-  TreeViewNode,
-  TreeViewItem,
-  TreeViewBranchControl,
-  TreeViewBranchText,
-  TreeViewItemText,
-  TreeViewBranchContent,
-  TreeViewBranchTrigger,
-} from "../../components/ui/tree-view";
 import {
   DialogRoot,
   DialogContent,
@@ -358,6 +346,219 @@ export const OperationTreeView = ({
   );
 };
 
+// Row heights measured from the live DOM (branch control 32px, leaf with
+// subtitle 52px, single-line leaf 32px).
+const ROW_HEIGHTS = {
+  branch: 32,
+  leafSub: 52,
+  leafPlain: 32,
+} as const;
+
+const CHEVRON_WIDTH = "20px";
+const OVERSCAN = 10;
+const INITIAL_WINDOW = 60;
+
+interface TreeRowData {
+  node: OpTreeNode;
+  depth: number;
+  isBranch: boolean;
+  expanded: boolean;
+  height: number;
+}
+
+const rowHeight = (node: OpTreeNode, isBranch: boolean): number => {
+  if (isBranch) return ROW_HEIGHTS.branch;
+  return node.backup?.subtitleComponents?.length
+    ? ROW_HEIGHTS.leafSub
+    : ROW_HEIGHTS.leafPlain;
+};
+
+const flattenTree = (
+  nodes: OpTreeNode[],
+  expanded: Set<string>,
+): TreeRowData[] => {
+  const rows: TreeRowData[] = [];
+  const walk = (list: OpTreeNode[], depth: number) => {
+    for (const node of list) {
+      const isBranch = !!node.children?.length;
+      const isExpanded = isBranch && expanded.has(node.id);
+      rows.push({
+        node,
+        depth,
+        isBranch,
+        expanded: isExpanded,
+        height: rowHeight(node, isBranch),
+      });
+      if (isExpanded) walk(node.children!, depth + 1);
+    }
+  };
+  walk(nodes, 0);
+  return rows;
+};
+
+// offsets[i] = top of row i, offsets[n] = total height.
+const buildOffsets = (rows: TreeRowData[]): number[] => {
+  const offsets = new Array<number>(rows.length + 1);
+  let acc = 0;
+  for (let i = 0; i < rows.length; i++) {
+    offsets[i] = acc;
+    acc += rows[i].height;
+  }
+  offsets[rows.length] = acc;
+  return offsets;
+};
+
+const lowerBound = (offsets: number[], target: number): number => {
+  let lo = 0;
+  let hi = offsets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
+// Node ids embed NUL separators; sanitize for use in DOM ids.
+const rowDomId = (id: string) => `vtrow-${id.replaceAll("\0", "/")}`;
+
+// The nearest ancestor that actually scrolls (content taller than viewport);
+// overflow-style alone is not enough: a height-unconstrained overflow:auto box
+// never scrolls, and the real scroller may be further up (app shell).
+const findScrollParent = (el: HTMLElement): HTMLElement | null => {
+  let p = el.parentElement;
+  while (p) {
+    if (p.scrollHeight > p.clientHeight + 1) return p;
+    p = p.parentElement;
+  }
+  return null;
+};
+
+const TreeRow = React.memo(
+  ({
+    node,
+    depth,
+    isBranch,
+    expanded,
+    selected,
+    tabIndex,
+    top,
+    height,
+    onToggle,
+    onSelectLeaf,
+  }: {
+    node: OpTreeNode;
+    depth: number;
+    isBranch: boolean;
+    expanded: boolean;
+    selected: boolean;
+    tabIndex: number;
+    top: number;
+    height: number;
+    onToggle: (id: string) => void;
+    onSelectLeaf: (node: OpTreeNode) => void;
+  }) => (
+    <Box
+      id={rowDomId(node.id)}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-selected={selected}
+      aria-expanded={isBranch ? expanded : undefined}
+      tabIndex={tabIndex}
+      data-testid={isBranch ? undefined : "tree-node"}
+      onClick={() => (isBranch ? onToggle(node.id) : onSelectLeaf(node))}
+      style={{ position: "absolute", top, left: 0, right: 0, height }}
+    >
+      <Box
+        display="flex"
+        alignItems="center"
+        gap="8px"
+        rounded="4px"
+        userSelect="none"
+        height="100%"
+        fontSize="sm"
+        paddingInlineStart={`${12 + 24 * depth}px`}
+        paddingInlineEnd="12px"
+        paddingBlock="6px"
+        bg={selected ? "colorPalette.subtle" : undefined}
+        color={selected ? "colorPalette.fg" : undefined}
+        cursor={isBranch ? "pointer" : undefined}
+        _hover={{ bg: selected ? undefined : "bg.muted" }}
+        _focusVisible={{
+          outlineWidth: "2px",
+          outlineStyle: "solid",
+          outlineColor: "border.emphasized",
+          outlineOffset: "-2px",
+        }}
+      >
+        {isBranch ? (
+          <>
+            <Box
+              transform={expanded ? "rotate(90deg)" : undefined}
+              transition="transform 0.2s"
+              display="inline-flex"
+              alignItems="center"
+              justifyContent="center"
+              w={CHEVRON_WIDTH}
+              flexShrink={0}
+            >
+              <LuChevronRight size="14px" />
+            </Box>
+            <Box
+              display="inline-flex"
+              alignItems="center"
+              justifyContent="center"
+              w="24px"
+              flexShrink={0}
+            >
+              <LuFolder />
+            </Box>
+            <Text flex="1">{node.label}</Text>
+          </>
+        ) : (
+          <>
+            <Box w={CHEVRON_WIDTH} flexShrink={0} />
+            <Box
+              display="inline-flex"
+              alignItems="center"
+              justifyContent="center"
+              w="24px"
+              flexShrink={0}
+            >
+              {node.icon ? node.icon : <LuFile />}
+            </Box>
+            <Box flex="1">
+              {node.backup ? (
+                <VStack align="start" gap="0">
+                  <Text>{node.label}</Text>
+                  {node.backup.subtitleComponents &&
+                    node.backup.subtitleComponents.length > 0 && (
+                      <Text color="fg.muted" fontSize="xs" fontFamily="mono">
+                        {node.backup.subtitleComponents.join(", ")}
+                      </Text>
+                    )}
+                </VStack>
+              ) : (
+                <Text>{node.label}</Text>
+              )}
+            </Box>
+          </>
+        )}
+      </Box>
+    </Box>
+  ),
+
+  (a, b) =>
+    a.node === b.node &&
+    a.depth === b.depth &&
+    a.isBranch === b.isBranch &&
+    a.expanded === b.expanded &&
+    a.selected === b.selected &&
+    a.tabIndex === b.tabIndex &&
+    a.top === b.top &&
+    a.height === b.height,
+);
+
 const DisplayOperationTree = React.memo(
   ({
     operations,
@@ -485,21 +686,9 @@ const DisplayOperationTree = React.memo(
       return buildLevel(operations, spec.levels, "");
     };
 
-    // Build the tree collection in a memo keyed on operations identity, not
-    // in an effect: the previous effect rebuilt the whole Chakra collection
-    // (remounting every tree node) whenever operations identity changed,
-    // which happened on every unrelated re-render.
-    const { collection, initialExpanded } = useMemo(() => {
+
+    const { nodes, initialExpanded } = useMemo(() => {
       const nodes = buildTreeData();
-      const collection = createTreeCollection<OpTreeNode>({
-        nodeToValue: (node: OpTreeNode) => node.id,
-        nodeToString: (node: OpTreeNode) => node.label,
-        rootNode: {
-          id: "ROOT",
-          label: m.operation_tree_view_root(),
-          children: nodes,
-        },
-      });
 
       // Identify the 5 most recent operations
       const CACHE_SIZE = 5;
@@ -548,7 +737,7 @@ const DisplayOperationTree = React.memo(
         expandFirst(nodes[0]);
       }
 
-      return { collection, initialExpanded: Array.from(toExpand) };
+      return { nodes, initialExpanded: Array.from(toExpand) };
     }, [operations, isPlanView]);
 
     const [expandedValue, setExpandedValue] = useState<string[]>(
@@ -567,101 +756,245 @@ const DisplayOperationTree = React.memo(
         Array.from(new Set([...prev, ...initialExpanded])),
       );
     }
+
     const [selectedValue, setSelectedValue] = useState<string[]>([]);
 
-    const renderNode = useCallback(
-      ({ node, nodeState }: { node: OpTreeNode; nodeState: any }) =>
-        nodeState.isBranch ? (
-          <TreeViewBranchControl
-            cursor="pointer"
-            onClick={() => {
-              setExpandedValue((prev) =>
-                prev.includes(node.id)
-                  ? prev.filter((id) => id !== node.id)
-                  : [...prev, node.id],
-              );
-            }}
-          >
-            <Box
-              transform={nodeState.expanded ? "rotate(90deg)" : undefined}
-              transition="transform 0.2s"
-              display="inline-flex"
-              alignItems="center"
-              justifyContent="center"
-              w="20px"
-              flexShrink={0}
-            >
-              <LuChevronRight size="14px" />
-            </Box>
-            <TreeViewBranchTrigger>
-              <Box
-                display="inline-flex"
-                alignItems="center"
-                justifyContent="center"
-                w="24px"
-                flexShrink={0}
-              >
-                <LuFolder />
-              </Box>
-            </TreeViewBranchTrigger>
-            <TreeViewBranchText>{node.label}</TreeViewBranchText>
-            <TreeViewBranchContent />
-          </TreeViewBranchControl>
-        ) : (
-          <TreeViewItem data-testid="tree-node">
-            {/* Spacer to match chevron width */}
-            <Box w="20px" flexShrink={0} />
-            <Box
-              display="inline-flex"
-              alignItems="center"
-              justifyContent="center"
-              w="24px"
-              flexShrink={0}
-            >
-              {node.icon ? node.icon : <LuFile />}
-            </Box>
-            <TreeViewItemText>
-              {node.backup ? (
-                <VStack align="start" gap="0">
-                  <Text>
-                    {displayTypeToString(node.backup.type)}{" "}
-                    {formatTime(node.backup.displayTime)}
-                  </Text>
-                  {node.backup.subtitleComponents &&
-                    node.backup.subtitleComponents.length > 0 && (
-                      <Text color="fg.muted" fontSize="xs" fontFamily="mono">
-                        {node.backup.subtitleComponents.join(", ")}
-                      </Text>
-                    )}
-                </VStack>
-              ) : (
-                node.label
-              )}
-            </TreeViewItemText>
-          </TreeViewItem>
-        ),
-      [],
+    const rows = useMemo(
+      () => flattenTree(nodes, new Set(expandedValue)),
+      [nodes, expandedValue],
+    );
+    const offsets = useMemo(() => buildOffsets(rows), [rows]);
+    const totalHeight = offsets[rows.length];
+
+
+    const rowsRef = useRef(rows);
+    const offsetsRef = useRef(offsets);
+    rowsRef.current = rows;
+    offsetsRef.current = offsets;
+
+    const listRef = useRef<HTMLDivElement>(null);
+    const [win, setWin] = useState<{ start: number; end: number } | null>(
+      null,
+    );
+    const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
+
+    const computeWindow = useCallback(() => {
+      const listEl = listRef.current;
+      if (!listEl) return;
+
+      const scrollEl = findScrollParent(listEl);
+      const listRect = listEl.getBoundingClientRect();
+      let scrollTop: number;
+      let listTop: number;
+      let viewport: number;
+      if (scrollEl) {
+        const scrollRect = scrollEl.getBoundingClientRect();
+        scrollTop = scrollEl.scrollTop;
+        listTop = listRect.top - scrollRect.top + scrollTop;
+        viewport = scrollEl.clientHeight;
+      } else {
+        scrollTop = window.scrollY;
+        listTop = listRect.top + scrollTop;
+        viewport = window.innerHeight;
+      }
+      const offs = offsetsRef.current;
+      const n = rowsRef.current.length;
+      if (n === 0) {
+        setWin((prev) => (prev?.start === 0 && prev?.end === 0 ? prev : { start: 0, end: 0 }));
+        return;
+      }
+      const top = scrollTop - listTop;
+      const bottom = top + viewport;
+      let start: number;
+      let end: number;
+      if (viewport <= 0 || offs[n] <= viewport) {
+        // No usable viewport (or everything fits): render every row. This is
+        // also the jsdom path, where layout heights are all zero.
+        start = 0;
+        end = n;
+      } else {
+        start = Math.max(0, lowerBound(offs, top) - 1 - OVERSCAN);
+        end = Math.min(n, lowerBound(offs, bottom) + OVERSCAN);
+      }
+      setWin((prev) =>
+        prev && prev.start === start && prev.end === end ? prev : { start, end },
+      );
+    }, []);
+
+    const framePending = useRef(false);
+    const requestUpdate = useCallback(() => {
+      if (framePending.current) return;
+      framePending.current = true;
+      requestAnimationFrame(() => {
+        framePending.current = false;
+        computeWindow();
+      });
+    }, [computeWindow]);
+
+    useEffect(() => {
+      const listEl = listRef.current;
+      const scrollEl = listEl ? findScrollParent(listEl) : null;
+      computeWindow();
+      const targets: EventTarget[] = [window];
+      if (scrollEl) targets.push(scrollEl);
+      for (const t of targets) {
+        t.addEventListener("scroll", requestUpdate, { passive: true });
+      }
+      window.addEventListener("resize", requestUpdate);
+      let ro: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(requestUpdate);
+        if (listEl) ro.observe(listEl);
+        if (scrollEl) ro.observe(scrollEl);
+      }
+      return () => {
+        for (const t of targets) {
+          t.removeEventListener("scroll", requestUpdate);
+        }
+        window.removeEventListener("resize", requestUpdate);
+        ro?.disconnect();
+      };
+    }, [computeWindow, requestUpdate]);
+
+
+    useEffect(() => {
+      computeWindow();
+    }, [rows, computeWindow]);
+
+
+    useEffect(() => {
+      if (!focusNodeId) return;
+      const el = document.getElementById(rowDomId(focusNodeId));
+      if (el) {
+        el.focus();
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }, [focusNodeId]);
+
+    const toggleNode = useCallback((id: string) => {
+      setExpandedValue((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+      );
+    }, []);
+
+    const selectLeaf = useCallback(
+      (node: OpTreeNode) => {
+        setSelectedValue([node.id]);
+        setExpandedValue((prev) => Array.from(new Set([...prev, node.id])));
+        onSelect && onSelect(node.backup ?? null);
+      },
+      [onSelect],
     );
 
-    return (
-      <TreeViewRoot
-        collection={collection}
-        expandedValue={expandedValue}
-        selectedValue={selectedValue}
-        onSelectionChange={(details: any) => {
-          const values = details?.selectedValue ?? [];
-          setSelectedValue(values);
-          setExpandedValue((prev) => Array.from(new Set([...prev, ...values])));
+    const handleKeyDown = useCallback(
+      (e: React.KeyboardEvent) => {
+        const list = rowsRef.current;
+        const n = list.length;
+        if (n === 0) return;
+        // Current row = whatever actually holds DOM focus (click or Tab may
+        // land on a row the roving state does not know about yet).
+        const activeId = document.activeElement?.id;
+        let idx = -1;
+        if (activeId) {
+          for (let i = 0; i < n; i++) {
+            if (rowDomId(list[i].node.id) === activeId) {
+              idx = i;
+              break;
+            }
+          }
+        }
+        if (idx < 0) {
+          idx = focusNodeId
+            ? Math.max(
+                0,
+                list.findIndex((r) => r.node.id === focusNodeId),
+              )
+            : 0;
+        }
+        const cur = list[idx];
+        switch (e.key) {
+          case "ArrowDown":
+            e.preventDefault();
+            setFocusNodeId(list[Math.min(idx + 1, n - 1)].node.id);
+            break;
+          case "ArrowUp":
+            e.preventDefault();
+            setFocusNodeId(list[Math.max(idx - 1, 0)].node.id);
+            break;
+          case "Home":
+            e.preventDefault();
+            setFocusNodeId(list[0].node.id);
+            break;
+          case "End":
+            e.preventDefault();
+            setFocusNodeId(list[n - 1].node.id);
+            break;
+          case "ArrowRight":
+            e.preventDefault();
+            if (!cur.isBranch) break;
+            if (!cur.expanded) toggleNode(cur.node.id);
+            else setFocusNodeId(cur.node.children![0].id);
+            break;
+          case "ArrowLeft": {
+            e.preventDefault();
+            if (cur.isBranch && cur.expanded) {
+              toggleNode(cur.node.id);
+              break;
+            }
+            const sep = cur.node.id.lastIndexOf("\0");
+            if (sep >= 0) setFocusNodeId(cur.node.id.slice(0, sep));
+            break;
+          }
+          case "Enter":
+          case " ":
+            e.preventDefault();
+            if (cur.isBranch) toggleNode(cur.node.id);
+            else selectLeaf(cur.node);
+            break;
+        }
+      },
+      [focusNodeId, toggleNode, selectLeaf],
+    );
 
-          if (!details.selectedNodes || details.selectedNodes.length === 0)
-            return;
-          onSelect && onSelect(details.selectedNodes[0].backup);
-        }}
+    const renderStart = win?.start ?? 0;
+    const renderEnd = win?.end ?? Math.min(rows.length, INITIAL_WINDOW);
+    const selectedSet = useMemo(() => new Set(selectedValue), [selectedValue]);
+
+    return (
+      <Box
+        ref={listRef}
+        role="tree"
+        aria-label={m.operation_tree_view_root()}
+        onKeyDown={handleKeyDown}
+        style={{ position: "relative", height: totalHeight }}
       >
-        <TreeViewTree>
-          <TreeViewNode<OpTreeNode> render={renderNode} />
-        </TreeViewTree>
-      </TreeViewRoot>
+        {rows.slice(renderStart, renderEnd).map((row, i) => {
+          const idx = renderStart + i;
+          return (
+            <TreeRow
+              key={row.node.id}
+              node={row.node}
+              depth={row.depth}
+              isBranch={row.isBranch}
+              expanded={row.expanded}
+              selected={selectedSet.has(row.node.id)}
+              tabIndex={
+                focusNodeId
+                  ? row.node.id === focusNodeId
+                    ? 0
+                    : -1
+                  : idx === renderStart
+                    ? 0
+                    : -1
+              }
+              top={offsets[idx]}
+              height={row.height}
+              onToggle={toggleNode}
+              onSelectLeaf={selectLeaf}
+            />
+          );
+        })}
+      </Box>
     );
   },
 );
