@@ -563,3 +563,27 @@ func TestCollectGarbagePendingVsInitializedOperationInitialize(t *testing.T) {
 	_, err = runner.GetOperation(pairInitializedRecent.Id)
 	assert.NoError(t, err)
 }
+
+func TestCollectGarbagePreservesActiveAndPendingOpsAndKeepMin(t *testing.T) {
+	t.Parallel()
+	now, repo, plan := time.Now(), &v1.Repo{Id: "repo1", Guid: "guid1"}, &v1.Plan{Id: "plan1", Repo: "repo1"}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ls.Close() })
+	runner := setupTestRunner(t, newTestConfig(repo, plan), &fakeRepoOrchestrator{})
+	add := func(s v1.OperationStatus, start time.Time) int64 {
+		return addFlowOp(t, runner, &v1.Operation{RepoId: repo.Id, RepoGuid: repo.Guid, PlanId: plan.Id, Status: s, UnixTimeStartMs: start.UnixMilli(), Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}}).Id
+	}
+	keep := []int64{add(v1.OperationStatus_STATUS_PENDING, now.Add(time.Hour)), add(v1.OperationStatus_STATUS_PENDING, now.AddDate(0, 0, -40)), add(v1.OperationStatus_STATUS_INPROGRESS, now.AddDate(0, 0, -40)), add(v1.OperationStatus_STATUS_SYSTEM_CANCELLED, now.Add(-5*time.Minute)), add(v1.OperationStatus_STATUS_SUCCESS, now.AddDate(0, 0, -40))}
+	drop := []int64{add(v1.OperationStatus_STATUS_SYSTEM_CANCELLED, now.AddDate(0, 0, -1)), add(v1.OperationStatus_STATUS_SYSTEM_CANCELLED, now.AddDate(0, 0, -40)), add(v1.OperationStatus_STATUS_SUCCESS, now.AddDate(0, 0, -50))}
+	for id, opID := range map[string]int64{"log-pending": keep[1], "log-inprog": keep[2]} {
+		w, err := ls.Create(id, opID, time.Hour)
+		require.NoError(t, err)
+		_, _ = w.Write([]byte("live"))
+		require.NoError(t, w.Close())
+	}
+	require.NoError(t, NewCollectGarbageTask(ls).gcOperations(runner))
+	for _, id := range keep { _, err := runner.GetOperation(id); assert.NoErrorf(t, err, "op %d", id) }
+	for _, id := range drop { _, err := runner.GetOperation(id); assert.ErrorIs(t, err, oplog.ErrNotExist) }
+	for _, id := range []string{"log-pending", "log-inprog"} { r, err := ls.Open(id); require.NoError(t, err); _ = r.Close() }
+}

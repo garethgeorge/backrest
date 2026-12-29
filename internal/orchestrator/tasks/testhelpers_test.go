@@ -25,9 +25,10 @@ type fakeRepoOrchestrator struct {
 	repoGUID     string
 	guidErr      error
 
-	backupResult *restic.BackupProgressEntry
-	backupErr    error
-	onBackup     func(plan *v1.Plan, paths []string)
+	backupProgress []*restic.BackupProgressEntry
+	backupResult   *restic.BackupProgressEntry
+	backupErr      error
+	onBackup       func(plan *v1.Plan, paths []string)
 
 	forgetResult []*v1.ResticSnapshot
 	forgetErr    error
@@ -100,8 +101,13 @@ func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths 
 	if f.onBackup != nil {
 		f.onBackup(plan, paths)
 	}
-	if cb != nil && f.backupResult != nil {
-		cb(f.backupResult)
+	if cb != nil {
+		for _, entry := range f.backupProgress {
+			cb(entry)
+		}
+		if f.backupResult != nil {
+			cb(f.backupResult)
+		}
 	}
 	return f.backupResult, f.backupErr
 }

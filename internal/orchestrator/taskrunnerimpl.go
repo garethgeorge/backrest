@@ -33,8 +33,9 @@ var (
 // Task.Next while o.mu is already held. It reads o.config and o.pausedPlans
 // directly without cloning o.config or re-acquiring o.mu.
 type lockedScheduleContext struct {
-	o *Orchestrator
-	t tasks.Task
+	o               *Orchestrator
+	t               tasks.Task
+	rescheduleAfter time.Time
 }
 
 func (s lockedScheduleContext) InstanceID() string {
@@ -60,6 +61,10 @@ func (s lockedScheduleContext) GetPlan(planID string) (*v1.Plan, error) {
 
 func (s lockedScheduleContext) PlanPausedUntil(planID string) time.Time {
 	return s.o.planPausedUntilLocked(planID)
+}
+
+func (s lockedScheduleContext) RescheduleAfter() time.Time {
+	return s.rescheduleAfter
 }
 
 func (s lockedScheduleContext) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
