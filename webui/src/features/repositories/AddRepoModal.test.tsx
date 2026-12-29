@@ -34,7 +34,7 @@ import {
   parseSftpUri,
 } from "./sftpFlags";
 import { renderWithProviders } from "../../test/render";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import {
   makeCapabilities,
@@ -80,7 +80,7 @@ describe("AddRepoModal", () => {
     mockBuildCfg.isWindows = false;
     // pathAutocomplete is called by the URIAutocomplete on every keystroke; it
     // must return a thenable StringList or the input handler throws.
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(
@@ -1249,7 +1249,7 @@ describe("SFTP helpers", () => {
 describe("AddRepoModal SFTP behavior", () => {
   beforeEach(() => {
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(
@@ -1687,7 +1687,7 @@ const RepoModalHarness = ({
 describe("AddRepoModal pending repo creation and editing", () => {
   beforeEach(() => {
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(

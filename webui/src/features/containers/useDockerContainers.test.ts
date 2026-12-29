@@ -1,12 +1,12 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { backrestService } from "../../api/client";
+import { backrestUIService } from "../../api/client";
 import {
   DockerContainerSchema,
   ListDockerContainersResponseSchema,
   type ListDockerContainersResponse,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import {
   refreshDockerContainers,
   resetDockerContainersStore,
@@ -26,7 +26,7 @@ describe("useDockerContainers store", () => {
     let resolveFirst!: (val: ListDockerContainersResponse) => void;
     let resolveSecond!: (val: ListDockerContainersResponse) => void;
 
-    vi.mocked(backrestService.listDockerContainers)
+    vi.mocked(backrestUIService.listDockerContainers)
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -82,7 +82,7 @@ describe("useDockerContainers store", () => {
   });
 
   it("preserves error message when listDockerContainers rejects", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockRejectedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockRejectedValue(
       new Error("socket EACCES"),
     );
 

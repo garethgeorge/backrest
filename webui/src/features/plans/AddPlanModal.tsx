@@ -23,10 +23,9 @@ import {
   ConfigSchema,
   PlanSchema,
   RetentionPolicySchema,
-  Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
-import type { DockerContainer } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import {
   FiFileText,
   FiFolder,
@@ -36,6 +35,7 @@ import {
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { isSubHourlyCron } from "../../lib/cronUtil";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import {
   canMutateConfig,
@@ -87,9 +87,9 @@ const planDefaults = create(PlanSchema, {
   schedule: {
     schedule: {
       case: "cron",
-      value: "0 * * * *",
+      value: ScheduleDefaultsDaily.cron,
     },
-    clock: Schedule_Clock.LOCAL,
+    clock: ScheduleDefaultsDaily.clock,
   },
   retention: {
     policy: {
@@ -291,10 +291,9 @@ export const AddPlanModal = ({
           : formData.schedule?.schedule?.case === "cron"
             ? formData.schedule.schedule.value
             : undefined;
-      const isSubHourly =
-        typeof cronExpr === "string" &&
-        cronExpr.length > 0 &&
-        !/^\d+ /.test(cronExpr);
+      const isSubHourly = isSubHourlyCron(
+        typeof cronExpr === "string" ? cronExpr : undefined,
+      );
 
       if (
         isSubHourly &&

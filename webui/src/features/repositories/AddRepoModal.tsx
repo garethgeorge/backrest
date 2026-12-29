@@ -53,6 +53,7 @@ import {
   ScheduleDefaultsDaily,
   ScheduleDefaultsInfrequent,
   ScheduleFormItem,
+  type ScheduleDefaults,
 } from "../../components/common/ScheduleFormItem";
 import { SectionCard } from "../../components/common/SectionCard";
 import { ConfirmButton } from "../../components/common/SpinButton";
@@ -97,24 +98,39 @@ import {
 } from "./sftpFlags";
 import { SftpConfigSection } from "./SftpConfigSection";
 
+const pruneScheduleDefaults: ScheduleDefaults = {
+  ...ScheduleDefaultsInfrequent,
+  // Sundays at 03:00
+  cron: "0 3 * * 0",
+};
+
+const checkScheduleDefaults: ScheduleDefaults = ScheduleDefaultsInfrequent;
+
+const forgetScheduleDefaults: ScheduleDefaults = {
+  ...ScheduleDefaultsDaily,
+  // Daily at 02:00 when opted in
+  cron: "0 2 * * *",
+  clock: Schedule_Clock.LAST_RUN_TIME,
+};
+
 const repoDefaults = create(RepoSchema, {
   prunePolicy: {
     maxUnusedPercent: 10,
     schedule: {
       schedule: {
         case: "cron",
-        value: "0 0 1 * *",
+        value: pruneScheduleDefaults.cron,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: pruneScheduleDefaults.clock,
     },
   },
   checkPolicy: {
     schedule: {
       schedule: {
         case: "cron",
-        value: "0 0 1 * *",
+        value: checkScheduleDefaults.cron,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: checkScheduleDefaults.clock,
     },
   },
   // ForgetPolicy defaults to a disabled schedule. Per-plan retention
@@ -127,7 +143,7 @@ const repoDefaults = create(RepoSchema, {
         case: "disabled",
         value: true,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: forgetScheduleDefaults.clock,
     },
     retention: {
       policy: {
@@ -973,7 +989,7 @@ export const AddRepoModal = ({
                   onChange={(val: any) =>
                     updateField(["prunePolicy", "schedule"], val)
                   }
-                  defaults={ScheduleDefaultsInfrequent}
+                  defaults={pruneScheduleDefaults}
                 />
               </Stack>
             </SectionCard>
@@ -1003,7 +1019,7 @@ export const AddRepoModal = ({
                   onChange={(val: any) =>
                     updateField(["checkPolicy", "schedule"], val)
                   }
-                  defaults={ScheduleDefaultsInfrequent}
+                  defaults={checkScheduleDefaults}
                 />
               </Stack>
             </SectionCard>
@@ -1019,7 +1035,7 @@ export const AddRepoModal = ({
                   onChange={(val: any) =>
                     updateField(["forgetPolicy", "schedule"], val)
                   }
-                  defaults={ScheduleDefaultsDaily}
+                  defaults={forgetScheduleDefaults}
                 />
                 {(() => {
                   const sched = getField(["forgetPolicy", "schedule"]);
