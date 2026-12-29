@@ -20,6 +20,7 @@ func MigrateTarLogsInDir(ls *LogStore, dir string) {
 		return
 	} else if err != nil {
 		zap.L().Warn("tarlog migration failed to read directory", zap.String("dir", dir), zap.Error(err))
+		return
 	}
 
 	for _, file := range files {
@@ -48,6 +49,7 @@ func MigrateTarLog(ls *LogStore, logTar string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open tar file: %v", err)
 	}
+	defer f.Close()
 
 	tarReader := tar.NewReader(f)
 
