@@ -1,0 +1,105 @@
+name: Bug report
+description: Report a reproducible bug in Backrest
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For setup, Docker, or general usage questions, please use [Discussions → Q&A](https://github.com/garethgeorge/backrest/discussions/categories/q-a).
+
+        For undisclosed security vulnerabilities, do **not** open a public issue — use [Private Vulnerability Reporting](https://github.com/garethgeorge/backrest/security/advisories/new) (see `SECURITY.md`).
+
+  - type: input
+    id: version
+    attributes:
+      label: Backrest version
+      description: Output of `backrest --version` or version shown in WebUI Settings. Please do not write "latest".
+      placeholder: e.g. v1.15.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - install.sh (systemd / OpenRC / launchd)
+        - Docker (alpine / scratch)
+        - Windows installer (Backrest-setup.exe)
+        - macOS .app bundle
+        - Homebrew cask
+        - Nix / NixOS
+        - Arch Linux (AUR - third-party)
+        - Built from source / Other
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture, and browser
+      description: Include browser name and version if this is a WebUI issue.
+      placeholder: e.g. Ubuntu 24.04 x86_64, Firefox 135
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Backup engine
+      options:
+        - Restic (default)
+        - Rustic (experimental)
+        - N/A (UI / Auth / Installer / Multihost / Other)
+    validations:
+      required: true
+
+  - type: input
+    id: storage
+    attributes:
+      label: Storage backend & relevant features
+      description: Optional — list storage backend and any relevant features in use.
+      placeholder: e.g. S3, B2, SFTP, rclone, local, Docker hooks, Multihost sync, --external-config
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe observed behavior vs. what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue. Include a sanitized config or `docker-compose.yml` snippet if relevant.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs & error output
+      description: |
+        - **Operation logs:** WebUI → failed operation → **View Logs**
+        - **Process logs:** `~/.local/share/backrest/processlogs/backrest.log` (Linux/macOS), `%APPDATA%\backrest\data\processlogs\backrest.log` (Windows), or `docker logs backrest` / `/data/processlogs/backrest.log` (Docker)
+
+        **Please redact passwords, API keys, repo keys, and webhook URLs before pasting.**
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I tested against the latest release (or `main`) and searched existing Issues & Discussions.
+          required: true
+        - label: I redacted any passwords, credentials, tokens, or private keys from logs and configs.
+          required: true
+        - label: I confirm this is not an undisclosed security vulnerability (use Private Vulnerability Reporting instead).
+          required: true

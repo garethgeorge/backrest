@@ -44,9 +44,6 @@
     "react-virtualized": "^10.0.2",
     "recharts": "^3.9.0"
   },
-  "@parcel/resolver-default": {
-    "packageExports": true
-  },
   "devDependencies": {
     "@google/generative-ai": "^0.24.1",
     "@inlang/cli": "^3.0.12",

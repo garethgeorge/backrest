@@ -6,12 +6,12 @@ the UI with Playwright.
 
 ## Running locally
 
-The repo's nix dev shell provides everything (pnpm, node, go, and the
+The repo's `#e2e` nix dev shell provides everything (pnpm, node, go, and the
 Playwright browser bundle via `PLAYWRIGHT_BROWSERS_PATH` — stock Playwright
 browser downloads do not run on NixOS):
 
 ```sh
-nix develop           # then:
+nix develop .#e2e     # then:
 cd webui
 pnpm run e2e          # headless
 ```
