@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  clampPercent,
   denormalizeSnapshotPath,
   formatBytes,
   formatDate,
@@ -156,6 +157,19 @@ describe("localISOTime", () => {
     const ms = 1610668800000;
     expect(localISOTime(String(ms))).toBe(localISOTime(ms));
     expect(localISOTime(new Date(ms))).toBe(localISOTime(ms));
+  });
+
+  it("uses each timestamp's DST offset and clampPercent bounds values", () => {
+    const spy = vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function (this: Date) {
+      return this.getUTCMonth() === 0 ? 300 : 240;
+    });
+    try {
+      expect(localISOTime(Date.UTC(2024, 0, 15, 4, 30, 0))).toBe("2024-01-14T23:30:00.000Z");
+      expect(localISOTime(Date.UTC(2024, 6, 15, 4, 30, 0))).toBe("2024-07-15T00:30:00.000Z");
+    } finally {
+      spy.mockRestore();
+    }
+    expect([clampPercent(NaN), clampPercent(Infinity), clampPercent(-5), clampPercent(42), clampPercent(150)]).toEqual([0, 0, 0, 42, 100]);
   });
 });
 

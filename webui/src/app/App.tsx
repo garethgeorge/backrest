@@ -1197,16 +1197,20 @@ export const AuthenticationBoundary = ({
           backrestService.getConfig({}, { signal: attemptController.signal }),
           timeoutPromise,
         ])) as Config;
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
         if (signal.aborted) return;
         setConfig(config);
         const caps = await backrestUIService
-          .getCapabilities({}, { signal: attemptController.signal })
+          .getCapabilities({}, { signal })
           .catch(() => null);
         if (signal.aborted) return;
         if (caps) {
           setCapabilities(caps);
         }
-        if (!caps?.configReadOnly && shouldShowSettings(config)) {
+        if (caps && !caps.configReadOnly && shouldShowSettings(config)) {
           const { SettingsModal } =
             await import("../features/settings/SettingsModal");
           if (signal.aborted) return;
