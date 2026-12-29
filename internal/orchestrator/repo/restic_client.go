@@ -196,7 +196,11 @@ func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, p
 
 func (c *resticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error {
 	o := ResolveOptions(opts...)
-	return c.repo.Dump(ctx, snapshotID, filePath, output, passthroughGenericOpts(o)...)
+	// Always pass --no-lock so cancelled downloads cannot leave orphaned
+	// repository locks and downloads work during repository maintenance.
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Dump(ctx, snapshotID, filePath, output, resticOpts...)
 }
 
 func (c *resticClient) Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error) {
