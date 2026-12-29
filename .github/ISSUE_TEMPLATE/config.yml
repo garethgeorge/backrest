@@ -11,4 +11,4 @@ contact_links:
     about: Discuss early or open-ended ideas before filing a concrete feature request.
   - name: Documentation & Cookbooks
     url: https://garethgeorge.github.io/backrest/introduction/getting-started
-    about: Official docs (note: backrest.org is unaffiliated) — installation, reverse proxies, and hook cookbooks.
+    about: "Official docs (note: backrest.org is unaffiliated) — installation, reverse proxies, and hook cookbooks."
