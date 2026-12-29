@@ -678,64 +678,11 @@ func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Re
 
 // GetOperationEvents implements GET /v1/events/operations
 func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.Request[emptypb.Empty], resp *connect.ServerStream[v1.OperationEvent]) error {
-	errChan := make(chan error, 1)
-	events := make(chan *v1.OperationEvent, 100)
-
 	timer := time.NewTicker(60 * time.Second)
 	defer timer.Stop()
 
-	callback := func(ops []*v1.Operation, eventType oplog.OperationEvent) {
-		var event *v1.OperationEvent
-		switch eventType {
-		case oplog.OPERATION_ADDED:
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_CreatedOperations{
-					CreatedOperations: &v1.OperationList{
-						Operations: ops,
-					},
-				},
-			}
-		case oplog.OPERATION_UPDATED:
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_UpdatedOperations{
-					UpdatedOperations: &v1.OperationList{
-						Operations: ops,
-					},
-				},
-			}
-		case oplog.OPERATION_DELETED:
-			ids := make([]int64, len(ops))
-			for i, o := range ops {
-				ids[i] = o.Id
-			}
-
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_DeletedOperations{
-					DeletedOperations: &types.Int64List{
-						Values: ids,
-					},
-				},
-			}
-		default:
-			zap.L().Error("Unknown event type")
-		}
-
-		select {
-		case events <- event:
-		default:
-			select {
-			case errChan <- errors.New("event buffer overflow, closing stream for client retry and catchup"):
-			default:
-			}
-		}
-	}
-
-	s.oplog.Subscribe(oplog.SelectAll, &callback)
-	defer func() {
-		if err := s.oplog.Unsubscribe(&callback); err != nil {
-			zap.L().Error("failed to unsubscribe from oplog", zap.Error(err))
-		}
-	}()
+	sub := s.oplog.SubscribeWithLimit(100)
+	defer s.oplog.Unsubscribe(sub)
 
 	for {
 		select {
@@ -745,13 +692,53 @@ func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.R
 			}); err != nil {
 				return err
 			}
-		case err := <-errChan:
-			return err
 		case <-ctx.Done():
 			return nil
-		case event := <-events:
-			if err := resp.Send(event); err != nil {
-				return err
+		case _, ok := <-sub.Ready():
+			for _, opEv := range sub.Drain() {
+				var event *v1.OperationEvent
+				switch opEv.Event {
+				case oplog.OPERATION_ADDED:
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_CreatedOperations{
+							CreatedOperations: &v1.OperationList{
+								Operations: opEv.Ops,
+							},
+						},
+					}
+				case oplog.OPERATION_UPDATED:
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_UpdatedOperations{
+							UpdatedOperations: &v1.OperationList{
+								Operations: opEv.Ops,
+							},
+						},
+					}
+				case oplog.OPERATION_DELETED:
+					ids := make([]int64, len(opEv.Ops))
+					for i, o := range opEv.Ops {
+						ids[i] = o.Id
+					}
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_DeletedOperations{
+							DeletedOperations: &types.Int64List{
+								Values: ids,
+							},
+						},
+					}
+				default:
+					zap.L().Error("Unknown event type")
+					continue
+				}
+				if err := resp.Send(event); err != nil {
+					return err
+				}
+			}
+			if !ok {
+				if sub.Overflowed() {
+					return errors.New("event buffer overflow, closing stream for client retry and catchup")
+				}
+				return nil
 			}
 		}
 	}
@@ -989,7 +976,7 @@ func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v
 	}
 
 	task := tasks.NewOneoffRunCommandTask(repo, tasks.PlanForSystemTasks, flowID, time.Now(), req.Msg.Command)
-	st, err := s.orchestrator.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+	st, err := s.orchestrator.CreateUnscheduledTask(task, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create task: %w", err)
 	}

@@ -54,7 +54,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 	}
 }
 
-func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *BackupTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.force {
 		if t.didRun {
 			return NeverScheduledTask, nil
@@ -76,7 +76,7 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		}, nil
 	}
 
-	plan, err := runner.GetPlan(t.PlanID())
+	plan, err := sctx.GetPlan(t.PlanID())
 	if err != nil {
 		return NeverScheduledTask, err
 	}
@@ -85,8 +85,8 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		return NeverScheduledTask, nil
 	}
 
-	lastRan, err := findLastCompletedOpTime(runner, oplog.Query{}.
-		SetInstanceID(runner.InstanceID()).
+	lastRan, err := findLastCompletedOpTime(sctx, oplog.Query{}.
+		SetInstanceID(sctx.InstanceID()).
 		SetRepoGUID(t.Repo().GetGuid()).
 		SetPlanID(t.PlanID()),
 		func(op *v1.Operation) bool {
@@ -108,16 +108,14 @@ func (t *BackupTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, erro
 		return NeverScheduledTask, fmt.Errorf("resolving schedule: %w", err)
 	}
 
-	if pauseProvider, ok := runner.(PlanPauseProvider); ok {
-		if pausedUntil := pauseProvider.PlanPausedUntil(t.PlanID()); pausedUntil.After(nextRun) {
-			if _, isCron := plan.Schedule.GetSchedule().(*v1.Schedule_Cron); isCron && plan.Schedule.GetClock() != v1.Schedule_CLOCK_LAST_RUN_TIME {
-				nextRun, err = protoutil.ResolveSchedule(plan.Schedule, lastRan, pausedUntil)
-				if err != nil {
-					return NeverScheduledTask, fmt.Errorf("resolving schedule after pause: %w", err)
-				}
-			} else {
-				nextRun = pausedUntil
+	if pausedUntil := sctx.PlanPausedUntil(t.PlanID()); pausedUntil.After(nextRun) {
+		if _, isCron := plan.Schedule.GetSchedule().(*v1.Schedule_Cron); isCron && plan.Schedule.GetClock() != v1.Schedule_CLOCK_LAST_RUN_TIME {
+			nextRun, err = protoutil.ResolveSchedule(plan.Schedule, lastRan, pausedUntil)
+			if err != nil {
+				return NeverScheduledTask, fmt.Errorf("resolving schedule after pause: %w", err)
 			}
+		} else {
+			nextRun = pausedUntil
 		}
 	}
 

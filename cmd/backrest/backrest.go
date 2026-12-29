@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api"
@@ -140,12 +139,12 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error creating log store", zap.Error(err))
 	}
-	defer unsubscribeLogStore()
 	defer func() {
 		if err := logStore.Close(); err != nil {
 			zap.L().Warn("error closing log store", zap.Error(err))
 		}
 	}()
+	defer unsubscribeLogStore()
 
 	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
 		BinPath:      resticPath,
@@ -315,20 +314,26 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 	}
 	logstore.MigrateTarLogsInDir(logStore, filepath.Join(env.DataDir(), "rotatinglogs"))
 
-	deleteLogsForOp := func(ops []*v1.Operation, event oplog.OperationEvent) {
-		if event != oplog.OPERATION_DELETED {
-			return
-		}
-		for _, op := range ops {
-			if err := logStore.DeleteWithParent(op.Id); err != nil {
-				zap.L().Warn("error deleting logs for operation", zap.Int64("op_id", op.Id), zap.Error(err))
+	sub := opLog.Subscribe()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ev := range sub.Events() {
+			if ev.Event != oplog.OPERATION_DELETED {
+				continue
+			}
+			for _, op := range ev.Ops {
+				if err := logStore.DeleteWithParent(op.Id); err != nil {
+					zap.L().Warn("error deleting logs for operation", zap.Int64("op_id", op.Id), zap.Error(err))
+				}
 			}
 		}
-	}
-	opLog.Subscribe(oplog.Query{}, &deleteLogsForOp)
+	}()
 
 	unsubscribe := func() {
-		opLog.Unsubscribe(&deleteLogsForOp)
+		opLog.Unsubscribe(sub)
+		wg.Wait()
 	}
 
 	return logStore, unsubscribe, nil

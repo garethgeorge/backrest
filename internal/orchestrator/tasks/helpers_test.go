@@ -193,13 +193,14 @@ func TestResolveRepoTaskScheduleErrors(t *testing.T) {
 }
 
 type stubTaskRunner struct {
-	TaskRunner
 	instanceID string
 	repo       *v1.Repo
 	getRepoErr error
 	ops        []*v1.Operation
 	queryErr   error
 }
+
+var _ ScheduleContext = &stubTaskRunner{}
 
 func (s *stubTaskRunner) InstanceID() string { return s.instanceID }
 
@@ -209,6 +210,10 @@ func (s *stubTaskRunner) GetRepo(string) (*v1.Repo, error) {
 	}
 	return s.repo, nil
 }
+
+func (s *stubTaskRunner) GetPlan(string) (*v1.Plan, error) { return nil, errors.New("plan not found") }
+
+func (s *stubTaskRunner) PlanPausedUntil(string) time.Time { return time.Time{} }
 
 func (s *stubTaskRunner) QueryOperations(_ oplog.Query, fn func(*v1.Operation) error) error {
 	if s.queryErr != nil {
