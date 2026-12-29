@@ -4,12 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -52,6 +54,56 @@ func NewDownloadHandler(oplog *oplog.OpLog, orchestrator *orchestrator.Orchestra
 	})
 }
 
+type snapshotFileLister interface {
+	ListSnapshotFiles(ctx context.Context, snapshotID, path string) ([]*v1.LsEntry, error)
+}
+
+var errSnapshotPathNotFound = errors.New("snapshot path not found")
+
+func normalizeSnapshotPath(filePath string) string {
+	normalized := path.Clean("/" + strings.TrimLeft(filePath, "/"))
+	if normalized == "." {
+		return "/"
+	}
+	return normalized
+}
+
+func snapshotPathIsDirectory(ctx context.Context, repo snapshotFileLister, snapshotID, filePath string) (bool, error) {
+	normalizedPath := normalizeSnapshotPath(filePath)
+	if normalizedPath == "/" {
+		return true, nil
+	}
+
+	parentPath := path.Dir(normalizedPath)
+	if parentPath != "/" {
+		parentPath += "/"
+	}
+	entries, err := repo.ListSnapshotFiles(ctx, snapshotID, parentPath)
+	if err != nil {
+		return false, fmt.Errorf("list snapshot parent %q: %w", parentPath, err)
+	}
+	for _, entry := range entries {
+		if entry == nil || normalizeSnapshotPath(entry.GetPath()) != normalizedPath {
+			continue
+		}
+		return entry.GetType() == "dir" || entry.GetType() == "directory", nil
+	}
+	return false, fmt.Errorf("%w: %q", errSnapshotPathNotFound, filePath)
+}
+
+func snapshotDownloadFilename(filePath string, isDirectory bool, firstBytes []byte) string {
+	if !isDirectory {
+		return filePath
+	}
+	if IsTarArchive(bytes.NewReader(firstBytes)) && path.Ext(filePath) != ".tar" {
+		return filePath + ".tar"
+	}
+	if IsZipArchive(bytes.NewReader(firstBytes)) && path.Ext(filePath) != ".zip" {
+		return filePath + ".zip"
+	}
+	return filePath
+}
+
 func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchestrator *orchestrator.Orchestrator, op *v1.Operation, indexOp *v1.Operation_OperationIndexSnapshot, filePath string) {
 	// Resolve the repo by GUID; the op may have been recorded under a repo id
 	// the repo is no longer configured with.
@@ -76,6 +128,19 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 	repo, err := orchestrator.GetRepoOrchestrator(repoID)
 	if err != nil {
 		http.Error(w, "error getting repo", http.StatusInternalServerError)
+		return
+	}
+
+	isDirectory, err := snapshotPathIsDirectory(
+		r.Context(), repo, indexOp.OperationIndexSnapshot.Snapshot.GetId(), filePath,
+	)
+	if err != nil {
+		if errors.Is(err, errSnapshotPathNotFound) {
+			http.Error(w, "snapshot path not found", http.StatusNotFound)
+		} else {
+			zap.S().Errorf("error determining snapshot path type: %v", err)
+			http.Error(w, "error determining snapshot path type", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -105,13 +170,7 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 	default:
 	}
 
-	if IsTarArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".tar" {
-		setContentDisposition(w, filePath+".tar")
-	} else if IsZipArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".zip" {
-		setContentDisposition(w, filePath+".zip")
-	} else {
-		setContentDisposition(w, filePath)
-	}
+	setContentDisposition(w, snapshotDownloadFilename(filePath, isDirectory, firstBytesBuffer.Bytes()))
 	w.Header().Set("Content-Transfer-Encoding", "binary")
 	w.WriteHeader(http.StatusOK)
 
