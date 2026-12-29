@@ -44,7 +44,7 @@ test.describe('first-run lifecycle and restart', () => {
     await expect(page.getByTestId('sidebar-add-plan')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    // 2. Add repository using UI defaults (staggered prune 0 3 * * 0 / check 0 4 1 * * + CLOCK_LAST_RUN_TIME).
+    // 2. Add repository using UI defaults (staggered prune 0 3 * * 0 / check 0 5 1 * * + CLOCK_LAST_RUN_TIME).
     await page.getByTestId('sidebar-add-repo').click();
     const repoDialog = page.getByRole('dialog');
     await expect(repoDialog).toBeVisible();

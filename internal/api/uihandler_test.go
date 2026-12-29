@@ -188,6 +188,17 @@ func TestPreviewSchedule(t *testing.T) {
 			wantValid: false,
 			wantErr:   true,
 		},
+		{
+			name: "unknown clock enum",
+			req: &v1.PreviewScheduleRequest{
+				Schedule: &v1.Schedule{
+					Schedule: &v1.Schedule_Cron{Cron: "0 2 * * *"},
+					Clock:    v1.Schedule_Clock(99),
+				},
+			},
+			wantValid: false,
+			wantErr:   true,
+		},
 	}
 
 	for _, tc := range tests {

@@ -22,7 +22,6 @@ import {
   ConfigSchema,
   PlanSchema,
   RetentionPolicySchema,
-  Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
 import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
@@ -86,9 +85,9 @@ const planDefaults = create(PlanSchema, {
   schedule: {
     schedule: {
       case: "cron",
-      value: "0 */4 * * *",
+      value: ScheduleDefaultsDaily.cron,
     },
-    clock: Schedule_Clock.LOCAL,
+    clock: ScheduleDefaultsDaily.clock,
   },
   retention: {
     policy: {

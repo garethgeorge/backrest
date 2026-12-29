@@ -93,6 +93,21 @@ func (s *BackrestUIHandler) PreviewSchedule(ctx context.Context, req *connect.Re
 	for i := 0; i < count; i++ {
 		next, err := protoutil.ResolveSchedule(sched, cur, cur)
 		if err != nil || next.IsZero() || !next.After(cur) {
+			if i == 0 {
+				var errMsg string
+				switch {
+				case err != nil:
+					errMsg = err.Error()
+				case next.IsZero():
+					errMsg = "expression never matches a real date"
+				default:
+					errMsg = "schedule does not produce a future run time"
+				}
+				return connect.NewResponse(&v1.PreviewScheduleResponse{
+					Valid: false,
+					Error: errMsg,
+				}), nil
+			}
 			break
 		}
 		times = append(times, next.UnixMilli())

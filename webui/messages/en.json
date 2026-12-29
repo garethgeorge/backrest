@@ -913,7 +913,6 @@
   "cron_hint_dow": "Weekday (0–7 or SUN–SAT, 0 and 7 = Sun) · supports * , - / L #1–5",
   "cron_hint_year": "Year (1970–2099) · supports * , - /",
   "cron_hint_alias": "Alias · @hourly, @daily, @weekly, @monthly, @yearly, @annually",
-  "cron_builder_toggle": "Builder",
   "cron_builder_done": "Done",
   "cron_builder_show_aria": "Open cron builder",
   "cron_builder_hide_aria": "Close cron builder",
@@ -955,5 +954,6 @@
   "cron_next_runs_server": "Next runs (Server · {tz}):",
   "cron_next_runs_local": "Next runs (Local):",
   "cron_next_runs_last_run": "Example runs from now (Last Run clock):",
-  "cron_placeholder": "0 0/4 * * *"
+  "cron_next_runs_last_run_server": "Example runs from now (Last Run · {tz}):",
+  "cron_placeholder": "0 */4 * * *"
 }

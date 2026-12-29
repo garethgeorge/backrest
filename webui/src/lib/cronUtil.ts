@@ -58,25 +58,37 @@ const DOW_NAMES: Record<string, number> = {
   wed: 3, wednesday: 3, thu: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6,
 };
 
+const TWO_DIGIT_RE = /^\d{1,2}$/;
+const DOW_DIGIT_RE = /^(?:[0-7]|0[0-6])$/;
+const YEAR_DIGIT_RE = /^\d{4}$/;
+const NTH_WEEKDAY_RE = /^[1-5]$/;
+const DIGITS_RE = /^\d+$/;
+const MOD_SUFFIX_RE = /^([A-Za-z0-9]+)([WL])$/i;
+const HASH_RE = /^([A-Za-z0-9]+)#(\d+)$/;
+const RANGE_STEP_RE = /^(\*|[A-Za-z0-9]+)(?:-([A-Za-z0-9]+))?(?:\/([A-Za-z0-9]+))?$/;
+
 interface FieldSpec {
   label: string;
   min: number;
   max: number;
+  maxStep: number;
+  digitRe: RegExp;
   names?: Record<string, number>;
-  allowL?: boolean;
+  allowBareL?: boolean;
+  allowSuffixL?: boolean;
   allowW?: boolean;
   allowHash?: boolean;
   allowQuestion?: boolean;
 }
 
 const FIELD_SPECS: Record<Exclude<CronFieldKind, "alias" | "extra">, FieldSpec> = {
-  second: { label: "second", min: 0, max: 59 },
-  minute: { label: "minute", min: 0, max: 59 },
-  hour: { label: "hour", min: 0, max: 23 },
-  dom: { label: "day-of-month", min: 1, max: 31, allowL: true, allowW: true, allowQuestion: true },
-  month: { label: "month", min: 1, max: 12, names: MONTH_NAMES },
-  dow: { label: "day-of-week", min: 0, max: 7, names: DOW_NAMES, allowL: true, allowHash: true, allowQuestion: true },
-  year: { label: "year", min: 1970, max: 2099 },
+  second: { label: "second", min: 0, max: 59, maxStep: 59, digitRe: TWO_DIGIT_RE },
+  minute: { label: "minute", min: 0, max: 59, maxStep: 59, digitRe: TWO_DIGIT_RE },
+  hour: { label: "hour", min: 0, max: 23, maxStep: 23, digitRe: TWO_DIGIT_RE },
+  dom: { label: "day-of-month", min: 1, max: 31, maxStep: 31, digitRe: TWO_DIGIT_RE, allowBareL: true, allowW: true, allowQuestion: true },
+  month: { label: "month", min: 1, max: 12, maxStep: 12, digitRe: TWO_DIGIT_RE, names: MONTH_NAMES },
+  dow: { label: "day-of-week", min: 0, max: 7, maxStep: 6, digitRe: DOW_DIGIT_RE, names: DOW_NAMES, allowSuffixL: true, allowHash: true, allowQuestion: true },
+  year: { label: "year", min: 1970, max: 2099, maxStep: 59, digitRe: YEAR_DIGIT_RE },
 };
 
 const FIELD_ORDERS: Record<number, Exclude<CronFieldKind, "alias" | "extra">[]> = {
@@ -85,10 +97,8 @@ const FIELD_ORDERS: Record<number, Exclude<CronFieldKind, "alias" | "extra">[]> 
 };
 const DEFAULT_ORDER: Exclude<CronFieldKind, "alias" | "extra">[] = ["minute", "hour", "dom", "month", "dow"];
 
-const DIGITS_RE = /^\d+$/;
-const MOD_SUFFIX_RE = /^([A-Za-z0-9]+)([WL])$/i;
-const HASH_RE = /^([A-Za-z0-9]+)#(\d+)$/;
-const RANGE_STEP_RE = /^(\*|[A-Za-z0-9]+)(?:-([A-Za-z0-9]+))?(?:\/([A-Za-z0-9]+))?$/;
+export const getCronFieldOrder = (fieldCount: number): Exclude<CronFieldKind, "alias" | "extra">[] =>
+  FIELD_ORDERS[fieldCount] ?? DEFAULT_ORDER;
 
 const pushSub = (out: CronSubtoken[], kind: CronSubtokenKind, raw: string, start: number) => {
   if (raw) out.push({ kind, raw, start, end: start + raw.length });
@@ -96,6 +106,7 @@ const pushSub = (out: CronSubtoken[], kind: CronSubtokenKind, raw: string, start
 
 const parseAtom = (raw: string, spec: FieldSpec): { value: number; kind: "number" | "name" } | null => {
   if (DIGITS_RE.test(raw)) {
+    if (!spec.digitRe.test(raw)) return null;
     const n = Number(raw);
     return n >= spec.min && n <= spec.max ? { value: n, kind: "number" } : null;
   }
@@ -113,28 +124,36 @@ const parseRange = (aRaw: string, bRaw: string, spec: FieldSpec) => {
 };
 
 const parseSegment = (seg: string, offset: number, spec: FieldSpec, out: CronSubtoken[]): string | undefined => {
-  const fail = (msg: string) => (pushSub(out, "invalid", seg, offset), msg);
+  const fail = (msg: string): string => {
+    pushSub(out, "invalid", seg, offset);
+    return msg;
+  };
   if (!seg) return fail(`Empty value in ${spec.label}`);
-  if (seg === "*") return pushSub(out, "wildcard", seg, offset), undefined;
+  if (seg === "*") {
+    pushSub(out, "wildcard", seg, offset);
+    return undefined;
+  }
   if (seg === "?") {
-    return spec.allowQuestion
-      ? (pushSub(out, "wildcard", seg, offset), undefined)
-      : fail(`"?" is not allowed in ${spec.label}`);
+    if (!spec.allowQuestion) return fail(`"?" is not allowed in ${spec.label}`);
+    pushSub(out, "wildcard", seg, offset);
+    return undefined;
   }
   const upper = seg.toUpperCase();
   if (upper === "L" || upper === "LW") {
-    const ok = upper === "L" ? spec.allowL : spec.allowW;
-    return ok
-      ? (pushSub(out, "modifier", seg, offset), undefined)
-      : fail(`"${upper}" is not allowed in ${spec.label}`);
+    const ok = upper === "L" ? spec.allowBareL : spec.allowW;
+    if (!ok) return fail(`"${upper}" is not allowed in ${spec.label}`);
+    pushSub(out, "modifier", seg, offset);
+    return undefined;
   }
 
   const modMatch = MOD_SUFFIX_RE.exec(seg);
   if (modMatch) {
     const [, head, mod] = modMatch;
     const isW = mod.toUpperCase() === "W";
-    const atom = isW ? (DIGITS_RE.test(head) ? parseAtom(head, spec) : null) : spec.allowHash ? parseAtom(head, spec) : null;
-    if (!(isW ? spec.allowW : spec.allowL) || !atom) {
+    const atom = isW
+      ? spec.allowW && DIGITS_RE.test(head) ? parseAtom(head, spec) : null
+      : spec.allowSuffixL ? parseAtom(head, spec) : null;
+    if (!atom) {
       return fail(`Invalid modifier in "${seg}" (${spec.label} allows ${spec.min}-${spec.max})`);
     }
     pushSub(out, atom.kind, head, offset);
@@ -146,9 +165,8 @@ const parseSegment = (seg: string, offset: number, spec: FieldSpec, out: CronSub
   if (hashMatch) {
     const [, head, tail] = hashMatch;
     const atom = spec.allowHash ? parseAtom(head, spec) : null;
-    const nth = Number(tail);
     if (!spec.allowHash || !atom) return fail(`Invalid weekday "${head}" in "${seg}"`);
-    if (nth < 1 || nth > 5) {
+    if (!NTH_WEEKDAY_RE.test(tail)) {
       pushSub(out, atom.kind, head, offset);
       pushSub(out, "modifier", "#", offset + head.length);
       pushSub(out, "invalid", tail, offset + head.length + 1);
@@ -163,8 +181,11 @@ const parseSegment = (seg: string, offset: number, spec: FieldSpec, out: CronSub
   const rsMatch = RANGE_STEP_RE.exec(seg);
   if (!rsMatch) return fail(`Invalid value "${seg}" (${spec.label} allows ${spec.min}-${spec.max})`);
   const [, startRaw, endRaw, stepRaw] = rsMatch;
-  if (stepRaw !== undefined && (!DIGITS_RE.test(stepRaw) || Number(stepRaw) < 1)) {
-    return fail(`Invalid step "${stepRaw}" (must be a positive integer)`);
+  if (stepRaw !== undefined) {
+    const step = Number(stepRaw);
+    if (!TWO_DIGIT_RE.test(stepRaw) || step < 1 || step > spec.maxStep) {
+      return fail(`Invalid step "${stepRaw}" (must be 1-${spec.maxStep})`);
+    }
   }
 
   const subs: CronSubtoken[] = [];
@@ -210,7 +231,7 @@ export const tokenizeCron = (expr: string): CronParseResult => {
 
   if (rawTokens[0].raw.startsWith("@")) {
     const [first, ...rest] = rawTokens;
-    const known = first.raw.toLowerCase() in CRON_ALIASES;
+    const known = first.raw in CRON_ALIASES;
     const tokens: CronFieldToken[] = [
       known
         ? {
@@ -227,7 +248,7 @@ export const tokenizeCron = (expr: string): CronParseResult => {
     return { valid: !error, error, tokens, isAlias: true, fieldCount: rawTokens.length };
   }
 
-  const order = FIELD_ORDERS[rawTokens.length] ?? DEFAULT_ORDER;
+  const order = getCronFieldOrder(rawTokens.length);
   const tokens: CronFieldToken[] = rawTokens.map((t, idx) => {
     const field = order[idx];
     if (!field) {
@@ -237,7 +258,10 @@ export const tokenizeCron = (expr: string): CronParseResult => {
     let error: string | undefined;
     let pos = t.start;
     t.raw.split(",").forEach((part, partIdx) => {
-      if (partIdx > 0) (pushSub(subtokens, "operator", ",", pos), (pos += 1));
+      if (partIdx > 0) {
+        pushSub(subtokens, "operator", ",", pos);
+        pos += 1;
+      }
       const segErr = parseSegment(part, pos, FIELD_SPECS[field], subtokens);
       if (segErr && !error) error = segErr;
       pos += part.length;
@@ -256,7 +280,7 @@ export const describeCron = (expr: string, parsed?: CronParseResult): string | n
   if (!res.valid) return null;
   const trimmed = expr.trim();
   const normalized = res.isAlias
-    ? CRON_ALIASES[trimmed.toLowerCase()]
+    ? CRON_ALIASES[trimmed]
     : res.fieldCount === 6
       ? `0 ${trimmed}`
       : trimmed;
@@ -268,17 +292,36 @@ export const describeCron = (expr: string, parsed?: CronParseResult): string | n
 };
 
 const fieldMatchesMultiple = (raw: string, spec: FieldSpec): boolean => {
-  if (raw.includes(",")) return true;
-  const [body, stepRaw] = raw.split("/");
-  const step = stepRaw ? Number(stepRaw) : 1;
-  if (body === "*") return step < spec.max - spec.min + 1;
-  const dash = body.indexOf("-");
-  if (dash !== -1) {
-    const r = parseRange(body.slice(0, dash), body.slice(dash + 1), spec);
-    return r !== null && r.end - r.a.value >= step;
+  const seen = new Set<number>();
+  for (const part of raw.split(",")) {
+    const [body, stepRaw] = part.split("/");
+    const step = stepRaw ? Number(stepRaw) : 1;
+    if (body === "*" || body === "?") {
+      for (let v = spec.min; v <= spec.max; v += step) {
+        seen.add(v);
+        if (seen.size > 1) return true;
+      }
+      continue;
+    }
+    const dash = body.indexOf("-");
+    if (dash !== -1) {
+      const r = parseRange(body.slice(0, dash), body.slice(dash + 1), spec);
+      if (!r) continue;
+      for (let v = r.a.value; v <= r.end; v += step) {
+        seen.add(v);
+        if (seen.size > 1) return true;
+      }
+      continue;
+    }
+    const atom = parseAtom(body, spec);
+    if (!atom) continue;
+    const stop = stepRaw ? spec.max : atom.value;
+    for (let v = atom.value; v <= stop; v += step) {
+      seen.add(v);
+      if (seen.size > 1) return true;
+    }
   }
-  const atom = stepRaw ? parseAtom(body, spec) : null;
-  return atom !== null && spec.max - atom.value >= step;
+  return seen.size > 1;
 };
 
 export const isSubHourlyCron = (expr: string | undefined): boolean => {
@@ -298,6 +341,8 @@ const parseDowSet = (raw: string): number[] | null => {
     if (dash !== -1) {
       const r = parseRange(part.slice(0, dash), part.slice(dash + 1), FIELD_SPECS.dow);
       if (!r || !r.validOrder) return null;
+      // hashicorp/cronexpr@v1.1.3 rewrites directive.last == 0 to 6, silently dropping Sunday.
+      if (r.b.value === 0 || r.b.value === 7) return null;
       for (let d = r.a.value; d <= r.end; d++) days.add(d % 7);
     } else {
       const atom = parseAtom(part, FIELD_SPECS.dow);
@@ -313,7 +358,7 @@ export const parseCronToBuilderState = (expr: string): CronBuilderState => {
   if (!res.valid) return { cadence: "custom" };
   let fields = res.tokens.map((t) => t.raw);
   if (res.isAlias) {
-    const key = fields[0].toLowerCase();
+    const key = fields[0];
     if (key === "@yearly" || key === "@annually") return { cadence: "custom" };
     fields = CRON_ALIASES[key].split(" ");
   }
@@ -342,6 +387,56 @@ export const parseCronToBuilderState = (expr: string): CronBuilderState => {
     if (dow === "*" && DIGITS_RE.test(dom)) return { cadence: "monthly", mode: "day", day: Number(dom), hour: hr, minute };
   }
   return { cadence: "custom" };
+};
+
+export const switchBuilderCadence = (
+  prev: CronBuilderState,
+  cadence: string,
+): Exclude<CronBuilderState, { cadence: "custom" }> | null => {
+  const hour =
+    prev.cadence === "daily" || prev.cadence === "weekly" || prev.cadence === "monthly"
+      ? prev.hour
+      : 2;
+  const minute =
+    prev.cadence === "hourly" ||
+    prev.cadence === "daily" ||
+    prev.cadence === "weekly" ||
+    prev.cadence === "monthly"
+      ? prev.minute
+      : 0;
+
+  switch (cadence) {
+    case "minutes":
+      return {
+        cadence: "minutes",
+        intervalMinutes: prev.cadence === "minutes" ? prev.intervalMinutes : 15,
+      };
+    case "hourly":
+      return {
+        cadence: "hourly",
+        intervalHours: prev.cadence === "hourly" ? prev.intervalHours : 1,
+        minute,
+      };
+    case "daily":
+      return { cadence: "daily", hour, minute };
+    case "weekly":
+      return {
+        cadence: "weekly",
+        days: prev.cadence === "weekly" ? prev.days : [1, 3, 5],
+        hour,
+        minute,
+      };
+    case "monthly":
+      return {
+        cadence: "monthly",
+        mode: prev.cadence === "monthly" ? prev.mode : "day",
+        day: prev.cadence === "monthly" ? prev.day : 1,
+        hour,
+        minute,
+      };
+    default:
+      return null;
+  }
 };
 
 const formatDowList = (days: number[]): string => {

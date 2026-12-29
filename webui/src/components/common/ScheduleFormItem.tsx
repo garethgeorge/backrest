@@ -21,8 +21,8 @@ export interface ScheduleDefaults {
 export const ScheduleDefaultsInfrequent: ScheduleDefaults = {
   maxFrequencyDays: 30,
   maxFrequencyHours: 30 * 24,
-  // 04:00 on the first day of the month
-  cron: "0 4 1 * *",
+  // 05:00 on the first day of the month
+  cron: "0 5 1 * *",
   clock: Schedule_Clock.LAST_RUN_TIME,
 };
 

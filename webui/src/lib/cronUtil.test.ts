@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildCronFromBuilderState,
   describeCron,
+  getCronFieldOrder,
   isSubHourlyCron,
   parseCronToBuilderState,
+  switchBuilderCadence,
   tokenizeCron,
 } from "./cronUtil";
 
@@ -47,41 +49,26 @@ describe("tokenizeCron", () => {
     ]);
   });
 
-  it("treats 6-field expressions as year-last (hashicorp/cronexpr)", () => {
-    const result = tokenizeCron("0 0 1 1 * 2030");
-    expect(result.valid).toBe(true);
-    expect(result.fieldCount).toBe(6);
-    expect(result.tokens.map((t) => t.field)).toEqual([
-      "minute",
-      "hour",
-      "dom",
-      "month",
-      "dow",
-      "year",
-    ]);
+  it("treats 6-field expressions as year-last and 7-field as seconds-first year-last", () => {
+    expect(getCronFieldOrder(5)).toEqual(["minute", "hour", "dom", "month", "dow"]);
+    expect(getCronFieldOrder(6)).toEqual(["minute", "hour", "dom", "month", "dow", "year"]);
+    expect(getCronFieldOrder(7)).toEqual(["second", "minute", "hour", "dom", "month", "dow", "year"]);
+
+    const six = tokenizeCron("0 0 1 1 * 2030");
+    expect(six.valid).toBe(true);
+    expect(six.tokens.map((t) => t.field)).toEqual(getCronFieldOrder(6));
+
+    const seven = tokenizeCron("30 0 2 * * MON-FRI 2030-2035");
+    expect(seven.valid).toBe(true);
+    expect(seven.tokens.map((t) => t.field)).toEqual(getCronFieldOrder(7));
   });
 
-  it("treats 7-field expressions as seconds-first and year-last", () => {
-    const result = tokenizeCron("30 0 2 * * MON-FRI 2030-2035");
-    expect(result.valid).toBe(true);
-    expect(result.fieldCount).toBe(7);
-    expect(result.tokens.map((t) => t.field)).toEqual([
-      "second",
-      "minute",
-      "hour",
-      "dom",
-      "month",
-      "dow",
-      "year",
-    ]);
-  });
-
-  it("accepts supported aliases case-insensitively and rejects @reboot and extras", () => {
+  it("requires exact lowercase aliases matching hashicorp/cronexpr and rejects extras", () => {
     for (const alias of [
       "@hourly",
-      "@DAILY",
+      "@daily",
       "@weekly",
-      "@Monthly",
+      "@monthly",
       "@yearly",
       "@annually",
     ]) {
@@ -92,9 +79,11 @@ describe("tokenizeCron", () => {
       expect(res.tokens[0].subtokens[0].kind).toBe("alias");
     }
 
-    const reboot = tokenizeCron("@reboot");
-    expect(reboot.valid).toBe(false);
-    expect(reboot.error).toMatch(/@reboot/);
+    for (const badAlias of ["@DAILY", "@Monthly", "@Hourly", "@reboot"]) {
+      const res = tokenizeCron(badAlias);
+      expect(res.valid, badAlias).toBe(false);
+      expect(res.error).toContain(badAlias);
+    }
 
     const extra = tokenizeCron("@daily extra");
     expect(extra.valid).toBe(false);
@@ -105,6 +94,7 @@ describe("tokenizeCron", () => {
     const validCases = [
       "0 10 * * 0",
       "0 10 * * 7",
+      "0 10 * * 05",
       "0 0 * * 1#1",
       "0 0 * * MON#1",
       "0 0 * * 5L",
@@ -117,30 +107,62 @@ describe("tokenizeCron", () => {
       "0 0 1,15 JAN,FEB 1-5/2",
       "0 0 29 2 *",
       "0 0 1 1 * 2099",
+      "*/59 * * * *",
+      "0 */23 * * *",
+      "0 0 */31 * *",
+      "0 0 * */12 *",
+      "0 0 * * */6",
+      "0 0 1 1 * */59",
+      "05 09 * * *",
+      "*/05 * * * *",
     ];
     for (const expr of validCases) {
       expect(tokenizeCron(expr).valid, expr).toBe(true);
     }
   });
 
-  it("rejects invalid syntax, out-of-range fields, reversed ranges, and bad steps/modifiers", () => {
-    expect(tokenizeCron("").valid).toBe(false);
-    expect(tokenizeCron("   ").valid).toBe(false);
-    expect(tokenizeCron("0 0 * *").valid).toBe(false);
-    expect(tokenizeCron("0 0 0 * * * * *").valid).toBe(false);
+  it("rejects invalid syntax, bare L in dow, step overflow, multi-leading-zero atoms, and bad #", () => {
+    const invalidCases = [
+      "",
+      "   ",
+      "0 0 * *",
+      "0 0 0 * * * * *",
+      "0 25 * * *",
+      "0 0 * * L",
+      "0 0 5L * *",
+      "0 0 * * 5W",
+      "0 0 * * 1#6",
+      "0 0 * * 1#0",
+      "0 0 * * 1#01",
+      "0 0 1-5W * *",
+      "*/0 * * * *",
+      "*/00 * * * *",
+      "*/005 * * * *",
+      "*/60 * * * *",
+      "0 */24 * * *",
+      "0 0 */32 * *",
+      "0 0 * */13 *",
+      "0 0 * * */7",
+      "0 0 1 1 * */60",
+      "0 0 * * 1/0",
+      "0 5-2 * * *",
+      "0 0 * * FRI-MON",
+      "0 0 * * * 1969",
+      "0 0 * * * 2100",
+      "005 * * * *",
+      "000 * * * *",
+      "0 0 005 * *",
+      "0 0 * * 07",
+      "0 0 * * 005",
+      "0 0 1 1 * 02030",
+      "0 0 * * * 203",
+    ];
+    for (const expr of invalidCases) {
+      expect(tokenizeCron(expr).valid, expr).toBe(false);
+    }
 
     const badHour = tokenizeCron("0 25 * * *");
-    expect(badHour.valid).toBe(false);
     expect(badHour.tokens[1].error).toMatch(/hour allows 0-23/i);
-
-    expect(tokenizeCron("0 0 * * 1#6").valid).toBe(false);
-    expect(tokenizeCron("0 0 1-5W * *").valid).toBe(false);
-    expect(tokenizeCron("*/0 * * * *").valid).toBe(false);
-    expect(tokenizeCron("0 0 * * 1/0").valid).toBe(false);
-    expect(tokenizeCron("0 5-2 * * *").valid).toBe(false);
-    expect(tokenizeCron("0 0 * * FRI-MON").valid).toBe(false);
-    expect(tokenizeCron("0 0 * * * 1969").valid).toBe(false);
-    expect(tokenizeCron("0 0 * * * 2100").valid).toBe(false);
   });
 });
 
@@ -151,6 +173,7 @@ describe("describeCron", () => {
     expect(describeCron("@hourly")).toMatch(/hour/i);
     expect(describeCron("0 0 1 1 * 2030")).toMatch(/2030/);
     expect(describeCron("0 25 * * *")).toBeNull();
+    expect(describeCron("@DAILY")).toBeNull();
     expect(describeCron("@reboot")).toBeNull();
   });
 
@@ -163,13 +186,18 @@ describe("describeCron", () => {
 });
 
 describe("isSubHourlyCron", () => {
-  it("detects sub-hourly schedules accurately", () => {
+  it("detects sub-hourly schedules accurately including duplicate list entries", () => {
     expect(isSubHourlyCron("* * * * *")).toBe(true);
     expect(isSubHourlyCron("*/15 * * * *")).toBe(true);
+    expect(isSubHourlyCron("*/59 * * * *")).toBe(true);
     expect(isSubHourlyCron("0,30 * * * *")).toBe(true);
     expect(isSubHourlyCron("0-5 * * * *")).toBe(true);
     expect(isSubHourlyCron("*/30 * * * * * *")).toBe(true);
 
+    expect(isSubHourlyCron("0,0 * * * *")).toBe(false);
+    expect(isSubHourlyCron("0,00 * * * *")).toBe(false);
+    expect(isSubHourlyCron("5-5,5 * * * *")).toBe(false);
+    expect(isSubHourlyCron("59/10 * * * *")).toBe(false);
     expect(isSubHourlyCron("@daily")).toBe(false);
     expect(isSubHourlyCron("@hourly")).toBe(false);
     expect(isSubHourlyCron("@monthly")).toBe(false);
@@ -231,9 +259,9 @@ describe("builder state round-trips", () => {
       hour: 2,
       minute: 0,
     });
-    expect(parseCronToBuilderState("0 2 * * MON-SUN")).toEqual({
+    expect(parseCronToBuilderState("0 2 * * 0-5")).toEqual({
       cadence: "weekly",
-      days: [0, 1, 2, 3, 4, 5, 6],
+      days: [0, 1, 2, 3, 4, 5],
       hour: 2,
       minute: 0,
     });
@@ -285,8 +313,12 @@ describe("builder state round-trips", () => {
     ).toBe("0 0 L * *");
   });
 
-  it("classifies complex, multi-field, and invalid expressions as custom", () => {
+  it("classifies complex, multi-field, Sunday-ending dow ranges, and invalid expressions as custom", () => {
     for (const expr of [
+      "0 2 * * MON-SUN",
+      "0 2 * * 1-7",
+      "0 2 * * 0-7",
+      "0 2 * * 0-0",
       "0 9,17 * * *",
       "0 0 1,15 * *",
       "0 0 * * 1#1",
@@ -300,5 +332,37 @@ describe("builder state round-trips", () => {
         cadence: "custom",
       });
     }
+  });
+
+  it("switches builder cadence preserving existing hour/minute and cadence-specific fields", () => {
+    const weekly = { cadence: "weekly" as const, days: [1, 3, 5], hour: 6, minute: 45 };
+    expect(switchBuilderCadence(weekly, "minutes")).toEqual({
+      cadence: "minutes",
+      intervalMinutes: 15,
+    });
+    expect(switchBuilderCadence(weekly, "hourly")).toEqual({
+      cadence: "hourly",
+      intervalHours: 1,
+      minute: 45,
+    });
+    expect(switchBuilderCadence(weekly, "daily")).toEqual({
+      cadence: "daily",
+      hour: 6,
+      minute: 45,
+    });
+    expect(switchBuilderCadence(weekly, "weekly")).toEqual(weekly);
+    expect(switchBuilderCadence(weekly, "monthly")).toEqual({
+      cadence: "monthly",
+      mode: "day",
+      day: 1,
+      hour: 6,
+      minute: 45,
+    });
+    expect(switchBuilderCadence({ cadence: "custom" }, "daily")).toEqual({
+      cadence: "daily",
+      hour: 2,
+      minute: 0,
+    });
+    expect(switchBuilderCadence(weekly, "unknown")).toBeNull();
   });
 });

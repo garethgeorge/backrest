@@ -1,11 +1,12 @@
-import { Box, chakra, Flex, Text } from "@chakra-ui/react";
-import React, { useMemo, useState } from "react";
+import { Box, chakra, Flex, useFieldContext } from "@chakra-ui/react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { FiChevronDown, FiChevronUp } from "react-icons/fi";
-import type {
-  CronFieldKind,
-  CronFieldToken,
-  CronParseResult,
-  CronSubtokenKind,
+import {
+  getCronFieldOrder,
+  type CronFieldKind,
+  type CronFieldToken,
+  type CronParseResult,
+  type CronSubtokenKind,
 } from "../../lib/cronUtil";
 import * as m from "../../paraglide/messages";
 
@@ -19,12 +20,14 @@ export interface CronInputProps {
   onTogglePopdown: () => void;
   onCaretChange: (offset: number | null) => void;
   onInputFocus: () => void;
-  onInputBlur: (e: React.FocusEvent<HTMLInputElement>) => void;
+  onInputBlur: () => void;
   onInputClick: () => void;
   onInputKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   placeholder?: string;
   invalid?: boolean;
   "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-controls"?: string;
 }
 
 export interface CronFieldLegendProps {
@@ -35,94 +38,35 @@ export interface CronFieldLegendProps {
   onSelectToken: (token?: CronFieldToken) => void;
 }
 
-interface FieldVisualStyle {
-  color: { base: string; _dark: string };
-  dotBg: { base: string; _dark: string };
-  activeBorder: { base: string; _dark: string };
-  activeBg: { base: string; _dark: string };
+const fieldColor = (hue: string) => ({
+  color: { base: `${hue}.700`, _dark: `${hue}.300` },
+  dotBg: { base: `${hue}.600`, _dark: `${hue}.300` },
+  activeBorder: { base: `${hue}.400`, _dark: `${hue}.500` },
+  activeBg: { base: `${hue}.50`, _dark: `${hue}.950/60` },
+});
+
+interface FieldVisualStyle extends ReturnType<typeof fieldColor> {
   label: () => string;
   hint?: () => string;
 }
 
 const FIELD_STYLES: Record<CronFieldKind, FieldVisualStyle> = {
-  second: {
-    color: { base: "cyan.700", _dark: "cyan.300" },
-    dotBg: { base: "cyan.600", _dark: "cyan.300" },
-    activeBorder: { base: "cyan.400", _dark: "cyan.500" },
-    activeBg: { base: "cyan.50", _dark: "cyan.950/60" },
-    label: () => m.cron_field_second(),
-    hint: () => m.cron_hint_second(),
-  },
-  minute: {
-    color: { base: "blue.700", _dark: "blue.300" },
-    dotBg: { base: "blue.600", _dark: "blue.300" },
-    activeBorder: { base: "blue.400", _dark: "blue.500" },
-    activeBg: { base: "blue.50", _dark: "blue.950/60" },
-    label: () => m.cron_field_minute(),
-    hint: () => m.cron_hint_minute(),
-  },
-  hour: {
-    color: { base: "purple.700", _dark: "purple.300" },
-    dotBg: { base: "purple.600", _dark: "purple.300" },
-    activeBorder: { base: "purple.400", _dark: "purple.500" },
-    activeBg: { base: "purple.50", _dark: "purple.950/60" },
-    label: () => m.cron_field_hour(),
-    hint: () => m.cron_hint_hour(),
-  },
-  dom: {
-    color: { base: "teal.700", _dark: "teal.300" },
-    dotBg: { base: "teal.600", _dark: "teal.300" },
-    activeBorder: { base: "teal.400", _dark: "teal.500" },
-    activeBg: { base: "teal.50", _dark: "teal.950/60" },
-    label: () => m.cron_field_dom(),
-    hint: () => m.cron_hint_dom(),
-  },
-  month: {
-    color: { base: "orange.700", _dark: "orange.300" },
-    dotBg: { base: "orange.600", _dark: "orange.300" },
-    activeBorder: { base: "orange.400", _dark: "orange.500" },
-    activeBg: { base: "orange.50", _dark: "orange.950/60" },
-    label: () => m.cron_field_month(),
-    hint: () => m.cron_hint_month(),
-  },
-  dow: {
-    color: { base: "pink.700", _dark: "pink.300" },
-    dotBg: { base: "pink.600", _dark: "pink.300" },
-    activeBorder: { base: "pink.400", _dark: "pink.500" },
-    activeBg: { base: "pink.50", _dark: "pink.950/60" },
-    label: () => m.cron_field_dow(),
-    hint: () => m.cron_hint_dow(),
-  },
-  year: {
-    color: { base: "cyan.700", _dark: "cyan.300" },
-    dotBg: { base: "cyan.600", _dark: "cyan.300" },
-    activeBorder: { base: "cyan.400", _dark: "cyan.500" },
-    activeBg: { base: "cyan.50", _dark: "cyan.950/60" },
-    label: () => m.cron_field_year(),
-    hint: () => m.cron_hint_year(),
-  },
-  alias: {
-    color: { base: "green.700", _dark: "green.300" },
-    dotBg: { base: "green.600", _dark: "green.300" },
-    activeBorder: { base: "green.400", _dark: "green.500" },
-    activeBg: { base: "green.50", _dark: "green.950/60" },
-    label: () => m.cron_field_alias(),
-    hint: () => m.cron_hint_alias(),
-  },
-  extra: {
-    color: { base: "red.700", _dark: "red.300" },
-    dotBg: { base: "red.600", _dark: "red.300" },
-    activeBorder: { base: "red.400", _dark: "red.500" },
-    activeBg: { base: "red.50", _dark: "red.950/60" },
-    label: () => m.cron_field_extra(),
-  },
+  second: { ...fieldColor("cyan"), label: m.cron_field_second, hint: m.cron_hint_second },
+  minute: { ...fieldColor("blue"), label: m.cron_field_minute, hint: m.cron_hint_minute },
+  hour: { ...fieldColor("purple"), label: m.cron_field_hour, hint: m.cron_hint_hour },
+  dom: { ...fieldColor("teal"), label: m.cron_field_dom, hint: m.cron_hint_dom },
+  month: { ...fieldColor("orange"), label: m.cron_field_month, hint: m.cron_hint_month },
+  dow: { ...fieldColor("pink"), label: m.cron_field_dow, hint: m.cron_hint_dow },
+  year: { ...fieldColor("cyan"), label: m.cron_field_year, hint: m.cron_hint_year },
+  alias: { ...fieldColor("green"), label: m.cron_field_alias, hint: m.cron_hint_alias },
+  extra: { ...fieldColor("red"), label: m.cron_field_extra },
 };
 
 const SHARED_TEXT_METRICS = {
   fontFamily: "mono",
   fontSize: "sm",
   fontWeight: "medium",
-  lineHeight: "34px",
+  lineHeight: "calc(2.25rem - 2px)",
   letterSpacing: "0.03em",
   whiteSpace: "pre" as const,
   fontVariantLigatures: "none" as const,
@@ -157,13 +101,7 @@ const buildLegendEntries = (parseResult: CronParseResult): LegendEntry[] => {
       tokenIndex: idx,
     }));
   }
-  const baseFields: CronFieldKind[] =
-    fieldCount === 7
-      ? ["second", "minute", "hour", "dom", "month", "dow", "year"]
-      : fieldCount === 6
-        ? ["minute", "hour", "dom", "month", "dow", "year"]
-        : ["minute", "hour", "dom", "month", "dow"];
-
+  const baseFields = getCronFieldOrder(fieldCount);
   const entries: LegendEntry[] = baseFields.map((kind, idx) => ({
     kind,
     token: tokens[idx],
@@ -205,8 +143,6 @@ const subtokenProps = (
           ? { base: "red.600", _dark: "red.300" }
           : "fg.muted",
       };
-    case "modifier":
-      return { color: baseColor, fontWeight: "bold" as const };
     default:
       return { color: baseColor };
   }
@@ -228,14 +164,30 @@ export const CronInput: React.FC<CronInputProps> = ({
   placeholder,
   invalid,
   "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  "aria-controls": ariaControls,
 }) => {
-  const [scrollLeft, setScrollLeft] = useState(0);
+  const field = useFieldContext();
+  const backdropInnerRef = useRef<HTMLDivElement>(null);
 
-  const syncCaret = () => {
+  const syncScroll = useCallback(() => {
+    const input = inputRef.current;
+    const backdrop = backdropInnerRef.current;
+    if (!input || !backdrop) return;
+    backdrop.style.transform =
+      input.scrollLeft > 0 ? `translateX(-${input.scrollLeft}px)` : "";
+  }, [inputRef]);
+
+  const syncCaretAndScroll = useCallback(() => {
     const el = inputRef.current;
     if (!el) return;
     onCaretChange(el.selectionStart);
-  };
+    syncScroll();
+  }, [inputRef, onCaretChange, syncScroll]);
+
+  useLayoutEffect(() => {
+    syncScroll();
+  }, [value, syncScroll]);
 
   const backdropNodes = useMemo(() => {
     if (!value) {
@@ -292,7 +244,25 @@ export const CronInput: React.FC<CronInputProps> = ({
   }, [value, placeholder, parseResult.tokens, activeTokenIndex]);
 
   return (
-    <Box position="relative" width="full" height="full">
+    <Box
+      width="full"
+      bg="bg"
+      borderWidth="1px"
+      borderColor={invalid ? "border.error" : "border"}
+      borderRadius="md"
+      height="9"
+      position="relative"
+      overflow="hidden"
+      onClick={() => {
+        inputRef.current?.focus();
+        onInputClick();
+      }}
+      _focusWithin={{
+        outline: "2px solid",
+        outlineColor: invalid ? "border.error" : "focusRing",
+        outlineOffset: "-1px",
+      }}
+    >
       <Box
         aria-hidden="true"
         position="absolute"
@@ -303,32 +273,33 @@ export const CronInput: React.FC<CronInputProps> = ({
         pointerEvents="none"
         userSelect="none"
       >
-        <Box
-          height="full"
-          {...SHARED_TEXT_METRICS}
-          transform={
-            scrollLeft > 0 ? `translateX(-${scrollLeft}px)` : undefined
-          }
-        >
+        <Box ref={backdropInnerRef} height="full" {...SHARED_TEXT_METRICS}>
           {backdropNodes}
         </Box>
       </Box>
       <chakra.input
         ref={inputRef}
+        id={field?.ids.control}
         type="text"
         value={value}
         onChange={(e) => {
           onChange(e.target.value);
           onCaretChange(e.target.selectionStart);
+          syncScroll();
         }}
         onFocus={onInputFocus}
         onBlur={onInputBlur}
-        onClick={onInputClick}
+        onClick={(e) => {
+          e.stopPropagation();
+          onInputClick();
+        }}
         onKeyDown={onInputKeyDown}
-        onKeyUp={syncCaret}
-        onSelect={syncCaret}
-        onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
+        onKeyUp={syncCaretAndScroll}
+        onSelect={syncCaretAndScroll}
+        onScroll={syncScroll}
         aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
+        aria-controls={ariaControls}
         aria-invalid={invalid || undefined}
         aria-expanded={popdownOpen}
         spellCheck={false}
