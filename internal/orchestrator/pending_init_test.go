@@ -231,31 +231,38 @@ esac
 	var obsMu sync.Mutex
 	var observedOpIDs = map[int64]bool{}
 	var attempt1, attempt2 backoffSnapshot
-	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-		obsMu.Lock()
-		defer obsMu.Unlock()
-		for _, op := range ops {
-			if op.GetOperationInitialize() == nil {
-				continue
+	sub := opLog.Subscribe()
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		for ev := range sub.Events() {
+			obsMu.Lock()
+			for _, op := range ev.Ops {
+				if op.GetOperationInitialize() == nil {
+					continue
+				}
+				observedOpIDs[op.Id] = true
+				if op.Status != v1.OperationStatus_STATUS_PENDING {
+					continue
+				}
+				if !attempt1.seen &&
+					strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") &&
+					strings.Contains(op.DisplayMessage, "next retry in 40ms") {
+					attempt1 = captureBackoffSnapshot(op, ls)
+				}
+				if !attempt2.seen &&
+					strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") &&
+					strings.Contains(op.DisplayMessage, "next retry in 80ms") {
+					attempt2 = captureBackoffSnapshot(op, ls)
+				}
 			}
-			observedOpIDs[op.Id] = true
-			if op.Status != v1.OperationStatus_STATUS_PENDING {
-				continue
-			}
-			if !attempt1.seen &&
-				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") &&
-				strings.Contains(op.DisplayMessage, "next retry in 40ms") {
-				attempt1 = captureBackoffSnapshot(op, ls)
-			}
-			if !attempt2.seen &&
-				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") &&
-				strings.Contains(op.DisplayMessage, "next retry in 80ms") {
-				attempt2 = captureBackoffSnapshot(op, ls)
-			}
+			obsMu.Unlock()
 		}
+	}()
+	t.Cleanup(func() {
+		opLog.Unsubscribe(sub)
+		<-subDone
 	})
-	opLog.Subscribe(oplog.SelectAll, &sub)
-	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
 
 	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(40*time.Millisecond, 500*time.Millisecond))
 	if err != nil {
@@ -429,24 +436,30 @@ esac
 	var obsMu sync.Mutex
 	var snap backoffSnapshot
 	done := make(chan struct{})
-	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-		obsMu.Lock()
-		defer obsMu.Unlock()
-		if snap.seen {
-			return
-		}
-		for _, op := range ops {
-			if op.GetOperationInitialize() != nil &&
-				op.Status == v1.OperationStatus_STATUS_PENDING &&
-				strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
-				snap = captureBackoffSnapshot(op, ls)
-				close(done)
-				return
+	sub := opLog.Subscribe()
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		for ev := range sub.Events() {
+			obsMu.Lock()
+			if !snap.seen {
+				for _, op := range ev.Ops {
+					if op.GetOperationInitialize() != nil &&
+						op.Status == v1.OperationStatus_STATUS_PENDING &&
+						strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
+						snap = captureBackoffSnapshot(op, ls)
+						close(done)
+						break
+					}
+				}
 			}
+			obsMu.Unlock()
 		}
+	}()
+	t.Cleanup(func() {
+		opLog.Unsubscribe(sub)
+		<-subDone
 	})
-	opLog.Subscribe(oplog.SelectAll, &sub)
-	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
 
 	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(10*time.Second, time.Minute))
 	if err != nil {
@@ -1368,24 +1381,31 @@ esac
 	var attempt1, attempt2 backoffSnapshot
 	attempt2Done := make(chan struct{})
 
-	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-		obsMu.Lock()
-		defer obsMu.Unlock()
-		for _, op := range ops {
-			if op.GetOperationInitialize() == nil || op.Status != v1.OperationStatus_STATUS_PENDING {
-				continue
+	sub := opLog.Subscribe()
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		for ev := range sub.Events() {
+			obsMu.Lock()
+			for _, op := range ev.Ops {
+				if op.GetOperationInitialize() == nil || op.Status != v1.OperationStatus_STATUS_PENDING {
+					continue
+				}
+				if !attempt1.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
+					attempt1 = captureBackoffSnapshot(op, ls)
+				}
+				if !attempt2.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") {
+					attempt2 = captureBackoffSnapshot(op, ls)
+					close(attempt2Done)
+				}
 			}
-			if !attempt1.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 1)") {
-				attempt1 = captureBackoffSnapshot(op, ls)
-			}
-			if !attempt2.seen && strings.Contains(op.DisplayMessage, "waiting for retry (attempt 2)") {
-				attempt2 = captureBackoffSnapshot(op, ls)
-				close(attempt2Done)
-			}
+			obsMu.Unlock()
 		}
+	}()
+	t.Cleanup(func() {
+		opLog.Unsubscribe(sub)
+		<-subDone
 	})
-	opLog.Subscribe(oplog.SelectAll, &sub)
-	t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
 
 	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(40*time.Millisecond, 10*time.Second))
 	if err != nil {

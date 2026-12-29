@@ -24,7 +24,50 @@ type taskRunnerImpl struct {
 	op           *v1.Operation
 }
 
-var _ tasks.TaskRunner = &taskRunnerImpl{}
+var (
+	_ tasks.TaskRunner      = &taskRunnerImpl{}
+	_ tasks.ScheduleContext = lockedScheduleContext{}
+)
+
+// lockedScheduleContext is the narrow read-only ScheduleContext passed to
+// Task.Next while o.mu is already held. It reads o.config and o.pausedPlans
+// directly without cloning o.config or re-acquiring o.mu.
+type lockedScheduleContext struct {
+	o *Orchestrator
+	t tasks.Task
+}
+
+func (s lockedScheduleContext) InstanceID() string {
+	if cfg, err := s.o.effectiveConfigLocked(); err == nil {
+		return cfg.GetInstance()
+	}
+	return ""
+}
+
+func (s lockedScheduleContext) GetRepo(repoID string) (*v1.Repo, error) {
+	if repo, err := s.o.getRepoLocked(repoID); err == nil {
+		return repo, nil
+	}
+	if repoID == s.t.RepoID() && s.t.Repo() != nil {
+		return s.t.Repo(), nil
+	}
+	return nil, fmt.Errorf("get repo %q: %w", repoID, ErrRepoNotFound)
+}
+
+func (s lockedScheduleContext) GetPlan(planID string) (*v1.Plan, error) {
+	return s.o.getPlanLocked(planID)
+}
+
+func (s lockedScheduleContext) PlanPausedUntil(planID string) time.Time {
+	return s.o.planPausedUntilLocked(planID)
+}
+
+func (s lockedScheduleContext) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
+	if s.o.OpLog == nil {
+		return nil
+	}
+	return s.o.OpLog.Query(q, fn)
+}
 
 func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Operation) *taskRunnerImpl {
 	return &taskRunnerImpl{
@@ -35,9 +78,6 @@ func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Opera
 }
 
 func (t *taskRunnerImpl) InstanceID() string {
-	if id := t.orchestrator.InstanceID(); id != "" {
-		return id
-	}
 	if cfg, err := t.orchestrator.effectiveConfig(); err == nil {
 		return cfg.GetInstance()
 	}
@@ -80,13 +120,15 @@ func (t *taskRunnerImpl) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 
 func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
 	vars.Task = t.t.Name()
+	vars.CurTime = t.orchestrator.curTime()
 	if t.op != nil {
-		vars.Duration = time.Since(time.UnixMilli(t.op.UnixTimeStartMs))
+		vars.Duration = vars.CurTime.Sub(time.UnixMilli(t.op.UnixTimeStartMs))
 	}
 
-	vars.CurTime = time.Now()
-
-	cfg := t.orchestrator.Config()
+	cfg, err := t.orchestrator.effectiveConfig()
+	if err != nil {
+		return fmt.Errorf("get config for hooks: %w", err)
+	}
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
@@ -170,10 +212,6 @@ func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) 
 		return plan.GetPaths(), nil, nil
 	}
 	return resolver.ResolveBackupPaths(ctx, plan)
-}
-
-func (t *taskRunnerImpl) PlanPausedUntil(planID string) time.Time {
-	return t.orchestrator.PlanPausedUntil(planID)
 }
 
 func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {

@@ -781,36 +781,8 @@ func TestTransformNotifications(t *testing.T) {
 			}
 			initialModnoA := opA.Modno
 
-			type notification struct {
-				ops   []*v1.Operation
-				event oplog.OperationEvent
-			}
-			var allEvents []notification
-			var guidAEvents []notification
-			var otherGuidEvents []notification
-
-			allSub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-				allEvents = append(allEvents, notification{ops: ops, event: event})
-				// Mutate delivered op to verify aliasing isolation for subsequent subscribers & store.
-				for _, op := range ops {
-					op.DisplayMessage = "mutated-by-subscriber"
-				}
-			})
-			guidASub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-				guidAEvents = append(guidAEvents, notification{ops: ops, event: event})
-			})
-			otherGuidSub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-				otherGuidEvents = append(otherGuidEvents, notification{ops: ops, event: event})
-			})
-
-			log.Subscribe(oplog.SelectAll, &allSub)
-			log.Subscribe(oplog.Query{}.SetRepoGUID("guid-a"), &guidASub)
-			log.Subscribe(oplog.Query{}.SetRepoGUID("guid-other"), &otherGuidSub)
-			defer func() {
-				_ = log.Unsubscribe(&allSub)
-				_ = log.Unsubscribe(&guidASub)
-				_ = log.Unsubscribe(&otherGuidSub)
-			}()
+			sub := log.Subscribe()
+			defer log.Unsubscribe(sub)
 
 			// 1. No-op transform (returns nil, nil) must not emit notifications.
 			if err := log.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
@@ -818,8 +790,8 @@ func TestTransformNotifications(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("no-op transform: %v", err)
 			}
-			if len(allEvents) != 0 {
-				t.Fatalf("expected 0 events for no-op transform, got %d", len(allEvents))
+			if evs := sub.Drain(); len(evs) != 0 {
+				t.Fatalf("expected 0 events for no-op transform, got %d", len(evs))
 			}
 
 			// 2. Failing transform after mutating an earlier row must roll back and emit 0 notifications.
@@ -836,8 +808,8 @@ func TestTransformNotifications(t *testing.T) {
 			if !errors.Is(err, boom) {
 				t.Fatalf("expected transform error %v, got %v", boom, err)
 			}
-			if len(allEvents) != 0 {
-				t.Fatalf("expected 0 events when transform errors, got %d", len(allEvents))
+			if evs := sub.Drain(); len(evs) != 0 {
+				t.Fatalf("expected 0 events when transform errors, got %d", len(evs))
 			}
 			gotAfterErr, err := log.Get(opA.Id)
 			if err != nil {
@@ -855,6 +827,19 @@ func TestTransformNotifications(t *testing.T) {
 				t.Fatalf("backfill transform: %v", err)
 			}
 
+			events := sub.Drain()
+			if len(events) != 1 {
+				t.Fatalf("expected 1 event, got %d", len(events))
+			}
+			if events[0].Event != oplog.OPERATION_UPDATED {
+				t.Errorf("event = %v, want OPERATION_UPDATED", events[0].Event)
+			}
+			if len(events[0].Ops) != 1 || events[0].Ops[0].Id != opA.Id || events[0].Ops[0].RepoGuid != "guid-a" {
+				t.Fatalf("unexpected ops: %+v", events[0].Ops)
+			}
+			// Mutate delivered op to verify aliasing isolation from the store.
+			events[0].Ops[0].DisplayMessage = "mutated-by-subscriber"
+
 			storedA, err := log.Get(opA.Id)
 			if err != nil {
 				t.Fatalf("get opA: %v", err)
@@ -865,28 +850,8 @@ func TestTransformNotifications(t *testing.T) {
 			if storedA.DisplayMessage != "init-a" {
 				t.Fatalf("stored opA DisplayMessage was corrupted by subscriber mutation: %q", storedA.DisplayMessage)
 			}
-
-			if len(allEvents) != 1 {
-				t.Fatalf("allSub expected 1 event, got %d", len(allEvents))
-			}
-			if allEvents[0].event != oplog.OPERATION_UPDATED {
-				t.Errorf("allSub event = %v, want OPERATION_UPDATED", allEvents[0].event)
-			}
-			if len(allEvents[0].ops) != 1 || allEvents[0].ops[0].Id != opA.Id || allEvents[0].ops[0].RepoGuid != "guid-a" {
-				t.Fatalf("allSub unexpected ops: %+v", allEvents[0].ops)
-			}
-			if allEvents[0].ops[0].Modno != storedA.Modno || allEvents[0].ops[0].Modno <= initialModnoA {
-				t.Errorf("allSub notified Modno = %d, want post-commit Modno %d (> %d)", allEvents[0].ops[0].Modno, storedA.Modno, initialModnoA)
-			}
-
-			if len(guidAEvents) != 1 || guidAEvents[0].event != oplog.OPERATION_UPDATED {
-				t.Fatalf("guidASub expected 1 OPERATION_UPDATED event, got %+v", guidAEvents)
-			}
-			if len(guidAEvents[0].ops) != 1 || guidAEvents[0].ops[0].Id != opA.Id || guidAEvents[0].ops[0].DisplayMessage != "init-a" {
-				t.Fatalf("guidASub unexpected ops (aliasing check): %+v", guidAEvents[0].ops)
-			}
-			if len(otherGuidEvents) != 0 {
-				t.Fatalf("otherGuidSub expected 0 events, got %d", len(otherGuidEvents))
+			if events[0].Ops[0].Modno != storedA.Modno || events[0].Ops[0].Modno <= initialModnoA {
+				t.Errorf("notified Modno = %d, want post-commit Modno %d (> %d)", events[0].Ops[0].Modno, storedA.Modno, initialModnoA)
 			}
 		})
 	}

@@ -266,7 +266,7 @@ func NewPendingInitializeTask(
 	}
 }
 
-func (t *pendingInitializeTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *pendingInitializeTask) Next(now time.Time, _ ScheduleContext) (ScheduledTask, error) {
 	if t.didSchedule {
 		return NeverScheduledTask, nil
 	}

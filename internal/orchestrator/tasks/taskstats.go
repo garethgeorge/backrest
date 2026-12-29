@@ -29,7 +29,7 @@ func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 	}
 }
 
-func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.didRun {
 		return NeverScheduledTask, nil
 	}
@@ -45,8 +45,8 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	}
 
 	// check last stats time
-	lastRan, err := findLastCompletedOpTime(runner, oplog.Query{}.
-		SetInstanceID(runner.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
+	lastRan, err := findLastCompletedOpTime(sctx, oplog.Query{}.
+		SetInstanceID(sctx.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
 		SetRepoGUID(t.Repo().GetGuid()),
 		func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationStats); return ok },
 	)

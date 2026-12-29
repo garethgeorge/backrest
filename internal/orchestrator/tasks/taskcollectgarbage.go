@@ -104,7 +104,7 @@ func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 
 var _ Task = &CollectGarbageTask{}
 
-func (t *CollectGarbageTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *CollectGarbageTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if !t.ranOnce.Load() {
 		return ScheduledTask{
 			RunAt: now.Add(gcStartupDelay),

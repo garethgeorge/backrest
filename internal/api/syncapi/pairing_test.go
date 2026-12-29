@@ -611,14 +611,20 @@ func TestRepairPeerPreservesLiveBackupProgress(t *testing.T) {
 	// Subscribe to live oplog events on the host (mirroring BackrestHandler.GetOperationEvents).
 	var liveEventsMu sync.Mutex
 	var liveEvents []*v1.Operation
-	hostOplogSub := func(ops []*v1.Operation, _ oplog.OperationEvent) {
-		liveEventsMu.Lock()
-		defer liveEventsMu.Unlock()
-		liveEvents = append(liveEvents, ops...)
-	}
-	peerHost.oplog.Subscribe(oplog.SelectAll, &hostOplogSub)
+	hostOplogSub := peerHost.oplog.Subscribe()
+	var subWg sync.WaitGroup
+	subWg.Add(1)
+	go func() {
+		defer subWg.Done()
+		for ev := range hostOplogSub.Events() {
+			liveEventsMu.Lock()
+			liveEvents = append(liveEvents, ev.Ops...)
+			liveEventsMu.Unlock()
+		}
+	}()
 	t.Cleanup(func() {
-		_ = peerHost.oplog.Unsubscribe(&hostOplogSub)
+		peerHost.oplog.Unsubscribe(hostOplogSub)
+		subWg.Wait()
 	})
 
 	syncCtx, cancelSync := context.WithCancel(ctx)

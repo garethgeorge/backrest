@@ -19,9 +19,9 @@ func isIgnoredForSchedule(op *v1.Operation) bool {
 
 // findLastCompletedOpTime scans oplog in reverse order for the most recent
 // non-pending, non-system-cancelled operation with non-zero UnixTimeEndMs matching match.
-func findLastCompletedOpTime(runner TaskRunner, query oplog.Query, match func(*v1.Operation) bool) (time.Time, error) {
+func findLastCompletedOpTime(sctx ScheduleContext, query oplog.Query, match func(*v1.Operation) bool) (time.Time, error) {
 	var lastRan time.Time
-	err := runner.QueryOperations(query.SetReversed(true), func(op *v1.Operation) error {
+	err := sctx.QueryOperations(query.SetReversed(true), func(op *v1.Operation) error {
 		if isIgnoredForSchedule(op) {
 			return nil
 		}
@@ -46,8 +46,8 @@ type repoTaskScheduleSpec struct {
 // (prune, check, or scheduled forget). It stops on the newest matching maintenance op so that
 // foundBackup reflects whether any non-pending, non-system-cancelled backup op (matching prior
 // maintenance task semantics) exists since that run; if not, lastRan defaults to now.
-func resolveRepoTaskSchedule(runner TaskRunner, spec repoTaskScheduleSpec, now time.Time) (time.Time, error) {
-	repo, err := runner.GetRepo(spec.repoID)
+func resolveRepoTaskSchedule(sctx ScheduleContext, spec repoTaskScheduleSpec, now time.Time) (time.Time, error) {
+	repo, err := sctx.GetRepo(spec.repoID)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("get repo %v: %w", spec.repoID, err)
 	}
@@ -59,12 +59,12 @@ func resolveRepoTaskSchedule(runner TaskRunner, spec repoTaskScheduleSpec, now t
 
 	query := oplog.Query{}.SetRepoGUID(repo.GetGuid()).SetReversed(true)
 	if spec.instanceScoped {
-		query = query.SetInstanceID(runner.InstanceID())
+		query = query.SetInstanceID(sctx.InstanceID())
 	}
 
 	var lastRan time.Time
 	var foundBackup bool
-	if err := runner.QueryOperations(query, func(op *v1.Operation) error {
+	if err := sctx.QueryOperations(query, func(op *v1.Operation) error {
 		if isIgnoredForSchedule(op) {
 			return nil
 		}
