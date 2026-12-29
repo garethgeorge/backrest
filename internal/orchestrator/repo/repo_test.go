@@ -1126,6 +1126,47 @@ func TestSnapshotListingTakesNoLock(t *testing.T) {
 	}
 }
 
+func TestDumpTakesNoLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test substitutes a shell script for the restic binary")
+	}
+	t.Parallel()
+
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	resticShim := filepath.Join(dir, "restic")
+
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$@\" > %q\n", argsFile)
+	if err := os.WriteFile(resticShim, []byte(script), 0o700); err != nil {
+		t.Fatalf("write restic shim: %v", err)
+	}
+
+	orchestrator, err := NewRepoOrchestrator(configForTest, &v1.Repo{
+		Id:       "test",
+		Uri:      t.TempDir(),
+		Password: "test",
+	}, resticShim)
+	if err != nil {
+		t.Fatalf("failed to create repo orchestrator: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := orchestrator.Dump(context.Background(), "snap123", "/file.txt", &buf); err != nil {
+		t.Fatalf("dump snapshot: %v", err)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read recorded args: %v", err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(recorded), "\x00"), "\x00")
+	if len(args) == 0 || args[0] != "dump" {
+		t.Fatalf("expected dump command, got %q", args)
+	}
+	if !slices.Contains(args, "--no-lock") {
+		t.Errorf("missing --no-lock argument: %q", args)
+	}
+}
+
 func TestSFTPProbeArgs(t *testing.T) {
 	t.Parallel()
 
