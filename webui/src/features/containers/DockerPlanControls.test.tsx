@@ -9,13 +9,13 @@ import { DockerContainerBanner } from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import {
   DockerContainerSchema,
   DockerMount_AccessMode,
   ListDockerContainersResponseSchema,
   type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
@@ -171,7 +171,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -342,7 +342,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pgContainer = makePgContainer();
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -412,7 +412,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
 
   it("does not query local Docker or overwrite paths during remote multihost plan edits", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const listMock = vi.mocked(backrestService.listDockerContainers);
+    const listMock = vi.mocked(backrestUIService.listDockerContainers);
     listMock.mockClear();
 
     const remotePlan = makePlan({
@@ -534,7 +534,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -629,7 +629,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -755,7 +755,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -823,7 +823,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pgContainer = makePgContainer();
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",

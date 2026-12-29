@@ -781,7 +781,7 @@ func TestPendingRepo_GetOperationsClearHistoryAndRemoveRepoIsolation(t *testing.
 	}
 
 	// Verify GetSummaryDashboard still works cleanly with empty/remaining config.
-	if _, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{})); err != nil {
+	if _, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{})); err != nil {
 		t.Fatalf("GetSummaryDashboard: %v", err)
 	}
 }

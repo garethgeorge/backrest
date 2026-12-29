@@ -23,7 +23,7 @@ import {
   formatRestoreTargetPath,
 } from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusPill } from "../../components/common/StatusPill";
@@ -714,7 +714,7 @@ const FileNode = ({
   )!;
 
   const doDownload = () => {
-    backrestService
+    backrestUIService
       .getDownloadURL({ opId: snapshotOpId!, filePath: entry.path! })
       .then((resp) => {
         window.open(resp.value, "_blank");

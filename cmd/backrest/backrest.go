@@ -204,7 +204,16 @@ func runApp() {
 	}()
 
 	// Setup and start HTTP server
-	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerMgr)
+	server := newServer(serverDeps{
+		configMgr:        configMgr,
+		peerStateManager: peerStateManager,
+		orch:             orch,
+		opLog:            opLog,
+		logStore:         logStore,
+		syncMgr:          syncMgr,
+		authenticator:    authenticator,
+		dockerProvider:   dockerMgr,
+	})
 	go func() {
 		<-ctx.Done()
 		server.Shutdown(context.Background())
@@ -361,30 +370,21 @@ func newAuthenticator(configMgr *config.ConfigManager) *auth.Authenticator {
 	return auth.NewAuthenticator(data, configMgr)
 }
 
-func newServer(
-	configMgr *config.ConfigManager,
-	peerStateManager syncapi.PeerStateManager,
-	orch *orchestrator.Orchestrator,
-	opLog *oplog.OpLog,
-	logStore *logstore.LogStore,
-	syncMgr *syncapi.SyncManager,
-	authenticator *auth.Authenticator,
-	dockerProvider api.DockerProvider,
-) *http.Server {
-	// API Handlers
-	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
-	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
-	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
-	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)
-	downloadHandler := api.NewDownloadHandler(opLog, orch)
+type serverDeps struct {
+	configMgr        *config.ConfigManager
+	peerStateManager syncapi.PeerStateManager
+	orch             *orchestrator.Orchestrator
+	opLog            *oplog.OpLog
+	logStore         *logstore.LogStore
+	syncMgr          *syncapi.SyncManager
+	authenticator    *auth.Authenticator
+	dockerProvider   api.DockerProvider
+}
 
-	// Routing
-	readyHandler := health.ReadyHandler(opLog)
-	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator, readyHandler)
-
-	var handler http.Handler = rootMux
+func newServer(d serverDeps) *http.Server {
+	var handler http.Handler = newRootMux(d)
 	if version == "unknown" { // dev build, enable CORS for local development
-		handler = newCorsMiddleware(rootMux)
+		handler = newCorsMiddleware(handler)
 	}
 
 	return &http.Server{
@@ -400,33 +400,32 @@ func newServer(
 	}
 }
 
-func newRootMux(
-	apiBackrestHandler v1connect.BackrestHandler,
-	apiAuthenticationHandler v1connect.AuthenticationHandler,
-	syncHandler v1syncconnect.BackrestSyncServiceHandler,
-	syncStateHandler v1syncconnect.BackrestSyncStateServiceHandler,
-	downloadHandler http.Handler,
-	authenticator *auth.Authenticator,
-	readyHandler http.HandlerFunc,
-) *http.ServeMux {
+func newRootMux(d serverDeps) *http.ServeMux {
 	// Authenticated routes
 	authedMux := http.NewServeMux()
-	backrestPath, backrestHandler := v1connect.NewBackrestHandler(apiBackrestHandler)
-	authedMux.Handle(backrestPath, backrestHandler)
-	syncStatePath, syncStateHandlerUnauthed := v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler)
-	authedMux.Handle(syncStatePath, syncStateHandlerUnauthed)
+	authedMux.Handle(v1connect.NewBackrestHandler(
+		api.NewBackrestHandler(d.configMgr, d.peerStateManager, d.orch, d.opLog, d.logStore, api.WithDockerProvider(d.dockerProvider)),
+	))
+	authedMux.Handle(v1connect.NewBackrestUIHandler(
+		api.NewBackrestUIHandler(d.configMgr, d.orch, d.opLog, d.dockerProvider),
+	))
+	authedMux.Handle(v1syncconnect.NewBackrestSyncStateServiceHandler(
+		syncapi.NewBackrestSyncStateHandler(d.syncMgr),
+	))
 	metric.GetRegistry().SetBuildInfo(version, commit)
 	authedMux.Handle("/metrics", metric.GetRegistry().Handler())
 
 	// Unauthenticated routes
 	unauthedMux := http.NewServeMux()
-	authPath, authHandler := v1connect.NewAuthenticationHandler(apiAuthenticationHandler)
-	unauthedMux.Handle(authPath, authHandler)
-	syncPath, syncHandlerUnauthed := v1syncconnect.NewBackrestSyncServiceHandler(syncHandler)
-	unauthedMux.Handle(syncPath, syncHandlerUnauthed)
+	unauthedMux.Handle(v1connect.NewAuthenticationHandler(
+		api.NewAuthenticationHandler(d.authenticator),
+	))
+	unauthedMux.Handle(v1syncconnect.NewBackrestSyncServiceHandler(
+		syncapi.NewBackrestSyncHandler(d.syncMgr),
+	))
 	unauthedMux.HandleFunc("/healthz", health.LivenessHandler)
-	unauthedMux.HandleFunc("/readyz", readyHandler)
-	unauthedMux.Handle("/download/", http.StripPrefix("/download", downloadHandler))
+	unauthedMux.HandleFunc("/readyz", health.ReadyHandler(d.opLog))
+	unauthedMux.Handle("/download/", http.StripPrefix("/download", api.NewDownloadHandler(d.opLog, d.orch)))
 
 	// Root mux to dispatch to authenticated or unauthenticated handlers
 	rootMux := http.NewServeMux()
@@ -443,7 +442,7 @@ func newRootMux(
 		// Check if the mux can provide a handler for the authenticated routes
 		handler, pattern = authedMux.Handler(r)
 		if pattern != "" {
-			auth.RequireAuthentication(handler, authenticator).ServeHTTP(w, r)
+			auth.RequireAuthentication(handler, d.authenticator).ServeHTTP(w, r)
 			return
 		}
 

@@ -13,7 +13,7 @@ import {
 import {
   DockerMount_AccessMode,
   type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import type { HookFields } from "../../components/common/HooksFormList";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusBanner } from "../../components/common/StatusBanner";
