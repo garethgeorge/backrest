@@ -131,11 +131,18 @@ func withStdOutTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
 }
 
 func withAllTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
+	if writer == nil {
+		return func(cmd *exec.Cmd, opts *outputOpts) {}
+	}
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		sw := &ioutil.SynchronizedWriter{W: writer}
 		opts.stdErrWriters = append(opts.stdErrWriters, sw)
 		opts.stdOutWriters = append(opts.stdOutWriters, sw)
 	}
+}
+
+func (r *Repo) resolveOutput(opts ...GenericOption) io.Writer {
+	return restic.ResolveGenericOpts(append(slices.Clone(r.opts), opts...)...).Output()
 }
 
 func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *outputOpts) {
@@ -240,7 +247,7 @@ func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {
 	cmd := r.commandWithContext(ctx, []string{"init"}, nil, opts...)
 	output := bytes.NewBuffer(nil)
 	errorCollector := errorMessageCollector{}
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 
 	if err := cmd.Run(); err != nil {
 		combined := strings.ToLower(output.String())
@@ -522,6 +529,9 @@ func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string,
 
 // Unlock is a no-op because rustic uses lock-free append-only repository semantics.
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
+	if out := r.resolveOutput(opts...); out != nil {
+		_, _ = io.WriteString(out, "rustic repositories are lock-free; no unlock required\n")
+	}
 	return nil
 }
 
@@ -576,4 +586,5 @@ var (
 	WithEnviron           = restic.WithEnviron
 	WithPropagatedEnvVars = restic.WithPropagatedEnvVars
 	WithPrefixCommand     = restic.WithPrefixCommand
+	WithOutput            = restic.WithOutput
 )

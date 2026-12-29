@@ -17,3 +17,52 @@ jobs:
     with:
       snapshot: false
     secrets: inherit
+
+  update-nix-sources:
+    needs: call-reusable-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Setup Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v15
+
+      - name: Update Nix sources for tagged release
+        id: update
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$TAG" == *-beta.* ]]; then
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+          fi
+          ./scripts/update-nix-sources.sh "$TAG" "$COMMIT_SHA"
+          if [[ "$TAG" != *-beta.* ]]; then
+            nix build --no-link -L .#checks.x86_64-linux.nixos-module
+          fi
+
+      # Note: PRs opened with GITHUB_TOKEN do not automatically trigger CI workflows
+      # (GitHub anti-recursion rule). The Nix build is verified directly in the step above.
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "chore(nix): update ${{ steps.update.outputs.channel }} package to ${{ github.ref_name }}"
+          title: "chore(nix): update ${{ steps.update.outputs.channel }} package to ${{ github.ref_name }}"
+          body: |
+            Automated update of `nix/sources.json` (${{ steps.update.outputs.channel }}) to `${{ github.ref_name }}`.
+            The Nix package build (`srcHash`, `pnpmDepsHash`, `vendorHash`, and tests) was verified inside the release workflow.
+          branch: "update-nix-sources-${{ steps.update.outputs.channel }}"
+          base: "main"

@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -76,10 +75,11 @@ type ScheduledForgetTask struct {
 func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
 	return &ScheduledForgetTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeScheduledForget,
-			TaskName:   fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
-			TaskRepo:   repoProto,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeScheduledForget,
+			TaskName:     fmt.Sprintf("scheduled forget for repo %q", repoProto.Id),
+			TaskRepo:     repoProto,
+			TaskPlanID:   planID,
+			PlanOptional: true,
 		},
 		force: force,
 	}
@@ -99,42 +99,15 @@ func (t *ScheduledForgetTask) Next(now time.Time, runner TaskRunner) (ScheduledT
 		}, nil
 	}
 
-	repoProto, err := runner.GetRepo(t.RepoID())
-	if err != nil {
-		return ScheduledTask{}, fmt.Errorf("get repo %v: %w", t.RepoID(), err)
-	}
-
-	if repoProto.GetForgetPolicy().GetSchedule() == nil {
-		return NeverScheduledTask, nil
-	}
-
-	var lastRan time.Time
-	var foundBackup bool
-	if err := runner.QueryOperations(oplog.Query{}.
-		SetRepoGUID(repoProto.GetGuid()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING {
-			return nil
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationForget); ok && op.UnixTimeEndMs != 0 {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationBackup); ok {
-			foundBackup = true
-		}
-		return nil
-	}); err != nil {
-		return NeverScheduledTask, fmt.Errorf("finding last scheduled forget run time: %w", err)
-	} else if !foundBackup {
-		lastRan = now
-	}
-
-	runAt, err := protoutil.ResolveSchedule(repoProto.GetForgetPolicy().GetSchedule(), lastRan, now)
-	if errors.Is(err, protoutil.ErrScheduleDisabled) {
-		return NeverScheduledTask, nil
-	} else if err != nil {
-		return NeverScheduledTask, fmt.Errorf("resolve schedule: %w", err)
+	runAt, err := resolveRepoTaskSchedule(runner, repoTaskScheduleSpec{
+		repoID:         t.RepoID(),
+		taskLabel:      "scheduled forget",
+		instanceScoped: false,
+		matchOp:        func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationForget); return ok },
+		getSchedule:    func(r *v1.Repo) *v1.Schedule { return r.GetForgetPolicy().GetSchedule() },
+	}, now)
+	if err != nil || runAt.IsZero() {
+		return NeverScheduledTask, err
 	}
 
 	return ScheduledTask{

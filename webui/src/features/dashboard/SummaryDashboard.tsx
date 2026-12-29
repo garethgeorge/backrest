@@ -16,6 +16,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   FiAlertTriangle,
   FiCheck,
+  FiClock,
   FiDatabase,
   FiPauseCircle,
   FiRefreshCw,
@@ -179,6 +180,7 @@ type PlanState =
   | "warn"
   | "err"
   | "run"
+  | "pending"
   | "idle"
   | "noSnapshots"
   | "external";
@@ -203,6 +205,7 @@ const STATE_COLORS: Record<PlanState, string> = {
   warn: "orange.fg",
   err: "red.fg",
   run: "blue.fg",
+  pending: "orange.fg",
   idle: "fg.muted",
   noSnapshots: "fg.muted",
   external: "blue.fg",
@@ -216,6 +219,7 @@ const STATE_PILL_TONE: Record<
   warn: "warn",
   err: "error",
   run: "info",
+  pending: "warn",
   idle: "neutral",
   noSnapshots: "neutral",
   external: "info",
@@ -226,6 +230,7 @@ const STATE_BG: Record<PlanState, string> = {
   warn: "orange.subtle",
   err: "red.subtle",
   run: "blue.subtle",
+  pending: "orange.subtle",
   idle: "bg.muted",
   noSnapshots: "bg.muted",
   external: "blue.subtle",
@@ -236,6 +241,7 @@ const STATE_SEVERITY: Record<PlanState, number> = {
   err: 4,
   warn: 3,
   run: 2,
+  pending: 1.5,
   ok: 1,
   noSnapshots: 0,
   idle: -1,
@@ -247,6 +253,7 @@ const STATE_LABEL: Record<PlanState, () => string> = {
   warn: m.dashboard_hero_warn,
   err: m.dashboard_state_label_err,
   run: m.dashboard_state_label_run,
+  pending: m.repo_badge_pending_initialization,
   idle: m.dashboard_state_label_idle,
   noSnapshots: m.dashboard_state_label_no_snapshots,
   external: m.dashboard_state_label_external,
@@ -263,7 +270,16 @@ interface SummaryStatus {
 
 function summaryStatus(
   summary: SummaryDashboardResponse_Summary,
+  isPendingRepo = false,
 ): SummaryStatus {
+  if (isPendingRepo) {
+    return {
+      latestTs: 0,
+      running: false,
+      state: "pending",
+      color: STATE_COLORS.pending,
+    };
+  }
   const rb = summary.recentBackups;
   const latestStatus = rb?.status[0];
   const latestTs = Number(rb?.timestampMs[0] ?? 0);
@@ -317,6 +333,7 @@ const HERO_ICON: Record<PlanState, React.ReactNode> = {
   run: <FiRefreshCw strokeWidth={2.4} />,
   warn: <FiAlertTriangle strokeWidth={2.4} />,
   err: <LuX strokeWidth={2.4} />,
+  pending: <FiClock strokeWidth={2.4} />,
   idle: <FiDatabase strokeWidth={2.4} />,
   noSnapshots: <FiDatabase strokeWidth={2.4} />,
   external: <FiServer strokeWidth={2.4} />,
@@ -327,6 +344,7 @@ const HERO_TITLE: Record<PlanState, () => string> = {
   run: m.dashboard_hero_run,
   warn: m.dashboard_hero_warn,
   err: m.dashboard_hero_err,
+  pending: m.dashboard_hero_pending,
   idle: m.dashboard_hero_idle,
   noSnapshots: m.dashboard_hero_no_snapshots,
   external: m.dashboard_hero_external,
@@ -340,14 +358,20 @@ interface HeroStats {
 
 // Worst state across all plans (a running backup takes over the hero), the
 // newest backup time, and the soonest upcoming backup time.
-function heroStats(plans: SummaryDashboardResponse_Summary[]): HeroStats {
+function heroStats(
+  plans: SummaryDashboardResponse_Summary[],
+  pendingPlanIds?: Set<string>,
+): HeroStats {
   let state: PlanState | undefined;
   let newestMs = 0;
   let nextMs: number | null = null;
   let anyRunning = false;
 
   for (const summary of plans) {
-    const status = summaryStatus(summary);
+    const status = summaryStatus(
+      summary,
+      pendingPlanIds?.has(summary.id) ?? false,
+    );
     anyRunning ||= status.running;
     newestMs = Math.max(newestMs, status.latestTs);
     if (
@@ -630,6 +654,8 @@ const SummaryCardShell = ({
               icon={
                 status.running ? (
                   <StatusDot color={status.color} pulsing />
+                ) : status.state === "pending" ? (
+                  <FiClock />
                 ) : undefined
               }
             >
@@ -665,10 +691,6 @@ const PlanCard = ({
   onFinished?: () => void;
 }) => {
   const [config] = useConfig();
-  const status = summaryStatus(summary);
-  const { running } = status;
-
-  const progress = useLiveProgress(summary.id, running, onFinished);
 
   // Plan config fields
   const planCfg = useMemo(
@@ -679,6 +701,11 @@ const PlanCard = ({
     () => config?.repos.find((r) => r.id === planCfg?.repo),
     [config, planCfg?.repo],
   );
+  const isPendingRepo = Boolean(repoCfg && !repoCfg.guid);
+  const status = summaryStatus(summary, isPendingRepo);
+  const { running } = status;
+
+  const progress = useLiveProgress(summary.id, running, onFinished);
   const schedLine = scheduleText(planCfg?.schedule);
   const destLabel = planCfg?.repo ?? "";
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
@@ -772,15 +799,16 @@ const RepoCard = ({
   summary: SummaryDashboardResponse_Summary;
 }) => {
   const [config] = useConfig();
-  const status = summaryStatus(summary);
-  const protectedBytes = Number(summary.protectedBytes);
-  const totalSnapshots = Number(summary.totalSnapshots);
-  const bytesAdded30d = Number(summary.bytesAddedLast30days);
-
   const repoCfg = useMemo(
     () => config?.repos.find((r) => r.id === summary.id),
     [config, summary.id],
   );
+  const isPendingRepo = Boolean(repoCfg && !repoCfg.guid);
+  const status = summaryStatus(summary, isPendingRepo);
+  const protectedBytes = Number(summary.protectedBytes);
+  const totalSnapshots = Number(summary.totalSnapshots);
+  const bytesAdded30d = Number(summary.bytesAddedLast30days);
+
   const retLine = hasScheduledForget(repoCfg)
     ? retentionText(repoCfg?.forgetPolicy?.retention)
     : null;
@@ -1045,6 +1073,19 @@ export const SummaryDashboard = () => {
     }
   }, [config, navigate]);
 
+  const pendingPlanIds = useMemo(() => {
+    const pendingRepoIds = new Set(
+      (config?.repos ?? []).filter((r) => !r.guid).map((r) => r.id),
+    );
+    const ids = new Set<string>();
+    for (const plan of config?.plans ?? []) {
+      if (pendingRepoIds.has(plan.repo)) {
+        ids.add(plan.id);
+      }
+    }
+    return ids;
+  }, [config]);
+
   if (!summaryData) {
     return (
       <Center h="200px">
@@ -1054,7 +1095,7 @@ export const SummaryDashboard = () => {
   }
 
   const plans = summaryData.planSummaries;
-  const hero = heroStats(plans);
+  const hero = heroStats(plans, pendingPlanIds);
 
   return (
     <Stack gap={8} width="full">

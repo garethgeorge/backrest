@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
+	"github.com/garethgeorge/backrest/internal/testutil"
 	"github.com/garethgeorge/backrest/test/helpers"
 )
 
@@ -105,10 +108,38 @@ func TestOrchestrator_MixedResticAndRustic(t *testing.T) {
 		}
 	}
 
-	updatedCfg, err := cfgMgr.Get()
-	if err != nil {
-		t.Fatal(err)
-	}
+	initCtx, initCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orch.Run(initCtx)
+	}()
+	t.Cleanup(func() {
+		initCancel()
+		wg.Wait()
+	})
+
+	var updatedCfg *v1.Config
+	testutil.Try(t, initCtx, func() error {
+		c, err := cfgMgr.Get()
+		if err != nil {
+			return err
+		}
+		for _, r := range c.Repos {
+			if r.Guid == "" {
+				return fmt.Errorf("repo %q guid not persisted yet", r.Id)
+			}
+			if config.FindRepo(orch.Config(), r.Id) == nil {
+				return fmt.Errorf("repo %q not active in orchestrator yet", r.Id)
+			}
+		}
+		updatedCfg = c
+		return nil
+	})
+	initCancel()
+	wg.Wait()
+
 	for _, r := range updatedCfg.Repos {
 		if r.Guid == "" || !r.AutoInitialize {
 			t.Fatalf("expected repo %q initialized with guid and AutoInitialize=true preserved, got %+v", r.Id, r)

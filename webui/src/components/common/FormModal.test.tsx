@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
+import { alerts } from "./Alerts";
 import { FormModal } from "./FormModal";
 import { renderWithProviders } from "../../test/render";
 
@@ -129,6 +130,51 @@ describe("FormModal", () => {
     expect(backdrop).toBeInTheDocument();
     fireEvent.pointerDown(backdrop);
 
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not close when interacting with a toast even if closeOnInteractOutside is true", async () => {
+    const onClose = vi.fn();
+    renderWithProviders(
+      <FormModal
+        isOpen={true}
+        onClose={onClose}
+        title="Read-Only Modal"
+        closeOnInteractOutside={true}
+      >
+        <div>body</div>
+      </FormModal>,
+    );
+
+    await screen.findByRole("dialog");
+    await waitForInteractOutsideReady();
+
+    act(() => {
+      alerts.error("toast over close-on-outside modal");
+    });
+
+    const toastTitle = await screen.findByText(
+      /toast over close-on-outside modal/,
+    );
+    const toastRoot = toastTitle.closest(
+      '[data-scope="toast"][data-part="root"]',
+    ) as HTMLElement;
+    const toastClose = toastRoot.querySelector(
+      '[data-scope="toast"][data-part="close-trigger"]',
+    ) as HTMLElement;
+
+    // Clicking inside the toast body or its close trigger must not dismiss the modal.
+    fireEvent.pointerDown(toastTitle);
+    fireEvent.pointerDown(toastClose);
+    await waitForInteractOutsideReady();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Clicking the backdrop outside the toast still dismisses the modal.
+    const backdrop = document.querySelector(
+      '[data-part="backdrop"]',
+    ) as HTMLElement;
+    expect(backdrop).toBeInTheDocument();
+    fireEvent.pointerDown(backdrop);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });

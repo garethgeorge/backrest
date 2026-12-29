@@ -88,11 +88,21 @@ func withStdOutTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
 }
 
 func withAllTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
+	if writer == nil {
+		return func(cmd *exec.Cmd, opts *outputOpts) {}
+	}
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		sw := &ioutil.SynchronizedWriter{W: writer}
 		opts.stdErrWriters = append(opts.stdErrWriters, sw)
 		opts.stdOutWriters = append(opts.stdOutWriters, sw)
 	}
+}
+
+func (r *Repo) resolveOutput(opts ...GenericOption) io.Writer {
+	opt := &GenericOpts{}
+	resolveOpts(opt, r.opts)
+	resolveOpts(opt, opts)
+	return opt.output
 }
 
 func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *outputOpts) {
@@ -229,6 +239,19 @@ func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
 	return nil
 }
 
+func joinOutputs(stdout, stderr string) string {
+	switch {
+	case stdout == "":
+		return stderr
+	case stderr == "":
+		return stdout
+	case strings.HasSuffix(stdout, "\n"):
+		return stdout + stderr
+	default:
+		return stdout + "\n" + stderr
+	}
+}
+
 // init initializes the repo, the command will be cancelled with the context.
 func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 	r.mu.Lock()
@@ -239,26 +262,45 @@ func (r *Repo) init(ctx context.Context, opts ...GenericOption) error {
 	}
 
 	cmd := r.commandWithContext(ctx, []string{"init", "--json"}, opts...)
-	output := bytes.NewBuffer(nil)
-	errorCollector := errorMessageCollector{}
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	stdoutBuf := bytes.NewBuffer(nil)
+	stderrBuf := bytes.NewBuffer(nil)
+	r.handleOutput(cmd, withStdOutTo(stdoutBuf), withStdErrTo(stderrBuf), withLogWriterFromContext(ctx))
 
-	if err := cmd.Run(); err != nil {
-		combined := output.String()
-		if errorCollector.Output != nil {
-			combined += "\n" + errorCollector.Output.String()
+	runErr := cmd.Run()
+	combined := joinOutputs(stdoutBuf.String(), stderrBuf.String())
+
+	if outWriter := r.resolveOutput(opts...); outWriter != nil {
+		if nonJSON := extractNonJSONInitOutput(combined); nonJSON != "" {
+			_, _ = io.WriteString(outWriter, nonJSON)
 		}
+	}
+
+	if runErr != nil {
 		if strings.Contains(combined, "config file already exists") || strings.Contains(combined, "already initialized") {
 			r.existsCached = false
 			return errAlreadyInitialized
 		}
-		return errorCollector.AddCmdOutputToError(cmd, err)
+		code, msg := ParseErrorOutput(combined)
+		if msg != "" || code != 0 {
+			return newCmdError(cmd, &ErrorWithOutput{
+				Err:    runErr,
+				Output: msg,
+				Code:   code,
+			})
+		}
+		return newCmdError(cmd, runErr)
 	}
 
 	var cfg RepoConfig
-	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+	if _, _, err := parseJSONSkippingWarnings(stdoutBuf.Bytes(), &cfg); err != nil {
 		r.existsCached = false
-		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
+		if out := strings.TrimSpace(combined); out != "" {
+			return newCmdError(cmd, &ErrorWithOutput{
+				Err:    fmt.Errorf("command output is not valid JSON: %w", err),
+				Output: out,
+			})
+		}
+		return newCmdError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 	}
 
 	r.repoConfig = cfg
@@ -485,7 +527,7 @@ func (r *Repo) ListDirectory(ctx context.Context, snapshot string, path string, 
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
 	errorCollector := errorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"unlock"}, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withAllTo(&errorCollector), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
@@ -568,6 +610,7 @@ type GenericOpts struct {
 	extraArgs []string
 	extraEnv  []string
 	prefixCmd []string
+	output    io.Writer
 }
 
 func resolveOpts(opt *GenericOpts, opts []GenericOption) {
@@ -600,7 +643,19 @@ func (o GenericOpts) PrefixCmd() []string {
 	return slices.Clone(o.prefixCmd)
 }
 
+// Output returns the optional combined stdout/stderr output writer configured via GenericOptions.
+func (o GenericOpts) Output() io.Writer {
+	return o.output
+}
+
 type GenericOption func(opts *GenericOpts)
+
+// WithOutput configures a writer to receive combined stdout/stderr output for supported commands.
+func WithOutput(w io.Writer) GenericOption {
+	return func(opts *GenericOpts) {
+		opts.output = w
+	}
+}
 
 func WithFlags(flags ...string) GenericOption {
 	return func(opts *GenericOpts) {

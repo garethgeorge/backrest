@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -446,4 +447,34 @@ func TestResticRusticCrossCompatibility(t *testing.T) {
 			t.Fatalf("restic Snapshots() on rustic repo failed: err=%v snaps=%+v", err, snaps)
 		}
 	})
+}
+
+func TestErrorWithOutputCommandOutputAndExtractErrorDetails(t *testing.T) {
+	t.Parallel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd", "/c", "exit 7")
+	} else {
+		cmd = exec.Command("sh", "-c", "exit 7")
+	}
+	exitErr := cmd.Run()
+	if exitErr == nil {
+		t.Fatal("expected non-zero exit")
+	}
+
+	err := &rustic.ErrorWithOutput{
+		Err:    exitErr,
+		Output: "error: wrong password for repository\n",
+	}
+	if got := err.CommandOutput(); got != "error: wrong password for repository\n" {
+		t.Fatalf("CommandOutput() = %q", got)
+	}
+	code, msg := restic.ExtractErrorDetails(err)
+	if code != 7 {
+		t.Fatalf("ExtractErrorDetails() code = %d, want 7", code)
+	}
+	if msg != "error: wrong password for repository" {
+		t.Fatalf("ExtractErrorDetails() msg = %q, want %q", msg, "error: wrong password for repository")
+	}
 }

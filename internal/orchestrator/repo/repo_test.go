@@ -14,10 +14,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/garethgeorge/backrest/test/helpers"
 	test "github.com/garethgeorge/backrest/test/helpers"
 	"golang.org/x/sync/errgroup"
@@ -294,7 +297,7 @@ func TestEnvVarPropagation(t *testing.T) {
 		t.Fatalf("failed to create repo orchestrator: %v", err)
 	}
 
-	err = orchestrator.Init(context.Background())
+	err = orchestrator.Init(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("backup error: %v", err)
 	}
@@ -340,7 +343,7 @@ func TestCheck(t *testing.T) {
 			orchestrator := initRepoHelper(t, configForTest, tc.repo)
 			buf := bytes.NewBuffer(nil)
 
-			err := orchestrator.Init(context.Background())
+			err := orchestrator.Init(context.Background(), nil)
 			if err != nil {
 				t.Fatalf("init error: %v", err)
 			}
@@ -360,9 +363,13 @@ func initRepoHelper(t *testing.T, config *v1.Config, repo *v1.Repo) *RepoOrchest
 		t.Fatalf("failed to create repo orchestrator: %v", err)
 	}
 
-	err = orchestrator.Init(context.Background())
+	initBuf := bytes.NewBuffer(nil)
+	err = orchestrator.Init(context.Background(), initBuf)
 	if err != nil {
 		t.Fatalf("init error: %v", err)
+	}
+	if initBuf.Len() != 0 {
+		t.Fatalf("expected empty non-JSON Init() output for clean restic init, got: %q", initBuf.String())
 	}
 
 	return orchestrator
@@ -733,8 +740,12 @@ func TestUnlockReturnsErrorOnInaccessibleRepo(t *testing.T) {
 		t.Fatalf("NewRepoOrchestrator() error: %v", err)
 	}
 
-	if err := orch.Unlock(context.Background()); err == nil {
+	unlockBuf := bytes.NewBuffer(nil)
+	if err := orch.Unlock(context.Background(), unlockBuf); err == nil {
 		t.Fatal("expected Unlock() to return error for inaccessible repo, got nil")
+	}
+	if unlockBuf.Len() == 0 {
+		t.Fatal("expected Unlock() error output to be captured")
 	}
 	if err := orch.UnlockIfAutoEnabled(context.Background()); err == nil {
 		t.Fatal("expected UnlockIfAutoEnabled() to return error for inaccessible repo, got nil")
@@ -989,7 +1000,7 @@ func TestSftpOnlyRepoEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRepoOrchestrator() error = %v", err)
 		}
-		if err := orch.Init(context.Background()); err != nil {
+		if err := orch.Init(context.Background(), nil); err != nil {
 			t.Fatalf("Init() over SFTP-only sshd failed: %v", err)
 		}
 		if _, err := orch.Snapshots(context.Background()); err != nil {
@@ -1015,7 +1026,7 @@ func TestSftpOnlyRepoEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRepoOrchestrator() error = %v", err)
 		}
-		if err := orch.Init(context.Background()); err != nil {
+		if err := orch.Init(context.Background(), nil); err != nil {
 			t.Fatalf("Init() with spaced paths failed: %v", err)
 		}
 		if err := orch.Exists(context.Background()); err != nil {
@@ -1249,7 +1260,7 @@ func TestRepoSecretFileExpansion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRepoOrchestrator: %v", err)
 		}
-		if err := orch.Init(context.Background()); err != nil {
+		if err := orch.Init(context.Background(), nil); err != nil {
 			t.Fatalf("Init: %v", err)
 		}
 		if err := orch.Exists(context.Background()); err != nil {
@@ -1296,4 +1307,123 @@ func TestRepoSecretFileExpansion(t *testing.T) {
 			t.Fatal("expected error for missing uri secret file on rustic repo")
 		}
 	})
+}
+
+func TestValidateRepoPasswordSyntax(t *testing.T) {
+	for _, k := range passwordEnvVars {
+		t.Setenv(k, "")
+	}
+	for _, k := range rusticPasswordEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("TEST_EMPTY_PW", "")
+
+	missingFile := filepath.Join(t.TempDir(), "does-not-exist.txt")
+
+	cases := []struct {
+		name    string
+		repo    *v1.Repo
+		wantErr bool
+	}{
+		{
+			name: "allows unmounted file secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${file:" + missingFile + "}"},
+		},
+		{
+			name: "allows unset env secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${UNSET_PW_VAR}"},
+		},
+		{
+			name: "allows unset env secret in RESTIC_PASSWORD env",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW_VAR}"}},
+		},
+		{
+			name: "allows plaintext password when URI has unmounted secret",
+			repo: &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b", Password: "pw"},
+		},
+		{
+			name:    "rejects missing password even when URI has unmounted secret",
+			repo:    &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects explicitly empty resolved env var in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${TEST_EMPTY_PW}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects malformed secret syntax in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${bad-var}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects rustic insecure-no-password even with unmounted secret",
+			repo:    &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Flags: []string{"--insecure-no-password"}},
+			wantErr: true,
+		},
+		{
+			name: "allows rustic unmounted secret password",
+			repo: &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Password: "${file:" + missingFile + "}"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRepoPasswordSyntax(tc.repo)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateRepoPasswordSyntax() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+type closeableTestBuffer struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	closed bool
+}
+
+func (b *closeableTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, os.ErrClosed
+	}
+	return b.buf.Write(p)
+}
+
+func (b *closeableTestBuffer) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+
+func (b *closeableTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestForwardResticLogsFlushesBeforeReturn(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 20; i++ {
+		buf := &closeableTestBuffer{}
+		ctx, flush := forwardResticLogs(logging.ContextWithWriter(context.Background(), buf))
+		logger := restic.LoggerFromContext(ctx)
+		if logger == nil {
+			t.Fatal("expected restic logger in context")
+		}
+		if _, err := fmt.Fprintln(logger, `{"message_type":"exit_error","code":1,"message":"boom"}`); err != nil {
+			t.Fatalf("write to restic logger: %v", err)
+		}
+		flush()
+		if err := buf.Close(); err != nil {
+			t.Fatalf("close buffer: %v", err)
+		}
+		if got := buf.String(); !strings.Contains(got, `"message_type":"exit_error"`) {
+			t.Fatalf("iteration %d: expected flushed restic log line before writer close, got %q", i, got)
+		}
+	}
 }

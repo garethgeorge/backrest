@@ -18,7 +18,7 @@ scrape_configs:
 | --- | --- |
 | `repo_id` | ID of the repo the task ran against. `_unassociated_` when none. |
 | `plan_id` | ID of the plan. System tasks (prune, check, scheduled forget, stats) use `_system_`. |
-| `task_type` | `backup`, `forget`, `scheduled_forget`, `prune`, `check`, `stats`, `restore`, `index_snapshots`, `forget_snapshot`, `run_command`, `collect_garbage`, `hook`. |
+| `task_type` | `backup`, `forget`, `scheduled_forget`, `prune`, `check`, `stats`, `restore`, `index_snapshots`, `forget_snapshot`, `run_command`, `collect_garbage`, `hook`, `unlock`, `initialize`. |
 | `status` | `success`, `failed`, `cancelled` (stopped by a user or by shutdown), or `retrying` (a failed attempt that will be retried). |
 
 When the config is loaded, `backrest_tasks_run_total` is created at zero for the `success` and `failed` statuses of every scheduled task: `backup` and `forget` for each plan, and `prune`, `check` and `scheduled_forget` for each repo. Series for repos and plans removed from the config are deleted.

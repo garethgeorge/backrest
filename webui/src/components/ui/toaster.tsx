@@ -19,9 +19,20 @@ export const toaster = createToaster({
 export const Toaster = () => {
   return (
     <Portal>
-      <ChakraToaster toaster={toaster}>
+      {/* Omit tabindex on the toast group/root containers so mousedown text
+          selection over an open modal does not fire focusin into Zag's dialog
+          focus trap (which would refocus the modal and collapse the selection). */}
+      <ChakraToaster toaster={toaster} tabIndex={null as any}>
         {(toast: any) => (
-          <Toast.Root width={{ md: "500px" }}>
+          // Modal dialogs set `body { pointer-events: none }` via Zag's
+          // dismissable layer; keep pointer-events enabled on each toast card
+          // (not the group wrapper) so toasts stay selectable, hover-pausable,
+          // and closeable over open modals without blocking background clicks.
+          <Toast.Root
+            width={{ md: "500px" }}
+            pointerEvents="auto"
+            tabIndex={null as any}
+          >
             {toast.type === "loading" ? (
               <Spinner size="sm" color="blue.solid" />
             ) : (

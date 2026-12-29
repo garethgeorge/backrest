@@ -128,7 +128,7 @@ func (m *MemStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operation
 
 	// Apply changes after the loop to avoid modifying the map until the transaction is complete.
 	for id, op := range changes {
-		m.operations[id] = op
+		m.operations[id] = proto.Clone(op).(*v1.Operation)
 	}
 
 	return nil
