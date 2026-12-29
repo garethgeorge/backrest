@@ -27,12 +27,23 @@ func Test003Migration(t *testing.T) {
 					},
 				},
 			},
+			{
+				Id: "check-only",
+				CheckPolicy: &v1.CheckPolicy{
+					Schedule: &v1.Schedule{
+						Schedule: &v1.Schedule_MaxFrequencyDays{
+							MaxFrequencyDays: 7,
+						},
+					},
+				},
+			},
 		},
 	}
 
 	want := proto.Clone(config).(*v1.Config)
 	want.Repos[0].PrunePolicy.Schedule.Clock = v1.Schedule_CLOCK_LAST_RUN_TIME
 	want.Repos[0].CheckPolicy.Schedule.Clock = v1.Schedule_CLOCK_LAST_RUN_TIME
+	want.Repos[1].CheckPolicy.Schedule.Clock = v1.Schedule_CLOCK_LAST_RUN_TIME
 
 	migration003RelativeScheduling(config)
 

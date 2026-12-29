@@ -3,15 +3,23 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
 func TestSetContentDisposition(t *testing.T) {
@@ -380,4 +388,100 @@ func TestStreamSnapshotDownload(t *testing.T) {
 			t.Fatal("dump goroutine did not exit after client disconnect")
 		}
 	})
+}
+
+type failWriteRW struct {
+	header                 http.Header
+	failAt, writes, status int
+}
+
+func (w *failWriteRW) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+func (w *failWriteRW) WriteHeader(code int) { w.status = code }
+func (w *failWriteRW) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes >= w.failAt {
+		return 0, errors.New("write failed")
+	}
+	return len(p), nil
+}
+
+func TestHandleRestoreDownload(t *testing.T) {
+	opFor := func(target string) *v1.Operation_OperationRestore {
+		return &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{Target: target}}
+	}
+	req, rec := httptest.NewRequest(http.MethodGet, "/download/token/", nil), httptest.NewRecorder()
+	handleRestoreDownload(rec, req, opFor(filepath.Join(t.TempDir(), "missing")), "")
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Header().Get("Content-Type"), "gzip") {
+		t.Fatalf("missing path: code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "sub", "hello.txt"), []byte("hello world"), 0o600)
+	if runtime.GOOS != "windows" {
+		_ = os.Symlink("nonexistent/target.txt", filepath.Join(root, "dangling-link"))
+		ln, err := net.Listen("unix", filepath.Join(root, "skip.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+	}
+	rec = httptest.NewRecorder()
+	handleRestoreDownload(rec, req, opFor(root), "../escape")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("traversal path: code=%d want 400", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handleRestoreDownload(rec, req, opFor(root), "sub/hello.txt")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("single file path: code=%d want 200", rec.Code)
+	}
+	singleGzr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer singleGzr.Close()
+	if hdr, err := tar.NewReader(singleGzr).Next(); err != nil || hdr.Name != "hello.txt" {
+		t.Fatalf("single file tar: hdr=%v err=%v", hdr, err)
+	}
+	rec = httptest.NewRecorder()
+	handleRestoreDownload(rec, req, opFor(root), "")
+	gzr, err := gzip.NewReader(rec.Body)
+	if rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status=%d err=%v", rec.Code, err)
+	}
+	defer gzr.Close()
+	entries, tr, hello := map[string]*tar.Header{}, tar.NewReader(gzr), ""
+	for hdr, err := tr.Next(); err != io.EOF; hdr, err = tr.Next() {
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[hdr.Name] = hdr
+		if hdr.Name == "sub/hello.txt" {
+			b, _ := io.ReadAll(tr)
+			hello = string(b)
+		}
+	}
+	if hello != "hello world" || (runtime.GOOS != "windows" && (entries["dangling-link"] == nil || entries["dangling-link"].Linkname != "nonexistent/target.txt" || entries["skip.sock"] != nil)) {
+		t.Fatalf("unexpected tar: hello=%q entries=%v", hello, entries)
+	}
+	big, data := t.TempDir(), make([]byte, 128*1024)
+	for i := range data {
+		data[i] = byte((i*31 + 7) % 256)
+	}
+	_ = os.WriteFile(filepath.Join(big, "big.bin"), data, 0o600)
+	w0 := &failWriteRW{failAt: 1}
+	handleRestoreDownload(w0, req, opFor(big), "")
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		handleRestoreDownload(&failWriteRW{failAt: 2}, req, opFor(big), "")
+	}()
+	if w0.status != http.StatusInternalServerError || recovered != http.ErrAbortHandler {
+		t.Fatalf("first-write status=%d want 500; mid-stream recover=%v want ErrAbortHandler", w0.status, recovered)
+	}
 }

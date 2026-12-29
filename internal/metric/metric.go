@@ -205,12 +205,10 @@ func normalizeIDs(repoID, planID string) (string, string) {
 	return repoID, planID
 }
 
-// track normalizes the IDs and records that series exist for the pair.
+// track normalizes the IDs and records that series exist for the pair. Must be called with r.mu held.
 func (r *Registry) track(repoID, planID string) (string, string) {
 	repoID, planID = normalizeIDs(repoID, planID)
-	r.mu.Lock()
 	r.seen[repoPlan{repoID, planID}] = struct{}{}
-	r.mu.Unlock()
 	return repoID, planID
 }
 
@@ -239,6 +237,8 @@ type TaskSeries struct {
 // plan used for system tasks), are deleted, as are repo-level series for repos
 // not in repoIDs.
 func (r *Registry) SyncTaskSeries(repoIDs, planIDs, keepPlanIDs []string, expected []TaskSeries) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, s := range expected {
 		repoID, planID := r.track(s.RepoID, s.PlanID)
 		for _, status := range preRegisteredStatuses {
@@ -250,41 +250,30 @@ func (r *Registry) SyncTaskSeries(repoIDs, planIDs, keepPlanIDs []string, expect
 		return planID == unassociatedID || slices.Contains(planIDs, planID) || slices.Contains(keepPlanIDs, planID)
 	}
 
-	r.mu.Lock()
-	var stale []repoPlan
 	for k := range r.seen {
 		if (k.repoID != unassociatedID && !slices.Contains(repoIDs, k.repoID)) || !keepPlan(k.planID) {
-			stale = append(stale, k)
 			delete(r.seen, k)
-		}
-	}
-	r.mu.Unlock()
-
-	for _, k := range stale {
-		labels := prometheus.Labels{labelRepoID: k.repoID, labelPlanID: k.planID}
-		for _, v := range r.repoPlanVecs() {
-			v.DeletePartialMatch(labels)
+			labels := prometheus.Labels{labelRepoID: k.repoID, labelPlanID: k.planID}
+			for _, v := range r.repoPlanVecs() {
+				v.DeletePartialMatch(labels)
+			}
 		}
 	}
 
-	r.mu.Lock()
-	var staleRepos []string
 	for repoID := range r.seenRepos {
 		if !slices.Contains(repoIDs, repoID) {
-			staleRepos = append(staleRepos, repoID)
 			delete(r.seenRepos, repoID)
-		}
-	}
-	r.mu.Unlock()
-	for _, repoID := range staleRepos {
-		for _, v := range []*prometheus.GaugeVec{r.repoSizeBytes, r.repoUncompressedSizeBytes, r.repoSnapshots} {
-			v.DeleteLabelValues(repoID)
+			for _, v := range []*prometheus.GaugeVec{r.repoSizeBytes, r.repoUncompressedSizeBytes, r.repoSnapshots} {
+				v.DeleteLabelValues(repoID)
+			}
 		}
 	}
 }
 
 // RecordTaskRun records the outcome of a single task run.
 func (r *Registry) RecordTaskRun(repoID, planID, taskType string, durationSecs float64, status TaskStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	repoID, planID = r.track(repoID, planID)
 
 	r.lastTaskStatus.DeletePartialMatch(prometheus.Labels{labelRepoID: repoID, labelPlanID: planID, labelTaskType: taskType})
@@ -305,6 +294,8 @@ func (r *Registry) RecordTaskRun(repoID, planID, taskType string, durationSecs f
 
 // RecordBackupSummary records the summary of a completed backup.
 func (r *Registry) RecordBackupSummary(repoID, planID string, bytesProcessed, bytesAdded int64, fileWarnings int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	repoID, planID = r.track(repoID, planID)
 	r.backupProcessedBytes.WithLabelValues(repoID, planID).Set(float64(bytesProcessed))
 	r.backupAddedBytes.WithLabelValues(repoID, planID).Set(float64(bytesAdded))
@@ -315,10 +306,10 @@ func (r *Registry) RecordBackupSummary(repoID, planID string, bytesProcessed, by
 
 // RecordRepoStats records the result of a repo stats run.
 func (r *Registry) RecordRepoStats(repoID string, sizeBytes, uncompressedSizeBytes, snapshots int64) {
-	repoID, _ = normalizeIDs(repoID, "")
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	repoID, _ = normalizeIDs(repoID, "")
 	r.seenRepos[repoID] = struct{}{}
-	r.mu.Unlock()
 	r.repoSizeBytes.WithLabelValues(repoID).Set(float64(sizeBytes))
 	r.repoUncompressedSizeBytes.WithLabelValues(repoID).Set(float64(uncompressedSizeBytes))
 	r.repoSnapshots.WithLabelValues(repoID).Set(float64(snapshots))

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4901,5 +4902,93 @@ func TestAddRepo_RecordsOperationInitializeOnlyWhenCreating(t *testing.T) {
 	}
 	if got := len(countInitOps()); got != 2 {
 		t.Fatalf("expected still 2 total OperationInitialize ops after editing existing repo, got %d", got)
+	}
+}
+
+type rcFunc struct {
+	read  func([]byte) (int, error)
+	close func() error
+}
+
+func (f *rcFunc) Read(p []byte) (int, error) { return f.read(p) }
+func (f *rcFunc) Close() error {
+	if f.close != nil {
+		return f.close()
+	}
+	return nil
+}
+
+func TestStreamLogReader(t *testing.T) {
+	t.Parallel()
+	t.Run("preserves order and flushes partial bytes on read error", func(t *testing.T) {
+		t.Parallel()
+		payload := bytes.Repeat([]byte("0123456789abcdef"), 25*1024) // 400 KiB
+		var pos int
+		var closed atomic.Bool
+		var got bytes.Buffer
+		err := streamLogReader(context.Background(), &rcFunc{
+			read: func(p []byte) (int, error) {
+				if pos >= len(payload) {
+					return 0, io.EOF
+				}
+				n := copy(p, payload[pos:])
+				pos += n
+				return n, nil
+			},
+			close: func() error { closed.Store(true); return nil },
+		}, func(b []byte) error { got.Write(b); return nil })
+		if err != nil || !bytes.Equal(got.Bytes(), payload) || !closed.Load() {
+			t.Fatalf("err=%v len=%d want=%d closed=%v", err, got.Len(), len(payload), closed.Load())
+		}
+		readErr := errors.New("disk read failed")
+		for _, n := range []int{0, 16} {
+			got.Reset()
+			err := streamLogReader(context.Background(), &rcFunc{
+				read: func(p []byte) (int, error) { return copy(p, bytes.Repeat([]byte("a"), n)), readErr },
+			}, func(b []byte) error { got.Write(b); return nil })
+			if !errors.Is(err, readErr) || got.Len() != n {
+				t.Fatalf("n=%d: err=%v got=%d, want %v and %d bytes", n, err, got.Len(), readErr, n)
+			}
+		}
+	})
+	t.Run("send error and context cancel close reader cleanly", func(t *testing.T) {
+		t.Parallel()
+		sendErr := errors.New("client disconnected")
+		var closed atomic.Bool
+		err := streamLogReader(context.Background(), &rcFunc{
+			read:  func(p []byte) (int, error) { return copy(p, bytes.Repeat([]byte("x"), 4*1024)), nil },
+			close: func() error { closed.Store(true); return nil },
+		}, func([]byte) error { return sendErr })
+		if !errors.Is(err, sendErr) || !closed.Load() {
+			t.Fatalf("send error: err=%v closed=%v", err, closed.Load())
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		closeCh, reading := make(chan struct{}), make(chan struct{})
+		closeOnce, readOnce := sync.OnceFunc(func() { close(closeCh) }), sync.OnceFunc(func() { close(reading) })
+		go func() { <-reading; cancel() }()
+		if err := streamLogReader(ctx, &rcFunc{
+			read:  func([]byte) (int, error) { readOnce(); <-closeCh; return 0, os.ErrClosed },
+			close: func() error { closeOnce(); return nil },
+		}, func([]byte) error { return nil }); err != nil {
+			t.Fatalf("after cancel: err=%v, want nil", err)
+		}
+	})
+}
+
+func TestDoRepoTask_ForgetPolicyPreconditions(t *testing.T) {
+	t.Parallel()
+	for _, fp := range []*v1.ForgetPolicy{
+		nil,
+		{Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}, Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5}}},
+		{Schedule: &v1.Schedule{}},
+	} {
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Version: migrations.CurrentVersion, Modno: 1, Instance: "test",
+			Repos: []*v1.Repo{{Id: "local", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits), Uri: t.TempDir(), Password: "test", ForgetPolicy: fp}},
+		}))
+		_, err := sut.handler.DoRepoTask(context.Background(), connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "local", Task: v1.DoRepoTaskRequest_TASK_FORGET}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("fp=%v: code=%v (err=%v), want FailedPrecondition", fp, connect.CodeOf(err), err)
+		}
 	}
 }

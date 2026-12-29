@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -825,5 +826,41 @@ func TestValidateInstanceIDsAndGenericIDs(t *testing.T) {
 				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidateConfigAuthEnvHooksAndPercents(t *testing.T) {
+	const guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	repoCfg := func(mut func(*v1.Repo)) *v1.Config {
+		r := &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: guid}
+		mut(r)
+		return &v1.Config{Instance: "test", Repos: []*v1.Repo{r}}
+	}
+	invalid := []*v1.Config{
+		{Instance: "test", Auth: &v1.Auth{Users: []*v1.User{
+			{Name: "admin", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$h1"}},
+			{Name: "admin", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$h2"}},
+		}}},
+		repoCfg(func(r *v1.Repo) { r.Env = []string{"=value"} }),
+		repoCfg(func(r *v1.Repo) { r.Env = []string{"  =value"} }),
+		repoCfg(func(r *v1.Repo) { r.Hooks = []*v1.Hook{{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: 99}}}} }),
+	}
+	for _, cfg := range invalid {
+		if ValidateConfig(cfg) == nil {
+			t.Errorf("expected error for %v", cfg)
+		}
+	}
+	if err := ValidateConfig(repoCfg(func(r *v1.Repo) {
+		r.PrunePolicy = &v1.PrunePolicy{MaxUnusedPercent: 100}
+		r.CheckPolicy = &v1.CheckPolicy{Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 0}}
+	})); err != nil {
+		t.Errorf("valid percent bounds rejected: %v", err)
+	}
+	for _, bad := range []float64{-1, 100.1, math.NaN()} {
+		p := repoCfg(func(r *v1.Repo) { r.PrunePolicy = &v1.PrunePolicy{MaxUnusedPercent: bad} })
+		c := repoCfg(func(r *v1.Repo) { r.CheckPolicy = &v1.CheckPolicy{Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: bad}} })
+		if ValidateConfig(p) == nil || ValidateConfig(c) == nil {
+			t.Errorf("expected error for percentage=%v", bad)
+		}
 	}
 }
