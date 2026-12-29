@@ -5,7 +5,7 @@ contact_links:
     about: Report an undisclosed in-scope security vulnerability privately (see SECURITY.md).
   - name: Questions & Support (Q&A)
     url: https://github.com/garethgeorge/backrest/discussions/categories/q-a
-    about: Ask setup, Docker mount/SELinux, env var, reverse proxy, rclone, or restic questions in Discussions.
+    about: Ask setup, Docker mount, env var, reverse proxy, rclone, or restic questions in Discussions.
   - name: Feature Ideas & Brainstorming
     url: https://github.com/garethgeorge/backrest/discussions/categories/ideas
     about: Discuss early or open-ended ideas before filing a concrete feature request.
