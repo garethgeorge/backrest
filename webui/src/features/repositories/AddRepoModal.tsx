@@ -171,7 +171,7 @@ const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
   ConnectCode.Canceled,
 ]);
 
-const isPendingSaveEligibleError = (err: unknown): boolean =>
+export const isPendingSaveEligibleError = (err: unknown): boolean =>
   err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
 
 export const AddRepoModal = ({

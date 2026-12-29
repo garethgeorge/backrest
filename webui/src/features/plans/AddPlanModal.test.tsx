@@ -369,9 +369,8 @@ describe("AddPlanModal", () => {
     );
     const excludesInput = within(excludesGroup).getByRole("combobox");
     excludesInput.focus();
-    await user.paste("/var");
-    await waitFor(() => expect(excludesInput).toHaveValue("/var"));
-    await user.paste("/");
+    await user.paste("/var/");
+    await waitFor(() => expect(excludesInput).toHaveValue("/var/"));
     await waitFor(() =>
       expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/var/",
@@ -390,9 +389,8 @@ describe("AddPlanModal", () => {
     );
     const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
     iexcludesInput.focus();
-    await user.paste("/tmp");
-    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp"));
-    await user.paste("/");
+    await user.paste("/tmp/");
+    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp/"));
     await waitFor(() =>
       expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/tmp/",
