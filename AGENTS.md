@@ -33,7 +33,7 @@ Backrest is a self-hosted web-accessible backup orchestrator built on [restic](h
 All build dependencies are defined in `flake.nix` and wired into `.envrc` (`use flake`):
 
 - `nix develop` (or `direnv allow` with direnv installed): provides Go 1.27, Node.js 24, pnpm 11, `protobuf`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, `protoc-gen-es`, `goreleaser`, `restic`, `rclone`, `jq`, and `gnumake`.
-- `nix develop .#proto`: minimal shell with only the protobuf/`buf` compilers and plugins (used by CI's `Proto` workflow to verify generated files match `proto/` and `flake.lock`).
+- `nix develop .#proto`: minimal shell with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
 - `nix develop .#e2e`: opt-in shell that adds nixpkgs `playwright-driver.browsers` (setting `PLAYWRIGHT_BROWSERS_PATH` and `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true`), `act`, and `docker`. Use this shell when running Playwright E2E tests on NixOS (stock downloaded browsers do not run on NixOS).
 
 ### Manual Setup (Non-Nix)
@@ -56,7 +56,7 @@ cd docs && pnpm install --frozen-lockfile
 cd proto && buf generate
 ```
 
-CI's `Proto` workflow verifies that `gen/go/` and `webui/gen/ts/` match `nix develop .#proto --command sh -c 'cd proto && buf generate'`.
+CI's `Test` workflow (`verify-protos`) verifies that `gen/go/` and `webui/gen/ts/` match `nix develop .#proto --command sh -c 'cd proto && buf generate'`.
 
 Never hand-edit generated files in `gen/go/`, `webui/gen/ts/`, or `webui/src/paraglide/`. If you need helper methods or extended types, add wrappers in `internal/` or `webui/src/lib/` / `webui/src/api/`.
 
