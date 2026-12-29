@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -38,6 +40,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/webui"
 	"github.com/mattn/go-colorable"
+	atomicfile "github.com/natefinch/atomic"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"golang.org/x/net/http2"
@@ -59,7 +62,7 @@ var (
 // icon. It stays nil in non-tray builds, so this adds no behavior there.
 var onOpLogReady func(*oplog.OpLog)
 
-func runApp() {
+func runApp(parentCtx context.Context) error {
 	flag.Parse()
 	if *printVersion {
 		fmt.Printf("backrest version: %s, commit: %s\n", version, commit)
@@ -90,11 +93,11 @@ func runApp() {
 	}
 	if *installDepsOnly {
 		zap.L().Info("dependencies installed, exiting")
-		return
+		return nil
 	}
 
 	// Setup context and signal handling
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	go onterm(os.Interrupt, cancel)
 	go onterm(os.Interrupt, newForceKillHandler())
@@ -204,7 +207,7 @@ func runApp() {
 	}()
 
 	// Setup and start HTTP server
-	server := newServer(serverDeps{
+	server := newServer(ctx, serverDeps{
 		configMgr:        configMgr,
 		peerStateManager: peerStateManager,
 		orch:             orch,
@@ -214,18 +217,30 @@ func runApp() {
 		authenticator:    authenticator,
 		dockerProvider:   dockerMgr,
 	})
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
-		server.Shutdown(context.Background())
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			zap.L().Warn("HTTP server graceful shutdown failed, forcing close", zap.Error(err))
+			_ = server.Close()
+		}
 	}()
 
 	zap.L().Info("starting web server", zap.String("addr", server.Addr))
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err = server.ListenAndServe(); errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	} else if err != nil {
 		zap.L().Error("error starting server", zap.Error(err))
 	}
+	cancel()
+	<-shutdownDone
 	zap.L().Info("HTTP gateway shutdown")
 
 	wg.Wait()
+	return err
 }
 
 func createConfigStore() config.ConfigStore {
@@ -350,24 +365,38 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 
 func newAuthenticator(configMgr *config.ConfigManager) *auth.Authenticator {
 	secretFile := filepath.Join(env.DataDir(), "jwt-secret")
-	data, err := os.ReadFile(secretFile)
+	data, err := loadOrCreateJWTSecret(secretFile)
 	if err != nil {
-		zap.L().Info("generating new auth secret")
-		secret := make([]byte, 64)
-		if n, err := rand.Read(secret); err != nil || n != 64 {
-			zap.L().Fatal("error generating secret", zap.Error(err))
-		}
-		if err := os.MkdirAll(env.DataDir(), 0700); err != nil {
-			zap.L().Fatal("error creating data directory", zap.Error(err))
-		}
-		if err := os.WriteFile(secretFile, secret, 0600); err != nil {
-			zap.L().Fatal("error writing secret to file", zap.Error(err))
-		}
-		data = secret
-	} else {
-		zap.L().Debug("loading auth secret from file")
+		zap.L().Fatal("error initializing auth secret", zap.Error(err))
 	}
 	return auth.NewAuthenticator(data, configMgr)
+}
+
+func loadOrCreateJWTSecret(secretFile string) ([]byte, error) {
+	data, err := os.ReadFile(secretFile)
+	if err == nil {
+		if len(data) < 32 {
+			return nil, fmt.Errorf("auth secret %q is too short (%d bytes, minimum 32)", secretFile, len(data))
+		}
+		zap.L().Debug("loading auth secret from file")
+		return data, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read auth secret %q: %w", secretFile, err)
+	}
+	zap.L().Info("generating new auth secret")
+	secret := make([]byte, 64)
+	rand.Read(secret) // never returns an error in Go 1.24+
+	if err := os.MkdirAll(filepath.Dir(secretFile), 0700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	if err := atomicfile.WriteFile(secretFile, bytes.NewReader(secret)); err != nil {
+		return nil, fmt.Errorf("write auth secret: %w", err)
+	}
+	if err := os.Chmod(secretFile, 0600); err != nil {
+		return nil, fmt.Errorf("chmod auth secret: %w", err)
+	}
+	return secret, nil
 }
 
 type serverDeps struct {
@@ -381,14 +410,16 @@ type serverDeps struct {
 	dockerProvider   api.DockerProvider
 }
 
-func newServer(d serverDeps) *http.Server {
+func newServer(ctx context.Context, d serverDeps) *http.Server {
 	var handler http.Handler = newRootMux(d)
 	if version == "unknown" { // dev build, enable CORS for local development
 		handler = newCorsMiddleware(handler)
 	}
 
 	return &http.Server{
-		Addr: env.BindAddress(),
+		Addr:              env.BindAddress(),
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		Handler: h2c.NewHandler(handler, &http2.Server{
 			// Ping HTTP/2 peers that have been silent for a while and drop the
 			// connection if they do not answer. Without this, a multihost sync
@@ -414,12 +445,12 @@ func newRootMux(d serverDeps) *http.ServeMux {
 	))
 	metric.GetRegistry().SetBuildInfo(version, commit)
 	authedMux.Handle("/metrics", metric.GetRegistry().Handler())
+	authPath, authHandler := v1connect.NewAuthenticationHandler(api.NewAuthenticationHandler(d.authenticator))
+	authedMux.Handle(authPath, authHandler)
 
 	// Unauthenticated routes
 	unauthedMux := http.NewServeMux()
-	unauthedMux.Handle(v1connect.NewAuthenticationHandler(
-		api.NewAuthenticationHandler(d.authenticator),
-	))
+	unauthedMux.Handle(v1connect.AuthenticationLoginProcedure, authHandler)
 	unauthedMux.Handle(v1syncconnect.NewBackrestSyncServiceHandler(
 		syncapi.NewBackrestSyncHandler(d.syncMgr),
 	))
