@@ -101,36 +101,43 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          basePackages = with pkgs; [
-            # Go backend
-            (pkgs.go_1_27 or go)
-            goreleaser
-
-            # Frontend
-            nodejs_24
-            pnpm_11
-
-            # Protobuf / code generation
+          protoPackages = with pkgs; [
             protobuf
             buf
             protoc-gen-go
             protoc-gen-go-grpc
             protoc-gen-connect-go
             protoc-gen-es
-
-            # General build tools
-            gnumake
-            git
-            jq
-
-            # Runtime dependencies (for local testing)
-            restic
-            rclone
           ];
+          basePackages =
+            (with pkgs; [
+              # Go backend
+              (pkgs.go_1_27 or go)
+              goreleaser
+
+              # Frontend
+              nodejs_24
+              pnpm_11
+
+              # General build tools
+              gnumake
+              git
+              jq
+
+              # Runtime dependencies (for local testing)
+              restic
+              rclone
+            ])
+            ++ protoPackages;
         in
         {
           default = pkgs.mkShell {
             packages = basePackages;
+          };
+
+          # Minimal shell with only protobuf/buf compilers for fast proto generation & CI checks.
+          proto = pkgs.mkShell {
+            packages = protoPackages;
           };
 
           # Opt-in shell with Playwright browsers and local GitHub Actions tooling.
