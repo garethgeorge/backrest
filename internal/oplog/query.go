@@ -1,13 +1,18 @@
 package oplog
 
-import v1 "github.com/garethgeorge/backrest/gen/go/v1"
+import (
+	"iter"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+)
 
 type Query struct {
 	// Filter by fields
 	OpIDs                 []int64
 	PlanID                *string
 	RepoGUID              *string
-	DeprecatedRepoID      *string // Deprecated: use RepoGUID instead
+	RepoID                *string
+	DeprecatedRepoID      *string // Deprecated: use RepoID (or RepoGUID for active repos) instead
 	SnapshotID            *string
 	FlowID                *int64
 	InstanceID            *string
@@ -36,6 +41,11 @@ func (q Query) SetPlanID(planID string) Query {
 
 func (q Query) SetRepoGUID(repoGUID string) Query {
 	q.RepoGUID = &repoGUID
+	return q
+}
+
+func (q Query) SetRepoID(repoID string) Query {
+	q.RepoID = &repoID
 	return q
 }
 
@@ -120,6 +130,14 @@ func (q *Query) Match(op *v1.Operation) bool {
 		return false
 	}
 
+	if q.RepoID != nil && op.RepoId != *q.RepoID {
+		return false
+	}
+
+	if q.DeprecatedRepoID != nil && op.RepoId != *q.DeprecatedRepoID {
+		return false
+	}
+
 	if q.SnapshotID != nil && op.SnapshotId != *q.SnapshotID {
 		return false
 	}
@@ -145,4 +163,31 @@ func (q *Query) Match(op *v1.Operation) bool {
 	}
 
 	return true
+}
+
+// FilterOps returns the subset of ops matching q.
+func (q *Query) FilterOps(ops []*v1.Operation) []*v1.Operation {
+	var matched []*v1.Operation
+	for _, op := range ops {
+		if q.Match(op) {
+			matched = append(matched, op)
+		}
+	}
+	return matched
+}
+
+// FilterEvents returns an iterator yielding only OpEvents containing operations
+// matching q, with each event's Ops narrowed to the matching subset.
+func (q Query) FilterEvents(seq iter.Seq[OpEvent]) iter.Seq[OpEvent] {
+	return func(yield func(OpEvent) bool) {
+		for ev := range seq {
+			matched := q.FilterOps(ev.Ops)
+			if len(matched) == 0 {
+				continue
+			}
+			if !yield(OpEvent{Ops: matched, Event: ev.Event}) {
+				return
+			}
+		}
+	}
 }

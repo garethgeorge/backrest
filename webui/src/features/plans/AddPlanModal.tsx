@@ -1,4 +1,5 @@
 import {
+  Flex,
   Stack,
   Input,
   createListCollection,
@@ -63,6 +64,7 @@ import {
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
 import { StatusBanner } from "../../components/common/StatusBanner";
+import { StatusPill } from "../../components/common/StatusPill";
 import {
   DockerContainerBanner,
   DockerHookPresets,
@@ -391,13 +393,35 @@ export const AddPlanModal = ({
   const remoteRepos = allRepos.filter((r) => !!r.originInstanceId);
   const repoOptions = createListCollection({
     items: [
-      ...localRepos.map((r) => ({ label: r.id, value: r.id })),
+      ...localRepos.map((r) => ({
+        label: r.id,
+        value: r.id,
+        pending: !r.guid,
+      })),
       ...remoteRepos.map((r) => ({
         label: `${r.id} (from ${r.originInstanceId})`,
         value: r.id,
+        pending: !r.guid,
       })),
     ],
   });
+
+  const renderRepoSelectItem = (item: {
+    label: string;
+    value: string;
+    pending: boolean;
+  }) => (
+    <SelectItem item={item} key={item.value}>
+      <Flex align="center" justify="space-between" gap={2} width="full">
+        <span>{item.label}</span>
+        {item.pending && (
+          <StatusPill size="xs" tone="warn">
+            {m.repo_badge_pending_initialization()}
+          </StatusPill>
+        )}
+      </Flex>
+    </SelectItem>
+  );
 
   const sections: SectionDef[] = [
     { id: "details", label: m.op_row_details(), icon: <FiFileText size={14} /> },
@@ -531,11 +555,7 @@ export const AddPlanModal = ({
                   )}
                   {repoOptions.items
                     .slice(0, localRepos.length)
-                    .map((item: any) => (
-                      <SelectItem item={item} key={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
+                    .map(renderRepoSelectItem)}
                   {remoteRepos.length > 0 && (
                     <CText
                       fontSize="xs"
@@ -552,14 +572,22 @@ export const AddPlanModal = ({
                   )}
                   {repoOptions.items
                     .slice(localRepos.length)
-                    .map((item: any) => (
-                      <SelectItem item={item} key={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
+                    .map(renderRepoSelectItem)}
                 </SelectContent>
               </SelectRoot>
             </Field>
+
+            {selectedRepo && !selectedRepo.guid && (
+              <StatusBanner
+                status="warning"
+                icon={<FiClock />}
+                data-testid="add-plan-pending-repo-hint"
+              >
+                <CText>
+                  {m.plan_repo_pending_banner({ repo: selectedRepo.id })}
+                </CText>
+              </StatusBanner>
+            )}
           </Stack>
         </SectionCard>
       </TwoPaneSection>

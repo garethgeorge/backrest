@@ -222,4 +222,113 @@ func TestAddRepoAndCheckRepoExists_Rustic(t *testing.T) {
 			t.Fatalf("expected InvalidArgument engine switch error, got code=%v err=%v", connect.CodeOf(err), err)
 		}
 	})
+
+	t.Run("allows switching engine while repo is pending, forbids after initialization", func(t *testing.T) {
+		rusticBin := helpers.RusticBinary(t)
+		sut := createSystemUnderTestWithRustic(t, createConfigManager(&v1.Config{
+			Instance: "inst",
+		}), rusticBin)
+
+		pendingDir := filepath.Join(t.TempDir(), "pending-engine-switch")
+
+		// Save as pending restic repo.
+		savedPending, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "switchable",
+				Engine:   v1.Repo_ENGINE_RESTIC,
+				Uri:      pendingDir,
+				Password: "switch-pw",
+				Flags:    []string{"--no-cache"},
+			},
+			SkipInit: true,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(pending restic) error = %v", err)
+		}
+		if savedPending.Msg.Repos[0].Guid != "" || savedPending.Msg.Repos[0].Engine != v1.Repo_ENGINE_RESTIC {
+			t.Fatalf("unexpected pending restic repo: %+v", savedPending.Msg.Repos[0])
+		}
+
+		// Switch engine to rustic while still pending (skip_init=true).
+		toRusticPending := proto.Clone(savedPending.Msg.Repos[0]).(*v1.Repo)
+		toRusticPending.Engine = v1.Repo_ENGINE_RUSTIC
+		switchedPending, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo:     toRusticPending,
+			SkipInit: true,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(switch pending to rustic) error = %v", err)
+		}
+		if switchedPending.Msg.Repos[0].Guid != "" || switchedPending.Msg.Repos[0].Engine != v1.Repo_ENGINE_RUSTIC {
+			t.Fatalf("unexpected switched pending repo: %+v", switchedPending.Msg.Repos[0])
+		}
+
+		// Initialize synchronously as rustic.
+		initialized, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo:     proto.Clone(switchedPending.Msg.Repos[0]).(*v1.Repo),
+			SkipInit: false,
+		}))
+		if err != nil {
+			t.Fatalf("AddRepo(init switched rustic) error = %v", err)
+		}
+		if len(initialized.Msg.Repos[0].Guid) != 64 || initialized.Msg.Repos[0].Engine != v1.Repo_ENGINE_RUSTIC {
+			t.Fatalf("unexpected initialized rustic repo: %+v", initialized.Msg.Repos[0])
+		}
+
+		// Once initialized, switching engine back to restic must fail.
+		backToRestic := proto.Clone(initialized.Msg.Repos[0]).(*v1.Repo)
+		backToRestic.Engine = v1.Repo_ENGINE_RESTIC
+		if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: backToRestic,
+		})); err == nil || connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "cannot change engine") {
+			t.Fatalf("expected InvalidArgument engine switch error after init, got code=%v err=%v", connect.CodeOf(err), err)
+		}
+	})
+
+	t.Run("TOCTOU race inside Transform rejects engine switch if pending repo concurrently initialized", func(t *testing.T) {
+		rusticBin := helpers.RusticBinary(t)
+		repoDir := filepath.Join(t.TempDir(), "toctou-engine-repo")
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "inst",
+			Repos: []*v1.Repo{
+				{
+					Id:       "race-engine",
+					Engine:   v1.Repo_ENGINE_RESTIC,
+					Uri:      repoDir,
+					Guid:     "",
+					Password: "pw",
+					Flags:    []string{"--no-cache"},
+				},
+			},
+		})
+		sut := createSystemUnderTestWithRustic(t, cfgMgr, rusticBin)
+		intercept := &interceptTransformStore{ConfigStore: cfgMgr}
+		sut.handler.config = intercept
+
+		committedGUID := strings.Repeat("b", 64)
+		intercept.beforeTransform = func() {
+			if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+				c.Repos[0].Guid = committedGUID
+				c.Modno++
+				return c, nil
+			}); err != nil {
+				t.Errorf("concurrent init commit failed: %v", err)
+			}
+		}
+
+		_, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+			Repo: &v1.Repo{
+				Id:       "race-engine",
+				Engine:   v1.Repo_ENGINE_RUSTIC,
+				Uri:      filepath.Join(t.TempDir(), "rustic-dir"),
+				Password: "pw",
+				Flags:    []string{"--no-cache"},
+			},
+			SkipInit: false,
+		}))
+		if err == nil || connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "cannot change engine") {
+			t.Fatalf("expected InvalidArgument engine switch TOCTOU error, got code=%v err=%v", connect.CodeOf(err), err)
+		}
+	})
 }

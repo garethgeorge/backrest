@@ -51,6 +51,9 @@ interface TwoPaneModalProps {
   extraActions?: React.ReactNode;
   onSubmit?: () => void;
   submitLabel?: string;
+  submitColorPalette?: string;
+  submitIcon?: React.ReactNode;
+  submitTitle?: string;
   cancelLabel?: string;
   submitting?: boolean;
   submitDisabled?: boolean;
@@ -89,6 +92,9 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   extraActions,
   onSubmit,
   submitLabel,
+  submitColorPalette,
+  submitIcon,
+  submitTitle,
   cancelLabel,
   submitting = false,
   submitDisabled = false,
@@ -329,11 +335,14 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   {!readOnly && !hideSubmit && (
                     <Button
                       size="sm"
+                      colorPalette={submitColorPalette}
+                      title={submitTitle}
                       loading={submitting}
                       disabled={submitDisabled}
                       onClick={onSubmit}
                       data-testid={submitTestId}
                     >
+                      {submitIcon}
                       {submitLabel ?? m.add_plan_modal_button_submit()}
                     </Button>
                   )}

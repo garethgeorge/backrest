@@ -8,7 +8,9 @@ import {
   Text as CText,
 } from "@chakra-ui/react";
 import { create, fromJson, toJson } from "@bufbuild/protobuf";
+import { Code as ConnectCode, ConnectError } from "@connectrpc/connect";
 import React, { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   FiAlertTriangle,
   FiClock,
@@ -160,6 +162,18 @@ const repoDefaults = create(RepoSchema, {
   },
 });
 
+const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
+  ConnectCode.InvalidArgument,
+  ConnectCode.FailedPrecondition,
+  ConnectCode.Unavailable,
+  ConnectCode.Unauthenticated,
+  ConnectCode.PermissionDenied,
+  ConnectCode.Canceled,
+]);
+
+const isPendingSaveEligibleError = (err: unknown): boolean =>
+  err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
+
 export const AddRepoModal = ({
   template,
   onSaveOverride,
@@ -168,13 +182,17 @@ export const AddRepoModal = ({
   onSaveOverride?: (repo: Repo) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const showModal = useShowModal();
+  const navigate = useNavigate();
   const [config, setConfig] = useConfig();
   const capabilities = useCapabilities();
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const isRemoteOrigin = !!template?.originInstanceId;
   const isExternalReadOnly = !onSaveOverride && !canMutateConfig(capabilities);
   const isReadOnly = isRemoteOrigin || isExternalReadOnly;
+  const isPendingRepo = !!template && template.guid === "";
+  const canEditCreationFields = !template || isPendingRepo;
 
   const [formData, setFormData] = useState<any>(
     template
@@ -200,6 +218,7 @@ export const AddRepoModal = ({
   const prevIsSftpRef = useRef(isSftpUri);
 
   useEffect(() => {
+    setInitError(null);
     setFormData(
       template
         ? toJson(RepoSchema, template, { alwaysEmitImplicit: true })
@@ -227,12 +246,14 @@ export const AddRepoModal = ({
   }, [isSftpUri]);
 
   const updateField = (path: string[], value: unknown) => {
+    setInitError(null);
     setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
   const getField = (path: string[]) => getAtPath(formData, path);
 
   const handleEngineChange = (val: string) => {
+    setInitError(null);
     setFormData((prev: any) => {
       let next = setAtPath(prev, ["engine"], val);
       if (val === "ENGINE_RUSTIC") {
@@ -248,6 +269,7 @@ export const AddRepoModal = ({
   };
 
   const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
+    setInitError(null);
     const nextFields: SftpFieldsState = {
       identityFile: updates.identityFile ?? sftpIdentityFile,
       port: updates.port !== undefined ? updates.port : sftpPort,
@@ -350,6 +372,7 @@ export const AddRepoModal = ({
 
   const handleOk = async () => {
     setConfirmLoading(true);
+    setInitError(null);
     try {
       validateLocal();
 
@@ -386,6 +409,39 @@ export const AddRepoModal = ({
       } else {
         alerts.error(formatErrorAlert(e, m.settings_error_operation()));
       }
+      if (
+        !onSaveOverride &&
+        canEditCreationFields &&
+        isPendingSaveEligibleError(e)
+      ) {
+        setInitError(
+          e instanceof ConnectError
+            ? e.rawMessage || e.message
+            : String(e?.message || e),
+        );
+      }
+    } finally {
+      setConfirmLoading(false);
+    }
+  };
+
+  const handleSavePending = async () => {
+    setConfirmLoading(true);
+    try {
+      validateLocal();
+      const repo = fromJson(RepoSchema, formData, {
+        ignoreUnknownFields: true,
+      });
+      const req = create(AddRepoRequestSchema, { repo, skipInit: true });
+      setConfig(await backrestService.addRepo(req));
+      showModal(null);
+      alerts.success(m.add_repo_modal_success_saved_pending({ id: repo.id }));
+      navigate(`/repo/${encodeURIComponent(repo.id)}`);
+    } catch (e: any) {
+      alerts.error(formatErrorAlert(e, m.settings_error_operation()));
+      if (!isPendingSaveEligibleError(e)) {
+        setInitError(null);
+      }
     } finally {
       setConfirmLoading(false);
     }
@@ -412,14 +468,16 @@ export const AddRepoModal = ({
       }
 
       if (response.exists) {
+        setInitError(null);
         alerts.success(
           m.add_repo_modal_test_success_existing({ uri: repo.uri }),
         );
-      } else if (template && repo.uri !== template.uri) {
+      } else if (template && !isPendingRepo && repo.uri !== template.uri) {
         alerts.error(
           m.add_repo_modal_test_error_not_found_on_edit({ uri: repo.uri }),
         );
       } else {
+        setInitError(null);
         alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
       }
     } catch (e: any) {
@@ -556,8 +614,15 @@ export const AddRepoModal = ({
             {m.add_repo_modal_test_config()}
           </Button>
         }
-        onSubmit={handleOk}
-        submitLabel={m.add_plan_modal_button_submit()}
+        onSubmit={initError ? handleSavePending : handleOk}
+        submitLabel={
+          initError
+            ? m.add_repo_modal_save_pending()
+            : m.add_plan_modal_button_submit()
+        }
+        submitColorPalette={initError ? "orange" : undefined}
+        submitIcon={initError ? <FiAlertTriangle /> : undefined}
+        submitTitle={initError ?? undefined}
         submitting={confirmLoading}
         readOnly={isReadOnly}
         readOnlyBanner={
@@ -625,7 +690,7 @@ export const AddRepoModal = ({
                   <Field
                     label={m.add_repo_modal_field_engine()}
                     helperText={
-                      !template
+                      canEditCreationFields
                         ? m.add_repo_modal_field_engine_tooltip()
                         : undefined
                     }
@@ -635,7 +700,7 @@ export const AddRepoModal = ({
                         ariaLabel={m.add_repo_modal_field_engine()}
                         options={engineOptions}
                         value={isRustic ? "ENGINE_RUSTIC" : "ENGINE_RESTIC"}
-                        disabled={!!template || isReadOnly}
+                        disabled={!canEditCreationFields || isReadOnly}
                         portalled={false}
                         onChange={(val) => handleEngineChange(val as string)}
                       />
@@ -738,7 +803,7 @@ export const AddRepoModal = ({
                           </li>
                         </Box>
                       )}
-                      {template && !isReadOnly && (
+                      {template && !isPendingRepo && !isReadOnly && (
                         <Box mt={2} color="fg.muted">
                           {m.add_repo_modal_field_uri_edit_hint()}
                         </Box>
@@ -771,6 +836,7 @@ export const AddRepoModal = ({
                 )}
 
                 {!!template &&
+                  !isPendingRepo &&
                   !isReadOnly &&
                   (getField(["uri"]) || "") !== template.uri && (
                     <StatusBanner
@@ -797,7 +863,7 @@ export const AddRepoModal = ({
                 <Field
                   label={m.login_password_placeholder()}
                   helperText={
-                    !template ? (
+                    canEditCreationFields ? (
                       <>
                         {m.add_repo_modal_field_password_tooltip_intro()}
                         <Box as="ul" ml={4} mt={1}>
@@ -826,12 +892,12 @@ export const AddRepoModal = ({
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           updateField(["password"], e.target.value)
                         }
-                        disabled={!!template}
+                        disabled={!canEditCreationFields || isReadOnly}
                         showSecretRefHint
                         secretRefTestId="add-repo-password-secret-hint"
                       />
                     </Box>
-                    {!template && (
+                    {canEditCreationFields && !isReadOnly && (
                       <Button
                         size="sm"
                         variant="ghost"

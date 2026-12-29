@@ -92,38 +92,24 @@ curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
 
-### SteamOS / Read-Only `/usr`
-
-On systems where `/usr/local/bin` is read-only (such as SteamOS), pass `--bin-dir "$HOME/.local/bin"` (or set `BACKREST_BIN_DIR="$HOME/.local/bin"`) so the binary installs to your home directory:
-
-```sh
-# Rootless tray install (no sudo required):
-curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --experimental-linux-tray --bin-dir "$HOME/.local/bin"
-
-# Or system service install (uses sudo only for systemd unit):
-curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --no-tray --bin-dir "$HOME/.local/bin"
-```
-
-If `~/.local/bin` is not already in your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile (e.g. `~/.bashrc`).
-
 The service runs as your user by default (so config and data live under your `$HOME`). To install as `root` instead, pass `--root`. After install, access Backrest at `http://localhost:9898`.
 
 > [!TIP]
 > Review [install.sh](./install.sh) before piping it into a shell. You can also clone the repo and run `./install.sh` locally; it accepts the same flags.
 
-### macOS — Homebrew (alternative)
+### macOS / Linux — Homebrew (alternative)
 
 [Homebrew tap](https://github.com/garethgeorge/homebrew-backrest-tap):
 
 ```sh
-brew tap garethgeorge/homebrew-backrest-tap
-brew trust garethgeorge/backrest-tap
-brew install backrest
-brew services start backrest
+brew install --cask garethgeorge/backrest-tap/backrest
+backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
+> The Homebrew cask installs the standalone `backrest` CLI binary only — Homebrew casks do not support `brew services`. If you want Backrest managed as a background service (LaunchAgent on macOS or systemd/OpenRC on Linux), **use [install.sh](#linux--macos-recommended) instead** (don't install both, as `install.sh` downloads its own binary into `/usr/local/bin`). On macOS, you can also download the signed `Backrest.app` bundle (with menu bar tray) from [GitHub Releases](https://github.com/garethgeorge/backrest/releases).
+>
+> On macOS, you may need to grant Full Disk Access to Backrest. Go to `System Settings > Privacy & Security > Full Disk Access` and add the `backrest` binary (e.g. `$(which backrest)`).
 
 ### Arch Linux (AUR)
 
@@ -133,6 +119,18 @@ brew services start backrest
 paru -Sy backrest  # or: yay -Sy backrest
 sudo systemctl enable --now backrest@$USER.service
 ```
+
+### Nix / NixOS
+
+Backrest is packaged in nixpkgs (`pkgs.backrest`) and via this repository's flake (pinned to tagged releases via `nix/sources.json`):
+
+```sh
+nix run nixpkgs#backrest                  # from nixpkgs
+nix run github:garethgeorge/backrest      # latest stable release
+nix run github:garethgeorge/backrest#backrest-beta  # latest beta release (when available)
+```
+
+For declarative NixOS deployments using `--external-config` and systemd `LoadCredential`, import `nixosModules.default` from this flake and configure `services.backrest`. See the [Declarative External Configuration cookbook](./docs/src/cookbooks/declarative-config.md) for a full example.
 
 ## Docker
 
@@ -190,6 +188,7 @@ Download the Windows installer for your architecture from the [releases page](ht
 | `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                                                                      |
 | `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic at `$XDG_DATA_HOME/backrest/rustic` when enabled            |
 | `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                                               |
+| `BACKREST_AUTH_SESSION_DURATION` | How long a login to the web UI stays valid | `168h` (7 days)                                                                                    |
 | `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                                                     |
 
 ## Environment Variables (Windows)
@@ -203,6 +202,7 @@ Download the Windows installer for your architecture from the [releases page](ht
 | `BACKREST_ENABLE_RUSTIC`  | Experimental: enable rustic backup engine support | `false`                                                            |
 | `BACKREST_RUSTIC_COMMAND` | Path to rustic binary (implicitly enables rustic) | Defaults to a Backrest managed version of rustic in `$BACKREST_DATA\rustic.exe` when enabled |
 | `BACKREST_READY_TIMEOUT`  | Timeout for the `/readyz` readiness check | `10s`                                                                  |
+| `BACKREST_AUTH_SESSION_DURATION` | How long a login to the web UI stays valid | `168h` (7 days)                                                       |
 | `XDG_CACHE_HOME`          | Path to the cache directory |                                                                                            |
 
 
@@ -227,8 +227,8 @@ All build dependencies are defined in `shell.nix` and can be activated automatic
 
 If you prefer not to use Nix, install the following manually:
 
-- [Go](https://go.dev/) 1.26 or greater
-- [Node.js](https://nodejs.org/en) 20.x and [pnpm](https://pnpm.io/) 9
+- [Go](https://go.dev/) 1.27 or greater
+- [Node.js](https://nodejs.org/en) 24.x and [pnpm](https://pnpm.io/) 9+
 - [goreleaser](https://github.com/goreleaser/goreleaser) `go install github.com/goreleaser/goreleaser/v2@latest`
 
 **(Optional) To edit protobuf definitions:**

@@ -89,6 +89,7 @@ message OpSelector {
   optional string instance_id = 6;
   optional string original_instance_keyid = 8;
   optional string repo_guid = 7;
+  optional string repo_id = 10;
   optional string plan_id = 3;
   optional string snapshot_id = 4;
   optional int64 flow_id = 5;
@@ -121,6 +122,7 @@ message CheckRepoExistsResponse {
 
 message AddRepoRequest {
   Repo repo = 1;
+  bool skip_init = 2;
 }
 
 message DoRepoTaskRequest {

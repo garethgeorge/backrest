@@ -245,15 +245,20 @@ export class OplogState {
 // Defining matchers for each field in OpSelector to determine if an operation matches the selector.
 // Type system asserts that a check must exist for each field in OpSelector.
 const selectorFieldMatchers: {
-  [K in keyof OpSelector]: (op: Operation, sel: OpSelector) => boolean;
+  [K in Exclude<keyof OpSelector, "$unknown">]-?: (
+    op: Operation,
+    sel: OpSelector,
+  ) => boolean;
 } = {
   planId: (op, sel) => op.planId === sel.planId,
   repoGuid: (op, sel) => op.repoGuid === sel.repoGuid,
+  repoId: (op, sel) => op.repoId === sel.repoId,
   flowId: (op, sel) => op.flowId === sel.flowId,
   instanceId: (op, sel) => op.instanceId === sel.instanceId,
   snapshotId: (op, sel) => op.snapshotId === sel.snapshotId,
   originalInstanceKeyid: (op, sel) =>
     op.originalInstanceKeyid === sel.originalInstanceKeyid,
+  modnoGte: (op, sel) => sel.modnoGte === undefined || op.modno >= sel.modnoGte,
   ids: (op: Operation, sel: OpSelector) =>
     sel.ids.length === 0 || sel.ids.includes(op.id),
   ["$typeName"]: (op: Operation, sel: OpSelector): boolean => true, // $typeName is a proto property that isn't used for matching
@@ -261,7 +266,11 @@ const selectorFieldMatchers: {
 
 export const matchSelector = (selector: OpSelector, op: Operation): boolean => {
   for (const key in selector) {
-    const matcher = selectorFieldMatchers[key as keyof OpSelector];
+    const k = key as Exclude<keyof OpSelector, "$unknown">;
+    if (selector[k] === undefined) {
+      continue;
+    }
+    const matcher = selectorFieldMatchers[k];
     if (matcher && !matcher(op, selector)) {
       return false;
     }

@@ -4,10 +4,18 @@ import { describe, expect, it } from "vitest";
 import {
   OperationBackupSchema,
   OperationIndexSnapshotSchema,
+  OperationInitialize_Action,
+  OperationInitializeSchema,
   OperationSchema,
   OperationStatus,
+  OperationUnlockSchema,
 } from "../../gen/ts/v1/operations_pb";
-import { DisplayType, displayInfoForFlow } from "./flowDisplayAggregator";
+import {
+  DisplayType,
+  displayInfoForFlow,
+  displayTypeToString,
+  getTypeForDisplay,
+} from "./flowDisplayAggregator";
 
 describe("displayInfoForFlow", () => {
   const makeForgotBackupOp = (snapshotForgot = false) =>
@@ -137,5 +145,49 @@ describe("displayInfoForFlow", () => {
     expect(info.type).toBe(DisplayType.BACKUP);
     expect(info.displayTime).toBe(1_700_000_000_000);
     expect(info.operations.map((o) => o.id)).toEqual([1n, 2n]);
+  });
+
+  it("maps operationUnlock and operationInitialize display types and strings", () => {
+    const unlockOp = create(OperationSchema, {
+      id: 10n,
+      flowId: 10n,
+      planId: "_system_",
+      repoId: "repo1",
+      instanceId: "inst1",
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_002_000n,
+      op: {
+        case: "operationUnlock",
+        value: create(OperationUnlockSchema, { outputLogref: "u-1" }),
+      },
+    });
+    const initOp = create(OperationSchema, {
+      id: 11n,
+      flowId: 11n,
+      planId: "_system_",
+      repoId: "repo1",
+      instanceId: "inst1",
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1_700_000_000_000n,
+      unixTimeEndMs: 1_700_000_002_000n,
+      op: {
+        case: "operationInitialize",
+        value: create(OperationInitializeSchema, {
+          action: OperationInitialize_Action.INITIALIZED,
+          repositoryId: "abcdef1234567890",
+          repositoryUri: "/srv/repo1",
+          outputLogref: "i-1",
+        }),
+      },
+    });
+
+    expect(getTypeForDisplay(unlockOp)).toBe(DisplayType.UNLOCK);
+    expect(displayTypeToString(DisplayType.UNLOCK)).toBe("Unlock");
+    expect(displayInfoForFlow([unlockOp]).type).toBe(DisplayType.UNLOCK);
+
+    expect(getTypeForDisplay(initOp)).toBe(DisplayType.INITIALIZE);
+    expect(displayTypeToString(DisplayType.INITIALIZE)).toBe("Initialize");
+    expect(displayInfoForFlow([initOp]).type).toBe(DisplayType.INITIALIZE);
   });
 });

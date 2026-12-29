@@ -1,6 +1,7 @@
 # Nix
 result
 
+.worktrees/
 /backrest
 /backrest-*
 dist/*

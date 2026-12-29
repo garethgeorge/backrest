@@ -65,6 +65,13 @@ export type Config = Message<"v1.Config"> & {
   multihost?: Multihost;
 
   /**
+   * Bookkeeping metadata persisted in config.json when running in external config mode.
+   * Serves two purposes:
+   *   1. Its presence marks config.json as sparse external-mode state so Backrest refuses
+   *      to start without --external-config / BACKREST_EXTERNAL_CONFIG.
+   *   2. Stores SHA-256 digests of repo URIs for unpinned discovered GUIDs so URI changes
+   *      across restarts fail fast without writing raw credential-bearing URIs to config.json.
+   *
    * @generated from field: v1.ExternalConfigState external_config_state = 8;
    */
   externalConfigState?: ExternalConfigState;
@@ -78,10 +85,14 @@ export const ConfigSchema: GenMessage<Config> = /*@__PURE__*/
   messageDesc(file_v1_config, 0);
 
 /**
+ * Bookkeeping state for external config mode (not a generic bag for runtime fields).
+ *
  * @generated from message v1.ExternalConfigState
  */
 export type ExternalConfigState = Message<"v1.ExternalConfigState"> & {
   /**
+   * Maps repo ID -> SHA-256 hex digest of the URI for which Backrest discovered an unpinned guid.
+   *
    * @generated from field: map<string, string> repo_uri_hashes = 1;
    */
   repoUriHashes: { [key: string]: string };

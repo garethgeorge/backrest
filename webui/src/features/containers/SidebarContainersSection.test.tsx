@@ -572,4 +572,44 @@ describe("SidebarContainersSection", () => {
     });
     expect(screen.queryByText(m.app_menu_containers())).not.toBeInTheDocument();
   });
+
+  it("renders a pending status icon for container plans targeting a pending repo", async () => {
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [],
+      }),
+    );
+
+    const pendingRepo = makeRepo({ id: "pending-repo", guid: "" });
+    const containerPlan = makePlan({
+      id: "docker-pending",
+      repo: "pending-repo",
+      docker: create(DockerPlanConfigSchema, {
+        containers: [{ containerName: "postgres", autoSyncMounts: true }],
+      }),
+    });
+
+    renderWithProviders(
+      <AccordionRoot multiple defaultValue={["containers"]}>
+        <SidebarContainersSection
+          containerPlans={[containerPlan]}
+          reposById={{ "pending-repo": pendingRepo }}
+          isActive={() => false}
+          onNav={vi.fn()}
+        />
+      </AccordionRoot>,
+      {
+        config: makeConfig({ repos: [pendingRepo], plans: [containerPlan] }),
+      },
+    );
+
+    const planRow = await screen.findByTestId(
+      "sidebar-item-container-docker-pending",
+    );
+    expect(
+      within(planRow).getByTestId("resource-status-pending"),
+    ).toBeInTheDocument();
+  });
 });

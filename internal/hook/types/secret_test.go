@@ -10,19 +10,9 @@ import (
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
-
-type recordingTaskRunner struct {
-	tasks.TaskRunner
-	logger *zap.Logger
-}
-
-func (r recordingTaskRunner) Logger(ctx context.Context) *zap.Logger {
-	return r.logger
-}
 
 func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 	dir := t.TempDir()
@@ -51,14 +41,14 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 
 		f := writeSecret("discord_url", srv.URL+secretPath)
 		core, logs := observer.New(zap.InfoLevel)
-		runner := recordingTaskRunner{logger: zap.New(core)}
+		logger := zap.New(core)
 		hook := &v1.Hook{
 			Action: &v1.Hook_ActionDiscord{
 				ActionDiscord: &v1.Hook_Discord{WebhookUrl: "${file:" + f + "}"},
 			},
 		}
 
-		if err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), runner, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
 			t.Fatalf("discord Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -71,7 +61,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 		}
 
 		fail = true
-		err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), runner, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		if err == nil || strings.Contains(err.Error(), "secret-discord-token") {
 			t.Fatalf("expected non-leaking error, got: %v", err)
 		}
@@ -88,14 +78,14 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 
 		f := writeSecret("slack_url", srv.URL+secretPath)
 		core, logs := observer.New(zap.InfoLevel)
-		runner := recordingTaskRunner{logger: zap.New(core)}
+		logger := zap.New(core)
 		hook := &v1.Hook{
 			Action: &v1.Hook_ActionSlack{
 				ActionSlack: &v1.Hook_Slack{WebhookUrl: "${file:" + f + "}"},
 			},
 		}
 
-		if err := (slackHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), runner, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (slackHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
 			t.Fatalf("slack Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -125,7 +115,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 				},
 			},
 		}
-		if err := (gotifyHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (gotifyHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
 			t.Fatalf("gotify Execute: %v", err)
 		}
 		if gotToken != "gotify-secret-tok" {
@@ -144,14 +134,14 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 
 		f := writeSecret("hc_url", srv.URL+secretPath)
 		core, logs := observer.New(zap.InfoLevel)
-		runner := recordingTaskRunner{logger: zap.New(core)}
+		logger := zap.New(core)
 		hook := &v1.Hook{
 			Action: &v1.Hook_ActionHealthchecks{
 				ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "${file:" + f + "}"},
 			},
 		}
 
-		if err := (healthchecksHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), runner, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		if err := (healthchecksHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), logger, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
 			t.Fatalf("healthchecks Execute: %v", err)
 		}
 		if gotPath != secretPath+"/start" {
@@ -175,7 +165,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 
 		f := writeSecret("shoutrrr_url", "generic+"+srv.URL+secretPath)
 		core, logs := observer.New(zap.InfoLevel)
-		runner := recordingTaskRunner{logger: zap.New(core)}
+		logger := zap.New(core)
 		hook := &v1.Hook{
 			Action: &v1.Hook_ActionShoutrrr{
 				ActionShoutrrr: &v1.Hook_Shoutrrr{
@@ -185,7 +175,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (shoutrrrHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), runner, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (shoutrrrHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
 			t.Fatalf("shoutrrr Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -207,7 +197,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 				},
 			},
 		}
-		if err := (telegramHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err == nil {
+		if err := (telegramHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err == nil {
 			t.Fatal("expected error for missing telegram bot token secret file")
 		}
 	})

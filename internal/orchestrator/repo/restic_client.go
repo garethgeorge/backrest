@@ -68,6 +68,14 @@ func passthroughGenericOpts(o CommandOpts) []restic.GenericOption {
 	return opts
 }
 
+func genericOptsWithOutput(output io.Writer, opts ...Option) []restic.GenericOption {
+	genericOpts := passthroughGenericOpts(ResolveOptions(opts...))
+	if output != nil {
+		genericOpts = append(genericOpts, restic.WithOutput(output))
+	}
+	return genericOpts
+}
+
 func (c *resticClient) Exists(ctx context.Context, opts ...Option) error {
 	o := ResolveOptions(opts...)
 	return c.repo.Exists(ctx, passthroughGenericOpts(o)...)
@@ -78,9 +86,8 @@ func (c *resticClient) Config(ctx context.Context, opts ...Option) (restic.RepoC
 	return c.repo.Config(ctx, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Init(ctx context.Context, opts ...Option) error {
-	o := ResolveOptions(opts...)
-	return c.repo.Init(ctx, passthroughGenericOpts(o)...)
+func (c *resticClient) Init(ctx context.Context, output io.Writer, opts ...Option) error {
+	return c.repo.Init(ctx, genericOptsWithOutput(output, opts...)...)
 }
 
 func (c *resticClient) Snapshots(ctx context.Context, opts ...Option) ([]*restic.Snapshot, error) {
@@ -189,7 +196,11 @@ func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, p
 
 func (c *resticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error {
 	o := ResolveOptions(opts...)
-	return c.repo.Dump(ctx, snapshotID, filePath, output, passthroughGenericOpts(o)...)
+	// Always pass --no-lock so cancelled downloads cannot leave orphaned
+	// repository locks and downloads work during repository maintenance.
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Dump(ctx, snapshotID, filePath, output, resticOpts...)
 }
 
 func (c *resticClient) Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error) {
@@ -202,9 +213,8 @@ func (c *resticClient) AddTags(ctx context.Context, snapshotIDs, tags []string, 
 	return c.repo.AddTags(ctx, snapshotIDs, tags, passthroughGenericOpts(o)...)
 }
 
-func (c *resticClient) Unlock(ctx context.Context, opts ...Option) error {
-	o := ResolveOptions(opts...)
-	return c.repo.Unlock(ctx, passthroughGenericOpts(o)...)
+func (c *resticClient) Unlock(ctx context.Context, output io.Writer, opts ...Option) error {
+	return c.repo.Unlock(ctx, genericOptsWithOutput(output, opts...)...)
 }
 
 func (c *resticClient) GenericCommand(ctx context.Context, args []string, opts ...Option) error {
