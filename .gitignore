@@ -11,6 +11,7 @@ cmd/backrest/backrest
 *.exe
 .DS_Store
 .idea/
+.vscode/
 .pnpm-store/
 package-lock.json
 .gemini
