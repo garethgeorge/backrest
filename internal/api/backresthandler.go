@@ -66,7 +66,7 @@ var _ v1connect.BackrestHandler = &BackrestHandler{}
 // HandlerOption configures optional dependencies on a BackrestHandler.
 type HandlerOption func(*BackrestHandler)
 
-// WithDockerProvider attaches a DockerProvider used by ListDockerContainers and GetStateEvents.
+// WithDockerProvider attaches a DockerProvider used by GetStateEvents.
 func WithDockerProvider(p DockerProvider) HandlerOption {
 	return func(s *BackrestHandler) {
 		s.dockerProvider = p
@@ -101,18 +101,6 @@ func mapConfigError(err error) error {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	return err
-}
-
-// GetCapabilities implements v1.Backrest.GetCapabilities.
-func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
-	var resp *v1.CapabilitiesResponse
-	if s.orchestrator != nil {
-		resp = s.orchestrator.Capabilities()
-	} else {
-		resp = repo.NewEngineRegistry().Capabilities()
-	}
-	resp.ConfigReadOnly = config.IsReadOnly(s.config)
-	return connect.NewResponse(resp), nil
 }
 
 // GetConfig implements GET /v1/config
@@ -1062,38 +1050,6 @@ func (s *BackrestHandler) GetLogs(ctx context.Context, req *connect.Request[v1.L
 
 }
 
-func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error) {
-	op, err := s.oplog.Get(req.Msg.OpId)
-	if err != nil {
-		if errors.Is(err, oplog.ErrNotExist) {
-			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err))
-		}
-		return nil, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err)
-	}
-
-	var opType string
-	switch op.Op.(type) {
-	case *v1.Operation_OperationIndexSnapshot:
-		opType = "snapshot"
-	case *v1.Operation_OperationRestore:
-		opType = "restore"
-	default:
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("operation %v is not a restore or snapshot operation", req.Msg.OpId))
-	}
-
-	token, err := signDownloadToken(DownloadTokenPayload{
-		OpID:     op.Id,
-		Type:     opType,
-		FilePath: req.Msg.FilePath,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate token: %w", err)
-	}
-	return connect.NewResponse(&types.StringValue{
-		Value: fmt.Sprintf("./download/%s/", token),
-	}), nil
-}
-
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	for _, perm := range req.Msg.Permissions {
 		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {
@@ -1158,15 +1114,6 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 	return connect.NewResponse(&v1.GeneratePairingTokenResponse{
 		Token: tokenStr,
 	}), nil
-}
-
-func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
-	if s.dockerProvider == nil {
-		return connect.NewResponse(&v1.ListDockerContainersResponse{
-			Available: false,
-		}), nil
-	}
-	return connect.NewResponse(s.dockerProvider.ListContainers(ctx, req.Msg.GetForceRefresh())), nil
 }
 
 const maxPlanPauseDuration = 30 * 24 * time.Hour

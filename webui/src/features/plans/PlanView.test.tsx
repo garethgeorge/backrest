@@ -12,16 +12,18 @@ import {
   connectError,
   Code,
 } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
 import {
-  DockerContainerSchema,
-  DockerMount_AccessMode,
   DoRepoTaskRequest_Task,
-  ListDockerContainersResponseSchema,
   RuntimeStateSchema,
 } from "../../../gen/ts/v1/service_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/uiservice_pb";
 import { formatTime } from "../../lib/formatting";
 import { resetDockerContainersStore } from "../containers/useDockerContainers";
 import { resetRuntimeStateStore } from "../../state/runtimeState";
@@ -220,7 +222,7 @@ describe("PlanView", () => {
   });
 
   it("renders DockerContainerBanner with container details and mounts when viewing a Docker plan", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -270,7 +272,7 @@ describe("PlanView", () => {
   });
 
   it("renders skipped ACCESS_NEEDS_MOUNT mounts in DockerContainerBanner while omitting read-only system paths", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",

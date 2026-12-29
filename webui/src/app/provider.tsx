@@ -10,7 +10,8 @@ import React, {
 } from "react";
 import { useUserPreferences } from "../lib/userPreferences";
 import { Config, Repo, Repo_Engine } from "../../gen/ts/v1/config_pb";
-import { CapabilitiesResponse, StateTopic } from "../../gen/ts/v1/service_pb";
+import { StateTopic } from "../../gen/ts/v1/service_pb";
+import { CapabilitiesResponse } from "../../gen/ts/v1/uiservice_pb";
 import { backrestService } from "../api/client";
 import { subscribeStateTopic } from "../state/stateEvents";
 

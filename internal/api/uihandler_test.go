@@ -15,7 +15,7 @@ import (
 
 func TestPreviewSchedule(t *testing.T) {
 	t.Parallel()
-	h := NewBackrestUIHandler(nil, nil)
+	h := NewBackrestUIHandler(nil, nil, nil, nil)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -219,7 +219,7 @@ func TestPreviewSchedule(t *testing.T) {
 
 func TestPreviewScheduleClockSemantics(t *testing.T) {
 	t.Parallel()
-	h := NewBackrestUIHandler(nil, nil)
+	h := NewBackrestUIHandler(nil, nil, nil, nil)
 	ctx := context.Background()
 
 	utcResp, err := h.PreviewSchedule(ctx, connect.NewRequest(&v1.PreviewScheduleRequest{
@@ -259,7 +259,7 @@ func TestPreviewScheduleClockSemantics(t *testing.T) {
 
 func TestPathAutocomplete(t *testing.T) {
 	t.Parallel()
-	h := NewBackrestUIHandler(nil, nil)
+	h := NewBackrestUIHandler(nil, nil, nil, nil)
 	ctx := context.Background()
 
 	dir := t.TempDir()

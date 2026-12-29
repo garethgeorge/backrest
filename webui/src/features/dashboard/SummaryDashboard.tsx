@@ -39,7 +39,7 @@ import {
 import {
   SummaryDashboardResponse,
   SummaryDashboardResponse_Summary,
-} from "../../../gen/ts/v1/ui_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
 import { create } from "@bufbuild/protobuf";
 import { backrestService, backrestUIService } from "../../api/client";

@@ -22,7 +22,7 @@ import {
   Schedule_ClockSchema,
   ScheduleSchema,
 } from "../../../gen/ts/v1/config_pb";
-import { PreviewScheduleRequestSchema } from "../../../gen/ts/v1/ui_pb";
+import { PreviewScheduleRequestSchema } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestUIService } from "../../api/client";
 import {
   buildCronFromBuilderState,

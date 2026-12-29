@@ -8,10 +8,8 @@ import {
   type Plan,
   type Repo,
 } from "../../../gen/ts/v1/config_pb";
-import {
-  OpSelectorSchema,
-  type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+import { OpSelectorSchema } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService } from "../../api/client";
 import {
   canMutateConfig,

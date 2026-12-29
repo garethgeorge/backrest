@@ -60,7 +60,12 @@ import LogoSvg from "../../assets/logo.svg";
 import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
-import { backrestService, syncStateService, setAuthToken } from "../api/client";
+import {
+  backrestService,
+  backrestUIService,
+  syncStateService,
+  setAuthToken,
+} from "../api/client";
 import {
   canMutateConfig,
   useCapabilities,
@@ -1173,7 +1178,7 @@ export const AuthenticationBoundary = ({
         ])) as Config;
         if (signal.aborted) return;
         setConfig(config);
-        const caps = await backrestService
+        const caps = await backrestUIService
           .getCapabilities({}, { signal: attemptController.signal })
           .catch(() => null);
         if (signal.aborted) return;

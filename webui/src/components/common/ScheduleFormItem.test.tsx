@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Schedule_Clock } from "../../../gen/ts/v1/config_pb";
-import { PreviewScheduleResponseSchema } from "../../../gen/ts/v1/ui_pb";
+import { PreviewScheduleResponseSchema } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestUIService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import {

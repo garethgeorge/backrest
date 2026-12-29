@@ -12,7 +12,7 @@ import {
   SummaryDashboardResponseSchema,
   SummaryDashboardResponse_DayStatusBucket,
   SummaryDashboardResponse_DayStatusBucketSchema,
-} from "../../../gen/ts/v1/ui_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import { makeEventStream } from "../../test/mocks/client";
 import * as m from "../../paraglide/messages";

@@ -65,7 +65,7 @@ func createSystemUnderTestWithRustic(t *testing.T, cfgMgr *config.ConfigManager,
 		t.Fatalf("NewOrchestratorWithEngines: %v", err)
 	}
 	h := NewBackrestHandler(cfgMgr, peerStateManager, orch, opLog, ls)
-	uiH := NewBackrestUIHandler(cfgMgr, opLog)
+	uiH := NewBackrestUIHandler(cfgMgr, orch, opLog, nil)
 	return systemUnderTest{
 		handler:   h,
 		uiHandler: uiH,
@@ -84,7 +84,7 @@ func TestGetCapabilities_API(t *testing.T) {
 		sut := createSystemUnderTestWithRustic(t, createConfigManager(&v1.Config{
 			Instance: "inst",
 		}), "")
-		resp, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		resp, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities() error = %v", err)
 		}
@@ -110,7 +110,7 @@ func TestGetCapabilities_API(t *testing.T) {
 		sut := createSystemUnderTestWithRustic(t, createConfigManager(&v1.Config{
 			Instance: "inst",
 		}), rusticBin)
-		resp, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		resp, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities() error = %v", err)
 		}

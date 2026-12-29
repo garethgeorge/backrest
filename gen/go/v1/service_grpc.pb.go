@@ -38,11 +38,8 @@ const (
 	Backrest_Cancel_FullMethodName               = "/v1.Backrest/Cancel"
 	Backrest_GetLogs_FullMethodName              = "/v1.Backrest/GetLogs"
 	Backrest_RunCommand_FullMethodName           = "/v1.Backrest/RunCommand"
-	Backrest_GetDownloadURL_FullMethodName       = "/v1.Backrest/GetDownloadURL"
 	Backrest_ClearHistory_FullMethodName         = "/v1.Backrest/ClearHistory"
 	Backrest_GeneratePairingToken_FullMethodName = "/v1.Backrest/GeneratePairingToken"
-	Backrest_ListDockerContainers_FullMethodName = "/v1.Backrest/ListDockerContainers"
-	Backrest_GetCapabilities_FullMethodName      = "/v1.Backrest/GetCapabilities"
 	Backrest_PausePlan_FullMethodName            = "/v1.Backrest/PausePlan"
 	Backrest_GetRuntimeState_FullMethodName      = "/v1.Backrest/GetRuntimeState"
 	Backrest_GetStateEvents_FullMethodName       = "/v1.Backrest/GetStateEvents"
@@ -76,17 +73,11 @@ type BackrestClient interface {
 	GetLogs(ctx context.Context, in *LogDataRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[types.BytesValue], error)
 	// RunCommand executes a generic restic command on the repository.
 	RunCommand(ctx context.Context, in *RunCommandRequest, opts ...grpc.CallOption) (*RunCommandResponse, error)
-	// GetDownloadURL returns a signed download URL given an operation ID and file path.
-	GetDownloadURL(ctx context.Context, in *GetDownloadURLRequest, opts ...grpc.CallOption) (*types.StringValue, error)
 	// Clears the history of operations
 	ClearHistory(ctx context.Context, in *ClearHistoryRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error)
-	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
-	ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines and config mutability.
-	GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error)
 	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
 	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
 	PausePlan(ctx context.Context, in *PausePlanRequest, opts ...grpc.CallOption) (*RuntimeState, error)
@@ -294,16 +285,6 @@ func (c *backrestClient) RunCommand(ctx context.Context, in *RunCommandRequest, 
 	return out, nil
 }
 
-func (c *backrestClient) GetDownloadURL(ctx context.Context, in *GetDownloadURLRequest, opts ...grpc.CallOption) (*types.StringValue, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(types.StringValue)
-	err := c.cc.Invoke(ctx, Backrest_GetDownloadURL_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *backrestClient) ClearHistory(ctx context.Context, in *ClearHistoryRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -318,26 +299,6 @@ func (c *backrestClient) GeneratePairingToken(ctx context.Context, in *GenerateP
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GeneratePairingTokenResponse)
 	err := c.cc.Invoke(ctx, Backrest_GeneratePairingToken_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *backrestClient) ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListDockerContainersResponse)
-	err := c.cc.Invoke(ctx, Backrest_ListDockerContainers_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *backrestClient) GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CapabilitiesResponse)
-	err := c.cc.Invoke(ctx, Backrest_GetCapabilities_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -411,17 +372,11 @@ type BackrestServer interface {
 	GetLogs(*LogDataRequest, grpc.ServerStreamingServer[types.BytesValue]) error
 	// RunCommand executes a generic restic command on the repository.
 	RunCommand(context.Context, *RunCommandRequest) (*RunCommandResponse, error)
-	// GetDownloadURL returns a signed download URL given an operation ID and file path.
-	GetDownloadURL(context.Context, *GetDownloadURLRequest) (*types.StringValue, error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *ClearHistoryRequest) (*emptypb.Empty, error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error)
-	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
-	ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error)
-	// GetCapabilities returns server capabilities including available backup engines and config mutability.
-	GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error)
 	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
 	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
 	PausePlan(context.Context, *PausePlanRequest) (*RuntimeState, error)
@@ -492,20 +447,11 @@ func (UnimplementedBackrestServer) GetLogs(*LogDataRequest, grpc.ServerStreaming
 func (UnimplementedBackrestServer) RunCommand(context.Context, *RunCommandRequest) (*RunCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RunCommand not implemented")
 }
-func (UnimplementedBackrestServer) GetDownloadURL(context.Context, *GetDownloadURLRequest) (*types.StringValue, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetDownloadURL not implemented")
-}
 func (UnimplementedBackrestServer) ClearHistory(context.Context, *ClearHistoryRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClearHistory not implemented")
 }
 func (UnimplementedBackrestServer) GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GeneratePairingToken not implemented")
-}
-func (UnimplementedBackrestServer) ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method ListDockerContainers not implemented")
-}
-func (UnimplementedBackrestServer) GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetCapabilities not implemented")
 }
 func (UnimplementedBackrestServer) PausePlan(context.Context, *PausePlanRequest) (*RuntimeState, error) {
 	return nil, status.Error(codes.Unimplemented, "method PausePlan not implemented")
@@ -829,24 +775,6 @@ func _Backrest_RunCommand_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Backrest_GetDownloadURL_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetDownloadURLRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BackrestServer).GetDownloadURL(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Backrest_GetDownloadURL_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BackrestServer).GetDownloadURL(ctx, req.(*GetDownloadURLRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Backrest_ClearHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ClearHistoryRequest)
 	if err := dec(in); err != nil {
@@ -879,42 +807,6 @@ func _Backrest_GeneratePairingToken_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BackrestServer).GeneratePairingToken(ctx, req.(*GeneratePairingTokenRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Backrest_ListDockerContainers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListDockerContainersRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BackrestServer).ListDockerContainers(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Backrest_ListDockerContainers_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BackrestServer).ListDockerContainers(ctx, req.(*ListDockerContainersRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Backrest_GetCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(emptypb.Empty)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BackrestServer).GetCapabilities(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Backrest_GetCapabilities_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BackrestServer).GetCapabilities(ctx, req.(*emptypb.Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1034,24 +926,12 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Backrest_RunCommand_Handler,
 		},
 		{
-			MethodName: "GetDownloadURL",
-			Handler:    _Backrest_GetDownloadURL_Handler,
-		},
-		{
 			MethodName: "ClearHistory",
 			Handler:    _Backrest_ClearHistory_Handler,
 		},
 		{
 			MethodName: "GeneratePairingToken",
 			Handler:    _Backrest_GeneratePairingToken_Handler,
-		},
-		{
-			MethodName: "ListDockerContainers",
-			Handler:    _Backrest_ListDockerContainers_Handler,
-		},
-		{
-			MethodName: "GetCapabilities",
-			Handler:    _Backrest_GetCapabilities_Handler,
 		},
 		{
 			MethodName: "PausePlan",

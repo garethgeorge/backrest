@@ -4,13 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
 import {
-  DockerContainerSchema,
-  DockerMount_AccessMode,
-  ListDockerContainersResponseSchema,
   ListSnapshotFilesResponseSchema,
   LsEntrySchema,
   ScheduleTaskResponseSchema,
 } from "../../../gen/ts/v1/service_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -286,11 +288,11 @@ describe("RestoreModal & SnapshotBrowser", () => {
     expect(
       screen.queryByTestId("snapshot-browser-view-mode"),
     ).not.toBeInTheDocument();
-    expect(backrestService.listDockerContainers).not.toHaveBeenCalled();
+    expect(backrestUIService.listDockerContainers).not.toHaveBeenCalled();
   });
 
   it("groups Docker snapshots by container, shows skipped unreadable mounts and Other paths, expands mounts directly, and toggles to Filesystem", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -522,7 +524,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   });
 
   it("handles shared host bind mounts across two containers without TreeView key collisions", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -632,7 +634,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   });
 
   it("falls back to target.cachedDirectPaths when Docker daemon is unavailable", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: false,
         containers: [],

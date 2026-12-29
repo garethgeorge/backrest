@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: v1/ui.proto
+// source: v1/uiservice.proto
 
 package v1
 
@@ -21,9 +21,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BackrestUI_PathAutocomplete_FullMethodName    = "/v1.BackrestUI/PathAutocomplete"
-	BackrestUI_GetSummaryDashboard_FullMethodName = "/v1.BackrestUI/GetSummaryDashboard"
-	BackrestUI_PreviewSchedule_FullMethodName     = "/v1.BackrestUI/PreviewSchedule"
+	BackrestUI_PathAutocomplete_FullMethodName     = "/v1.BackrestUI/PathAutocomplete"
+	BackrestUI_GetSummaryDashboard_FullMethodName  = "/v1.BackrestUI/GetSummaryDashboard"
+	BackrestUI_PreviewSchedule_FullMethodName      = "/v1.BackrestUI/PreviewSchedule"
+	BackrestUI_ListDockerContainers_FullMethodName = "/v1.BackrestUI/ListDockerContainers"
+	BackrestUI_GetDownloadURL_FullMethodName       = "/v1.BackrestUI/GetDownloadURL"
+	BackrestUI_GetCapabilities_FullMethodName      = "/v1.BackrestUI/GetCapabilities"
 )
 
 // BackrestUIClient is the client API for BackrestUI service.
@@ -38,6 +41,12 @@ type BackrestUIClient interface {
 	GetSummaryDashboard(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*SummaryDashboardResponse, error)
 	// PreviewSchedule validates a schedule and returns upcoming run times.
 	PreviewSchedule(ctx context.Context, in *PreviewScheduleRequest, opts ...grpc.CallOption) (*PreviewScheduleResponse, error)
+	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+	ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error)
+	// GetDownloadURL returns a signed download URL given an operation ID and file path.
+	GetDownloadURL(ctx context.Context, in *GetDownloadURLRequest, opts ...grpc.CallOption) (*types.StringValue, error)
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
+	GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error)
 }
 
 type backrestUIClient struct {
@@ -78,6 +87,36 @@ func (c *backrestUIClient) PreviewSchedule(ctx context.Context, in *PreviewSched
 	return out, nil
 }
 
+func (c *backrestUIClient) ListDockerContainers(ctx context.Context, in *ListDockerContainersRequest, opts ...grpc.CallOption) (*ListDockerContainersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDockerContainersResponse)
+	err := c.cc.Invoke(ctx, BackrestUI_ListDockerContainers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *backrestUIClient) GetDownloadURL(ctx context.Context, in *GetDownloadURLRequest, opts ...grpc.CallOption) (*types.StringValue, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(types.StringValue)
+	err := c.cc.Invoke(ctx, BackrestUI_GetDownloadURL_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *backrestUIClient) GetCapabilities(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CapabilitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CapabilitiesResponse)
+	err := c.cc.Invoke(ctx, BackrestUI_GetCapabilities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackrestUIServer is the server API for BackrestUI service.
 // All implementations must embed UnimplementedBackrestUIServer
 // for forward compatibility.
@@ -90,6 +129,12 @@ type BackrestUIServer interface {
 	GetSummaryDashboard(context.Context, *emptypb.Empty) (*SummaryDashboardResponse, error)
 	// PreviewSchedule validates a schedule and returns upcoming run times.
 	PreviewSchedule(context.Context, *PreviewScheduleRequest) (*PreviewScheduleResponse, error)
+	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+	ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error)
+	// GetDownloadURL returns a signed download URL given an operation ID and file path.
+	GetDownloadURL(context.Context, *GetDownloadURLRequest) (*types.StringValue, error)
+	// GetCapabilities returns server capabilities including available backup engines and config mutability.
+	GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error)
 	mustEmbedUnimplementedBackrestUIServer()
 }
 
@@ -108,6 +153,15 @@ func (UnimplementedBackrestUIServer) GetSummaryDashboard(context.Context, *empty
 }
 func (UnimplementedBackrestUIServer) PreviewSchedule(context.Context, *PreviewScheduleRequest) (*PreviewScheduleResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PreviewSchedule not implemented")
+}
+func (UnimplementedBackrestUIServer) ListDockerContainers(context.Context, *ListDockerContainersRequest) (*ListDockerContainersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListDockerContainers not implemented")
+}
+func (UnimplementedBackrestUIServer) GetDownloadURL(context.Context, *GetDownloadURLRequest) (*types.StringValue, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDownloadURL not implemented")
+}
+func (UnimplementedBackrestUIServer) GetCapabilities(context.Context, *emptypb.Empty) (*CapabilitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCapabilities not implemented")
 }
 func (UnimplementedBackrestUIServer) mustEmbedUnimplementedBackrestUIServer() {}
 func (UnimplementedBackrestUIServer) testEmbeddedByValue()                    {}
@@ -184,6 +238,60 @@ func _BackrestUI_PreviewSchedule_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BackrestUI_ListDockerContainers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDockerContainersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestUIServer).ListDockerContainers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackrestUI_ListDockerContainers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestUIServer).ListDockerContainers(ctx, req.(*ListDockerContainersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BackrestUI_GetDownloadURL_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDownloadURLRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestUIServer).GetDownloadURL(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackrestUI_GetDownloadURL_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestUIServer).GetDownloadURL(ctx, req.(*GetDownloadURLRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BackrestUI_GetCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(emptypb.Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackrestUIServer).GetCapabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackrestUI_GetCapabilities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackrestUIServer).GetCapabilities(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BackrestUI_ServiceDesc is the grpc.ServiceDesc for BackrestUI service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -203,7 +311,19 @@ var BackrestUI_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "PreviewSchedule",
 			Handler:    _BackrestUI_PreviewSchedule_Handler,
 		},
+		{
+			MethodName: "ListDockerContainers",
+			Handler:    _BackrestUI_ListDockerContainers_Handler,
+		},
+		{
+			MethodName: "GetDownloadURL",
+			Handler:    _BackrestUI_GetDownloadURL_Handler,
+		},
+		{
+			MethodName: "GetCapabilities",
+			Handler:    _BackrestUI_GetCapabilities_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
-	Metadata: "v1/ui.proto",
+	Metadata: "v1/uiservice.proto",
 }

@@ -374,7 +374,7 @@ func newServer(
 ) *http.Server {
 	// API Handlers
 	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
-	apiBackrestUIHandler := api.NewBackrestUIHandler(configMgr, opLog)
+	apiBackrestUIHandler := api.NewBackrestUIHandler(configMgr, orch, opLog, dockerProvider)
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)

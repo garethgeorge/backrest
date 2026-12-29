@@ -25,7 +25,7 @@ import {
   Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
-import type { DockerContainer } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import {
   FiFileText,
   FiFolder,

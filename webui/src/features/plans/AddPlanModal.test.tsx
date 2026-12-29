@@ -11,7 +11,7 @@ import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
-import type { CapabilitiesResponse } from "../../../gen/ts/v1/service_pb";
+import type { CapabilitiesResponse } from "../../../gen/ts/v1/uiservice_pb";
 import type { Config, Plan } from "../../../gen/ts/v1/config_pb";
 
 // --- Harness -----------------------------------------------------------------

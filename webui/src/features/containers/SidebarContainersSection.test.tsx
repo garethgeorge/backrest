@@ -5,13 +5,13 @@ import { create } from "@bufbuild/protobuf";
 import { AccordionRoot } from "../../components/ui/accordion";
 import { renderWithProviders } from "../../test/render";
 import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import {
   DockerMount_AccessMode,
   DockerContainerSchema,
   ListDockerContainersResponseSchema,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
@@ -30,7 +30,7 @@ describe("SidebarContainersSection", () => {
   });
 
   it("renders nothing when Docker is unavailable and no container plans exist", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, { available: false }),
     );
 
@@ -51,13 +51,13 @@ describe("SidebarContainersSection", () => {
     );
 
     await waitFor(() => {
-      expect(backrestService.listDockerContainers).toHaveBeenCalled();
+      expect(backrestUIService.listDockerContainers).toHaveBeenCalled();
     });
     expect(screen.queryByText(m.app_menu_containers())).not.toBeInTheDocument();
   });
 
   it("with 0 existing plans, shows Add Container Plan and opens create modal when clicking an unprotected container", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -141,7 +141,7 @@ describe("SidebarContainersSection", () => {
       recommended: true,
     };
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -293,7 +293,7 @@ describe("SidebarContainersSection", () => {
   });
 
   it("displays daemon error message when Docker is unavailable with existing container plans", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: false,
         error: "permission denied",
@@ -329,7 +329,7 @@ describe("SidebarContainersSection", () => {
   });
 
   it("forces a Docker container refresh when clicking the manual refresh button (available and unavailable)", async () => {
-    const listMock = vi.mocked(backrestService.listDockerContainers);
+    const listMock = vi.mocked(backrestUIService.listDockerContainers);
     listMock.mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
@@ -417,7 +417,7 @@ describe("SidebarContainersSection", () => {
   });
 
   it("hides add container plan button and disables unprotected containers when configReadOnly is true", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -484,17 +484,17 @@ describe("SidebarContainersSection", () => {
     const toggle = screen.getByTestId("sidebar-unprotected-toggle");
     const refreshBtn = screen.getByTestId("sidebar-containers-refresh");
     expect(toggle.parentElement).toBe(refreshBtn.parentElement);
-    vi.mocked(backrestService.listDockerContainers).mockClear();
+    vi.mocked(backrestUIService.listDockerContainers).mockClear();
     await user.click(refreshBtn);
     await waitFor(() => {
-      expect(backrestService.listDockerContainers).toHaveBeenCalledWith(
+      expect(backrestUIService.listDockerContainers).toHaveBeenCalledWith(
         expect.objectContaining({ forceRefresh: true }),
       );
     });
   });
 
   it("places refresh inline with unprotected toggle when containerPlans is empty in read-only mode and hides when 0 containers", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -534,17 +534,17 @@ describe("SidebarContainersSection", () => {
     ).not.toBeInTheDocument();
     expect(toggle.parentElement).toBe(refreshBtn.parentElement);
 
-    vi.mocked(backrestService.listDockerContainers).mockClear();
+    vi.mocked(backrestUIService.listDockerContainers).mockClear();
     await user.click(refreshBtn);
     await waitFor(() => {
-      expect(backrestService.listDockerContainers).toHaveBeenCalledWith(
+      expect(backrestUIService.listDockerContainers).toHaveBeenCalledWith(
         expect.objectContaining({ forceRefresh: true }),
       );
     });
 
     unmount();
     resetDockerContainersStore();
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -568,7 +568,7 @@ describe("SidebarContainersSection", () => {
     );
 
     await waitFor(() => {
-      expect(backrestService.listDockerContainers).toHaveBeenCalled();
+      expect(backrestUIService.listDockerContainers).toHaveBeenCalled();
     });
     expect(screen.queryByText(m.app_menu_containers())).not.toBeInTheDocument();
   });

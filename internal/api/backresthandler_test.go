@@ -1715,7 +1715,7 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...H
 	}
 
 	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore, opts...)
-	uiH := NewBackrestUIHandler(config, oplog)
+	uiH := NewBackrestUIHandler(config, orch, oplog, h.dockerProvider)
 
 	return systemUnderTest{
 		handler:   h,
@@ -4374,7 +4374,7 @@ func TestListDockerContainersHandler(t *testing.T) {
 	}))
 
 	// Without a DockerProvider set, returns available=false cleanly.
-	resp, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+	resp, err := sut.uiHandler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
 	if err != nil {
 		t.Fatalf("ListDockerContainers() without provider error = %v", err)
 	}
@@ -4396,7 +4396,7 @@ func TestListDockerContainersHandler(t *testing.T) {
 		Instance: "test",
 	}), WithDockerProvider(provider))
 
-	resp2, err := sutWithProvider.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
+	resp2, err := sutWithProvider.uiHandler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
 	if err != nil {
 		t.Fatalf("ListDockerContainers() with provider error = %v", err)
 	}
@@ -4415,7 +4415,7 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 			Modno:    1,
 			Instance: "mutable",
 		}))
-		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		caps, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities: %v", err)
 		}
@@ -4481,7 +4481,7 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 			<-orchDone
 		})
 
-		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		caps, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities: %v", err)
 		}
