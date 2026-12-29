@@ -2,6 +2,7 @@ package oplog
 
 import (
 	"iter"
+	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
@@ -25,8 +26,6 @@ type Query struct {
 	Limit    int
 	Offset   int
 	Reversed bool
-
-	opIDmap map[int64]struct{}
 }
 
 func (q Query) SetOpIDs(opIDs []int64) Query {
@@ -101,21 +100,9 @@ func (q Query) SetReversed(reversed bool) Query {
 
 var SelectAll = Query{}
 
-func (q *Query) buildOpIDMap() {
-	if len(q.OpIDs) != len(q.opIDmap) {
-		q.opIDmap = make(map[int64]struct{}, len(q.OpIDs))
-		for _, opID := range q.OpIDs {
-			q.opIDmap[opID] = struct{}{}
-		}
-	}
-}
-
 func (q *Query) Match(op *v1.Operation) bool {
-	if len(q.OpIDs) > 0 {
-		q.buildOpIDMap()
-		if _, ok := q.opIDmap[op.Id]; !ok {
-			return false
-		}
+	if len(q.OpIDs) > 0 && !slices.Contains(q.OpIDs, op.Id) {
+		return false
 	}
 
 	if q.InstanceID != nil && op.InstanceId != *q.InstanceID {

@@ -206,11 +206,11 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 		}
 	}()
 
-	if err := kvstore.ConfigureSqlitePool(dbpool); err != nil {
+	if err := CheckIntegrity(dbpool); err != nil {
 		return nil, err
 	}
 
-	if err := CheckIntegrity(dbpool); err != nil {
+	if err := kvstore.ConfigureSqlitePool(dbpool); err != nil {
 		return nil, err
 	}
 

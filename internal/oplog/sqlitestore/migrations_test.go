@@ -1,7 +1,9 @@
 package sqlitestore
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -94,5 +96,30 @@ func verifySchemaVersion(t *testing.T, store *SqliteStore) {
 	}
 	if version != sqlSchemaVersion {
 		t.Fatalf("expected user_version %d, got %d", sqlSchemaVersion, version)
+	}
+}
+
+type failWriter struct{ err error }
+
+func (f failWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestDumpOperationsChecksFlushError(t *testing.T) {
+	store, err := NewMemorySqliteStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Add(testutil.RandomOperation()); err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := store.dbpool.BeginTx(context.Background(), nil)
+	defer tx.Rollback()
+	diskFull := errors.New("ENOSPC")
+	if _, err := dumpOperations(tx, failWriter{diskFull}); !errors.Is(err, diskFull) {
+		t.Fatalf("got %v, want %v", err, diskFull)
+	}
+	var buf bytes.Buffer
+	if n, err := dumpOperations(tx, &buf); err != nil || n != 1 {
+		t.Fatalf("got (%d, %v), want (1, nil)", n, err)
 	}
 }

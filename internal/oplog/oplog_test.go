@@ -1,6 +1,7 @@
 package oplog_test
 
 import (
+	"sync"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -174,6 +175,40 @@ func TestOpLogSubscriptions(t *testing.T) {
 		}
 		if len(earlyIDs) != 1 || earlyIDs[0] != opA1.Id {
 			t.Fatalf("FilterEvents(OpIDs, early break) IDs = %v, want [%d]", earlyIDs, opA1.Id)
+		}
+	})
+
+	t.Run("serializes concurrent Add and Delete", func(t *testing.T) {
+		log, _ := oplog.NewOpLog(memstore.NewMemStore())
+		sub := log.Subscribe()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 50 {
+				_ = log.Add(makeTestOp("r", "p"))
+			}
+		})
+		wg.Go(func() {
+			for del := 0; del < 50; {
+				var ids []int64
+				_ = log.QueryMetadata(oplog.SelectAll, func(m oplog.OpMetadata) error { ids = append(ids, m.ID); return nil })
+				for _, id := range ids {
+					_ = log.Delete(id)
+					del++
+				}
+			}
+		})
+		wg.Wait()
+		seen, total := map[int64]bool{}, 0
+		for _, ev := range sub.Drain() {
+			if ev.Event == oplog.OPERATION_ADDED {
+				seen[ev.Ops[0].Id] = true
+			} else if !seen[ev.Ops[0].Id] {
+				t.Fatalf("DELETED %d before ADDED", ev.Ops[0].Id)
+			}
+			total++
+		}
+		if len(seen) != 50 || total != 100 {
+			t.Fatalf("seen=%d total=%d, want 50/100", len(seen), total)
 		}
 	})
 }
