@@ -192,6 +192,20 @@ func TestResolveRepoTaskScheduleErrors(t *testing.T) {
 	}
 }
 
+func TestResolveRepoTaskScheduleIgnoresDryRunBackups(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	repo := &v1.Repo{Id: "repo1", Guid: strings.Repeat("a", 64), PrunePolicy: &v1.PrunePolicy{Schedule: &v1.Schedule{Clock: v1.Schedule_CLOCK_LAST_RUN_TIME, Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 24}}}}
+	runner := &stubTaskRunner{
+		instanceID: "inst1", repo: repo,
+		ops: []*v1.Operation{{InstanceId: "inst1", RepoId: repo.Id, RepoGuid: repo.Guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeEndMs: now.Add(-time.Hour).UnixMilli(), Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{DryRun: true}}}},
+	}
+	st, err := NewPruneTask(repo, PlanForSystemTasks, false).Next(now, runner)
+	if err != nil || !st.RunAt.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("Next = (%v, %v), want %v", st.RunAt, err, now.Add(24*time.Hour))
+	}
+}
+
 type stubTaskRunner struct {
 	instanceID string
 	repo       *v1.Repo
@@ -214,6 +228,8 @@ func (s *stubTaskRunner) GetRepo(string) (*v1.Repo, error) {
 func (s *stubTaskRunner) GetPlan(string) (*v1.Plan, error) { return nil, errors.New("plan not found") }
 
 func (s *stubTaskRunner) PlanPausedUntil(string) time.Time { return time.Time{} }
+
+func (s *stubTaskRunner) RescheduleAfter() time.Time { return time.Time{} }
 
 func (s *stubTaskRunner) QueryOperations(_ oplog.Query, fn func(*v1.Operation) error) error {
 	if s.queryErr != nil {

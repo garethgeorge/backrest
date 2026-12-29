@@ -60,6 +60,10 @@ func (t *testTaskRunner) PlanPausedUntil(string) time.Time {
 	return time.Time{}
 }
 
+func (t *testTaskRunner) RescheduleAfter() time.Time {
+	return time.Time{}
+}
+
 func (t *testTaskRunner) GetOperation(id int64) (*v1.Operation, error) {
 	return t.oplog.Get(id)
 }

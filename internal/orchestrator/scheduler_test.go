@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
@@ -1194,5 +1197,82 @@ func TestSchedulePendingInitializeBridgesDequeueToRunWindow(t *testing.T) {
 	after := queuedInitTasks(orch, "pending1")
 	if len(after) != 1 || after[0].Op.GetId() != replacementOpID {
 		t.Fatalf("expected replacement init op %d intact after superseded completion, got %+v", replacementOpID, after)
+	}
+}
+
+func TestWatchConfigChangesExitsOnClosedChannel(t *testing.T) {
+	t.Parallel()
+	orch, _, _ := newTestOrchestratorWithOpLog(t, &v1.Config{Instance: "inst1", Repos: []*v1.Repo{makeTestRepo(t, "repo1")}})
+	ch, done := make(chan struct{}), make(chan struct{})
+	close(ch)
+	go func() { defer close(done); orch.watchConfigChanges(context.Background(), ch) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchConfigChanges did not return after configCh closed")
+	}
+}
+
+func TestCancelOperationAdvancesClockLastRunTime(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 6, 2, 10, 0, 0, 0, time.Local)
+	for i, tc := range []struct {
+		sched                        *v1.Schedule
+		lastRun, cur, wantInit, want time.Time
+		pause                        time.Duration
+		status                       v1.OperationStatus
+	}{
+		{&v1.Schedule{Clock: v1.Schedule_CLOCK_LAST_RUN_TIME, Schedule: &v1.Schedule_Cron{Cron: "0 12 * * *"}}, base.Add(-22 * time.Hour), base, base.Add(2 * time.Hour), base.Add(26 * time.Hour), 0, v1.OperationStatus_STATUS_USER_CANCELLED},
+		{&v1.Schedule{Clock: v1.Schedule_CLOCK_LAST_RUN_TIME, Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1}}, time.Time{}, base.Add(150 * time.Minute), base.Add(5 * time.Hour), base.Add(6 * time.Hour), 150 * time.Minute, v1.OperationStatus_STATUS_USER_CANCELLED},
+		{&v1.Schedule{Clock: v1.Schedule_CLOCK_LAST_RUN_TIME, Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 1}}, base, base.Add(30 * time.Minute), base.Add(time.Hour), base.Add(2 * time.Hour), 0, v1.OperationStatus_STATUS_SYSTEM_CANCELLED},
+	} {
+		r := makeTestRepo(t, "repo1")
+		cfg := &v1.Config{Instance: "inst1", Repos: []*v1.Repo{r}, Plans: []*v1.Plan{{Id: "plan1", Repo: r.Id, Paths: []string{"/tmp/dummy"}, Schedule: tc.sched}}}
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
+		orch.now = func() time.Time { return tc.cur }
+		var err error
+		if !tc.lastRun.IsZero() {
+			err = opLog.Add(&v1.Operation{InstanceId: "inst1", RepoId: r.Id, RepoGuid: r.Guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: tc.lastRun.Add(-time.Minute).UnixMilli(), UnixTimeEndMs: tc.lastRun.UnixMilli(), Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}})
+		}
+		if err == nil && tc.pause > 0 {
+			_, err = orch.PausePlan("plan1", tc.pause)
+		} else if err == nil {
+			err = orch.ScheduleDefaultTasks(cfg)
+		}
+		b := queuedBackups(orch, "plan1")
+		if err != nil || len(b) != 1 || !b[0].RunAt.Equal(tc.wantInit) {
+			t.Fatalf("case %d init = (%+v, %v), want %v", i, b, err, tc.wantInit)
+		}
+		err = orch.CancelOperation(b[0].Op.GetId(), tc.status)
+		if after := queuedBackups(orch, "plan1"); err != nil || len(after) != 1 || !after[0].RunAt.Equal(tc.want) {
+			t.Fatalf("case %d next = (%+v, %v), want %v", i, after, err, tc.want)
+		}
+	}
+}
+
+func TestApplyConfigGUIDChangeOnlyMigratesLegacyPlaceholder(t *testing.T) {
+	t.Parallel()
+	sum := sha256.Sum256([]byte("legacy1"))
+	legacyRepo, oldGUID, newGUID, realGUID, otherGUID := &v1.Repo{Id: "legacy1", Guid: hex.EncodeToString(sum[:]), Uri: "/tmp/legacy1", Password: "pw"}, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("a", 64), strings.Repeat("b", 64)
+	cfg := &v1.Config{Instance: "inst1", Repos: []*v1.Repo{{Id: "repo1", Guid: oldGUID, Uri: "/tmp/r1", Password: "pw"}, legacyRepo}}
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
+	add := func(repoID, guid string, isInit bool) int64 {
+		op := &v1.Operation{InstanceId: "inst1", RepoId: repoID, RepoGuid: guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: 1000, UnixTimeEndMs: 2000, Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}}
+		if isInit {
+			op.PlanId, op.Status, op.Op = tasks.PlanForSystemTasks, v1.OperationStatus_STATUS_ERROR, &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}}
+		}
+		_ = opLog.Add(op)
+		return op.Id
+	}
+	want := map[int64]string{add("repo1", oldGUID, false): oldGUID, add("legacy1", legacyRepo.Guid, false): realGUID, add("legacy1", "", true): realGUID, add("legacy1", otherGUID, false): otherGUID}
+	updated := proto.Clone(cfg).(*v1.Config)
+	config.FindRepo(updated, "repo1").Guid, config.FindRepo(updated, "legacy1").Guid = newGUID, realGUID
+	if !config.IsLegacyPlaceholderGUID(legacyRepo) || orch.applyConfig(updated) != nil {
+		t.Fatal("expected legacy placeholder GUID and successful applyConfig")
+	}
+	for id, wantGUID := range want {
+		if got, err := opLog.Get(id); err != nil || got.RepoGuid != wantGUID {
+			t.Fatalf("op %d RepoGuid = %q (err=%v), want %q", id, got.GetRepoGuid(), err, wantGUID)
+		}
 	}
 }

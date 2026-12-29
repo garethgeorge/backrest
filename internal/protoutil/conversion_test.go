@@ -216,6 +216,8 @@ func TestRetentionPolicyConversionAndKeepAll(t *testing.T) {
 			want:        nil,
 			wantKeepAll: true,
 		},
+		{name: "keep all false", policy: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: false}}},
+		{name: "keep last n zero", policy: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 0}}},
 		{
 			name: "keep last n",
 			policy: &v1.RetentionPolicy{
@@ -259,5 +261,30 @@ func TestRetentionPolicyConversionAndKeepAll(t *testing.T) {
 				t.Errorf("RetentionPolicyFromProto() = %+v, want %+v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestValidateRetentionPolicy(t *testing.T) {
+	cases := []struct {
+		name    string
+		policy  *v1.RetentionPolicy
+		wantErr bool
+	}{
+		{"nil", nil, true},
+		{"empty", &v1.RetentionPolicy{}, true},
+		{"keep all true", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true}}, false},
+		{"keep all false", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: false}}, true},
+		{"keep last n 1", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}}, false},
+		{"keep last n 0", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 0}}, true},
+		{"keep last n -3", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: -3}}, true},
+		{"bucketed nil", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{}}, true},
+		{"bucketed zero", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{}}}, true},
+		{"bucketed neg", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{Daily: -1, Weekly: 2}}}, true},
+		{"bucketed ok", &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyTimeBucketed{PolicyTimeBucketed: &v1.RetentionPolicy_TimeBucketedCounts{Daily: 7}}}, false},
+	}
+	for _, c := range cases {
+		if err := ValidateRetentionPolicy(c.policy); (err != nil) != c.wantErr {
+			t.Errorf("%s: ValidateRetentionPolicy() err = %v, wantErr %v", c.name, err, c.wantErr)
+		}
 	}
 }

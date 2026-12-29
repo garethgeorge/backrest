@@ -13,6 +13,7 @@ import (
 
 // TaskCancelledError is returned when a task is cancelled.
 type TaskCancelledError struct {
+	System bool
 }
 
 func (e TaskCancelledError) Error() string {
@@ -93,8 +94,15 @@ func NotifyErrorWithVars(ctx context.Context, runner TaskRunner, vars HookVars, 
 	allConditions := append(errorConditions, v1.Hook_CONDITION_ANY_ERROR)
 	allConditions = append(allConditions, trailing...)
 
+	hookCtx := ctx
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		hookCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+	}
+
 	// Log the error via hooks. We ignore the error from ExecuteHooks itself to avoid masking the original error.
-	_ = runner.ExecuteHooks(ctx, allConditions, vars)
+	_ = runner.ExecuteHooks(hookCtx, allConditions, vars)
 	return err
 }
 
