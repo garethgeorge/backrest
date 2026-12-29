@@ -9,7 +9,7 @@ import {
   OperationUnlockSchema,
 } from "../../../gen/ts/v1/operations_pb";
 import { BytesValueSchema } from "../../../gen/ts/types/value_pb";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { useReposByGuid } from "../../app/provider";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makeRepo } from "../../test/proto";
@@ -456,5 +456,36 @@ describe("OperationRow", () => {
         }),
       ),
     );
+  });
+
+  it("guards missing snapshot, clamps zero-total progress, uses anchor download, and unmounts hook LogView", async () => {
+    const r1 = renderWithProviders(<OperationRow operation={create(OperationSchema, { id: 301n, status: OperationStatus.STATUS_SUCCESS, displayMessage: "legacy snapshot", op: { case: "operationIndexSnapshot", value: {} } })} />);
+    expect(screen.getByText("legacy snapshot")).toBeInTheDocument();
+    r1.unmount();
+
+    const r2 = renderWithProviders(<OperationRow operation={create(OperationSchema, { id: 302n, status: OperationStatus.STATUS_INPROGRESS, op: { case: "operationBackup", value: { lastStatus: { entry: { case: "status", value: { bytesDone: 500n, totalBytes: 0n } } } } } })} />);
+    expect(r2.container.querySelector('[role="progressbar"]')).toHaveAttribute("aria-valuenow", "0");
+    r2.unmount();
+
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.mocked(backrestUIService.getDownloadURL).mockResolvedValue({ value: "https://example.com/restore.tar" } as any);
+    const r3 = renderWithProviders(<OperationRow operation={create(OperationSchema, { id: 303n, status: OperationStatus.STATUS_SUCCESS, snapshotId: "abcdef123456", op: { case: "operationRestore", value: { path: "/a", target: "/b" } } })} />);
+    await r3.user.click(screen.getByRole("button", { name: m.op_row_download_files() }));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    expect(openSpy).not.toHaveBeenCalled();
+    openSpy.mockRestore(); clickSpy.mockRestore(); r3.unmount();
+
+    vi.mocked(backrestService.getLogs).mockImplementation(async function* () { yield create(BytesValueSchema, { value: new TextEncoder().encode("hook stream line\n") }); });
+    const { user, container } = renderWithProviders(
+      <OperationRow operation={create(OperationSchema, { id: 401n, status: OperationStatus.STATUS_SUCCESS, op: { case: "operationBackup", value: { dryRun: false } } })} hookOperations={[create(OperationSchema, { id: 402n, status: OperationStatus.STATUS_ERROR, logref: "hook-log-402", op: { case: "operationRunHook", value: { parentOp: 401n, name: "plan/p1/hook/0" } } })]} />,
+    );
+    expect(await screen.findByText("hook stream line")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: m.op_row_hook_view_output() }));
+    await waitFor(() => {
+      const collapsible = container.querySelector('[data-scope="collapsible"][data-part="content"]');
+      if (collapsible) fireEvent.animationEnd(collapsible);
+      expect(screen.queryByText("hook stream line")).not.toBeInTheDocument();
+    });
   });
 });

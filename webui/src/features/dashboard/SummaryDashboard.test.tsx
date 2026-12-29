@@ -941,4 +941,58 @@ describe("SummaryDashboard", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText(m.dashboard_hero_idle())).not.toBeInTheDocument();
   });
+
+  it("tracks active backup op.id across ascending seed window, clamps >100% progress, and ignores other ops", async () => {
+    const config = makeConfig({ repos: [makeRepo({ id: "live-repo", guid: "live-repo-guid" })], plans: [makePlan({ id: "live-plan", repo: "live-repo" })] });
+    const backupOp = (id: bigint, status: OperationStatus, pct?: number) =>
+      create(OperationSchema, {
+        id, flowId: id, planId: "live-plan", repoId: "live-repo", status,
+        op: { case: "operationBackup", value: pct === undefined ? {} : { lastStatus: { entry: { case: "status", value: { percentDone: pct, bytesDone: 1500n, totalBytes: 1000n } } } } },
+      });
+    const stream = makeEventStream<OperationEvent>();
+    vi.mocked(backrestService.getOperationEvents).mockReturnValue(stream.stream);
+    vi.mocked(backrestService.getOperations).mockResolvedValue(create(OperationListSchema, {
+      operations: [
+        backupOp(10n, OperationStatus.STATUS_INPROGRESS, 1.5),
+        backupOp(20n, OperationStatus.STATUS_PENDING),
+        create(OperationSchema, { id: 30n, flowId: 10n, planId: "live-plan", repoId: "live-repo", status: OperationStatus.STATUS_SUCCESS, op: { case: "operationRunHook", value: { parentOp: 10n } } }),
+      ],
+    }));
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(create(SummaryDashboardResponseSchema, {
+      planSummaries: [{ id: "live-plan", recentBackups: { flowId: [10n], timestampMs: [BigInt(Date.now() - 1000)], durationMs: [0n], status: [OperationStatus.STATUS_INPROGRESS], bytesAdded: [0n] } }],
+    }));
+
+    renderWithProviders(<SummaryDashboard />, { config });
+    expect(await screen.findByText(/100%/)).toBeInTheDocument();
+    expect(backrestService.getOperations).toHaveBeenCalledWith(expect.objectContaining({ lastN: 20n }));
+
+    stream.emit(create(OperationEventSchema, { event: { case: "updatedOperations", value: { operations: [backupOp(20n, OperationStatus.STATUS_USER_CANCELLED), backupOp(10n, OperationStatus.STATUS_INPROGRESS, 0.75)] } } }));
+    expect(await screen.findByText(/75%/)).toBeInTheDocument();
+    expect(backrestUIService.getSummaryDashboard).toHaveBeenCalledTimes(1);
+
+    stream.emit(create(OperationEventSchema, { event: { case: "updatedOperations", value: { operations: [backupOp(10n, OperationStatus.STATUS_SUCCESS)] } } }));
+    await waitFor(() => expect(backrestUIService.getSummaryDashboard).toHaveBeenCalledTimes(2));
+    stream.end();
+  });
+
+  it("shows retry on initial fetch error and recovers when retried", async () => {
+    const config = makeConfig({ repos: [makeRepo({ id: "r1", guid: "g1" })], plans: [makePlan({ id: "p1", repo: "r1" })] });
+    vi.mocked(backrestUIService.getSummaryDashboard)
+      .mockRejectedValueOnce(new Error("backend offline"))
+      .mockResolvedValueOnce(create(SummaryDashboardResponseSchema, { planSummaries: [{ id: "p1", protectedBytes: 1024n }], repoSummaries: [{ id: "r1", protectedBytes: 1024n }] }));
+
+    const { user } = renderWithProviders(<SummaryDashboard />, { config });
+    expect(await screen.findByText("backend offline")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: m.app_retry() }));
+    expect((await screen.findAllByText("r1")).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("refreshes instead of latching onto a future scheduled pending backup when expectedFlowId already finished", async () => {
+    const config = makeConfig({ repos: [makeRepo({ id: "r1", guid: "g1" })], plans: [makePlan({ id: "p1", repo: "r1" })] });
+    const op = (id: bigint, status: OperationStatus) => create(OperationSchema, { id, flowId: id, planId: "p1", repoId: "r1", status, op: { case: "operationBackup", value: {} } });
+    vi.mocked(backrestService.getOperations).mockResolvedValue(create(OperationListSchema, { operations: [op(10n, OperationStatus.STATUS_SUCCESS), op(20n, OperationStatus.STATUS_PENDING)] }));
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(create(SummaryDashboardResponseSchema, { planSummaries: [{ id: "p1", recentBackups: { flowId: [10n], timestampMs: [BigInt(Date.now() - 1000)], durationMs: [0n], status: [OperationStatus.STATUS_INPROGRESS], bytesAdded: [0n] } }] }));
+    renderWithProviders(<SummaryDashboard />, { config });
+    await waitFor(() => expect(backrestUIService.getSummaryDashboard).toHaveBeenCalledTimes(2));
+  });
 });
