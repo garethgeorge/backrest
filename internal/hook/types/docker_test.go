@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -32,7 +33,9 @@ type fakeHookDockerServer struct {
 	containers   map[string]*hookTestContainer
 	calls        []string
 	failStopFor  string
+	failStartFor string
 	failPauseFor string
+	onStop       func(name string, ctx context.Context)
 	forbidAll    bool
 }
 
@@ -88,6 +91,15 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 				},
 			})
 		case "stop":
+			if s.onStop != nil {
+				onStop, name := s.onStop, target.name
+				s.mu.Unlock()
+				onStop(name, r.Context())
+				s.mu.Lock()
+				if r.Context().Err() != nil {
+					return
+				}
+			}
 			if s.failStopFor == target.name {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"message":"stop failed"}`))
@@ -97,6 +109,11 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 			target.paused = false
 			w.WriteHeader(http.StatusNoContent)
 		case "start":
+			if s.failStartFor == target.name {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"start failed"}`))
+				return
+			}
 			target.running = true
 			target.paused = false
 			w.WriteHeader(http.StatusNoContent)
@@ -417,5 +434,104 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 		if slices.Contains(calls, forbidden) {
 			t.Fatalf("unexpected call %q on self container: %v", forbidden, calls)
 		}
+	}
+}
+
+func dockerHook(action v1.Hook_Docker_Action, onlyRestore bool, containers ...string) *v1.Hook {
+	return &v1.Hook{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{
+		Action: action, OnlyRestoreAffected: onlyRestore, Containers: containers,
+	}}}
+}
+
+func TestDockerHookRollbackWithCancelledCtxAndFailureRecording(t *testing.T) {
+	t.Run("cancelled ctx mid-batch rolls back", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(ContextWithFlowID(context.Background(), 201))
+		s := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{"first": {id: "id-1", name: "first", running: true}, "second": {id: "id-2", name: "second", running: true}},
+			onStop: func(name string, rctx context.Context) {
+				if name == "second" {
+					cancel()
+					<-rctx.Done()
+				}
+			},
+		}
+		if err := setupDockerHookTest(t, s).Execute(ctx, dockerHook(v1.Hook_Docker_ACTION_STOP, false, "first", "second"), tasks.HookVars{Plan: &v1.Plan{Id: "p-c"}}, nil, v1.Hook_CONDITION_SNAPSHOT_START); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want context.Canceled", err)
+		}
+		if !s.containers["first"].running {
+			t.Fatal("expected rollback to restart 'first' despite cancelled ctx")
+		}
+	})
+	t.Run("failed rollback retains unrolled container for RollbackFlow", func(t *testing.T) {
+		s := &fakeHookDockerServer{
+			containers:   map[string]*hookTestContainer{"first": {id: "id-1", name: "first", running: true}, "second": {id: "id-2", name: "second", running: true}},
+			failStopFor:  "second",
+			failStartFor: "first",
+		}
+		h := setupDockerHookTest(t, s)
+		err := h.Execute(ContextWithFlowID(context.Background(), 202), dockerHook(v1.Hook_Docker_ACTION_STOP, false, "first", "second"), tasks.HookVars{Plan: &v1.Plan{Id: "p-rb"}}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+		if err == nil || !strings.Contains(err.Error(), "rollback STOP") || s.containers["first"].running {
+			t.Fatalf("err=%v running=%v, want rollback STOP with first stopped", err, s.containers["first"].running)
+		}
+		s.failStartFor = ""
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := h.RollbackFlow(cctx, "p-rb", 202); err != nil || !s.containers["first"].running {
+			t.Fatalf("RollbackFlow err=%v running=%v, want nil/true", err, s.containers["first"].running)
+		}
+	})
+}
+
+func TestDockerHookFlowIsolationRetryAndSkipPaused(t *testing.T) {
+	s := &fakeHookDockerServer{
+		containers: map[string]*hookTestContainer{
+			"paused-app": {id: "id-p", name: "paused-app", running: true, paused: true},
+			"live-app":   {id: "id-l", name: "live-app", running: true},
+			"pg":         {id: "id-pg", name: "pg", running: true},
+			"redis":      {id: "id-redis", name: "redis", running: true},
+			"app":        {id: "id-app", name: "app", running: true},
+			"sidecar":    {id: "id-sidecar", name: "sidecar", running: true},
+			"stopped-db": {id: "id-s", name: "stopped-db", running: true},
+			"paused-db":  {id: "id-pdb", name: "paused-db", running: true},
+		},
+		failStartFor: "pg",
+	}
+	h := setupDockerHookTest(t, s)
+	vars := tasks.HookVars{Plan: &v1.Plan{Id: "p-flow", Docker: &v1.DockerPlanConfig{Containers: []*v1.DockerContainerTarget{{ContainerName: "app"}}}}}
+	ctx := ContextWithFlowID(context.Background(), 301)
+	if err := h.Execute(ctx, dockerHook(v1.Hook_Docker_ACTION_STOP, false, "paused-app", "live-app", "pg", "redis"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		t.Fatalf("STOP error = %v", err)
+	}
+	if !s.containers["paused-app"].running || !s.containers["paused-app"].paused || s.containers["live-app"].running {
+		t.Fatalf("unexpected paused/live states: %+v %+v", s.containers["paused-app"], s.containers["live-app"])
+	}
+	if err := h.Execute(ctx, dockerHook(v1.Hook_Docker_ACTION_START, true, "redis"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil || !s.containers["redis"].running || s.containers["pg"].running {
+		t.Fatalf("target START err=%v redis=%v pg=%v", err, s.containers["redis"].running, s.containers["pg"].running)
+	}
+	if err := h.Execute(ctx, dockerHook(v1.Hook_Docker_ACTION_START, true, "pg"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err == nil {
+		t.Fatal("expected START pg to fail")
+	}
+	s.failStartFor = ""
+	if err := h.Execute(ctx, dockerHook(v1.Hook_Docker_ACTION_START, true, "pg"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil || !s.containers["pg"].running {
+		t.Fatalf("retry START pg err=%v running=%v", err, s.containers["pg"].running)
+	}
+	s.containers["pg"].running = false
+	if err := h.Execute(context.Background(), dockerHook(v1.Hook_Docker_ACTION_START, true, "pg"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil || s.containers["pg"].running {
+		t.Fatalf("flowID=0 START err=%v running=%v", err, s.containers["pg"].running)
+	}
+	ctxSide := ContextWithFlowID(context.Background(), 302)
+	if err := h.Execute(ctxSide, dockerHook(v1.Hook_Docker_ACTION_STOP, false, "sidecar"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		t.Fatalf("STOP sidecar error = %v", err)
+	}
+	if err := h.Execute(ctxSide, dockerHook(v1.Hook_Docker_ACTION_START, true), vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil || !s.containers["sidecar"].running {
+		t.Fatalf("empty-Containers START sidecar err=%v running=%v", err, s.containers["sidecar"].running)
+	}
+	ctxRB := ContextWithFlowID(context.Background(), 303)
+	_ = h.Execute(ctxRB, dockerHook(v1.Hook_Docker_ACTION_STOP, false, "stopped-db"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	_ = h.Execute(ctxRB, dockerHook(v1.Hook_Docker_ACTION_PAUSE, false, "paused-db"), vars, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.RollbackFlow(cctx, "p-flow", 303); err != nil || !s.containers["stopped-db"].running || s.containers["paused-db"].paused {
+		t.Fatalf("RollbackFlow err=%v stopped=%+v paused=%+v", err, s.containers["stopped-db"], s.containers["paused-db"])
 	}
 }

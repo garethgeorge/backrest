@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"slices"
 	"time"
@@ -165,7 +164,7 @@ func firstMatchingCondition(hook *v1.Hook, events []v1.Hook_Condition) v1.Hook_C
 }
 
 func applyHookErrorPolicy(onError v1.Hook_OnError, err error) error {
-	if err == nil || errors.As(err, &HookErrorFatal{}) || errors.As(err, &HookErrorRequestCancel{}) {
+	if err == nil || IsHaltingError(err) {
 		return err
 	}
 
@@ -184,17 +183,23 @@ func applyHookErrorPolicy(onError v1.Hook_OnError, err error) error {
 		}}
 	case v1.Hook_ON_ERROR_RETRY_EXPONENTIAL_BACKOFF:
 		return &HookErrorRetry{Err: err, Backoff: func(attempt int) time.Duration {
-			d := time.Duration(math.Pow(2, float64(attempt-1))) * 10 * time.Second
-			if attempt > 32 || d > 1*time.Hour {
-				return 1 * time.Hour
-			}
-			return d
+			attempt = min(max(attempt, 1), 10)
+			return min(time.Duration(1<<(attempt-1))*10*time.Second, time.Hour)
 		}}
 	case v1.Hook_ON_ERROR_IGNORE:
 		return err
 	default:
 		panic(fmt.Sprintf("unknown on_error policy %v", onError))
 	}
+}
+
+// RollbackFlow restores any flow-scoped hook side effects (such as stopped or paused
+// Docker containers) recorded for {planID, flowID} in registry (or DefaultRegistry when nil).
+func RollbackFlow(ctx context.Context, registry *types.HandlerRegistry, planID string, flowID int64) error {
+	if registry == nil {
+		registry = types.DefaultRegistry()
+	}
+	return registry.RollbackFlow(ctx, planID, flowID)
 }
 
 // IsHaltingError returns true if the error is a fatal error or a request to cancel the operation

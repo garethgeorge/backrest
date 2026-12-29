@@ -846,3 +846,11 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 		}
 	})
 }
+
+func TestPreparePowerShellArgsValueFlags(t *testing.T) {
+	in := []string{"pwsh", "-WindowStyle", "Hidden", "-WorkingDirectory", "/tmp", "-OutputFormat:Text", "-ExecutionPolicy", "AllSigned"}
+	got, ok := preparePowerShellArgs(in, 0)
+	if !ok || !slices.Equal(got, in) {
+		t.Fatalf("preparePowerShellArgs() = (%v, %v), want (%v, true)", got, ok, in)
+	}
+}
