@@ -1,10 +1,80 @@
 package api
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"errors"
+	"io"
 	"mime"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
+
+func TestHandleRestoreDownloadWithSymlinks(t *testing.T) {
+	target := t.TempDir()
+	if err := os.Mkdir(filepath.Join(target, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.txt", filepath.Join("sub", "z.txt")} {
+		if err := os.WriteFile(filepath.Join(target, name), []byte("hello"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		"link-dangling": "missing.txt",
+		"link-dir":      "sub",
+		"link-file":     filepath.Join("sub", "z.txt"),
+	}
+	for name, dest := range links {
+		if err := os.Symlink(dest, filepath.Join(target, name)); err != nil {
+			t.Skipf("symlinks are not available: %v", err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	handleRestoreDownload(w, httptest.NewRequest("GET", "/", nil), &v1.Operation_OperationRestore{
+		OperationRestore: &v1.OperationRestore{Target: target},
+	}, "")
+
+	gzr, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatalf("open gzip: %v", err)
+	}
+	got := map[string]string{}
+	for tr := tar.NewReader(gzr); ; {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("read archive: %v", err)
+		}
+		if header.Typeflag == tar.TypeSymlink {
+			got[header.Name] = "-> " + header.Linkname
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("read %s: %v", header.Name, err)
+		}
+		got[header.Name] = string(data)
+	}
+
+	want := map[string]string{
+		"a.txt":         "hello",
+		"link-dangling": "-> missing.txt",
+		"link-dir":      "-> sub",
+		"link-file":     "-> sub/z.txt",
+		"sub/z.txt":     "hello",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("archive entries = %v, want %v", got, want)
+	}
+}
 
 func TestSetContentDisposition(t *testing.T) {
 	tests := []struct {

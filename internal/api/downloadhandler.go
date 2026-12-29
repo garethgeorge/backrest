@@ -167,8 +167,16 @@ func tarDirectory(w io.Writer, dirpath string) error {
 			return nil
 		}
 
+		var linkTarget string
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err = os.Readlink(path)
+			if err != nil {
+				return fmt.Errorf("reading symlink %s: %w", path, err)
+			}
+		}
+
 		// Create a new tar header
-		header, err := tar.FileInfoHeader(info, info.Name())
+		header, err := tar.FileInfoHeader(info, filepath.ToSlash(linkTarget))
 		if err != nil {
 			return fmt.Errorf("creating tar header for %s: %w", path, err)
 		}
@@ -178,11 +186,16 @@ func tarDirectory(w io.Writer, dirpath string) error {
 		if err != nil {
 			return fmt.Errorf("getting relative path for %s: %w", path, err)
 		}
-		header.Name = relPath
+		header.Name = filepath.ToSlash(relPath)
 
 		// Write the header
 		if err := tw.WriteHeader(header); err != nil {
 			return fmt.Errorf("writing tar header for %s: %w", path, err)
+		}
+
+		// Only regular files have contents, e.g. a symlink is just its header.
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 
 		// Open the file
