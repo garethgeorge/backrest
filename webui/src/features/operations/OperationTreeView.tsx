@@ -249,6 +249,7 @@ export const OperationTreeView = ({
         operations={instanceBackups}
         isPlanView={isPlanView}
         onSelect={handleSelect}
+        selectedFlowId={selectedBackupId}
       />
     );
 
@@ -564,10 +565,12 @@ const DisplayOperationTree = React.memo(
     operations,
     isPlanView,
     onSelect,
+    selectedFlowId,
   }: {
     operations: FlowDisplayInfo[];
     isPlanView?: boolean;
     onSelect?: (flow: FlowDisplayInfo | null) => any;
+    selectedFlowId: bigint | null;
   }) => {
     const buildTreeData = () => {
       const leafGroupFn = (op: FlowDisplayInfo) => op.flowID.toString(16);
@@ -757,7 +760,20 @@ const DisplayOperationTree = React.memo(
       );
     }
 
-    const [selectedValue, setSelectedValue] = useState<string[]>([]);
+    const selectedLeafId = useMemo(() => {
+      if (selectedFlowId === null) return null;
+      const findLeafId = (list: OpTreeNode[]): string | null => {
+        for (const n of list) {
+          if (n.backup && n.backup.flowID === selectedFlowId) return n.id;
+          if (n.children) {
+            const inner = findLeafId(n.children);
+            if (inner) return inner;
+          }
+        }
+        return null;
+      };
+      return findLeafId(nodes);
+    }, [nodes, selectedFlowId]);
 
     const rows = useMemo(
       () => flattenTree(nodes, new Set(expandedValue)),
@@ -879,7 +895,6 @@ const DisplayOperationTree = React.memo(
 
     const selectLeaf = useCallback(
       (node: OpTreeNode) => {
-        setSelectedValue([node.id]);
         setExpandedValue((prev) => Array.from(new Set([...prev, node.id])));
         onSelect && onSelect(node.backup ?? null);
       },
@@ -958,7 +973,10 @@ const DisplayOperationTree = React.memo(
 
     const renderStart = win?.start ?? 0;
     const renderEnd = win?.end ?? Math.min(rows.length, INITIAL_WINDOW);
-    const selectedSet = useMemo(() => new Set(selectedValue), [selectedValue]);
+    const selectedSet = useMemo(
+      () => new Set(selectedLeafId ? [selectedLeafId] : []),
+      [selectedLeafId],
+    );
 
     return (
       <Box
