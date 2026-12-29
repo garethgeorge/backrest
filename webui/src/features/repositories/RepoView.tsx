@@ -1,6 +1,6 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Code, Text } from "@chakra-ui/react";
+import { Box, Code, Stack, Text } from "@chakra-ui/react";
 import { FiAlertTriangle, FiClock, FiEdit2, FiEye } from "react-icons/fi";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
@@ -17,6 +17,7 @@ import {
   useConfig,
 } from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { FormModal } from "../../components/common/FormModal";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
 import { StatusBanner } from "../../components/common/StatusBanner";
@@ -34,7 +35,7 @@ import * as m from "../../paraglide/messages";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
-import { formatScheduleSummary } from "../plans/PlanView";
+import { formatRetentionSummary, formatScheduleSummary } from "../plans/PlanView";
 
 const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
 
@@ -46,6 +47,8 @@ export const RepoView = ({
   const configMutable = canMutateConfig(capabilities);
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const showModal = useShowModal();
+  const [confirmForgetOpen, setConfirmForgetOpen] = React.useState(false);
+  const [forgetLoading, setForgetLoading] = React.useState(false);
 
   const handleIndexNow = async () => {
     try {
@@ -113,6 +116,7 @@ export const RepoView = ({
   };
 
   const handleForgetNow = async () => {
+    setForgetLoading(true);
     try {
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
@@ -120,8 +124,11 @@ export const RepoView = ({
           task: DoRepoTaskRequest_Task.FORGET,
         }),
       );
+      setConfirmForgetOpen(false);
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_forget()));
+    } finally {
+      setForgetLoading(false);
     }
   };
 
@@ -170,11 +177,10 @@ export const RepoView = ({
   const checkSchedule = formatScheduleSummary(
     repoInConfig.checkPolicy?.schedule,
   );
-  const forgetSchedule =
-    repoInConfig.forgetPolicy?.schedule?.schedule.case &&
-    repoInConfig.forgetPolicy.schedule.schedule.case !== "disabled"
-      ? formatScheduleSummary(repoInConfig.forgetPolicy.schedule)
-      : null;
+  const forgetScheduleEnabled = Boolean(repoInConfig.forgetPolicy?.schedule?.schedule.case) && repoInConfig.forgetPolicy?.schedule?.schedule.case !== "disabled";
+  const forgetSchedule = forgetScheduleEnabled ? formatScheduleSummary(repoInConfig.forgetPolicy!.schedule) : null;
+  const forgetRetentionSummary = formatRetentionSummary(repoInConfig.forgetPolicy?.retention);
+  const canRunForget = forgetScheduleEnabled && Boolean(repoInConfig.forgetPolicy?.retention?.policy.case);
   const hookCount = repoInConfig.hooks?.length ?? 0;
 
   return (
@@ -270,12 +276,12 @@ export const RepoView = ({
               <MenuItem value="stats" onClick={handleStatsNow}>
                 {m.repo_button_stats()}
               </MenuItem>
-              {repoInConfig.forgetPolicy && (
+              {canRunForget && (
                 <>
                   <MenuSeparator />
                   <MenuItem
                     value="forget"
-                    onClick={handleForgetNow}
+                    onClick={() => setConfirmForgetOpen(true)}
                     color="fg.error"
                   >
                     {m.repo_button_forget()}
@@ -354,6 +360,29 @@ export const RepoView = ({
           </TabsContent>
         )}
       </TabsRoot>
+      {confirmForgetOpen && (
+        <FormModal
+          isOpen={confirmForgetOpen}
+          onClose={() => !forgetLoading && setConfirmForgetOpen(false)}
+          title={m.repo_forget_confirm_title()}
+          size="md"
+          footer={
+            <>
+              <Button variant="ghost" disabled={forgetLoading} onClick={() => setConfirmForgetOpen(false)}>
+                {m.button_cancel()}
+              </Button>
+              <Button colorPalette="red" loading={forgetLoading} data-testid="repo-forget-confirm" onClick={handleForgetNow}>
+                {m.repo_button_forget()}
+              </Button>
+            </>
+          }
+        >
+          <Stack gap={3}>
+            <Text>{m.repo_forget_confirm_message({ repo: repoInConfig.id })}</Text>
+            {forgetRetentionSummary && <Code p={2} borderRadius="md" fontSize="sm">{forgetRetentionSummary}</Code>}
+          </Stack>
+        </FormModal>
+      )}
     </Box>
   );
 };
