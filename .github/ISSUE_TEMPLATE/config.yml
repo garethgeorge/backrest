@@ -5,7 +5,10 @@ contact_links:
     about: Report an undisclosed in-scope security vulnerability privately (see SECURITY.md).
   - name: Questions & Support (Q&A)
     url: https://github.com/garethgeorge/backrest/discussions/categories/q-a
-    about: Ask setup, Docker, rclone, restic, or general usage questions in GitHub Discussions.
+    about: Ask setup, Docker mount/SELinux, env var, reverse proxy, rclone, or restic questions in Discussions.
+  - name: Feature Ideas & Brainstorming
+    url: https://github.com/garethgeorge/backrest/discussions/categories/ideas
+    about: Discuss early or open-ended ideas before filing a concrete feature request.
   - name: Documentation & Cookbooks
     url: https://garethgeorge.github.io/backrest/introduction/getting-started
-    about: Browse installation guides, reverse proxy examples, and hook cookbooks.
+    about: Official docs (note: backrest.org is unaffiliated) — installation, reverse proxies, and hook cookbooks.

@@ -5,16 +5,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! For setup, Docker, or general usage questions, please use [Discussions → Q&A](https://github.com/garethgeorge/backrest/discussions/categories/q-a).
+        Thanks for reporting a bug! For Docker mounts/`docker.sock`, SELinux, env vars, reverse proxy, or restic/rclone setup help, please use [Discussions → Q&A](https://github.com/garethgeorge/backrest/discussions/categories/q-a).
 
-        For undisclosed security vulnerabilities, do **not** open a public issue — use [Private Vulnerability Reporting](https://github.com/garethgeorge/backrest/security/advisories/new) (see `SECURITY.md`).
+        For undisclosed security vulnerabilities, use [Private Vulnerability Reporting](https://github.com/garethgeorge/backrest/security/advisories/new) instead (see `SECURITY.md`).
 
   - type: input
     id: version
     attributes:
       label: Backrest version
-      description: Output of `backrest --version` or version shown in WebUI Settings. Please do not write "latest".
-      placeholder: e.g. v1.15.1
+      description: Output of `backrest --version` or the version in the top-left corner of the WebUI. Do not write "latest". If this started after an upgrade, include the previous version too.
+      placeholder: e.g. v1.15.1 (upgraded from v1.14.1)
     validations:
       required: true
 
@@ -23,13 +23,11 @@ body:
     attributes:
       label: Install method
       options:
+        - Docker / Podman (alpine / scratch / Compose / Unraid / NAS)
         - install.sh (systemd / OpenRC / launchd)
-        - Docker (alpine / scratch)
         - Windows installer (Backrest-setup.exe)
         - macOS .app bundle
-        - Homebrew cask
-        - Nix / NixOS
-        - Arch Linux (AUR - third-party)
+        - Homebrew / Nix / third-party package (AUR, etc.)
         - Built from source / Other
     validations:
       required: true
@@ -37,35 +35,17 @@ body:
   - type: input
     id: platform
     attributes:
-      label: OS, architecture, and browser
-      description: Include browser name and version if this is a WebUI issue.
-      placeholder: e.g. Ubuntu 24.04 x86_64, Firefox 135
+      label: OS, architecture, browser, and reverse proxy
+      description: Include browser if this is a WebUI issue, and reverse proxy / HTTP version if applicable.
+      placeholder: e.g. Ubuntu 24.04 x86_64 · Safari 18 · nginx (HTTP/2)
     validations:
       required: true
-
-  - type: dropdown
-    id: engine
-    attributes:
-      label: Backup engine
-      options:
-        - Restic (default)
-        - Rustic (experimental)
-        - N/A (UI / Auth / Installer / Multihost / Other)
-    validations:
-      required: true
-
-  - type: input
-    id: storage
-    attributes:
-      label: Storage backend & relevant features
-      description: Optional — list storage backend and any relevant features in use.
-      placeholder: e.g. S3, B2, SFTP, rclone, local, Docker hooks, Multihost sync, --external-config
 
   - type: textarea
     id: description
     attributes:
       label: What happened?
-      description: Describe observed behavior vs. what you expected to happen.
+      description: Describe observed behavior vs. what you expected. Mention it here if you are using the experimental `rustic` engine.
     validations:
       required: true
 
@@ -73,7 +53,7 @@ body:
     id: reproduction
     attributes:
       label: Steps to reproduce
-      description: Minimal steps to reproduce the issue. Include a sanitized config or `docker-compose.yml` snippet if relevant.
+      description: Minimal steps to reproduce. Include a sanitized `config.json`, `docker-compose.yml`, reverse proxy config, or relevant env vars if applicable.
       placeholder: |
         1. ...
         2. ...
@@ -88,8 +68,9 @@ body:
       description: |
         - **Operation logs:** WebUI → failed operation → **View Logs**
         - **Process logs:** `~/.local/share/backrest/processlogs/backrest.log` (Linux/macOS), `%APPDATA%\backrest\data\processlogs\backrest.log` (Windows), or `docker logs backrest` / `/data/processlogs/backrest.log` (Docker)
+        - **WebUI bugs:** include browser console / Network tab errors if any.
 
-        **Please redact passwords, API keys, repo keys, and webhook URLs before pasting.**
+        **Redact passwords, API keys, repo keys, and webhook URLs before pasting.**
       render: text
 
   - type: checkboxes
@@ -97,9 +78,7 @@ body:
     attributes:
       label: Pre-submission checklist
       options:
-        - label: I tested against the latest release (or `main`) and searched existing Issues & Discussions.
-          required: true
-        - label: I redacted any passwords, credentials, tokens, or private keys from logs and configs.
+        - label: I searched existing Issues & Discussions and redacted all passwords, tokens, and private keys.
           required: true
         - label: I confirm this is not an undisclosed security vulnerability (use Private Vulnerability Reporting instead).
           required: true

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For early or open-ended brainstorming, feel free to start in [Discussions → Ideas](https://github.com/garethgeorge/backrest/discussions/categories/ideas).
+        For early or open-ended brainstorming, please start in [Discussions → Ideas](https://github.com/garethgeorge/backrest/discussions/categories/ideas). Please search open Issues first — many requests are already tracked.
 
   - type: textarea
     id: problem
@@ -24,10 +24,10 @@ body:
       required: true
 
   - type: textarea
-    id: alternatives
+    id: context
     attributes:
-      label: Alternatives or workarounds considered
-      description: Optional — describe any alternatives you've tried or considered.
+      label: Additional context, workarounds, or mockups
+      description: Optional — share alternatives you've tried, screenshots, or related issues.
 
   - type: dropdown
     id: contribute
