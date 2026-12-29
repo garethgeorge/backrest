@@ -63,6 +63,9 @@ func (s lockedScheduleContext) PlanPausedUntil(planID string) time.Time {
 }
 
 func (s lockedScheduleContext) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {
+	if s.o.OpLog == nil {
+		return nil
+	}
 	return s.o.OpLog.Query(q, fn)
 }
 
@@ -75,9 +78,6 @@ func newTaskRunnerImpl(orchestrator *Orchestrator, task tasks.Task, op *v1.Opera
 }
 
 func (t *taskRunnerImpl) InstanceID() string {
-	if id := t.orchestrator.InstanceID(); id != "" {
-		return id
-	}
 	if cfg, err := t.orchestrator.effectiveConfig(); err == nil {
 		return cfg.GetInstance()
 	}
@@ -120,13 +120,15 @@ func (t *taskRunnerImpl) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 
 func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) error {
 	vars.Task = t.t.Name()
+	vars.CurTime = t.orchestrator.curTime()
 	if t.op != nil {
-		vars.Duration = time.Since(time.UnixMilli(t.op.UnixTimeStartMs))
+		vars.Duration = vars.CurTime.Sub(time.UnixMilli(t.op.UnixTimeStartMs))
 	}
 
-	vars.CurTime = t.orchestrator.curTime()
-
-	cfg, _ := t.orchestrator.effectiveConfig()
+	cfg, err := t.orchestrator.effectiveConfig()
+	if err != nil {
+		return fmt.Errorf("get config for hooks: %w", err)
+	}
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
@@ -210,10 +212,6 @@ func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) 
 		return plan.GetPaths(), nil, nil
 	}
 	return resolver.ResolveBackupPaths(ctx, plan)
-}
-
-func (t *taskRunnerImpl) PlanPausedUntil(planID string) time.Time {
-	return t.orchestrator.PlanPausedUntil(planID)
 }
 
 func (t *taskRunnerImpl) ScheduleTask(task tasks.Task, priority int) error {

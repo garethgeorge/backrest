@@ -53,8 +53,10 @@ type activeOp struct {
 // Orchestrator coordinates configuration reloads, repositories, runtime state,
 // task scheduling (scheduler.go), and task execution (executor.go).
 type Orchestrator struct {
-	// mu protects all mutable orchestrator state below. Never held across
-	// RunTask execution, queue.Dequeue waits, or external callbacks.
+	// mu protects all mutable orchestrator state below. It may be held across
+	// ConfigManager.Get, OpLog operations, and metric series sync, but is never
+	// held across RunTask execution, queue.Dequeue waits, or
+	// OnRuntimeStateChange notifications.
 	mu                sync.Mutex
 	config            *v1.Config
 	repoOrchestrators map[string]*repo.RepoOrchestrator
@@ -397,7 +399,8 @@ func (o *Orchestrator) EnsureRepoInitialized(ctx context.Context, r *v1.Repo, al
 // oplog when configured, and returns the resulting repository GUID.
 func (o *Orchestrator) InitializeRepo(ctx context.Context, r *v1.Repo) (string, error) {
 	if o.OpLog != nil {
-		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, o.curTime()), o.curTime())
+		now := o.curTime()
+		st, err := o.CreateUnscheduledTask(tasks.NewOneoffInitializeTask(r, now), now)
 		if err != nil {
 			return "", fmt.Errorf("create initialize task for repo %q: %w", r.GetId(), err)
 		}
@@ -438,12 +441,9 @@ func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
 
 func (o *Orchestrator) commitConfig(cfg *v1.Config, resetClock bool) error {
 	o.mu.Lock()
-	committedCfg, prunedPaused, err := o.applyConfigLocked(cfg, resetClock)
+	prunedPaused, err := o.applyConfigLocked(cfg, resetClock)
 	o.mu.Unlock()
 
-	if committedCfg != nil {
-		syncMetricSeries(committedCfg)
-	}
 	if prunedPaused {
 		o.OnRuntimeStateChange.Emit(struct{}{})
 	}
@@ -463,12 +463,9 @@ func (o *Orchestrator) RefreshConfig() error {
 		o.mu.Unlock()
 		return fmt.Errorf("get config: %w", err)
 	}
-	committedCfg, prunedPaused, err := o.applyConfigLocked(cfg, false)
+	prunedPaused, err := o.applyConfigLocked(cfg, false)
 	o.mu.Unlock()
 
-	if committedCfg != nil {
-		syncMetricSeries(committedCfg)
-	}
 	if prunedPaused {
 		o.OnRuntimeStateChange.Emit(struct{}{})
 	}
@@ -478,27 +475,27 @@ func (o *Orchestrator) RefreshConfig() error {
 // applyConfigLocked validates cfg, builds managed task specs before mutating
 // state, and atomically commits cfg alongside managed task reconciliation.
 // Caller must hold o.mu.
-func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (*v1.Config, bool, error) {
+func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (bool, error) {
 	if cfg == nil {
-		return nil, false, errors.New("config is nil")
+		return false, errors.New("config is nil")
 	}
 	cfg = withoutPendingRepos(cfg)
 
 	if o.config != nil && proto.Equal(o.config, cfg) {
 		if !resetClock {
-			return nil, false, nil
+			return false, nil
 		}
-		return nil, false, o.rescheduleOnClockJumpLocked()
+		return false, o.rescheduleOnClockJumpLocked()
 	}
 
 	clonedCfg := proto.Clone(cfg).(*v1.Config)
 	specs, err := buildConfigTasks(clonedCfg, o.logStore)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 
 	if o.stopped {
-		return nil, false, nil
+		return false, nil
 	}
 
 	prevCfg := o.config
@@ -533,11 +530,12 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config, resetClock bool) (*v1.C
 	o.backfillInitializeOpGUID(clonedCfg.GetInstance(), newlyActive)
 	o.reconcileManagedLocked(specs)
 	if o.OpLog == nil {
-		return nil, prunedPaused, nil
+		return prunedPaused, nil
 	}
 
 	scheduleErr := o.syncQueueLocked(clonedCfg, resetClock)
-	return clonedCfg, prunedPaused, scheduleErr
+	syncMetricSeries(clonedCfg)
+	return prunedPaused, scheduleErr
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,

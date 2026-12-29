@@ -173,10 +173,10 @@ func (o *Orchestrator) syncQueueLocked(cfg *v1.Config, resetClock bool) error {
 		return nil
 	})
 
-	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", time.Now().Location().String()))
+	now := o.curTime()
+	zap.L().Info("reset task queue, scheduling new task set", zap.String("timezone", now.Location().String()))
 
 	var scheduleErr error
-	now := o.curTime()
 	for k, m := range o.managed {
 		if m == nil || m.spec.Task == nil || m.runID != 0 {
 			continue

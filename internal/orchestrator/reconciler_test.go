@@ -333,4 +333,72 @@ func TestRepoReconcilerWatch(t *testing.T) {
 			t.Fatal("Watch did not exit after cancel")
 		}
 	})
+
+	t.Run("waitBackoff timer expiry and pending-set removal", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name            string
+			delay           time.Duration
+			mutateBeforeSig func(*config.ConfigManager)
+			cancelCtx       bool
+			wantReset       bool
+		}{
+			{
+				name:      "timer expiry returns false so Watch doubles backoff",
+				delay:     10 * time.Millisecond,
+				wantReset: false,
+			},
+			{
+				name:      "ctx cancel returns false",
+				delay:     time.Hour,
+				cancelCtx: true,
+				wantReset: false,
+			},
+			{
+				name:  "pending repo removed during backoff returns true to reset backoff",
+				delay: time.Hour,
+				mutateBeforeSig: func(cm *config.ConfigManager) {
+					_ = cm.Transform(func(c *v1.Config) (*v1.Config, error) {
+						c.Repos = nil
+						return c, nil
+					})
+				},
+				wantReset: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cfgMgr := &config.ConfigManager{
+					Store: &config.MemoryStore{
+						Config: &v1.Config{
+							Instance: "inst1",
+							Repos: []*v1.Repo{
+								{Id: "pending", Uri: "/tmp/a", AutoInitialize: true},
+							},
+						},
+					},
+				}
+				rec := newRepoReconciler(cfgMgr, nil, nil)
+				snap := rec.pendingSnapshot()
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				if tc.cancelCtx {
+					cancel()
+				}
+				if tc.mutateBeforeSig != nil {
+					tc.mutateBeforeSig(cfgMgr)
+					rec.Trigger()
+				}
+
+				if got := rec.waitBackoff(ctx, tc.delay, snap); got != tc.wantReset {
+					t.Fatalf("waitBackoff() = %v, want %v", got, tc.wantReset)
+				}
+			})
+		}
+	})
 }
