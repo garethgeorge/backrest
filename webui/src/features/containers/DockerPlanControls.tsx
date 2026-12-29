@@ -29,6 +29,7 @@ import {
   hasDockerHookAction,
   isMountSelected,
   isSkippedNeedsMount,
+  isSystemMountPath,
   normalizeContainerName,
   setAutoSyncInTarget,
   setMountRuleModeInTarget,
@@ -544,6 +545,7 @@ export const DockerMountScopeSection: React.FC<{
         for (const mt of container.mounts) {
           if (
             mt.accessMode === DockerMount_AccessMode.ACCESS_NEEDS_MOUNT &&
+            !isSystemMountPath(mt.destination, mt.source) &&
             !(target.excludedMountDestinations ?? []).includes(
               mt.destination,
             ) &&
@@ -840,7 +842,7 @@ export const DockerMountScopeSection: React.FC<{
                                           {
                                             reason:
                                               mount.skipReason ||
-                                              "not recommended",
+                                              m.containers_mount_rule_auto_skipped_not_recommended(),
                                           },
                                         );
                                 return (
@@ -1147,10 +1149,12 @@ export const DockerHookPresets: React.FC<{
 
   const appendPair = (mode: "stop-start" | "pause-unpause") => {
     if (containerNames.length === 0) return;
-    if (mode === "stop-start" && hasStopStart) return;
-    if (mode === "pause-unpause" && hasPauseUnpause) return;
     const [startHook, endHook] = buildDockerLifecycleHookPair(mode);
-    onChange([...(hooks || []), startHook, endHook]);
+    const toAdd = [startHook, endHook].filter(
+      (h) => !hasDockerHookAction(hooks, h.actionDocker?.action ?? ""),
+    );
+    if (toAdd.length === 0) return;
+    onChange([...(hooks || []), ...toAdd]);
   };
 
   return (
