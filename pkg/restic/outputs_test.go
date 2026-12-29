@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"reflect"
 	"runtime"
@@ -413,4 +414,46 @@ func TestExtractErrorDetails(t *testing.T) {
 			t.Fatal("expected non-empty fallback message for signal-killed process")
 		}
 	})
+}
+
+func TestErrorMessageCollector_TruncatesWithoutShortWrite(t *testing.T) {
+	t.Parallel()
+	var c ErrorMessageCollector
+	first := bytes.Repeat([]byte("a"), outputBufferLimit-10)
+	if n, err := c.Write(first); err != nil || n != len(first) {
+		t.Fatalf("first Write = (%d, %v)", n, err)
+	}
+	second := bytes.Repeat([]byte("b"), 25)
+	if n, err := c.Write(second); err != nil || n != len(second) || c.Output.Len() != outputBufferLimit || c.DroppedBytes != 15 {
+		t.Fatalf("second Write = (%d, %v) len=%d dropped=%d", n, err, c.Output.Len(), c.DroppedBytes)
+	}
+	var c2 ErrorMessageCollector
+	var sink bytes.Buffer
+	payload := bytes.Repeat([]byte("x"), outputBufferLimit*3+123)
+	if n, err := io.Copy(io.MultiWriter(&c2, &sink), bytes.NewReader(payload)); err != nil || n != int64(len(payload)) || sink.Len() != len(payload) || c2.DroppedBytes != len(payload)-outputBufferLimit {
+		t.Fatalf("io.Copy = (%d, %v) sink=%d dropped=%d", n, err, sink.Len(), c2.DroppedBytes)
+	}
+}
+
+func TestJSONNullAndExitErrorCode(t *testing.T) {
+	t.Parallel()
+	in := "null\n" + `{"message_type":"summary","files_new":1,"total_files_processed":1,"snapshot_id":"d4558b360cc1b7966e416e010382ab8feb49d14da7832266832d69a43af10147"}`
+	if s, err := processProgressOutput[*BackupProgressEntry](strings.NewReader(in), nil, nil); err != nil || s == nil || s.FilesNew != 1 {
+		t.Fatalf("null progress = (%+v, %v)", s, err)
+	}
+	snap := `{"id":"db155169d788e6e432e320aedbdff5a54cc439653093bb56944a67682528aa52","time":"2023-11-10T19:14:17.053824063-08:00"}`
+	if _, _, e1 := readLs(strings.NewReader("null\n")); e1 == nil {
+		t.Fatal("expected error for null snapshot")
+	}
+	if _, _, e2 := readLs(strings.NewReader(snap + "\nnull\n")); e2 == nil {
+		t.Fatal("expected error for null ls entry")
+	}
+	_, bErr := processProgressOutput[*BackupProgressEntry](strings.NewReader("warn\n"+`{"message_type":"exit_error","code":12,"message":""}`+"\n"), nil, nil)
+	if c, _ := ExtractErrorDetails(&ErrorWithOutput{Err: bErr, Code: 0}); c != 12 || !strings.Contains(bErr.Error(), "code 12") {
+		t.Fatalf("backup exit_error code=%d err=%v", c, bErr)
+	}
+	_, rErr := processProgressOutput[*RestoreProgressEntry](strings.NewReader(`{"message_type":"exit_error","code":10,"message":"repo missing"}`+"\n"), nil, nil)
+	if c, msg := ExtractErrorDetails(rErr); c != 10 || !strings.Contains(msg, "repo missing") {
+		t.Fatalf("restore exit_error = (%d, %q)", c, msg)
+	}
 }

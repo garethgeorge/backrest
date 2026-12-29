@@ -4,7 +4,9 @@ package resticinstaller
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/openpgp"
 )
@@ -185,4 +187,33 @@ func gpgVerify(data, sig []byte) (ok bool, err error) {
 	}
 
 	return true, nil
+}
+
+// verifySHA256Sum parses a SHA256SUMS file line-by-line and requires an exact
+// match on expectedFilename and a 64-character hex SHA-256 digest matching actualSHA256.
+func verifySHA256Sum(sha256sums []byte, expectedFilename string, actualSHA256 string) error {
+	if len(actualSHA256) != 64 {
+		return fmt.Errorf("invalid sha256 digest length: got %d, want 64", len(actualSHA256))
+	}
+	if _, err := hex.DecodeString(actualSHA256); err != nil {
+		return fmt.Errorf("invalid sha256 digest %q: %w", actualSHA256, err)
+	}
+
+	for _, line := range strings.Split(string(sha256sums), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		digest := fields[0]
+		filename := strings.TrimPrefix(fields[1], "*")
+		if filename != expectedFilename {
+			continue
+		}
+		if strings.EqualFold(digest, actualSHA256) {
+			return nil
+		}
+		return fmt.Errorf("sha256 mismatch for %s: got %s, want %s", expectedFilename, actualSHA256, digest)
+	}
+
+	return fmt.Errorf("sha256sums do not contain entry for %s", expectedFilename)
 }
