@@ -14,6 +14,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 )
 
 // CreateUnscheduledTask asks t for its next scheduled execution at curTime and
@@ -65,10 +66,10 @@ func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time
 // RunTask executes a single task attempt, managing cancellation registration,
 // live log streaming, metrics, and operation status updates.
 func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
-	return o.runTask(parentCtx, st, 0)
+	return o.runTask(parentCtx, &st, 0, nil)
 }
 
-func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask, retryCount int) error {
+func (o *Orchestrator) runTask(parentCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation) error {
 	zap.L().Info("running task", zap.String("task", st.Task.Name()), zap.String("runAt", st.RunAt.Format(time.RFC3339)))
 
 	op := st.Op
@@ -96,14 +97,17 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 	}()
 
 	if op != nil {
-		op.UnixTimeStartMs = o.curTime().UnixMilli()
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
-			op.Status = v1.OperationStatus_STATUS_INPROGRESS
+		startTimeMs := o.curTime().UnixMilli()
+		added := false
+		if retryCount == 0 {
+			op.UnixTimeStartMs = startTimeMs
+			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
+				op.Status = v1.OperationStatus_STATUS_INPROGRESS
+			}
 		}
 
 		// Persist unpersisted operations before registering cancellation or
 		// attaching live logs so both are keyed by the assigned op.Id.
-		added := false
 		if op.Id == 0 && o.OpLog != nil {
 			if err := o.OpLog.Add(op); err != nil {
 				zap.S().Errorf("failed to add operation to oplog: %v", err)
@@ -135,7 +139,14 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 			o.mu.Unlock()
 		}
 
-		o.prepareRetryAttempt(op, retryCount)
+		if retryCount > 0 {
+			op = o.prepareOperationForRetry(op, originalOp, retryCount)
+			st.Op = op
+			op.UnixTimeStartMs = startTimeMs
+			if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
+				op.Status = v1.OperationStatus_STATUS_INPROGRESS
+			}
+		}
 
 		if o.logStore != nil {
 			logID := "t-" + uuid.New().String()
@@ -162,7 +173,7 @@ func (o *Orchestrator) runTask(parentCtx context.Context, st tasks.ScheduledTask
 		ctx = logging.ContextWithWriter(ctx, io.Discard)
 	}
 
-	err := o.executeAttempt(ctx, st)
+	err := o.executeAttempt(ctx, *st)
 	if op != nil {
 		var cancelStatus v1.OperationStatus
 		if registeredOpID != 0 {
@@ -199,15 +210,35 @@ func (o *Orchestrator) executeAttempt(ctx context.Context, st tasks.ScheduledTas
 	return err
 }
 
-// prepareRetryAttempt updates op's display message for a retry attempt and
-// removes hook execution operations left behind by the previous attempt.
-func (o *Orchestrator) prepareRetryAttempt(op *v1.Operation, retryCount int) {
+// prepareOperationForRetry resets a retried task's operation to its pre-attempt-1
+// snapshot, cleans up superseded logs and previous hook executions, and updates its
+// display message before the next attempt runs.
+func (o *Orchestrator) prepareOperationForRetry(op, originalOp *v1.Operation, retryCount int) *v1.Operation {
 	if op == nil || retryCount == 0 {
-		return
+		return op
 	}
+
+	if originalOp != nil {
+		prevID := op.GetId()
+		prevFlowID := op.GetFlowId()
+		op = proto.Clone(originalOp).(*v1.Operation)
+		if op.Id == 0 && prevID != 0 {
+			op.Id = prevID
+		}
+		if op.FlowId == 0 && prevFlowID != 0 {
+			op.FlowId = prevFlowID
+		}
+	}
+
+	if o.logStore != nil && op.GetId() != 0 {
+		if err := o.logStore.DeleteWithParent(op.Id); err != nil {
+			zap.L().Warn("failed to delete superseded logs for retried operation", zap.Int64("op_id", op.Id), zap.Error(err))
+		}
+	}
+
 	op.DisplayMessage = fmt.Sprintf("running after %d retries", retryCount)
 	if o.OpLog == nil || op.Id == 0 {
-		return
+		return op
 	}
 
 	var prevHookExecutionIDs []int64
@@ -226,22 +257,31 @@ func (o *Orchestrator) prepareRetryAttempt(op *v1.Operation, retryCount int) {
 			zap.L().Error("failed to delete previous hook execution IDs", zap.Error(err))
 		}
 	}
+
+	return op
 }
 
-// resetOpForRetry restores original op state for a retry attempt, sets its
-// backoff display message and next scheduled start time, and updates the oplog.
-func (o *Orchestrator) resetOpForRetry(original *v1.Operation, nextRunAt time.Time, delay time.Duration) *v1.Operation {
-	if original == nil {
-		return nil
+// markOpForRetryBackoff updates op in place so the last failed attempt's fields
+// (Logref, payload OutputLogref, structured errors, etc.) remain inspectable
+// during the backoff window. The op is reset from its pre-attempt-1 snapshot in
+// prepareOperationForRetry right before the next attempt executes.
+func (o *Orchestrator) markOpForRetryBackoff(op *v1.Operation, retryErr *tasks.TaskRetryError, retryCount int, nextRunAt time.Time, delay time.Duration) {
+	if op == nil {
+		return
 	}
-	original.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
-	original.UnixTimeStartMs = nextRunAt.UnixMilli()
+	op.Status = v1.OperationStatus_STATUS_PENDING
+	op.UnixTimeStartMs = nextRunAt.UnixMilli()
+	op.UnixTimeEndMs = 0
+	if retryErr != nil && retryErr.Err != nil {
+		op.DisplayMessage = fmt.Sprintf("%s\n\nwaiting for retry (attempt %d), next retry in %v", retryErr.Err.Error(), retryCount, delay)
+	} else {
+		op.DisplayMessage = fmt.Sprintf("waiting for retry, current backoff delay: %v", delay)
+	}
 	if o.OpLog != nil {
-		if err := o.OpLog.Update(original); err != nil {
+		if err := o.OpLog.Update(op); err != nil {
 			zap.S().Errorf("failed to update operation in oplog: %v", err)
 		}
 	}
-	return original
 }
 
 // cancelOp marks op with status, stamps its end time, prepends reason (if
@@ -285,7 +325,11 @@ func (o *Orchestrator) finalizeOp(ctx context.Context, op *v1.Operation, err err
 		}
 
 		if cancelRequested {
-			op.DisplayMessage += "\n\nnote: task was cancelled by user request"
+			if cancelStatus == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+				op.DisplayMessage += "\n\nnote: task was cancelled by system"
+			} else {
+				op.DisplayMessage += "\n\nnote: task was cancelled by user request"
+			}
 		} else if ctx.Err() != nil {
 			op.DisplayMessage += "\n\nnote: task was interrupted by context cancellation or instance shutdown"
 		}

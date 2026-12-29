@@ -462,3 +462,104 @@ func TestCollectGarbageHandlesNilOpPayload(t *testing.T) {
 	_, err = runner.GetOperation(oldKeepOp.Id)
 	assert.NoError(t, err)
 }
+
+func TestCollectGarbagePendingVsInitializedOperationInitialize(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	repo := &v1.Repo{Id: "repo-init", Guid: "guid-init"}
+	runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
+
+	// 1. Empty-GUID OperationInitialize (orphaned/pending): keepMax=5, keepMin=0, maxAge=7d.
+	// Add 7 recent rows for pending-count: newest 5 survive, oldest 2 deleted.
+	var recentPendingIDs []int64
+	for i := 0; i < 7; i++ {
+		op := addFlowOp(t, runner, &v1.Operation{
+			RepoId:          "pending-count",
+			RepoGuid:        "",
+			PlanId:          PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: now.Add(-time.Duration(7-i) * time.Hour).UnixMilli(),
+			Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+		})
+		recentPendingIDs = append(recentPendingIDs, op.Id)
+	}
+
+	// Single empty-GUID OperationInitialize older than 7d (8d old) must be deleted (keepMin=0).
+	agedPendingOp := addFlowOp(t, runner, &v1.Operation{
+		RepoId:          "pending-aged",
+		RepoGuid:        "",
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: now.Add(-8 * 24 * time.Hour).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	})
+
+	// Single empty-GUID OperationInitialize within 7d (3d old) survives in its own RepoID bucket.
+	freshPendingOp := addFlowOp(t, runner, &v1.Operation{
+		RepoId:          "pending-fresh",
+		RepoGuid:        "",
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: now.Add(-3 * 24 * time.Hour).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	})
+
+	// 2. Initialized OperationInitialize (RepoGuid != ""): keepMin=1, maxAge=365d, keepMax=12.
+	// Single row older than 365d (400d old) must survive via keepMin=1.
+	soleInitializedOld := addFlowOp(t, runner, &v1.Operation{
+		RepoId:          "active-sole",
+		RepoGuid:        "guid-sole",
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-400 * 24 * time.Hour).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	})
+
+	// Two rows for active-pair (400d and 10d old): 10d kept, 400d deleted (count=2 > keepMin=1, >365d).
+	pairInitializedOld := addFlowOp(t, runner, &v1.Operation{
+		RepoId:          "active-pair",
+		RepoGuid:        "guid-pair",
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-400 * 24 * time.Hour).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	})
+	pairInitializedRecent := addFlowOp(t, runner, &v1.Operation{
+		RepoId:          "active-pair",
+		RepoGuid:        "guid-pair",
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-10 * 24 * time.Hour).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	})
+
+	require.NoError(t, NewCollectGarbageTask(nil).gcOperations(runner))
+
+	// pending-count: oldest 2 deleted, newest 5 kept.
+	for i, id := range recentPendingIDs {
+		_, err := runner.GetOperation(id)
+		if i < 2 {
+			assert.Errorf(t, err, "expected oldest pending init op %d (idx %d) deleted by keepMax=5", id, i)
+			assert.ErrorIs(t, err, oplog.ErrNotExist)
+		} else {
+			assert.NoErrorf(t, err, "expected recent pending init op %d (idx %d) retained", id, i)
+		}
+	}
+
+	// pending-aged deleted (>7d, keepMin=0); pending-fresh kept (<7d).
+	_, err := runner.GetOperation(agedPendingOp.Id)
+	assert.ErrorIs(t, err, oplog.ErrNotExist)
+	_, err = runner.GetOperation(freshPendingOp.Id)
+	assert.NoError(t, err)
+
+	// active-sole survives even at 400d (keepMin=1).
+	_, err = runner.GetOperation(soleInitializedOld.Id)
+	assert.NoError(t, err)
+
+	// active-pair keeps 10d and deletes 400d (>365d).
+	_, err = runner.GetOperation(pairInitializedOld.Id)
+	assert.ErrorIs(t, err, oplog.ErrNotExist)
+	_, err = runner.GetOperation(pairInitializedRecent.Id)
+	assert.NoError(t, err)
+}

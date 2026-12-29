@@ -53,6 +53,7 @@ import { uiBuildVersion } from "../state/buildcfg";
 import { ActivityBar } from "../components/layout/ActivityBar";
 import {
   IconForResource,
+  PendingResourceIcon,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../components/layout/SidebarNavRow";
@@ -194,6 +195,7 @@ const RemoteRepoViewContainer = () => {
           sel={create(OpSelectorSchema, {
             originalInstanceKeyid: peerState?.peerKeyid,
             repoGuid: peerRepo.guid,
+            repoId: peerRepo.guid ? undefined : peerRepo.id,
           })}
         />
       ) : (
@@ -368,19 +370,24 @@ const PeerInstanceSection = ({
         <>
           {peerState.knownRepos.map((repo: RepoMetadata) => {
             const repoPath = `/peer/${peerState.peerInstanceId}/repo/${repo.id}`;
-            const editableRepo = remoteConfig?.repos?.find(
-              (r: Repo) => r.guid === repo.guid,
+            const isPending = !repo.guid;
+            const editableRepo = remoteConfig?.repos?.find((r: Repo) =>
+              repo.guid ? r.guid === repo.guid : r.id === repo.id,
             );
             return (
               <PeerNavItem
-                key={repo.guid}
+                key={repo.id}
                 icon={
-                  <IconForResource
-                    selector={create(OpSelectorSchema, {
-                      originalInstanceKeyid: peerState.peerKeyid,
-                      repoGuid: repo.guid,
-                    })}
-                  />
+                  isPending ? (
+                    <PendingResourceIcon />
+                  ) : (
+                    <IconForResource
+                      selector={create(OpSelectorSchema, {
+                        originalInstanceKeyid: peerState.peerKeyid,
+                        repoGuid: repo.guid,
+                      })}
+                    />
+                  )
                 }
                 typeLabel="repo"
                 name={repo.id}
@@ -449,6 +456,7 @@ const SidebarPlanItem = React.memo(
     onNav: (path: string) => void;
     onEdit: (plan: Plan) => void;
   }) => {
+    const isPending = repoGuid === "";
     const sel = useMemo(
       () =>
         create(OpSelectorSchema, {
@@ -461,7 +469,13 @@ const SidebarPlanItem = React.memo(
     const planPath = `/plan/${plan.id}`;
     return (
       <SidebarNavRow
-        icon={<IconForResource selector={sel} />}
+        icon={
+          isPending ? (
+            <PendingResourceIcon />
+          ) : (
+            <IconForResource selector={sel} />
+          )
+        }
         label={plan.id}
         tooltipContent={plan.id}
         active={active}
@@ -491,6 +505,7 @@ const SidebarRepoItem = React.memo(
     onNav: (path: string) => void;
     onEdit: (repo: Repo) => void;
   }) => {
+    const isPending = !repo.guid;
     const sel = useMemo(
       () =>
         create(OpSelectorSchema, {
@@ -502,7 +517,13 @@ const SidebarRepoItem = React.memo(
     const repoPath = `/repo/${repo.id}`;
     return (
       <SidebarNavRow
-        icon={<IconForResource selector={sel} />}
+        icon={
+          isPending ? (
+            <PendingResourceIcon />
+          ) : (
+            <IconForResource selector={sel} />
+          )
+        }
         label={repo.id}
         subtitle={repo.originInstanceId || undefined}
         tooltipContent={repo.uri}

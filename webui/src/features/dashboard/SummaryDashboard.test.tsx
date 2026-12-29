@@ -884,4 +884,61 @@ describe("SummaryDashboard", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(m.dashboard_hero_warn())).not.toBeInTheDocument();
   });
+
+  it("shows 'Pending initialization' on RepoCard and PlanCard (and pending hero title) for pending repos instead of Idle", async () => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const config = makeConfig({
+      repos: [makeRepo({ id: "offline-repo", guid: "" })],
+      plans: [
+        makePlan({
+          id: "offline-plan",
+          repo: "offline-repo",
+          schedule: { schedule: { case: "disabled", value: true } },
+        }),
+      ],
+    });
+
+    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+      create(SummaryDashboardResponseSchema, {
+        configPath: "/etc/backrest/config.json",
+        dataPath: "/var/lib/backrest",
+        planSummaries: [
+          {
+            id: "offline-plan",
+            historyLast30days: [
+              create(SummaryDashboardResponse_DayStatusBucketSchema, {
+                timestampMs: BigInt(today.getTime()),
+                overdue: false,
+              }),
+            ],
+          },
+        ],
+        repoSummaries: [
+          {
+            id: "offline-repo",
+            historyLast30days: [
+              create(SummaryDashboardResponse_DayStatusBucketSchema, {
+                timestampMs: BigInt(today.getTime()),
+                overdue: false,
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+
+    renderWithProviders(<SummaryDashboard />, { config });
+
+    expect(
+      await screen.findByText(m.dashboard_hero_pending()),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(m.repo_badge_pending_initialization()),
+    ).toHaveLength(2);
+    expect(
+      screen.queryByText(m.dashboard_state_label_idle()),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(m.dashboard_hero_idle())).not.toBeInTheDocument();
+  });
 });

@@ -164,7 +164,22 @@ func (o *OpLog) Delete(opID ...int64) error {
 }
 
 func (o *OpLog) Transform(q Query, f func(*v1.Operation) (*v1.Operation, error)) error {
-	return o.store.Transform(q, f)
+	var updated []*v1.Operation
+	if err := o.store.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
+		newOp, err := f(op)
+		if err != nil || newOp == nil {
+			return newOp, err
+		}
+		updated = append(updated, newOp)
+		return newOp, nil
+	}); err != nil {
+		return err
+	}
+
+	if len(updated) > 0 {
+		o.notify(updated, OPERATION_UPDATED)
+	}
+	return nil
 }
 
 type OpStore interface {

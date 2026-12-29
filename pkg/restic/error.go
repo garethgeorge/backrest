@@ -2,6 +2,7 @@ package restic
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os/exec"
 )
@@ -44,10 +45,22 @@ func newCmdError(cmd *exec.Cmd, err error) *CmdError {
 type ErrorWithOutput struct {
 	Err    error
 	Output string
+	Code   int // optional structured exit code (e.g. from restic JSON exit_error)
 }
 
 func (e *ErrorWithOutput) Error() string {
+	if e.Output == "" {
+		return e.Err.Error()
+	}
 	return fmt.Sprintf("%v\nOutput:\n%s", e.Err, e.Output)
+}
+
+func (e *ErrorWithOutput) CommandOutput() string {
+	return e.Output
+}
+
+func (e *ErrorWithOutput) CommandExitCode() int {
+	return e.Code
 }
 
 func (e *ErrorWithOutput) Unwrap() error {
@@ -57,6 +70,53 @@ func (e *ErrorWithOutput) Unwrap() error {
 func (e *ErrorWithOutput) Is(target error) bool {
 	_, ok := target.(*ErrorWithOutput)
 	return ok
+}
+
+type commandOutputError interface {
+	CommandOutput() string
+}
+
+type commandExitCodeError interface {
+	CommandExitCode() int
+}
+
+// ExtractErrorDetails extracts a command exit code and clean human-readable
+// error message from err. It reads the default exit code from *exec.ExitError,
+// inspects any wrapped error implementing CommandOutput() string (such as
+// restic or rustic ErrorWithOutput) via ParseErrorOutput (preferring a
+// non-zero structured JSON exit_error code when present), and falls back to
+// err.Error() when no command output is available.
+func ExtractErrorDetails(err error) (code int, message string) {
+	if err == nil {
+		return 0, ""
+	}
+
+	var execExitErr *exec.ExitError
+	if errors.As(err, &execExitErr) {
+		if c := execExitErr.ExitCode(); c > 0 {
+			code = c
+		}
+	}
+
+	var codeErr commandExitCodeError
+	if errors.As(err, &codeErr) {
+		if c := codeErr.CommandExitCode(); c > 0 {
+			code = c
+		}
+	}
+
+	var outErr commandOutputError
+	if errors.As(err, &outErr) {
+		parsedCode, parsedMsg := ParseErrorOutput(outErr.CommandOutput())
+		if parsedCode > 0 {
+			code = parsedCode
+		}
+		if parsedMsg != "" {
+			return code, parsedMsg
+		}
+	}
+
+	return code, err.Error()
 }
 
 type errorMessageCollector struct {

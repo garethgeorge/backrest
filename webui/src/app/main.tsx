@@ -13,7 +13,7 @@ const Root = ({ children }: { children: React.ReactNode }) => {
   return (
     <AppProvider>
       <Toaster />
-      <ModalContextProvider>{children}</ModalContextProvider>
+      {children}
     </AppProvider>
   );
 };
@@ -26,7 +26,9 @@ el &&
     <React.StrictMode>
       <Root>
         <HashRouter>
-          <App />
+          <ModalContextProvider>
+            <App />
+          </ModalContextProvider>
         </HashRouter>
       </Root>
     </React.StrictMode>,

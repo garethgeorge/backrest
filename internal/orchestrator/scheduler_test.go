@@ -101,7 +101,7 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 			t.Fatalf("expected 0 queued backups while running, got %d", len(got))
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil, nil)
+		orch.handleCompletion(context.Background(), &running, nil)
 		afterComplete := queuedBackups(orch, "plan1")
 		want := time.Date(2026, 1, 1, 14, 0, 0, 0, time.UTC)
 		if len(afterComplete) != 1 || !afterComplete[0].RunAt.Equal(want) {
@@ -157,7 +157,6 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 			if running.Task == nil {
 				t.Fatalf("expected initial managed %s task", taskType)
 			}
-			original := proto.Clone(running.Op).(*v1.Operation)
 			orch.queue.Remove(running)
 
 			// Switch repo1 to remote-managed (same ID and GUID, non-empty OriginInstanceId).
@@ -171,7 +170,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 				Err:     errors.New("transient error"),
 				Backoff: func(int) time.Duration { return time.Minute },
 			}
-			if retried := orch.handleCompletion(context.Background(), &running, retryErr, original); retried {
+			if retried := orch.handleCompletion(context.Background(), &running, retryErr); retried {
 				t.Fatalf("managed %s task must not retry after repo becomes remote-managed", taskType)
 			}
 			stored, err := orch.OpLog.Get(running.Op.Id)
@@ -509,7 +508,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 	if err := orch.RunTask(context.Background(), earlyGC.ScheduledTask); err != nil {
 		t.Fatalf("RunTask(gc): %v", err)
 	}
-	orch.handleCompletion(context.Background(), &earlyGC, nil, nil)
+	orch.handleCompletion(context.Background(), &earlyGC, nil)
 
 	// Subsequent config reload must keep the carried-forward GC entry untouched.
 	updatedCfg := proto.Clone(cfg).(*v1.Config)
@@ -640,9 +639,8 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 	}
 
 	// runLoop now executes the dequeued entry.
-	origOp := proto.Clone(entry.Op).(*v1.Operation)
 	runErr := orch.RunTask(context.Background(), entry.ScheduledTask)
-	orch.handleCompletion(context.Background(), &entry, runErr, origOp)
+	orch.handleCompletion(context.Background(), &entry, runErr)
 
 	if observedCtxErr != nil {
 		t.Fatalf("expected dequeued pre-cancelled task body not to execute, got ctx.Err()=%v", observedCtxErr)
@@ -795,7 +793,6 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 
 			stale := queuedBackups(orch, "plan1")[0]
 			orch.queue.Remove(stale)
-			origOp := proto.Clone(stale.Op).(*v1.Operation)
 
 			// Supersede the managed runID and optionally record a pending cancel.
 			orch.mu.Lock()
@@ -809,7 +806,7 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 				Err:     errors.New("transient"),
 				Backoff: func(int) time.Duration { return time.Minute },
 			}
-			if retried := orch.handleCompletion(context.Background(), &stale, retryErr, origOp); retried {
+			if retried := orch.handleCompletion(context.Background(), &stale, retryErr); retried {
 				t.Fatal("superseded managed entry must not retry")
 			}
 
@@ -850,7 +847,7 @@ func TestReconcileManagedTombstones(t *testing.T) {
 			t.Fatalf("expected tombstone with runID=%d, got %+v", running.runID, m)
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil, nil)
+		orch.handleCompletion(context.Background(), &running, nil)
 		orch.mu.Lock()
 		_, stillPresent := orch.managed[plan1Key]
 		orch.mu.Unlock()
@@ -879,7 +876,7 @@ func TestReconcileManagedTombstones(t *testing.T) {
 			t.Fatalf("expected 0 queued backups while original run is still in flight, got %d", len(got))
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil, nil)
+		orch.handleCompletion(context.Background(), &running, nil)
 		if got := queuedBackups(orch, "plan1"); len(got) != 1 {
 			t.Fatalf("expected 1 backup scheduled after original run finished, got %d", len(got))
 		}
@@ -1140,5 +1137,62 @@ func TestRunLoopDeclinedRetryWrapsCallbackErrorAsCancelled(t *testing.T) {
 				t.Fatalf("stored status = %v, want %v", stored.Status, tc.wantOpStatus)
 			}
 		})
+	}
+}
+
+func TestSchedulePendingInitializeBridgesDequeueToRunWindow(t *testing.T) {
+	t.Parallel()
+
+	pendingRepo := &v1.Repo{Id: "pending1", Uri: "/tmp/pending1", AutoInitialize: false}
+	cfg := &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{pendingRepo},
+	}
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
+
+	initial := queuedInitTasks(orch, "pending1")
+	if len(initial) != 1 {
+		t.Fatalf("expected 1 initial managed init task, got %d", len(initial))
+	}
+	dequeued := initial[0]
+	oldOpID := dequeued.Op.GetId()
+
+	// Simulate runLoop dequeuing the default init task before RunTask starts.
+	orch.queue.Remove(dequeued)
+
+	// Supersede while the default init task is in the dequeue-to-run window.
+	if err := orch.SchedulePendingInitialize(pendingRepo); err != nil {
+		t.Fatalf("SchedulePendingInitialize: %v", err)
+	}
+
+	// Replacement task must be queued with a new op ID and updated managed runID.
+	queued := queuedInitTasks(orch, "pending1")
+	if len(queued) != 1 || queued[0].Op.GetId() == oldOpID {
+		t.Fatalf("expected 1 replacement init task (op != %d), got %+v", oldOpID, queued)
+	}
+	replacementOpID := queued[0].Op.GetId()
+
+	// Running the dequeued superseded entry must abort immediately with STATUS_SYSTEM_CANCELLED
+	// and must not disturb the replacement managed entry.
+	runErr := orch.RunTask(context.Background(), dequeued.ScheduledTask)
+	if !errors.Is(runErr, tasks.TaskCancelledError{}) {
+		t.Fatalf("RunTask(superseded) error = %v, want TaskCancelledError", runErr)
+	}
+	orch.handleCompletion(context.Background(), &dequeued, runErr)
+
+	oldOp, err := opLog.Get(oldOpID)
+	if err != nil {
+		t.Fatalf("opLog.Get(%d): %v", oldOpID, err)
+	}
+	if oldOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+		t.Fatalf("superseded op status = %v, want STATUS_SYSTEM_CANCELLED", oldOp.Status)
+	}
+	if !strings.Contains(oldOp.DisplayMessage, "note: task was cancelled by system") {
+		t.Fatalf("superseded op DisplayMessage = %q, want system cancel note", oldOp.DisplayMessage)
+	}
+
+	after := queuedInitTasks(orch, "pending1")
+	if len(after) != 1 || after[0].Op.GetId() != replacementOpID {
+		t.Fatalf("expected replacement init op %d intact after superseded completion, got %+v", replacementOpID, after)
 	}
 }

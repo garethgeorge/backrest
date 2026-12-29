@@ -191,6 +191,10 @@ func (m *SqliteStore) buildQueryWhereClause(q oplog.Query, includeSelectClauses 
 		query = append(query, " AND operation_groups.repo_guid = ?")
 		args = append(args, *q.RepoGUID)
 	}
+	if q.RepoID != nil {
+		query = append(query, " AND operation_groups.repo_id = ?")
+		args = append(args, *q.RepoID)
+	}
 	if q.DeprecatedRepoID != nil {
 		query = append(query, " AND operation_groups.repo_id = ?")
 		args = append(args, *q.DeprecatedRepoID)
