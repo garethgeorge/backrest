@@ -113,12 +113,18 @@ describe("tokenizeCron", () => {
       "0 0 * */12 *",
       "0 0 * * */6",
       "0 0 1 1 * */59",
+      "0 0 1 1 * */60",
+      "0 0 1 1 * 2000-2099/100",
+      "0 0 1 JUL *",
+      "0 0 1 april *",
       "05 09 * * *",
       "*/05 * * * *",
     ];
     for (const expr of validCases) {
       expect(tokenizeCron(expr).valid, expr).toBe(true);
     }
+    expect(tokenizeCron("0 0 1 JUL *").tokens[3].subtokens.map((s) => s.kind)).toEqual(["name"]);
+    expect(tokenizeCron("0 0 1 april *").tokens[3].subtokens.map((s) => s.kind)).toEqual(["name"]);
   });
 
   it("rejects invalid syntax, bare L in dow, step overflow, multi-leading-zero atoms, and bad #", () => {
@@ -143,7 +149,7 @@ describe("tokenizeCron", () => {
       "0 0 */32 * *",
       "0 0 * */13 *",
       "0 0 * * */7",
-      "0 0 1 1 * */60",
+      "0 0 1 1 * */2100",
       "0 0 * * 1/0",
       "0 5-2 * * *",
       "0 0 * * FRI-MON",

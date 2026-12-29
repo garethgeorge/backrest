@@ -88,7 +88,7 @@ const FIELD_SPECS: Record<Exclude<CronFieldKind, "alias" | "extra">, FieldSpec> 
   dom: { label: "day-of-month", min: 1, max: 31, maxStep: 31, digitRe: TWO_DIGIT_RE, allowBareL: true, allowW: true, allowQuestion: true },
   month: { label: "month", min: 1, max: 12, maxStep: 12, digitRe: TWO_DIGIT_RE, names: MONTH_NAMES },
   dow: { label: "day-of-week", min: 0, max: 7, maxStep: 6, digitRe: DOW_DIGIT_RE, names: DOW_NAMES, allowSuffixL: true, allowHash: true, allowQuestion: true },
-  year: { label: "year", min: 1970, max: 2099, maxStep: 59, digitRe: YEAR_DIGIT_RE },
+  year: { label: "year", min: 1970, max: 2099, maxStep: 2099, digitRe: YEAR_DIGIT_RE },
 };
 
 const FIELD_ORDERS: Record<number, Exclude<CronFieldKind, "alias" | "extra">[]> = {
@@ -146,19 +146,21 @@ const parseSegment = (seg: string, offset: number, spec: FieldSpec, out: CronSub
     return undefined;
   }
 
-  const modMatch = MOD_SUFFIX_RE.exec(seg);
-  if (modMatch) {
-    const [, head, mod] = modMatch;
-    const isW = mod.toUpperCase() === "W";
-    const atom = isW
-      ? spec.allowW && DIGITS_RE.test(head) ? parseAtom(head, spec) : null
-      : spec.allowSuffixL ? parseAtom(head, spec) : null;
-    if (!atom) {
-      return fail(`Invalid modifier in "${seg}" (${spec.label} allows ${spec.min}-${spec.max})`);
+  if (spec.allowW || spec.allowSuffixL) {
+    const modMatch = MOD_SUFFIX_RE.exec(seg);
+    if (modMatch) {
+      const [, head, mod] = modMatch;
+      const isW = mod.toUpperCase() === "W";
+      const atom = isW
+        ? spec.allowW && DIGITS_RE.test(head) ? parseAtom(head, spec) : null
+        : spec.allowSuffixL ? parseAtom(head, spec) : null;
+      if (!atom) {
+        return fail(`Invalid modifier in "${seg}" (${spec.label} allows ${spec.min}-${spec.max})`);
+      }
+      pushSub(out, atom.kind, head, offset);
+      pushSub(out, "modifier", mod, offset + head.length);
+      return undefined;
     }
-    pushSub(out, atom.kind, head, offset);
-    pushSub(out, "modifier", mod, offset + head.length);
-    return undefined;
   }
 
   const hashMatch = HASH_RE.exec(seg);
@@ -183,7 +185,13 @@ const parseSegment = (seg: string, offset: number, spec: FieldSpec, out: CronSub
   const [, startRaw, endRaw, stepRaw] = rsMatch;
   if (stepRaw !== undefined) {
     const step = Number(stepRaw);
-    if (!TWO_DIGIT_RE.test(stepRaw) || step < 1 || step > spec.maxStep) {
+    const maxStepDigits = Math.max(2, String(spec.maxStep).length);
+    if (
+      !DIGITS_RE.test(stepRaw) ||
+      stepRaw.length > maxStepDigits ||
+      step < 1 ||
+      step > spec.maxStep
+    ) {
       return fail(`Invalid step "${stepRaw}" (must be 1-${spec.maxStep})`);
     }
   }

@@ -86,6 +86,14 @@ describe("AuthenticationBoundary", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("skips SettingsModal when getCapabilities fails", async () => {
+    vi.mocked(backrestService.getConfig).mockResolvedValue(makeFirstRunConfig());
+    vi.mocked(backrestUIService.getCapabilities).mockRejectedValue(new Error("fail"));
+    renderWithProviders(<AuthenticationBoundary><Child /></AuthenticationBoundary>, { statefulConfig: true });
+    expect(await screen.findByTestId("content")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-modal-sentinel")).not.toBeInTheDocument();
+  });
+
   it("shows the login modal and hides children on an Unauthenticated error", async () => {
     vi.mocked(backrestService.getConfig).mockRejectedValue(
       connectError(Code.Unauthenticated),
@@ -192,6 +200,20 @@ describe("AuthenticationBoundary", () => {
       expect(backrestService.getConfig).toHaveBeenCalledTimes(
         callsBeforeUnmount,
       );
+    });
+
+    it("clears the getConfig timeout before awaiting getCapabilities", async () => {
+      vi.useFakeTimers();
+      vi.mocked(backrestService.getConfig).mockImplementation(() => new Promise((r) => setTimeout(() => r(makeConfig()), 9_000)));
+      let capsSignal: AbortSignal | undefined;
+      vi.mocked(backrestUIService.getCapabilities).mockImplementation((_req, opts) => {
+        capsSignal = opts?.signal;
+        return new Promise((r) => setTimeout(() => r(makeCapabilities()), 2_000));
+      });
+      renderWithProviders(<AuthenticationBoundary><Child /></AuthenticationBoundary>, { statefulConfig: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(11_100); });
+      expect(capsSignal?.aborted).toBe(false);
+      expect(screen.getByTestId("content")).toBeInTheDocument();
     });
   });
 });

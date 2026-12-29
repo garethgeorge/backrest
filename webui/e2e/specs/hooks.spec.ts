@@ -126,13 +126,17 @@ test.describe('backup hooks', () => {
 
     // (a) The Run Hook operation reaches success. In List View, hook operations
     // render nested under their parent Backup row inside a "Hooks Triggered"
-    // accordion. A *successful* hook's accordion is collapsed and its rows are
-    // not mounted until it is expanded, so open it first, then assert on the
-    // nested Run Hook row (attribute-based: the row stays in the DOM once
-    // mounted, even while the accordion animates).
-    const hooksTrigger = backupRow.getByText('Hooks Triggered', { exact: true });
+    // accordion. If the live stream caught the hook while still in-progress,
+    // OperationRow already auto-expanded the accordion; otherwise a successful
+    // hook's accordion starts collapsed (unmounted) and must be opened first.
+    const hooksTrigger = backupRow.getByTestId('hooks-triggered');
     await expect(hooksTrigger).toBeVisible({ timeout: 90_000 });
-    await hooksTrigger.click();
+    await expect(async () => {
+      if ((await hooksTrigger.getAttribute('aria-expanded')) !== 'true') {
+        await hooksTrigger.click();
+      }
+      await expect(hooksTrigger).toHaveAttribute('aria-expanded', 'true');
+    }).toPass({ timeout: 10_000 });
 
     const hookRow = backupRow.locator('[data-testid="operation-row"][data-op-type="Run Hook"]');
     await expect(hookRow).toHaveAttribute('data-status', 'success', { timeout: 90_000 });
