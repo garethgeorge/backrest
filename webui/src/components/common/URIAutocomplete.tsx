@@ -15,7 +15,7 @@ import {
   ComboboxEmpty,
 } from "../ui/combobox";
 import { debounce } from "../../lib/util";
-import { backrestService } from "../../api/client";
+import { backrestUIService } from "../../api/client";
 import { isWindows } from "../../state/buildcfg";
 import { StringList } from "../../../gen/ts/types/value_pb";
 
@@ -56,7 +56,7 @@ export const URIAutocomplete = (props: any) => {
     const query = searchVal + sep;
     lastQueryRef.current = query;
 
-    backrestService
+    backrestUIService
       .pathAutocomplete({ value: query })
       .then((res: StringList) => {
         // Prevent race conditions: ignore if query has changed since this request

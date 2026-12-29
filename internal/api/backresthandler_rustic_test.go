@@ -65,13 +65,15 @@ func createSystemUnderTestWithRustic(t *testing.T, cfgMgr *config.ConfigManager,
 		t.Fatalf("NewOrchestratorWithEngines: %v", err)
 	}
 	h := NewBackrestHandler(cfgMgr, peerStateManager, orch, opLog, ls)
+	uiH := NewBackrestUIHandler(cfgMgr, opLog)
 	return systemUnderTest{
-		handler:  h,
-		oplog:    opLog,
-		opstore:  opstore,
-		orch:     orch,
-		logStore: ls,
-		config:   cfg,
+		handler:   h,
+		uiHandler: uiH,
+		oplog:     opLog,
+		opstore:   opstore,
+		orch:      orch,
+		logStore:  ls,
+		config:    cfg,
 	}
 }
 

@@ -11,7 +11,7 @@ import {
   LsEntrySchema,
   ScheduleTaskResponseSchema,
 } from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
@@ -42,7 +42,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   beforeEach(() => {
     resetDockerContainersStore();
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.restore).mockResolvedValue(

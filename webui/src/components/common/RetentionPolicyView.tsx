@@ -1,6 +1,7 @@
 import { Box, Stack, Grid, Text } from "@chakra-ui/react";
 import { useMemo } from "react";
 import * as m from "../../paraglide/messages";
+import { isSubHourlyCron } from "../../lib/cronUtil";
 import { NumberInputField } from "./NumberInput";
 import { SegmentedControl } from "./SegmentedControl";
 import { StatusBanner } from "./StatusBanner";
@@ -49,11 +50,7 @@ export const RetentionPolicyView = ({
         : schedule?.schedule?.case === "cron"
           ? schedule.schedule.value
           : undefined;
-    return (
-      typeof cronExpr === "string" &&
-      cronExpr.length > 0 &&
-      !/^\d+ /.test(cronExpr)
-    );
+    return isSubHourlyCron(typeof cronExpr === "string" ? cronExpr : undefined);
   }, [schedule]);
 
   const updateRetentionField = (path: string[], val: any) => {

@@ -374,6 +374,7 @@ func newServer(
 ) *http.Server {
 	// API Handlers
 	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
+	apiBackrestUIHandler := api.NewBackrestUIHandler(configMgr, opLog)
 	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
 	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
 	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)
@@ -381,7 +382,7 @@ func newServer(
 
 	// Routing
 	readyHandler := health.ReadyHandler(opLog)
-	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator, readyHandler)
+	rootMux := newRootMux(apiBackrestHandler, apiBackrestUIHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator, readyHandler)
 
 	var handler http.Handler = rootMux
 	if version == "unknown" { // dev build, enable CORS for local development
@@ -403,6 +404,7 @@ func newServer(
 
 func newRootMux(
 	apiBackrestHandler v1connect.BackrestHandler,
+	apiBackrestUIHandler v1connect.BackrestUIHandler,
 	apiAuthenticationHandler v1connect.AuthenticationHandler,
 	syncHandler v1syncconnect.BackrestSyncServiceHandler,
 	syncStateHandler v1syncconnect.BackrestSyncStateServiceHandler,
@@ -414,6 +416,8 @@ func newRootMux(
 	authedMux := http.NewServeMux()
 	backrestPath, backrestHandler := v1connect.NewBackrestHandler(apiBackrestHandler)
 	authedMux.Handle(backrestPath, backrestHandler)
+	uiPath, uiHandler := v1connect.NewBackrestUIHandler(apiBackrestUIHandler)
+	authedMux.Handle(uiPath, uiHandler)
 	syncStatePath, syncStateHandlerUnauthed := v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler)
 	authedMux.Handle(syncStatePath, syncStateHandlerUnauthed)
 	metric.GetRegistry().SetBuildInfo(version, commit)

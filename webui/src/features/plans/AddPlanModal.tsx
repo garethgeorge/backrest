@@ -35,6 +35,7 @@ import {
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { isSubHourlyCron } from "../../lib/cronUtil";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import {
   canMutateConfig,
@@ -85,7 +86,7 @@ const planDefaults = create(PlanSchema, {
   schedule: {
     schedule: {
       case: "cron",
-      value: "0 * * * *",
+      value: "0 */4 * * *",
     },
     clock: Schedule_Clock.LOCAL,
   },
@@ -289,10 +290,9 @@ export const AddPlanModal = ({
           : formData.schedule?.schedule?.case === "cron"
             ? formData.schedule.schedule.value
             : undefined;
-      const isSubHourly =
-        typeof cronExpr === "string" &&
-        cronExpr.length > 0 &&
-        !/^\d+ /.test(cronExpr);
+      const isSubHourly = isSubHourlyCron(
+        typeof cronExpr === "string" ? cronExpr : undefined,
+      );
 
       if (
         isSubHourly &&

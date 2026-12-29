@@ -10,6 +10,7 @@ import {
   ListDockerContainersResponseSchema,
   RuntimeStateSchema,
 } from "../../../gen/ts/v1/service_pb";
+import { PreviewScheduleResponseSchema } from "../../../gen/ts/v1/ui_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
 // via vi.mock("@/api/client", ...). It must mirror the real module's exports.
@@ -86,12 +87,23 @@ export const backrestService = {
   runCommand: vi.fn(),
   getDownloadURL: vi.fn(),
   clearHistory: vi.fn(),
-  pathAutocomplete: vi.fn(),
-  getSummaryDashboard: vi.fn(),
   generatePairingToken: vi.fn(),
   listDockerContainers: vi.fn(async () =>
     create(ListDockerContainersResponseSchema, { available: false }),
   ),
+};
+
+const defaultPreviewSchedule = () =>
+  create(PreviewScheduleResponseSchema, {
+    valid: true,
+    error: "",
+    nextRunTimesMs: [],
+  });
+
+export const backrestUIService = {
+  pathAutocomplete: vi.fn(),
+  getSummaryDashboard: vi.fn(),
+  previewSchedule: vi.fn(async () => defaultPreviewSchedule()),
 };
 
 export const authenticationService = {
@@ -121,6 +133,7 @@ export const setAuthToken = (token: string) => {
 export const resetClientMocks = () => {
   for (const service of [
     backrestService,
+    backrestUIService,
     authenticationService,
     syncStateService,
   ]) {
@@ -145,6 +158,9 @@ export const resetClientMocks = () => {
   );
   backrestService.listDockerContainers.mockImplementation(async () =>
     create(ListDockerContainersResponseSchema, { available: false }),
+  );
+  backrestUIService.previewSchedule.mockImplementation(async () =>
+    defaultPreviewSchedule(),
   );
   syncStateService.getPeerSyncStatesStream.mockImplementation(
     defaultPeerSyncStatesStream,

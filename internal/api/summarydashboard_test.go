@@ -527,7 +527,7 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 	}
 
 	// 5. GetSummaryDashboard reflects all 4 backups across 30 days and flags day -2 as overdue.
-	dashResp, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	dashResp, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1226,7 +1226,7 @@ func TestGetSummaryDashboardExternalStatsForgottenAndUnmatchedIntegration(t *tes
 		}},
 	})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1373,7 +1373,7 @@ func TestGetSummaryDashboardSharedRepoPostGCPlanIsolation(t *testing.T) {
 		}},
 	})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}

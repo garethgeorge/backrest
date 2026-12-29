@@ -35,12 +35,14 @@ import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import {
   GetOperationsRequestSchema,
   OpSelectorSchema,
+} from "../../../gen/ts/v1/service_pb";
+import {
   SummaryDashboardResponse,
   SummaryDashboardResponse_Summary,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/ui_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
 import { create } from "@bufbuild/protobuf";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { getOperations, operationsStream } from "../../api/oplog";
 import { matchSelector } from "../../api/logState";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
@@ -1010,7 +1012,7 @@ export const SummaryDashboard = () => {
 
   const refreshSummary = useCallback(async () => {
     try {
-      const data = await backrestService.getSummaryDashboard({});
+      const data = await backrestUIService.getSummaryDashboard({});
       setSummaryData(data);
     } catch (e: unknown) {
       alerts.error(formatErrorAlert(e, m.dashboard_error_fetch()));

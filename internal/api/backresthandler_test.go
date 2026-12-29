@@ -316,7 +316,7 @@ func TestGetSummaryDashboard(t *testing.T) {
 		t.Fatalf("Couldn't find backup operation in oplog")
 	}
 
-	resp, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -404,7 +404,7 @@ func TestGetSummaryDashboardHistory(t *testing.T) {
 	addBackup(5, v1.OperationStatus_STATUS_ERROR, nil)
 	addBackup(40, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 7, TotalBytesProcessed: 70})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -533,7 +533,7 @@ func TestGetSummaryDashboardHistoryNoCutoff(t *testing.T) {
 	addBackup(0)
 	addBackup(3)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1661,12 +1661,13 @@ func TestMultihostIndexSnapshots(t *testing.T) {
 }
 
 type systemUnderTest struct {
-	handler  *BackrestHandler
-	oplog    *oplog.OpLog
-	opstore  *sqlitestore.SqliteStore
-	orch     *orchestrator.Orchestrator
-	logStore *logstore.LogStore
-	config   *v1.Config
+	handler   *BackrestHandler
+	uiHandler *BackrestUIHandler
+	oplog     *oplog.OpLog
+	opstore   *sqlitestore.SqliteStore
+	orch      *orchestrator.Orchestrator
+	logStore  *logstore.LogStore
+	config    *v1.Config
 }
 
 func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...HandlerOption) systemUnderTest {
@@ -1714,14 +1715,16 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...H
 	}
 
 	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore, opts...)
+	uiH := NewBackrestUIHandler(config, oplog)
 
 	return systemUnderTest{
-		handler:  h,
-		oplog:    oplog,
-		opstore:  opstore,
-		orch:     orch,
-		logStore: logStore,
-		config:   cfg,
+		handler:   h,
+		uiHandler: uiH,
+		oplog:     oplog,
+		opstore:   opstore,
+		orch:      orch,
+		logStore:  logStore,
+		config:    cfg,
 	}
 }
 
@@ -1842,7 +1845,7 @@ func TestGetSummaryDashboardOverdue(t *testing.T) {
 	addBackup(25)
 	addBackup(18)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1930,7 +1933,7 @@ func TestGetSummaryDashboardDispatch(t *testing.T) {
 	addBackup("plan-a", 1, v1.OperationStatus_STATUS_SUCCESS, 30)
 	addBackup("plan-b", 0, v1.OperationStatus_STATUS_SUCCESS, 7)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -3104,7 +3107,7 @@ func TestGetSummaryDashboardOldBackups(t *testing.T) {
 	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 10, v1.OperationStatus_STATUS_ERROR, nil)
 	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 50, TotalBytesProcessed: 2500})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -3343,7 +3346,7 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 	}
 
 	// Call GetSummaryDashboard and verify plan & repo summaries.
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -4606,7 +4609,7 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	}
 
 	// Capture unpaused next backup timestamp, pause for 2 hours, verify RuntimeState + delayed next run.
-	beforeSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	beforeSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard before pause: %v", err)
 	}
@@ -4638,7 +4641,7 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 		t.Fatalf("expected GetRuntimeState PausedPlansUntilMs[p1]=%d, got %d", pausedUntilMs, rtResp.Msg.PausedPlansUntilMs["p1"])
 	}
 
-	pausedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	pausedSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard while paused: %v", err)
 	}
@@ -4654,7 +4657,7 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("PausePlan(resume): %v", err)
 	}
-	resumedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	resumedSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard after resume: %v", err)
 	}

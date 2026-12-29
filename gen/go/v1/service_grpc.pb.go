@@ -40,8 +40,6 @@ const (
 	Backrest_RunCommand_FullMethodName           = "/v1.Backrest/RunCommand"
 	Backrest_GetDownloadURL_FullMethodName       = "/v1.Backrest/GetDownloadURL"
 	Backrest_ClearHistory_FullMethodName         = "/v1.Backrest/ClearHistory"
-	Backrest_PathAutocomplete_FullMethodName     = "/v1.Backrest/PathAutocomplete"
-	Backrest_GetSummaryDashboard_FullMethodName  = "/v1.Backrest/GetSummaryDashboard"
 	Backrest_GeneratePairingToken_FullMethodName = "/v1.Backrest/GeneratePairingToken"
 	Backrest_ListDockerContainers_FullMethodName = "/v1.Backrest/ListDockerContainers"
 	Backrest_GetCapabilities_FullMethodName      = "/v1.Backrest/GetCapabilities"
@@ -82,10 +80,6 @@ type BackrestClient interface {
 	GetDownloadURL(ctx context.Context, in *GetDownloadURLRequest, opts ...grpc.CallOption) (*types.StringValue, error)
 	// Clears the history of operations
 	ClearHistory(ctx context.Context, in *ClearHistoryRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(ctx context.Context, in *types.StringValue, opts ...grpc.CallOption) (*types.StringList, error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*SummaryDashboardResponse, error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error)
@@ -320,26 +314,6 @@ func (c *backrestClient) ClearHistory(ctx context.Context, in *ClearHistoryReque
 	return out, nil
 }
 
-func (c *backrestClient) PathAutocomplete(ctx context.Context, in *types.StringValue, opts ...grpc.CallOption) (*types.StringList, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(types.StringList)
-	err := c.cc.Invoke(ctx, Backrest_PathAutocomplete_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *backrestClient) GetSummaryDashboard(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*SummaryDashboardResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SummaryDashboardResponse)
-	err := c.cc.Invoke(ctx, Backrest_GetSummaryDashboard_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *backrestClient) GeneratePairingToken(ctx context.Context, in *GeneratePairingTokenRequest, opts ...grpc.CallOption) (*GeneratePairingTokenResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GeneratePairingTokenResponse)
@@ -441,10 +415,6 @@ type BackrestServer interface {
 	GetDownloadURL(context.Context, *GetDownloadURLRequest) (*types.StringValue, error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *ClearHistoryRequest) (*emptypb.Empty, error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(context.Context, *types.StringValue) (*types.StringList, error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(context.Context, *emptypb.Empty) (*SummaryDashboardResponse, error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error)
@@ -527,12 +497,6 @@ func (UnimplementedBackrestServer) GetDownloadURL(context.Context, *GetDownloadU
 }
 func (UnimplementedBackrestServer) ClearHistory(context.Context, *ClearHistoryRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClearHistory not implemented")
-}
-func (UnimplementedBackrestServer) PathAutocomplete(context.Context, *types.StringValue) (*types.StringList, error) {
-	return nil, status.Error(codes.Unimplemented, "method PathAutocomplete not implemented")
-}
-func (UnimplementedBackrestServer) GetSummaryDashboard(context.Context, *emptypb.Empty) (*SummaryDashboardResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetSummaryDashboard not implemented")
 }
 func (UnimplementedBackrestServer) GeneratePairingToken(context.Context, *GeneratePairingTokenRequest) (*GeneratePairingTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GeneratePairingToken not implemented")
@@ -901,42 +865,6 @@ func _Backrest_ClearHistory_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Backrest_PathAutocomplete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(types.StringValue)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BackrestServer).PathAutocomplete(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Backrest_PathAutocomplete_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BackrestServer).PathAutocomplete(ctx, req.(*types.StringValue))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Backrest_GetSummaryDashboard_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(emptypb.Empty)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BackrestServer).GetSummaryDashboard(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Backrest_GetSummaryDashboard_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BackrestServer).GetSummaryDashboard(ctx, req.(*emptypb.Empty))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Backrest_GeneratePairingToken_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GeneratePairingTokenRequest)
 	if err := dec(in); err != nil {
@@ -1112,14 +1040,6 @@ var Backrest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ClearHistory",
 			Handler:    _Backrest_ClearHistory_Handler,
-		},
-		{
-			MethodName: "PathAutocomplete",
-			Handler:    _Backrest_PathAutocomplete_Handler,
-		},
-		{
-			MethodName: "GetSummaryDashboard",
-			Handler:    _Backrest_GetSummaryDashboard_Handler,
 		},
 		{
 			MethodName: "GeneratePairingToken",

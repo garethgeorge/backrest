@@ -4,8 +4,6 @@ import { App } from "./App";
 import { ModalContextProvider } from "../components/common/ModalManager";
 import { Toaster } from "../components/ui/toaster";
 
-import "react-js-cron/dist/styles.css";
-
 import { HashRouter } from "react-router";
 import { AppProvider } from "./provider";
 

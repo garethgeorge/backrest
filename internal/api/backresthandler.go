@@ -1094,22 +1094,6 @@ func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Reque
 	}), nil
 }
 
-func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	ents, err := os.ReadDir(path.Msg.Value)
-	if errors.Is(err, os.ErrNotExist) {
-		return connect.NewResponse(&types.StringList{}), nil
-	} else if err != nil {
-		return nil, err
-	}
-
-	var paths []string
-	for _, ent := range ents {
-		paths = append(paths, ent.Name())
-	}
-
-	return connect.NewResponse(&types.StringList{Values: paths}), nil
-}
-
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	for _, perm := range req.Msg.Permissions {
 		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {

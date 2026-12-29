@@ -76,12 +76,6 @@ const (
 	BackrestGetDownloadURLProcedure = "/v1.Backrest/GetDownloadURL"
 	// BackrestClearHistoryProcedure is the fully-qualified name of the Backrest's ClearHistory RPC.
 	BackrestClearHistoryProcedure = "/v1.Backrest/ClearHistory"
-	// BackrestPathAutocompleteProcedure is the fully-qualified name of the Backrest's PathAutocomplete
-	// RPC.
-	BackrestPathAutocompleteProcedure = "/v1.Backrest/PathAutocomplete"
-	// BackrestGetSummaryDashboardProcedure is the fully-qualified name of the Backrest's
-	// GetSummaryDashboard RPC.
-	BackrestGetSummaryDashboardProcedure = "/v1.Backrest/GetSummaryDashboard"
 	// BackrestGeneratePairingTokenProcedure is the fully-qualified name of the Backrest's
 	// GeneratePairingToken RPC.
 	BackrestGeneratePairingTokenProcedure = "/v1.Backrest/GeneratePairingToken"
@@ -130,10 +124,6 @@ type BackrestClient interface {
 	GetDownloadURL(context.Context, *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
@@ -277,18 +267,6 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("ClearHistory")),
 			connect.WithClientOptions(opts...),
 		),
-		pathAutocomplete: connect.NewClient[types.StringValue, types.StringList](
-			httpClient,
-			baseURL+BackrestPathAutocompleteProcedure,
-			connect.WithSchema(backrestMethods.ByName("PathAutocomplete")),
-			connect.WithClientOptions(opts...),
-		),
-		getSummaryDashboard: connect.NewClient[emptypb.Empty, v1.SummaryDashboardResponse](
-			httpClient,
-			baseURL+BackrestGetSummaryDashboardProcedure,
-			connect.WithSchema(backrestMethods.ByName("GetSummaryDashboard")),
-			connect.WithClientOptions(opts...),
-		),
 		generatePairingToken: connect.NewClient[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse](
 			httpClient,
 			baseURL+BackrestGeneratePairingTokenProcedure,
@@ -349,8 +327,6 @@ type backrestClient struct {
 	runCommand           *connect.Client[v1.RunCommandRequest, v1.RunCommandResponse]
 	getDownloadURL       *connect.Client[v1.GetDownloadURLRequest, types.StringValue]
 	clearHistory         *connect.Client[v1.ClearHistoryRequest, emptypb.Empty]
-	pathAutocomplete     *connect.Client[types.StringValue, types.StringList]
-	getSummaryDashboard  *connect.Client[emptypb.Empty, v1.SummaryDashboardResponse]
 	generatePairingToken *connect.Client[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse]
 	listDockerContainers *connect.Client[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse]
 	getCapabilities      *connect.Client[emptypb.Empty, v1.CapabilitiesResponse]
@@ -454,16 +430,6 @@ func (c *backrestClient) ClearHistory(ctx context.Context, req *connect.Request[
 	return c.clearHistory.CallUnary(ctx, req)
 }
 
-// PathAutocomplete calls v1.Backrest.PathAutocomplete.
-func (c *backrestClient) PathAutocomplete(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	return c.pathAutocomplete.CallUnary(ctx, req)
-}
-
-// GetSummaryDashboard calls v1.Backrest.GetSummaryDashboard.
-func (c *backrestClient) GetSummaryDashboard(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error) {
-	return c.getSummaryDashboard.CallUnary(ctx, req)
-}
-
 // GeneratePairingToken calls v1.Backrest.GeneratePairingToken.
 func (c *backrestClient) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	return c.generatePairingToken.CallUnary(ctx, req)
@@ -524,10 +490,6 @@ type BackrestHandler interface {
 	GetDownloadURL(context.Context, *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
@@ -667,18 +629,6 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("ClearHistory")),
 		connect.WithHandlerOptions(opts...),
 	)
-	backrestPathAutocompleteHandler := connect.NewUnaryHandler(
-		BackrestPathAutocompleteProcedure,
-		svc.PathAutocomplete,
-		connect.WithSchema(backrestMethods.ByName("PathAutocomplete")),
-		connect.WithHandlerOptions(opts...),
-	)
-	backrestGetSummaryDashboardHandler := connect.NewUnaryHandler(
-		BackrestGetSummaryDashboardProcedure,
-		svc.GetSummaryDashboard,
-		connect.WithSchema(backrestMethods.ByName("GetSummaryDashboard")),
-		connect.WithHandlerOptions(opts...),
-	)
 	backrestGeneratePairingTokenHandler := connect.NewUnaryHandler(
 		BackrestGeneratePairingTokenProcedure,
 		svc.GeneratePairingToken,
@@ -755,10 +705,6 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestGetDownloadURLHandler.ServeHTTP(w, r)
 		case BackrestClearHistoryProcedure:
 			backrestClearHistoryHandler.ServeHTTP(w, r)
-		case BackrestPathAutocompleteProcedure:
-			backrestPathAutocompleteHandler.ServeHTTP(w, r)
-		case BackrestGetSummaryDashboardProcedure:
-			backrestGetSummaryDashboardHandler.ServeHTTP(w, r)
 		case BackrestGeneratePairingTokenProcedure:
 			backrestGeneratePairingTokenHandler.ServeHTTP(w, r)
 		case BackrestListDockerContainersProcedure:
@@ -854,14 +800,6 @@ func (UnimplementedBackrestHandler) GetDownloadURL(context.Context, *connect.Req
 
 func (UnimplementedBackrestHandler) ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.ClearHistory is not implemented"))
-}
-
-func (UnimplementedBackrestHandler) PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.PathAutocomplete is not implemented"))
-}
-
-func (UnimplementedBackrestHandler) GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetSummaryDashboard is not implemented"))
 }
 
 func (UnimplementedBackrestHandler) GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
