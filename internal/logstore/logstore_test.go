@@ -397,3 +397,67 @@ func getInprogressEntries(t *testing.T, ls *LogStore) []os.DirEntry {
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.IsDir() })
 	return entries
 }
+
+func TestConcurrentWriterAndCloseEdgeCases(t *testing.T) {
+	t.Parallel()
+	ls, err := NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 15 {
+				id := fmt.Sprintf("g%d-%d", g, i)
+				w, err := ls.Create(id, int64(g+1), 0)
+				if err != nil {
+					t.Errorf("Create: %v", err)
+					return
+				}
+				r, err := ls.Open(id)
+				if err != nil {
+					t.Errorf("Open: %v", err)
+					return
+				}
+				_, _ = w.Write([]byte("payload"))
+				if err := w.Close(); err != nil {
+					t.Errorf("w.Close: %v", err)
+				}
+				_, _ = io.ReadAll(r)
+				_ = r.Close()
+			}
+		})
+	}
+	wg.Wait()
+	w, err := ls.Create("dup", 42, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.Create("dup", 42, 0); err == nil || len(getInprogressEntries(t, ls)) != 1 {
+		t.Fatalf("dup Create leaked temp file: err=%v", err)
+	}
+	r, err := ls.Open("dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Close() != nil || r.Close() != nil {
+		t.Fatal("reader Close not idempotent")
+	}
+	if n, err := r.Read(make([]byte, 8)); n != 0 || err != io.EOF {
+		t.Fatalf("Read after Close = (%d, %v)", n, err)
+	}
+	if err := ls.DeleteWithParent(42); err != nil || w.Close() == nil || w.Close() != nil {
+		t.Fatal("expected delete, finalize error, then idempotent Close")
+	}
+	if len(ls.refcount) != 0 || len(ls.subscribers) != 0 || len(getInprogressEntries(t, ls)) != 0 {
+		t.Fatalf("leaked: ref=%d sub=%d files=%d", len(ls.refcount), len(ls.subscribers), len(getInprogressEntries(t, ls)))
+	}
+	fw, _ := ls.Create("fin", 0, 0)
+	_, _ = fw.Write([]byte("hello"))
+	_ = fw.Close()
+	fr, _ := ls.Open("fin")
+	wg.Go(func() { _ = fr.Close() })
+	_, _ = io.ReadAll(fr)
+	wg.Wait()
+}

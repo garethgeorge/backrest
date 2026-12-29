@@ -1,6 +1,7 @@
 package oplog
 
 import (
+	"sync"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -41,4 +42,21 @@ func TestQueryMatch_RepoID(t *testing.T) {
 	if pendingQuery.Match(&v1.Operation{RepoGuid: "guid-a", RepoId: "repo-a"}) {
 		t.Fatal("expected pending query not to match active-GUID operation for repo-a")
 	}
+}
+
+func TestQueryMatch_OpIDsResetAndConcurrent(t *testing.T) {
+	q1 := Query{}.SetOpIDs([]int64{1, 1, 2})
+	q2 := q1.SetOpIDs([]int64{3, 4})
+	if !q1.Match(&v1.Operation{Id: 1}) || q2.Match(&v1.Operation{Id: 1}) || !q2.Match(&v1.Operation{Id: 3}) {
+		t.Fatal("SetOpIDs mismatch")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if !q1.Match(&v1.Operation{Id: 2}) || q1.Match(&v1.Operation{Id: 9}) {
+				t.Error("unexpected Match result")
+			}
+		})
+	}
+	wg.Wait()
 }

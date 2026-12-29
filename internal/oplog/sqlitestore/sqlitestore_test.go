@@ -1,10 +1,14 @@
 package sqlitestore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/oplog"
 )
 
 // TestBackup_NewDatabaseCreatesValidBackup verifies that a new database creates
@@ -82,5 +86,39 @@ func TestBackup_CleansUpOldBackups(t *testing.T) {
 
 	if len(matches) != 3 {
 		t.Errorf("expected 3 backups (keepCount=3), got %d", len(matches))
+	}
+}
+
+func TestOgidCacheNotPoisonedOnRollback(t *testing.T) {
+	store, _ := NewMemorySqliteStore(t)
+	defer store.Close()
+	mk := func(r, msg string) *v1.Operation {
+		return &v1.Operation{InstanceId: "i", RepoId: r, RepoGuid: "g-" + r, PlanId: "p-" + r, UnixTimeStartMs: 1000, DisplayMessage: msg, Op: &v1.Operation_OperationBackup{}}
+	}
+	count := func(repo string) (n int) {
+		if err := store.Query(oplog.Query{}.SetRepoID(repo), func(*v1.Operation) error { n++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	ghost := mk("r1", "ghost")
+	ghost.Id, ghost.FlowId = 9999, 9999
+	if err := store.Update(ghost); !errors.Is(err, oplog.ErrNotExist) {
+		t.Fatalf("Update(ghost) = %v, want ErrNotExist", err)
+	}
+	if err := store.Add(mk("r2", "a"), mk("r1", "b"), mk("r2", "c")); err != nil || count("r1") != 1 || count("r2") != 2 {
+		t.Fatalf("after Add: err=%v r1=%d r2=%d", err, count("r1"), count("r2"))
+	}
+	if err := store.Transform(oplog.Query{}.SetRepoID("r2"), func(op *v1.Operation) (*v1.Operation, error) {
+		if op.DisplayMessage == "a" {
+			op.RepoId, op.RepoGuid = "r3", "g-r3"
+			return op, nil
+		}
+		return &v1.Operation{Id: op.Id}, nil
+	}); err == nil {
+		t.Fatal("expected Transform validation error")
+	}
+	if err := store.Add(mk("r4", "d"), mk("r3", "e")); err != nil || count("r3") != 1 || count("r4") != 1 {
+		t.Fatalf("after Transform rollback: err=%v r3=%d r4=%d", err, count("r3"), count("r4"))
 	}
 }

@@ -1,6 +1,8 @@
 package memstore
 
 import (
+	"cmp"
+	"errors"
 	"slices"
 	"sync"
 
@@ -35,17 +37,24 @@ func (m *MemStore) SetVersion(version int64) error {
 
 func (m *MemStore) idsForQuery(q oplog.Query) []int64 {
 	ids := make([]int64, 0, len(m.operations))
-	for id := range m.operations {
-		ids = append(ids, id)
+	for id, op := range m.operations {
+		if q.Match(op) {
+			ids = append(ids, id)
+		}
 	}
-	slices.SortFunc(ids, func(i, j int64) int { return int(i - j) })
-	ids = slices.DeleteFunc(ids, func(id int64) bool {
-		op := m.operations[id]
-		return !q.Match(op)
+	slices.SortFunc(ids, func(i, j int64) int {
+		if c := cmp.Compare(m.operations[i].UnixTimeStartMs, m.operations[j].UnixTimeStartMs); c != 0 {
+			return c
+		}
+		return cmp.Compare(i, j)
 	})
 
+	if q.Reversed {
+		slices.Reverse(ids)
+	}
+
 	if q.Offset > 0 {
-		if int(q.Offset) >= len(ids) {
+		if q.Offset >= len(ids) {
 			ids = nil
 		} else {
 			ids = ids[q.Offset:]
@@ -54,10 +63,6 @@ func (m *MemStore) idsForQuery(q oplog.Query) []int64 {
 
 	if q.Limit > 0 && len(ids) > q.Limit {
 		ids = ids[:q.Limit]
-	}
-
-	if q.Reversed {
-		slices.Reverse(ids)
 	}
 
 	return ids
@@ -71,7 +76,7 @@ func (m *MemStore) Query(q oplog.Query, f func(*v1.Operation) error) error {
 
 	for _, id := range ids {
 		if err := f(proto.Clone(m.operations[id]).(*v1.Operation)); err != nil {
-			if err == oplog.ErrStopIteration {
+			if errors.Is(err, oplog.ErrStopIteration) {
 				break
 			}
 			return err
@@ -99,6 +104,9 @@ func (m *MemStore) QueryMetadata(q oplog.Query, f func(meta oplog.OpMetadata) er
 			PlanID:         op.PlanId,
 			InstanceID:     op.InstanceId,
 		}); err != nil {
+			if errors.Is(err, oplog.ErrStopIteration) {
+				break
+			}
 			return err
 		}
 	}
@@ -115,7 +123,7 @@ func (m *MemStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operation
 
 	for _, id := range ids {
 		if op, err := f(proto.Clone(m.operations[id]).(*v1.Operation)); err != nil {
-			if err == oplog.ErrStopIteration {
+			if errors.Is(err, oplog.ErrStopIteration) {
 				break
 			}
 			return err
