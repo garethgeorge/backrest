@@ -1,6 +1,10 @@
 package oplog
 
-import v1 "github.com/garethgeorge/backrest/gen/go/v1"
+import (
+	"iter"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+)
 
 type Query struct {
 	// Filter by fields
@@ -159,4 +163,31 @@ func (q *Query) Match(op *v1.Operation) bool {
 	}
 
 	return true
+}
+
+// FilterOps returns the subset of ops matching q.
+func (q *Query) FilterOps(ops []*v1.Operation) []*v1.Operation {
+	var matched []*v1.Operation
+	for _, op := range ops {
+		if q.Match(op) {
+			matched = append(matched, op)
+		}
+	}
+	return matched
+}
+
+// FilterEvents returns an iterator yielding only OpEvents containing operations
+// matching q, with each event's Ops narrowed to the matching subset.
+func (q Query) FilterEvents(seq iter.Seq[OpEvent]) iter.Seq[OpEvent] {
+	return func(yield func(OpEvent) bool) {
+		for ev := range seq {
+			matched := q.FilterOps(ev.Ops)
+			if len(matched) == 0 {
+				continue
+			}
+			if !yield(OpEvent{Ops: matched, Event: ev.Event}) {
+				return
+			}
+		}
+	}
 }

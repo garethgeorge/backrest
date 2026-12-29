@@ -129,4 +129,51 @@ func TestOpLogSubscriptions(t *testing.T) {
 			t.Fatalf("event[1] = (%v, %d ops), want (UPDATED, 1)", events[1].Event, len(events[1].Ops))
 		}
 	})
+
+	t.Run("Query.FilterEvents composes with sub.Events() to filter batches and supports early break", func(t *testing.T) {
+		t.Parallel()
+		log, err := oplog.NewOpLog(memstore.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sub1 := log.Subscribe()
+		sub2 := log.Subscribe()
+
+		opA1 := makeTestOp("repo1", "planA")
+		opB1 := makeTestOp("repo1", "planB")
+		opA2 := makeTestOp("repo1", "planA")
+		if err := log.Add(opB1); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Add(opA1, makeTestOp("repo1", "planB")); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Add(opA2); err != nil {
+			t.Fatal(err)
+		}
+		log.Unsubscribe(sub1)
+		log.Unsubscribe(sub2)
+
+		var gotIDs []int64
+		for ev := range (oplog.Query{}).SetPlanID("planA").FilterEvents(sub1.Events()) {
+			for _, op := range ev.Ops {
+				gotIDs = append(gotIDs, op.Id)
+			}
+		}
+		if len(gotIDs) != 2 || gotIDs[0] != opA1.Id || gotIDs[1] != opA2.Id {
+			t.Fatalf("FilterEvents(planA) IDs = %v, want [%d %d]", gotIDs, opA1.Id, opA2.Id)
+		}
+
+		var earlyIDs []int64
+		for ev := range (oplog.Query{}).SetOpIDs([]int64{opA1.Id, opA2.Id}).FilterEvents(sub2.Events()) {
+			for _, op := range ev.Ops {
+				earlyIDs = append(earlyIDs, op.Id)
+			}
+			break
+		}
+		if len(earlyIDs) != 1 || earlyIDs[0] != opA1.Id {
+			t.Fatalf("FilterEvents(OpIDs, early break) IDs = %v, want [%d]", earlyIDs, opA1.Id)
+		}
+	})
 }
