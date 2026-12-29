@@ -15,6 +15,9 @@ on:
       - "*.md"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-nix:
     runs-on: ubuntu-latest
@@ -227,25 +230,41 @@ jobs:
         if: steps.cache-restic.outputs.cache-hit != 'true'
         shell: powershell
         run: |
-           $tag = $env:RESTIC_VERSION
-           $url = "https://github.com/restic/restic/releases/download/v$tag/restic_${tag}_windows_amd64.zip"
-           $output = "restic.zip"
-           $dest = "restic-bin"
-           
-           New-Item -ItemType Directory -Force -Path $dest
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RESTIC_VERSION
+          $fileName = "restic_${tag}_windows_amd64.zip"
+          $url = "https://github.com/restic/restic/releases/download/v$tag/$fileName"
+          $sumsUrl = "https://github.com/restic/restic/releases/download/v$tag/SHA256SUMS"
+          $dest = "restic-bin"
 
-           Write-Host "Downloading $url..."
-           Invoke-WebRequest -Uri $url -OutFile $output
-           Expand-Archive $output -DestinationPath temp_extract -Force
-           
-           $extracted = Get-ChildItem -Recurse -Path temp_extract -Filter "restic*.exe" | Select-Object -First 1
-           if ($extracted) {
-               Move-Item $extracted.FullName -Destination "$dest\restic.exe" -Force
-           } else {
-               Write-Error "Could not find restic.exe"
-           }
-           Remove-Item -Recurse -Force temp_extract
-           Remove-Item -Force $output
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+
+          Write-Host "Downloading $sumsUrl..."
+          Invoke-WebRequest -Uri $sumsUrl -OutFile "SHA256SUMS"
+          $escapedFile = [regex]::Escape($fileName)
+          $pattern = '^([0-9a-fA-F]{64})\s+\*?' + $escapedFile + '$'
+          $matchLine = Get-Content "SHA256SUMS" | Where-Object { $_ -match $pattern } | Select-Object -First 1
+          if (-not $matchLine) {
+            throw "Could not find SHA256SUMS entry for $fileName"
+          }
+          $expectedHash = ($matchLine -split '\s+')[0].ToLowerInvariant()
+
+          Write-Host "Downloading $url..."
+          Invoke-WebRequest -Uri $url -OutFile $fileName
+          $actualHash = (Get-FileHash -Path $fileName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA256 mismatch for ${fileName}: expected $expectedHash, got $actualHash"
+          }
+
+          Expand-Archive $fileName -DestinationPath temp_extract -Force
+
+          $extracted = Get-ChildItem -Recurse -Path temp_extract -Filter "restic*.exe" | Select-Object -First 1
+          if (-not $extracted) {
+            throw "Could not find restic.exe"
+          }
+          Move-Item $extracted.FullName -Destination "$dest\restic.exe" -Force
+          Remove-Item -Recurse -Force temp_extract
+          Remove-Item -Force $fileName, "SHA256SUMS"
 
       - name: Add restic to PATH
         run: echo "$PWD\restic-bin" >> $env:GITHUB_PATH

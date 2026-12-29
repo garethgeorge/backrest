@@ -317,7 +317,36 @@ let
           settings.auth.disabled = true;
         };
       }
+    )
+    && assertHasFailure "rclone-normalized-duplicate-key" (
+      evalNixOS {
+        services.backrest = {
+          enable = true;
+          settings = {
+            auth.disabled = true;
+            repos.r = {
+              rclone = {
+                remote = "b2";
+                config.hard_delete = true;
+                configFiles."hard-delete" = "/run/secrets/hd";
+              };
+              passwordFile = "/run/secrets/pw";
+            };
+          };
+        };
+      }
     );
+
+  customDataDirEval = assertAllPass "custom-datadir" (
+    evalNixOS {
+      services.backrest = {
+        enable = true;
+        dataDir = "/srv/my backups/100%backrest";
+        validateConfig = false;
+        settings.auth.disabled = true;
+      };
+    }
+  );
 
   minimalJson = minimalEval.config.environment.etc."backrest/config.json".source;
   syncAutoJson = syncAutoIdentityEval.config.environment.etc."backrest/config.json".source;
@@ -359,6 +388,9 @@ assert lib.elem pkgs.rclone fullServicePath;
 assert lib.elem fullEval.config.programs.ssh.package fullServicePath;
 assert fullFirewallPorts == [ 9899 ];
 assert builtins.length fullServiceCreds >= 11;
+assert lib.elem
+  ''d "/srv/my backups/100%%backrest" 0700 backrest backrest -''
+  customDataDirEval.config.systemd.tmpfiles.rules;
 {
   nixos-module =
     pkgs.runCommand "backrest-nixos-module-check"
