@@ -829,6 +829,7 @@
   "containers_mount_rule_exclude": "Exclude",
   "containers_mount_rule_auto_included_tooltip": "Included automatically by Auto-sync (recommended persistent mount).",
   "containers_mount_rule_auto_skipped_tooltip": "Skipped automatically by Auto-sync ({reason}).",
+  "containers_mount_rule_auto_skipped_not_recommended": "not recommended",
   "containers_mount_rule_auto_needs_mount_tooltip": "Selected by Auto-sync if readable, but currently needs mount access (will warn on backup unless excluded).",
   "containers_mount_rule_include_tooltip": "Always include this mount in backups.",
   "containers_mount_rule_exclude_tooltip": "Always exclude this mount from backups and suppress skipped-mount warnings.",
