@@ -258,19 +258,8 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 	}
 
 	// Track any STATUS_PENDING op inserted after shutdown begins.
-	var addedPendingAfterCancel atomic.Int32
-	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-		if event != oplog.OPERATION_ADDED {
-			return
-		}
-		for _, op := range ops {
-			if op.Status == v1.OperationStatus_STATUS_PENDING {
-				addedPendingAfterCancel.Add(1)
-			}
-		}
-	})
-	opLog.Subscribe(oplog.SelectAll, &sub)
-	defer func() { _ = opLog.Unsubscribe(&sub) }()
+	sub := opLog.Subscribe()
+	defer opLog.Unsubscribe(sub)
 
 	// Cancel RunLoop context while the managed task is actively running, then let it finish.
 	cancel()
@@ -282,8 +271,19 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		t.Fatal("timed out waiting for RunLoop shutdown")
 	}
 
-	if got := addedPendingAfterCancel.Load(); got != 0 {
-		t.Fatalf("expected 0 STATUS_PENDING ops added during shutdown, got %d", got)
+	var addedPendingAfterCancel int
+	for _, ev := range sub.Drain() {
+		if ev.Event != oplog.OPERATION_ADDED {
+			continue
+		}
+		for _, op := range ev.Ops {
+			if op.Status == v1.OperationStatus_STATUS_PENDING {
+				addedPendingAfterCancel++
+			}
+		}
+	}
+	if addedPendingAfterCancel != 0 {
+		t.Fatalf("expected 0 STATUS_PENDING ops added during shutdown, got %d", addedPendingAfterCancel)
 	}
 }
 
@@ -978,6 +978,53 @@ func TestScheduledEntryLess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpLogSubscriberReenteringOrchestratorDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1},
+	})
+
+	sub := opLog.Subscribe()
+	var sawRepo atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range sub.Events() {
+			if r, err := orch.GetRepo(repo1.Id); err == nil && r.Id == repo1.Id {
+				sawRepo.Store(true)
+			}
+			_ = orch.RuntimeState()
+		}
+	}()
+
+	// ScheduleTask holds o.mu across OpLog.Add; the subscriber goroutine
+	// re-enters Orchestrator (acquiring o.mu) and must not deadlock.
+	opID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "reentry test", TaskRepo: repo1, TaskPlanID: plan1.Id},
+		RunAt:    time.Now().Add(time.Hour),
+		ProtoOp:  &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive)
+	if err != nil || opID == 0 {
+		t.Fatalf("ScheduleTask: id=%d err=%v", opID, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !sawRepo.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for OpLog subscriber to re-enter Orchestrator")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	opLog.Unsubscribe(sub)
+	<-done
 }
 
 func TestRunLoopDeclinedRetryWrapsCallbackErrorAsCancelled(t *testing.T) {

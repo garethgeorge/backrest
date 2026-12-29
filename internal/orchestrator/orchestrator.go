@@ -54,9 +54,9 @@ type activeOp struct {
 // task scheduling (scheduler.go), and task execution (executor.go).
 type Orchestrator struct {
 	// mu protects all mutable orchestrator state below. It may be held across
-	// ConfigManager.Get, OpLog operations, and metric series sync, but is never
-	// held across RunTask execution, queue.Dequeue waits, or
-	// OnRuntimeStateChange notifications.
+	// ConfigManager.Get, OpLog writes (whose subscriber notifications are
+	// dispatched asynchronously), and metric series sync, but is never held
+	// across RunTask execution, queue.Dequeue waits, or external callbacks.
 	mu                sync.Mutex
 	config            *v1.Config
 	repoOrchestrators map[string]*repo.RepoOrchestrator

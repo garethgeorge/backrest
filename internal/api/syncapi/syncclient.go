@@ -417,7 +417,7 @@ type syncSessionHandlerClient struct {
 	canForwardReposSet map[string]struct{}
 	canForwardPlansSet map[string]struct{}
 
-	oplogSubscription *oplog.Subscription // set while subscribed; unsubscribed in OnConnectionDisconnected.
+	oplogSubscription *oplog.OpSubscription // set while subscribed; unsubscribed in OnConnectionDisconnected.
 
 	// manifestMu prevents sendManifest flow from racing with operations forwarded from the server, sendManifest deletes missing operations so we'd miss any operations created while a flow is in progress.
 	manifestMu sync.Mutex
@@ -569,61 +569,62 @@ func (c *syncSessionHandlerClient) OnConnectionEstablished(ctx context.Context, 
 	}
 
 	// Subscribe to oplog updates and forward relevant operations to the peer.
-	oplogSubscription := func(ops []*v1.Operation, event oplog.OperationEvent) {
-		var opsToForward []*v1.Operation
-		for _, op := range ops {
-			if c.canForwardOperation(op) {
-				opsToForward = append(opsToForward, op)
+	sub := c.oplog.Subscribe()
+	c.oplogSubscription = sub
+	go func() {
+		for ev := range sub.Events() {
+			var opsToForward []*v1.Operation
+			for _, op := range ev.Ops {
+				if c.canForwardOperation(op) {
+					opsToForward = append(opsToForward, op)
+				}
 			}
-		}
+			if len(opsToForward) == 0 {
+				continue
+			}
 
-		if len(opsToForward) == 0 {
-			return
-		}
+			var eventProto *v1.OperationEvent
+			switch ev.Event {
+			case oplog.OPERATION_ADDED:
+				eventProto = &v1.OperationEvent{
+					Event: &v1.OperationEvent_CreatedOperations{
+						CreatedOperations: &v1.OperationList{Operations: opsToForward},
+					},
+				}
+			case oplog.OPERATION_UPDATED:
+				eventProto = &v1.OperationEvent{
+					Event: &v1.OperationEvent_UpdatedOperations{
+						UpdatedOperations: &v1.OperationList{Operations: opsToForward},
+					},
+				}
+			case oplog.OPERATION_DELETED:
+				ids := make([]int64, len(opsToForward))
+				for i, op := range opsToForward {
+					ids[i] = op.GetId()
+				}
+				eventProto = &v1.OperationEvent{
+					Event: &v1.OperationEvent_DeletedOperations{
+						DeletedOperations: &types.Int64List{Values: ids},
+					},
+				}
+			default:
+				stream.SendErrorAndTerminate(fmt.Errorf("unknown oplog event type: %v", ev.Event))
+				return
+			}
 
-		var eventProto *v1.OperationEvent
-		switch event {
-		case oplog.OPERATION_ADDED:
-			eventProto = &v1.OperationEvent{
-				Event: &v1.OperationEvent_CreatedOperations{
-					CreatedOperations: &v1.OperationList{Operations: opsToForward},
+			// Hold manifestMu so this event cannot slot in between a concurrent
+			// sendManifest's oplog query and the manifest's own Send; see manifestMu.
+			c.manifestMu.Lock()
+			stream.Send(&v1sync.SyncStreamItem{
+				Action: &v1sync.SyncStreamItem_ReceiveOperations{
+					ReceiveOperations: &v1sync.SyncStreamItem_SyncActionReceiveOperations{
+						Event: eventProto,
+					},
 				},
-			}
-		case oplog.OPERATION_UPDATED:
-			eventProto = &v1.OperationEvent{
-				Event: &v1.OperationEvent_UpdatedOperations{
-					UpdatedOperations: &v1.OperationList{Operations: opsToForward},
-				},
-			}
-		case oplog.OPERATION_DELETED:
-			ids := make([]int64, len(opsToForward))
-			for i, op := range opsToForward {
-				ids[i] = op.GetId()
-			}
-			eventProto = &v1.OperationEvent{
-				Event: &v1.OperationEvent_DeletedOperations{
-					DeletedOperations: &types.Int64List{Values: ids},
-				},
-			}
-		default:
-			stream.SendErrorAndTerminate(fmt.Errorf("unknown oplog event type: %v", event))
-			return
+			})
+			c.manifestMu.Unlock()
 		}
-
-		// Hold manifestMu so this event cannot slot in between a concurrent
-		// sendManifest's oplog query and the manifest's own Send; see manifestMu.
-		c.manifestMu.Lock()
-		defer c.manifestMu.Unlock()
-		stream.Send(&v1sync.SyncStreamItem{
-			Action: &v1sync.SyncStreamItem_ReceiveOperations{
-				ReceiveOperations: &v1sync.SyncStreamItem_SyncActionReceiveOperations{
-					Event: eventProto,
-				},
-			},
-		})
-	}
-	c.oplogSubscription = &oplogSubscription
-	c.oplog.Subscribe(oplog.Query{}, c.oplogSubscription)
+	}()
 
 	// Send initial operation manifest to the server for reconciliation.
 	opCount, err := c.sendManifest(stream)
