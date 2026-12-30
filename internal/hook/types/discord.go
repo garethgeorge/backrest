@@ -9,7 +9,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -21,7 +20,7 @@ func (discordHandler) Name() string {
 }
 
 func (discordHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionDiscord")
+	return notificationDescriptor("actionDiscord")
 }
 
 func (discordHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {

@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/nicholas-fedor/shoutrrr"
 	shoutrrrtypes "github.com/nicholas-fedor/shoutrrr/pkg/types"
@@ -28,7 +27,7 @@ func (shoutrrrHandler) Name() string {
 }
 
 func (shoutrrrHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionShoutrrr")
+	return notificationDescriptor("actionShoutrrr")
 }
 
 func (s shoutrrrHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {

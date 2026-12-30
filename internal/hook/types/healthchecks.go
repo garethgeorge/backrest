@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
@@ -24,7 +25,13 @@ func (healthchecksHandler) Name() string {
 }
 
 func (healthchecksHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionHealthchecks")
+	return &v1.HookTypeDescriptor{
+		ActionName:       "actionHealthchecks",
+		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+		AllowedScopes:    slices.Clone(spec.ConcreteScopes),
+		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
+		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+	}
 }
 
 func buildHealthchecksPingURL(baseURL string, edge v1.Hook_Edge) (string, error) {

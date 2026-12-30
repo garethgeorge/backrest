@@ -9,7 +9,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -21,7 +20,7 @@ func (telegramHandler) Name() string {
 }
 
 func (telegramHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionTelegram")
+	return notificationDescriptor("actionTelegram")
 }
 
 func (telegramHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {

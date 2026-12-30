@@ -9,9 +9,10 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
-// Descriptor returns nil on Windows so BackrestUI.GetCapabilities hides
-// actionBackgroundCommand (BACKREST_READY_FD requires Unix pipe inheritance).
-func (backgroundCommandHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
+// Supported returns false on Windows so BackrestUI.GetCapabilities omits
+// actionBackgroundCommand (BACKREST_READY_FD requires Unix pipe inheritance)
+// while keeping Descriptor available for config validation.
+func (backgroundCommandHandler) Supported() bool { return false }
 
 func (backgroundCommandHandler) KeepOpOpenUntilExit() bool { return false }
 

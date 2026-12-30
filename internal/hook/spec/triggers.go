@@ -179,3 +179,41 @@ func TaskTypeScope(taskType string) (scope v1.Hook_Scope, hasFlow bool, hasTask 
 		return v1.Hook_SCOPE_UNSPECIFIED, false, false
 	}
 }
+
+var hookActionOneof = (&v1.Hook{}).ProtoReflect().Descriptor().Oneofs().ByName("action")
+
+// ActionJSONName returns the protojson oneof field name for h.Action, or "" if unset.
+func ActionJSONName(h *v1.Hook) string {
+	if h == nil {
+		return ""
+	}
+	if fd := h.ProtoReflect().WhichOneof(hookActionOneof); fd != nil {
+		return fd.JSONName()
+	}
+	return ""
+}
+
+var healthchecksEdges = []v1.Hook_Edge{
+	v1.Hook_EDGE_ENTER,
+	v1.Hook_EDGE_EXIT_SUCCESS,
+	v1.Hook_EDGE_EXIT_WARNING,
+	v1.Hook_EDGE_EXIT_SKIPPED,
+	v1.Hook_EDGE_EXIT_ERROR,
+	v1.Hook_EDGE_EXIT,
+}
+
+// EffectiveEdges returns the active edges for trigger on h, expanding bracketed
+// Healthchecks triggers to all lifecycle edges (not actionCommand, where omitted
+// edges denote paired enter/exit bracket mode).
+func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
+	if trigger == nil {
+		return nil
+	}
+	if len(trigger.Edges) > 0 {
+		return trigger.Edges
+	}
+	if h.GetActionHealthchecks() != nil {
+		return slices.Clone(healthchecksEdges)
+	}
+	return nil
+}

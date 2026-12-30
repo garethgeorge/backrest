@@ -84,7 +84,48 @@ func TestTaskTypeScopeAllKnownTypes(t *testing.T) {
 	}
 }
 
+func testDescriptorLookup(h *v1.Hook) *v1.HookTypeDescriptor {
+	switch ActionJSONName(h) {
+	case "actionDockerLifecycle":
+		return &v1.HookTypeDescriptor{
+			ActionName:    "actionDockerLifecycle",
+			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+			AllowedScopes: []v1.Hook_Scope{v1.Hook_SCOPE_TASK_BACKUP, v1.Hook_SCOPE_FLOW, v1.Hook_SCOPE_TASK_RESTORE},
+		}
+	case "actionCommand":
+		return &v1.HookTypeDescriptor{
+			ActionName:    "actionCommand",
+			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
+			AllowedScopes: AllScopes,
+		}
+	case "actionBackgroundCommand":
+		return &v1.HookTypeDescriptor{
+			ActionName:    "actionBackgroundCommand",
+			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+			AllowedScopes: ConcreteScopes,
+		}
+	case "actionDiscord":
+		return &v1.HookTypeDescriptor{
+			ActionName:    "actionDiscord",
+			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
+			AllowedScopes: AllScopes,
+		}
+	case "actionHealthchecks":
+		return &v1.HookTypeDescriptor{
+			ActionName:    "actionHealthchecks",
+			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+			AllowedScopes: ConcreteScopes,
+		}
+	default:
+		return nil
+	}
+}
+
 func TestValidateHook(t *testing.T) {
+	prevLookup, prevValidate := currentHandlerHooks()
+	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevValidate) })
+	RegisterHandlerHooks(testDescriptorLookup, nil)
+
 	tests := []struct {
 		name    string
 		hook    *v1.Hook
@@ -105,6 +146,14 @@ func TestValidateHook(t *testing.T) {
 				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 				Action:     &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
 			},
+		},
+		{
+			name: "proto-only webhook rejects bracket trigger",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
+			},
+			wantErr: true,
 		},
 		{
 			name: "both conditions and triggers rejected",
@@ -345,12 +394,12 @@ func TestValidateHook(t *testing.T) {
 }
 
 func TestValidateHookDelegatesToActionValidator(t *testing.T) {
-	prev := currentActionValidator()
-	t.Cleanup(func() { RegisterActionValidator(prev) })
+	prevLookup, prevValidate := currentHandlerHooks()
+	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevValidate) })
 
 	called := 0
 	var retErr error
-	RegisterActionValidator(func(*v1.Hook) error {
+	RegisterHandlerHooks(testDescriptorLookup, func(*v1.Hook) error {
 		called++
 		return retErr
 	})
@@ -414,7 +463,7 @@ func TestEffectiveEdges(t *testing.T) {
 	}
 }
 
-func TestActionJSONNameAndBuiltinDescriptorsMatchProto(t *testing.T) {
+func TestActionJSONName(t *testing.T) {
 	if got := ActionJSONName(nil); got != "" {
 		t.Fatalf("ActionJSONName(nil) = %q, want empty", got)
 	}
@@ -433,17 +482,6 @@ func TestActionJSONNameAndBuiltinDescriptorsMatchProto(t *testing.T) {
 	for _, tc := range cases {
 		if got := ActionJSONName(tc.hook); got != tc.want {
 			t.Errorf("ActionJSONName() = %q, want %q", got, tc.want)
-		}
-	}
-
-	validJSONNames := make(map[string]bool)
-	fields := hookActionOneof.Fields()
-	for i := 0; i < fields.Len(); i++ {
-		validJSONNames[fields.Get(i).JSONName()] = true
-	}
-	for _, d := range BuiltinDescriptors() {
-		if !validJSONNames[d.ActionName] {
-			t.Errorf("BuiltinDescriptors() entry %q does not match any Hook.action oneof field JSONName", d.ActionName)
 		}
 	}
 }

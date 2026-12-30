@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
@@ -83,6 +84,25 @@ type statefulAdapter[S any] struct {
 func (a *statefulAdapter[S]) Name() string                       { return a.h.Name() }
 func (a *statefulAdapter[S]) ActionType() reflect.Type           { return a.h.ActionType() }
 func (a *statefulAdapter[S]) Descriptor() *v1.HookTypeDescriptor { return a.h.Descriptor() }
+func (a *statefulAdapter[S]) Supported() bool                    { return isHandlerSupported(a.h) }
+
+func isHandlerSupported(h any) bool {
+	if s, ok := h.(interface{ Supported() bool }); ok {
+		return s.Supported()
+	}
+	return true
+}
+
+func notificationDescriptor(actionName string) *v1.HookTypeDescriptor {
+	return &v1.HookTypeDescriptor{
+		ActionName:       actionName,
+		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
+		AllowedScopes:    slices.Clone(spec.AllScopes),
+		DefaultRepoScope: v1.Hook_SCOPE_TASK,
+		DefaultPlanScope: v1.Hook_SCOPE_TASK,
+		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR},
+	}
+}
 
 func (a *statefulAdapter[S]) KeepOpOpenUntilExit() bool {
 	if live, ok := a.h.(interface{ KeepOpOpenUntilExit() bool }); ok {
@@ -127,7 +147,7 @@ var defaultRegistry = &HandlerRegistry{
 }
 
 func init() {
-	spec.RegisterActionValidator(DefaultRegistry().ValidateHook)
+	spec.RegisterHandlerHooks(DefaultRegistry().DescriptorForHook, DefaultRegistry().ValidateHook)
 }
 
 func DefaultRegistry() *HandlerRegistry {
@@ -211,39 +231,57 @@ func (r *HandlerRegistry) ValidateHook(hook *v1.Hook) error {
 	return nil
 }
 
-// Descriptors returns cloned HookTypeDescriptor entries for all registered handlers
-// that advertise one, ordered to match spec.BuiltinDescriptors(), with any extra
-// handlers sorted deterministically by ActionName.
+// DescriptorForHook returns a cloned HookTypeDescriptor for hook.Action, or nil
+// when no handler is registered or it does not advertise a descriptor.
+// It ignores Supported() so config validation enforces trigger/scope rules on
+// all platforms (e.g. actionBackgroundCommand on Windows).
+func (r *HandlerRegistry) DescriptorForHook(hook *v1.Hook) *v1.HookTypeDescriptor {
+	if hook == nil || hook.Action == nil {
+		return nil
+	}
+	at := reflect.TypeOf(hook.Action)
+	if h, ok := r.actionHandlers[at]; ok {
+		if d := h.Descriptor(); d != nil {
+			return proto.Clone(d).(*v1.HookTypeDescriptor)
+		}
+		return nil
+	}
+	if h, ok := r.scopedHandlers[at]; ok {
+		if d := h.Descriptor(); d != nil {
+			return proto.Clone(d).(*v1.HookTypeDescriptor)
+		}
+	}
+	return nil
+}
+
+// Descriptors returns cloned HookTypeDescriptor entries for all supported
+// registered handlers that advertise one, sorted deterministically by ActionName.
 func (r *HandlerRegistry) Descriptors() []*v1.HookTypeDescriptor {
 	present := make(map[string]*v1.HookTypeDescriptor, len(r.actionHandlers)+len(r.scopedHandlers))
 	for _, h := range r.actionHandlers {
+		if !isHandlerSupported(h) {
+			continue
+		}
 		if d := h.Descriptor(); d != nil {
 			present[d.ActionName] = proto.Clone(d).(*v1.HookTypeDescriptor)
 		}
 	}
 	for _, h := range r.scopedHandlers {
+		if !isHandlerSupported(h) {
+			continue
+		}
 		if d := h.Descriptor(); d != nil {
 			present[d.ActionName] = proto.Clone(d).(*v1.HookTypeDescriptor)
 		}
 	}
 
-	var out []*v1.HookTypeDescriptor
-	for _, builtin := range spec.BuiltinDescriptors() {
-		if d, ok := present[builtin.ActionName]; ok {
-			out = append(out, d)
-			delete(present, builtin.ActionName)
-		}
+	out := make([]*v1.HookTypeDescriptor, 0, len(present))
+	for _, d := range present {
+		out = append(out, d)
 	}
-	if len(present) > 0 {
-		extras := make([]string, 0, len(present))
-		for name := range present {
-			extras = append(extras, name)
-		}
-		slices.Sort(extras)
-		for _, name := range extras {
-			out = append(out, present[name])
-		}
-	}
+	slices.SortFunc(out, func(a, b *v1.HookTypeDescriptor) int {
+		return strings.Compare(a.ActionName, b.ActionName)
+	})
 	return out
 }
 

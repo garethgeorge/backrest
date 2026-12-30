@@ -13,7 +13,6 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/docker"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
@@ -354,7 +353,17 @@ func NewDockerLifecycleHandler(client *docker.Client) StatefulHandler[dockerLife
 func (h *dockerLifecycleHandler) Name() string             { return "docker_lifecycle" }
 func (h *dockerLifecycleHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionDockerLifecycle{}) }
 func (h *dockerLifecycleHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionDockerLifecycle")
+	return &v1.HookTypeDescriptor{
+		ActionName:  "actionDockerLifecycle",
+		TriggerMode: v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+		AllowedScopes: []v1.Hook_Scope{
+			v1.Hook_SCOPE_TASK_BACKUP,
+			v1.Hook_SCOPE_FLOW,
+			v1.Hook_SCOPE_TASK_RESTORE,
+		},
+		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
+		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+	}
 }
 
 var _ Validator = (*dockerLifecycleHandler)(nil)

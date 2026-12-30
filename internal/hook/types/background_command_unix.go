@@ -17,7 +17,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 )
 
@@ -135,10 +134,6 @@ func (s *backgroundCommandState) stopAndDrain(ctx context.Context, stopTimeout t
 		ctxErr = groupCtxErr
 	}
 	return waitErr, forcedKill, ctxErr
-}
-
-func (backgroundCommandHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionBackgroundCommand")
 }
 
 func (backgroundCommandHandler) KeepOpOpenUntilExit() bool { return true }

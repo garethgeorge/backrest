@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -14,25 +15,53 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestDefaultRegistryDescriptorsMatchSpec(t *testing.T) {
+func TestDefaultRegistryDescriptors(t *testing.T) {
 	got := DefaultRegistry().Descriptors()
-	want := spec.BuiltinDescriptors()
+	wantNames := []string{
+		"actionBackgroundCommand",
+		"actionCommand",
+		"actionDiscord",
+		"actionDockerLifecycle",
+		"actionGotify",
+		"actionHealthchecks",
+		"actionShoutrrr",
+		"actionSlack",
+		"actionTelegram",
+	}
 	if runtime.GOOS == "windows" {
-		filtered := want[:0]
-		for _, d := range want {
-			if d.ActionName != "actionBackgroundCommand" {
-				filtered = append(filtered, d)
-			}
-		}
-		want = filtered
+		wantNames = slices.DeleteFunc(wantNames, func(name string) bool {
+			return name == "actionBackgroundCommand"
+		})
 	}
-	if len(got) != len(want) {
-		t.Fatalf("Descriptors() len = %d, want %d", len(got), len(want))
+
+	gotNames := make([]string, len(got))
+	for i, d := range got {
+		gotNames[i] = d.ActionName
 	}
-	for i := range want {
-		if !proto.Equal(got[i], want[i]) {
-			t.Errorf("Descriptors()[%d] = %v, want %v", i, got[i], want[i])
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("Descriptors() names = %v, want %v", gotNames, wantNames)
+	}
+
+	validJSONNames := make(map[string]bool)
+	fields := (&v1.Hook{}).ProtoReflect().Descriptor().Oneofs().ByName("action").Fields()
+	for i := 0; i < fields.Len(); i++ {
+		validJSONNames[fields.Get(i).JSONName()] = true
+	}
+	for _, d := range got {
+		if !validJSONNames[d.ActionName] {
+			t.Errorf("Descriptors() entry %q does not match any Hook.action oneof field JSONName", d.ActionName)
 		}
+	}
+
+	// DescriptorForHook ignores Supported() so Windows still validates actionBackgroundCommand configs.
+	bgHook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
+	bgDesc := DefaultRegistry().DescriptorForHook(bgHook)
+	if bgDesc == nil || bgDesc.TriggerMode != v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
+		t.Fatalf("DescriptorForHook(backgroundCommand) = %v, want TRIGGER_MODE_BRACKET", bgDesc)
+	}
+	bgDesc.ActionName = "mutated"
+	if again := DefaultRegistry().DescriptorForHook(bgHook); again == nil || again.ActionName != "actionBackgroundCommand" {
+		t.Fatalf("DescriptorForHook did not defensively clone descriptor: %v", again)
 	}
 }
 
@@ -132,14 +161,20 @@ func TestRegistryNilHookAndCrossMapAndExtraDescriptorOrder(t *testing.T) {
 		desc:       &v1.HookTypeDescriptor{ActionName: "alphaAction"},
 	})
 	descs := r.Descriptors()
-	n := len(descs)
-	if n < 2 || descs[n-2].ActionName != "alphaAction" || descs[n-1].ActionName != "zetaAction" {
-		t.Fatalf("expected sorted trailing descriptors [alphaAction, zetaAction], got %v", descs[max(0, n-2):])
+	if !slices.IsSortedFunc(descs, func(a, b *v1.HookTypeDescriptor) int {
+		return strings.Compare(a.ActionName, b.ActionName)
+	}) {
+		t.Fatalf("Descriptors() not sorted by ActionName: %v", descs)
+	}
+	alphaIdx := slices.IndexFunc(descs, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "alphaAction" })
+	zetaIdx := slices.IndexFunc(descs, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" })
+	if alphaIdx < 0 || zetaIdx < 0 {
+		t.Fatalf("expected custom descriptors alphaAction and zetaAction in %v", descs)
 	}
 	// Mutating returned descriptor must not affect registry.
-	descs[n-1].ActionName = "mutated"
+	descs[zetaIdx].ActionName = "mutated"
 	descs2 := r.Descriptors()
-	if descs2[len(descs2)-1].ActionName != "zetaAction" {
+	if !slices.ContainsFunc(descs2, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" }) {
 		t.Fatal("Descriptors() did not defensively clone custom descriptor")
 	}
 }
@@ -220,5 +255,92 @@ func TestValidateHookActionRules(t *testing.T) {
 	})
 	if err := r.ValidateHook(&v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{}}}); !errors.Is(err, sentinel) {
 		t.Fatalf("custom ValidateHook() err = %v, want %v", err, sentinel)
+	}
+}
+
+func TestValidateHookWithBuiltinHandlers(t *testing.T) {
+	tests := []struct {
+		name    string
+		hook    *v1.Hook
+		wantErr bool
+	}{
+		{
+			name: "docker lifecycle valid bracket",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
+			},
+		},
+		{
+			name: "docker lifecycle rejects explicit edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "command rejects SCOPE_TASK in bracket mode",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects explicit edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "discord notification requires explicit edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: "https://discord.com"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "healthchecks rejects legacy conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action:     &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "legacy webhook allowed with conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+				Action:     &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
+			},
+		},
+		{
+			name: "legacy webhook rejects bracket trigger",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "legacy actionDocker rejected",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := spec.ValidateHook(tc.hook); (err != nil) != tc.wantErr {
+				t.Fatalf("spec.ValidateHook() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }

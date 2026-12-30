@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -23,7 +22,7 @@ func (gotifyHandler) Name() string {
 }
 
 func (gotifyHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionGotify")
+	return notificationDescriptor("actionGotify")
 }
 
 func (gotifyHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {

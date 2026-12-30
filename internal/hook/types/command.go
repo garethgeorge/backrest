@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,7 +43,14 @@ func (h commandHandler) targetOS() string {
 }
 
 func (commandHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionCommand")
+	return &v1.HookTypeDescriptor{
+		ActionName:       "actionCommand",
+		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
+		AllowedScopes:    slices.Clone(spec.AllScopes),
+		DefaultRepoScope: v1.Hook_SCOPE_TASK_BACKUP,
+		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_ENTER},
+	}
 }
 
 var _ Validator = commandHandler{}
