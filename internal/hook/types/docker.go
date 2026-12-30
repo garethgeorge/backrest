@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -119,7 +121,10 @@ func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interfa
 	}
 
 	client := h.getClient()
-	targets := resolveDockerHookTargets(d, plan)
+	targets, resolveErr := resolveDockerHookTargets(ctx, client, d, plan)
+	if resolveErr != nil {
+		return resolveErr
+	}
 
 	switch d.Action {
 	case v1.Hook_Docker_ACTION_STOP:
@@ -147,17 +152,56 @@ func extractPlanFromVars(vars interface{}) *v1.Plan {
 	return nil
 }
 
-func resolveDockerHookTargets(d *v1.Hook_Docker, plan *v1.Plan) []string {
+// resolveDockerHookTargets returns the normalized, de-duplicated, exclusion-filtered
+// container list for a hook execution.
+//
+// Targeting modes, in precedence order:
+//   - all_running: every container running on the host at execution time (opt-in host-wide scope).
+//   - explicit containers: the hook's own list.
+//   - otherwise: containers configured on the plan.
+//
+// Exclusions (container-name or compose-project globs) are applied after targets are
+// resolved, so excluded containers are never touched and are therefore never recorded in
+// flow state; only_restore_affected leaves them untouched.
+func resolveDockerHookTargets(ctx context.Context, client *docker.Client, d *v1.Hook_Docker, plan *v1.Plan) ([]string, error) {
+	exclude := d.GetExclude()
+
+	// A container listing is needed to enumerate host-wide targets and to learn compose
+	// project labels for exclusion matching.
+	var host []docker.ContainerSummary
+	if d.GetAllRunning() || len(exclude) > 0 {
+		summaries, err := client.ListContainers(ctx, true)
+		if err != nil {
+			return nil, fmt.Errorf("list containers for docker hook: %w", err)
+		}
+		host = summaries
+	}
+
+	projectByName := make(map[string]string, len(host))
+	for _, s := range host {
+		if name := docker.NormalizeContainerName(containerSummaryName(s)); name != "" {
+			projectByName[name] = s.Labels["com.docker.compose.project"]
+		}
+	}
+
 	var raw []string
-	if len(d.GetContainers()) > 0 {
+	switch {
+	case d.GetAllRunning():
+		for _, s := range host {
+			if name := docker.NormalizeContainerName(containerSummaryName(s)); name != "" && s.State == "running" {
+				raw = append(raw, name)
+			}
+		}
+	case len(d.GetContainers()) > 0:
 		raw = d.GetContainers()
-	} else {
+	default:
 		for _, target := range plan.GetDocker().GetContainers() {
 			if target != nil {
 				raw = append(raw, target.ContainerName)
 			}
 		}
 	}
+
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, entry := range raw {
@@ -165,12 +209,44 @@ func resolveDockerHookTargets(d *v1.Hook_Docker, plan *v1.Plan) []string {
 		if name == "" {
 			continue
 		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			out = append(out, name)
+		if matchesDockerHookExclusion(exclude, name, projectByName[name]) {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func containerSummaryName(s docker.ContainerSummary) string {
+	if len(s.Names) > 0 {
+		return s.Names[0]
+	}
+	return ""
+}
+
+// matchesDockerHookExclusion reports whether a container matches any exclusion pattern,
+// matching either the container name or its compose project name using path.Match glob
+// semantics (e.g. "immich*", "pg", "stack-?"). Empty patterns never match.
+func matchesDockerHookExclusion(patterns []string, name, composeProject string) bool {
+	for _, raw := range patterns {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if ok, err := path.Match(p, name); err == nil && ok {
+			return true
+		}
+		if composeProject != "" {
+			if ok, err := path.Match(p, composeProject); err == nil && ok {
+				return true
+			}
 		}
 	}
-	return out
+	return false
 }
 
 func (h *dockerHandler) recordBatch(key dockerFlowKey, stopped bool, refs []string) {
