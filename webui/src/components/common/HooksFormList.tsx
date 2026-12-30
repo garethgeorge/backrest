@@ -52,7 +52,6 @@ import { useCapabilities } from "../../app/provider";
 import {
   ALL_HOOK_EDGES,
   ALL_HOOK_SCOPES,
-  convertConditionsToTriggers,
   defaultTriggersForDescriptor,
   filterScopeNamesForContext,
   getHookTypeDescriptor,
@@ -85,7 +84,6 @@ export interface BackgroundCommandHookFields {
 }
 
 export interface HookFields {
-  conditions?: string[];
   triggers?: ScopeTriggerFields[];
   onError?: string;
   actionCommand?: CommandHookFields;
@@ -171,41 +169,6 @@ const withCurrentScope = (scopes: string[], current?: string): string[] =>
 const toEdgeNames = (edges: Hook_Edge[]): string[] =>
   edges.map(hookEdgeName).filter((e) => e !== "EDGE_UNSPECIFIED");
 
-const effectiveTriggers = (hook: HookFields): ScopeTriggerFields[] => {
-  if (hook.triggers && hook.triggers.length > 0) {
-    return hook.triggers;
-  }
-  if (hook.conditions && hook.conditions.length > 0) {
-    return convertConditionsToTriggers(hook.conditions);
-  }
-  return [];
-};
-
-const withTriggers = (
-  hook: HookFields,
-  triggers: ScopeTriggerFields[],
-): HookFields => {
-  const next: HookFields = { ...hook, triggers };
-  delete next.conditions;
-  return next;
-};
-
-const updateHookAction = (
-  hook: HookFields,
-  patch: Partial<HookFields>,
-): HookFields => {
-  const next: HookFields = { ...hook, ...patch };
-  if (
-    (!hook.triggers || hook.triggers.length === 0) &&
-    hook.conditions &&
-    hook.conditions.length > 0
-  ) {
-    next.triggers = convertConditionsToTriggers(hook.conditions);
-    delete next.conditions;
-  }
-  return next;
-};
-
 const DockerContainerListInput = ({
   containers,
   onChange,
@@ -281,11 +244,10 @@ const DockerLifecycleHookBuilder = ({
 }) => {
   const lifecycle = hook.actionDockerLifecycle ?? {};
   const updateLifecycle = (patch: Partial<DockerLifecycleHookFields>) => {
-    onChange(
-      updateHookAction(hook, {
-        actionDockerLifecycle: { ...lifecycle, ...patch },
-      }),
-    );
+    onChange({
+      ...hook,
+      actionDockerLifecycle: { ...lifecycle, ...patch },
+    });
   };
 
   const mode = lifecycle.mode || "MODE_STOP_AND_RESTART";
@@ -381,7 +343,6 @@ export const HooksFormList = ({
     const desc = getHookTypeDescriptor(caps, oneofKey);
     const cloned = JSON.parse(JSON.stringify(template)) as HookFields;
     cloned.triggers = defaultTriggersForDescriptor(desc, context);
-    delete cloned.conditions;
     rowKeysRef.current = [...rowKeysRef.current, nextRowKeyRef.current++];
     setHooks([...hookList, cloned]);
   };
@@ -656,7 +617,7 @@ const HookTriggersEditor = ({
 }) => {
   const caps = useCapabilities();
   const desc = getHookTypeDescriptor(caps, actionKey);
-  const triggers = effectiveTriggers(hook);
+  const triggers = hook.triggers ?? [];
 
   const allowedScopes = filterScopeNamesForContext(
     desc?.allowedScopes ?? ALL_HOOK_SCOPES,
@@ -669,15 +630,25 @@ const HookTriggersEditor = ({
     desc && desc.defaultEdges.length > 0 ? desc.defaultEdges : ALL_HOOK_EDGES,
   );
 
-  if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET) {
-    const scope = triggers[0]?.scope || allowedScopes[0] || "SCOPE_FLOW";
+  const isFallbackBracket =
+    !desc &&
+    triggers.length === 1 &&
+    (!triggers[0]?.edges || triggers[0].edges.length === 0);
+  if (
+    desc?.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET ||
+    isFallbackBracket
+  ) {
+    const bracketScopes = desc
+      ? allowedScopes
+      : allowedScopes.filter((s) => s !== "SCOPE_TASK");
+    const scope = triggers[0]?.scope || bracketScopes[0] || "SCOPE_FLOW";
     return (
       <SingleScopeTriggerEditor
-        scopes={allowedScopes}
+        scopes={bracketScopes}
         value={scope}
         hint={m.hooks_trigger_bracket_hint()}
         onSelect={(nextScope) =>
-          onChange(withTriggers(hook, [{ scope: nextScope }]))
+          onChange({ ...hook, triggers: [{ scope: nextScope }] })
         }
         testId="hook-triggers-bracket"
       />
@@ -695,9 +666,10 @@ const HookTriggersEditor = ({
 
     const switchToExplicitEdges = () => {
       setCustomEdgesMode(true);
-      const nextHook = withTriggers(hook, [
-        { scope: firstBracketScope, edges: [...defaultEdges] },
-      ]);
+      const nextHook: HookFields = {
+        ...hook,
+        triggers: [{ scope: firstBracketScope, edges: [...defaultEdges] }],
+      };
       if (isCommand && nextHook.actionCommand?.exitCommand !== undefined) {
         const nextCmd = { ...nextHook.actionCommand };
         delete nextCmd.exitCommand;
@@ -708,7 +680,7 @@ const HookTriggersEditor = ({
 
     const switchToBracketMode = () => {
       setCustomEdgesMode(false);
-      onChange(withTriggers(hook, [{ scope: firstBracketScope }]));
+      onChange({ ...hook, triggers: [{ scope: firstBracketScope }] });
     };
 
     return (
@@ -754,7 +726,7 @@ const HookTriggersEditor = ({
             allowedScopes={allowedScopes}
             allowedEdges={allowedEdges}
             defaultEdges={defaultEdges}
-            onChange={(next) => onChange(withTriggers(hook, next))}
+            onChange={(next) => onChange({ ...hook, triggers: next })}
           />
         ) : (
           <SingleScopeTriggerEditor
@@ -766,7 +738,7 @@ const HookTriggersEditor = ({
                 : m.hooks_trigger_flexible_default_hint()
             }
             onSelect={(nextScope) =>
-              onChange(withTriggers(hook, [{ scope: nextScope }]))
+              onChange({ ...hook, triggers: [{ scope: nextScope }] })
             }
           />
         )}
@@ -784,7 +756,7 @@ const HookTriggersEditor = ({
         allowedScopes={allowedScopes}
         allowedEdges={allowedEdges}
         defaultEdges={defaultEdges}
-        onChange={(next) => onChange(withTriggers(hook, next))}
+        onChange={(next) => onChange({ ...hook, triggers: next })}
       />
     </Stack>
   );
@@ -812,7 +784,7 @@ const HookItem = ({
   const hookType = findHookType(hook);
   const actionKey = (hookType?.oneofKey as string) ?? "";
   const typeName = hookType?.name ?? "Unknown";
-  const triggers = effectiveTriggers(hook);
+  const triggers = hook.triggers ?? [];
   const [customEdgesMode, setCustomEdgesMode] = useState(() =>
     isExplicitTriggerSet(triggers),
   );
@@ -918,11 +890,10 @@ const getHookTypes = (): HookTypeDef[] => [
     component: ({ hook, isCommandPaired, onChange }) => {
       const cmd = hook.actionCommand ?? {};
       const updateCommand = (patch: Partial<CommandHookFields>) => {
-        onChange(
-          updateHookAction(hook, {
-            actionCommand: { ...cmd, ...patch },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionCommand: { ...cmd, ...patch },
+        });
       };
       return (
         <Stack gap={3}>
@@ -971,11 +942,10 @@ const getHookTypes = (): HookTypeDef[] => [
     component: ({ hook, onChange }) => {
       const bg = hook.actionBackgroundCommand ?? {};
       const updateBg = (patch: Partial<BackgroundCommandHookFields>) => {
-        onChange(
-          updateHookAction(hook, {
-            actionBackgroundCommand: { ...bg, ...patch },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionBackgroundCommand: { ...bg, ...patch },
+        });
       };
       return (
         <Stack gap={3} data-testid="hook-background-command-fields">
@@ -1027,11 +997,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionShoutrrr",
     component: ({ hook, onChange }) => {
       const updateShoutrrr = (field: string, val: string) => {
-        onChange(
-          updateHookAction(hook, {
-            actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1070,11 +1039,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionDiscord",
     component: ({ hook, onChange }) => {
       const updateDiscord = (field: string, val: string) => {
-        onChange(
-          updateHookAction(hook, {
-            actionDiscord: { ...hook.actionDiscord, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionDiscord: { ...hook.actionDiscord, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1116,11 +1084,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionGotify",
     component: ({ hook, onChange }) => {
       const updateGotify = (field: string, val: any) => {
-        onChange(
-          updateHookAction(hook, {
-            actionGotify: { ...hook.actionGotify, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionGotify: { ...hook.actionGotify, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1210,11 +1177,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionSlack",
     component: ({ hook, onChange }) => {
       const updateSlack = (field: string, val: string) => {
-        onChange(
-          updateHookAction(hook, {
-            actionSlack: { ...hook.actionSlack, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionSlack: { ...hook.actionSlack, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1251,11 +1217,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionHealthchecks",
     component: ({ hook, onChange }) => {
       const updateHealthchecks = (field: string, val: string) => {
-        onChange(
-          updateHookAction(hook, {
-            actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1293,11 +1258,10 @@ const getHookTypes = (): HookTypeDef[] => [
     oneofKey: "actionTelegram",
     component: ({ hook, onChange }) => {
       const updateTelegram = (field: string, val: string) => {
-        onChange(
-          updateHookAction(hook, {
-            actionTelegram: { ...hook.actionTelegram, [field]: val },
-          }),
-        );
+        onChange({
+          ...hook,
+          actionTelegram: { ...hook.actionTelegram, [field]: val },
+        });
       };
       return (
         <Stack gap={3}>
@@ -1386,7 +1350,7 @@ const ItemOnErrorSelector = ({
             options={getOnErrorOptions()}
             value={hook.onError || ""}
             onChange={(val) =>
-              onChange(updateHookAction(hook, { onError: val as string }))
+              onChange({ ...hook, onError: val as string })
             }
             placeholder={m.repo_hooks_command_error_tooltip()}
             size="sm"

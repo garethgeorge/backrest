@@ -11,6 +11,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/hashicorp/go-multierror"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -165,7 +166,30 @@ func ReconcileExternalConfig(existing, external *v1.Config) (*v1.Config, error) 
 		return nil, fmt.Errorf("validate reconciled config: %w", err)
 	}
 
+	normalizeLegacyHookConditions(merged)
+
 	return merged, nil
+}
+
+func normalizeLegacyHookConditions(cfg *v1.Config) {
+	normalize := func(hooks []*v1.Hook) {
+		for _, h := range hooks {
+			if h != nil && len(h.Triggers) == 0 && len(h.Conditions) > 0 {
+				h.Triggers = spec.ConditionsToTriggers(h.Conditions)
+				h.Conditions = nil
+			}
+		}
+	}
+	for _, r := range cfg.GetRepos() {
+		if r != nil {
+			normalize(r.Hooks)
+		}
+	}
+	for _, p := range cfg.GetPlans() {
+		if p != nil {
+			normalize(p.Hooks)
+		}
+	}
 }
 
 // extractRuntimeState extracts only sparse runtime state from merged for persistence

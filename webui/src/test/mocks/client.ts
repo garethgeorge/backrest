@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
-import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../../lib/hookSpec";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../proto";
 import {
   OperationListSchema,
   type OperationEvent,

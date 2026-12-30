@@ -135,14 +135,17 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
 		}
 		if len(reconciled.Plans[0].Hooks) != 2 {
-			t.Fatalf("expected 2 hooks preserved without migration, got %d", len(reconciled.Plans[0].Hooks))
+			t.Fatalf("expected 2 hooks preserved, got %d", len(reconciled.Plans[0].Hooks))
+		}
+		if h0 := reconciled.Plans[0].Hooks[0]; len(h0.Conditions) != 0 || len(h0.Triggers) != 1 || h0.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(h0.Triggers[0].Edges) != 1 || h0.Triggers[0].Edges[0] != v1.Hook_EDGE_ENTER {
+			t.Fatalf("expected legacy conditions normalized to triggers in memory, got %+v", h0)
 		}
 		if got := reconciled.Plans[0].Hooks[1].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
 			t.Fatalf("expected normalized lifecycle docker container [redis], got %v", got)
 		}
 	})
 
-	t.Run("ExternalConfigStore over v7 sparse config keeps external legacy hooks unmigrated", func(t *testing.T) {
+	t.Run("ExternalConfigStore over v7 sparse config normalizes external legacy conditions in memory", func(t *testing.T) {
 		cfgPath := writeTempJSON(t, `{"version": 7, "modno": 1}`)
 		extPath := writeTempJSON(t, `{
 			"instance": "prod-host",
@@ -164,8 +167,8 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("mgr.Get() unexpected error: %v", err)
 		}
-		if len(got.Plans[0].Hooks) != 1 || len(got.Plans[0].Hooks[0].Conditions) != 1 || len(got.Plans[0].Hooks[0].Triggers) != 0 {
-			t.Fatalf("expected external legacy hooks to remain unmigrated, got %+v", got.Plans[0].Hooks)
+		if len(got.Plans[0].Hooks) != 1 || len(got.Plans[0].Hooks[0].Conditions) != 0 || len(got.Plans[0].Hooks[0].Triggers) != 1 {
+			t.Fatalf("expected external legacy conditions normalized to triggers, got %+v", got.Plans[0].Hooks)
 		}
 	})
 

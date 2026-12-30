@@ -1,10 +1,9 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../../lib/hookSpec";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS, makeCapabilities } from "../../test/proto";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
-import { makeCapabilities } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
 
 const openAddHookMenu = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -55,7 +54,6 @@ describe("HooksFormList", () => {
   it("handles alwaysEmitImplicit null/undefined oneof keys cleanly", () => {
     const hook: HookFields = {
       triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
-      conditions: [],
       actionCommand: undefined,
       actionDiscord: undefined,
       actionSlack: { webhookUrl: "https://example.com", template: "hi" },
@@ -271,11 +269,11 @@ describe("HooksFormList", () => {
     ).toBeInTheDocument();
   });
 
-  it("supports multi-trigger rows and migrates legacy conditions on edit", async () => {
+  it("supports multi-trigger rows", async () => {
     const onChange = vi.fn();
     const initial: HookFields[] = [
       {
-        conditions: ["CONDITION_SNAPSHOT_ERROR"],
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_EXIT_ERROR"] }],
         actionCommand: { command: "echo hi" },
       },
     ];
@@ -289,7 +287,6 @@ describe("HooksFormList", () => {
 
     await user.click(screen.getByTestId("hook-trigger-add"));
     const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
-    expect(emitted[0].conditions).toBeUndefined();
     expect(emitted[0].triggers).toHaveLength(2);
     expect(emitted[0].triggers![0]).toEqual({
       scope: "SCOPE_TASK_BACKUP",
