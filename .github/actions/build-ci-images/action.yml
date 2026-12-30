@@ -1,0 +1,88 @@
+name: Build and smoke-test CI images
+description: Builds backrest-ci core/e2e images from flake.nix and smoke-tests them as UID 1001.
+inputs:
+  image_repo:
+    description: Target image repository name.
+    required: true
+  sha_tag:
+    description: Immutable commit SHA tag suffix.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Nix
+      uses: DeterminateSystems/nix-installer-action@v23
+
+    - name: Build CI images
+      shell: bash
+      env:
+        IMAGE_REPO: ${{ inputs.image_repo }}
+        SHA_TAG: ${{ inputs.sha_tag }}
+      run: ./build/ci/build-images.sh --sha-tag "${SHA_TAG}"
+
+    - name: Smoke-test core image (as UID 1001)
+      shell: bash
+      env:
+        IMAGE_REPO: ${{ inputs.image_repo }}
+      run: |
+        docker run --rm \
+          -v "$PWD:/src:ro" \
+          -e HOME=/tmp/home \
+          -e GOCACHE=/tmp/gocache \
+          -e GOMODCACHE=/tmp/gomodcache \
+          -e pnpm_config_store_dir=/tmp/pnpm-store \
+          "${IMAGE_REPO}:core" \
+          bash -euo pipefail -c '
+            test "$(id -u)" -eq 1001
+            git-lfs --version
+            zstd --version
+            go version
+            gotestsum --version
+            restic version
+            rustic --version
+            rclone version
+            node -v
+            pnpm -v
+            mkdir -p "$HOME" /tmp/work
+            tar -C /src --exclude=.git -cf - . | tar -C /tmp/work -xf -
+            cd /tmp/work
+            mkdir -p webui/dist && gzip -c /dev/null > webui/dist/index.html.gz
+            CGO_ENABLED=0 go build ./...
+            go test -race ./pkg/restic -run "TestResticExitError|TestResticPartialBackup"
+            go test ./internal/orchestrator/repo -run "TestSftpOnlyRepoEndToEnd"
+            (cd webui && pnpm install --frozen-lockfile && pnpm run check)
+            (cd docs && pnpm install --frozen-lockfile && pnpm run docs:build)
+          '
+
+    - name: Smoke-test e2e images (as UID 1001)
+      shell: bash
+      env:
+        IMAGE_REPO: ${{ inputs.image_repo }}
+      run: |
+        PW_VERSION="$(./build/ci/build-images.sh --print-pw-version)"
+        for browser in chromium webkit; do
+          docker run --rm --ipc=host \
+            -e HOME=/tmp/home \
+            -e "EXPECTED_PW=${PW_VERSION}" \
+            -e "BROWSER=${browser}" \
+            "${IMAGE_REPO}:e2e-${browser}" \
+            bash -euo pipefail -c '
+              test "$(id -u)" -eq 1001
+              ACTUAL_PW="$(cat /ms-playwright/.playwright-version)"
+              test "${ACTUAL_PW}" = "${EXPECTED_PW}"
+              mkdir -p "$HOME" /tmp/pw && cd /tmp/pw
+              pnpm add "playwright-core@${EXPECTED_PW}" >/dev/null
+              node -e "
+                const pw = require(\"playwright-core\");
+                (async () => {
+                  const b = await pw[process.env.BROWSER].launch();
+                  const p = await b.newPage();
+                  await p.setContent(\"<h1>ok</h1>\");
+                  const text = await p.textContent(\"h1\");
+                  await b.close();
+                  if (text !== \"ok\") throw new Error(\"unexpected text: \" + text);
+                  console.log(\"Launched \" + process.env.BROWSER + \" successfully\");
+                })();
+              "
+            '
+        done

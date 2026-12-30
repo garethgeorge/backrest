@@ -32,6 +32,39 @@
         };
       mkStableBackrest =
         pkgs: if sources.stable != null then mkBackrest pkgs sources.stable else pkgs.backrest;
+      mkToolSets =
+        pkgs:
+        let
+          pnpmPkg = pkgs.pnpm_11.override { nodejs-slim = pkgs.nodejs_24; };
+        in
+        rec {
+          protoPackages = with pkgs; [
+            protobuf
+            buf
+            protoc-gen-go
+            protoc-gen-go-grpc
+            protoc-gen-connect-go
+            protoc-gen-es
+          ];
+          ciCorePackages = with pkgs; [
+            (pkgs.go_1_27 or go)
+            gotestsum
+            restic
+            rustic
+            rclone
+            nodejs_24
+            pnpmPkg
+            jq
+          ];
+          basePackages =
+            ciCorePackages
+            ++ protoPackages
+            ++ (with pkgs; [
+              goreleaser
+              gnumake
+              git
+            ]);
+        };
     in
     {
       overlays.default =
@@ -48,6 +81,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           backrestPkg = mkStableBackrest pkgs;
+          tools = mkToolSets pkgs;
         in
         {
           backrest = backrestPkg;
@@ -55,6 +89,19 @@
         }
         // nixpkgs.lib.optionalAttrs (sources.beta != null) {
           backrest-beta = mkBackrest pkgs sources.beta;
+        }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          # Linux-only closure baked into ghcr.io/garethgeorge/backrest-ci:core.
+          # Includes gcc (for `go test -race` against Nix glibc) and openssh
+          # (kept out of Darwin devShells so macOS UseKeychain continues working).
+          ci-env-core = pkgs.buildEnv {
+            name = "backrest-ci-env-core";
+            paths = tools.ciCorePackages ++ [
+              pkgs.gcc
+              pkgs.openssh
+            ];
+            pathsToLink = [ "/bin" ];
+          };
         }
       );
 
@@ -101,49 +148,22 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          protoPackages = with pkgs; [
-            protobuf
-            buf
-            protoc-gen-go
-            protoc-gen-go-grpc
-            protoc-gen-connect-go
-            protoc-gen-es
-          ];
-          basePackages =
-            (with pkgs; [
-              # Go backend
-              (pkgs.go_1_27 or go)
-              goreleaser
-
-              # Frontend
-              nodejs_24
-              pnpm_11
-
-              # General build tools
-              gnumake
-              git
-              jq
-
-              # Runtime dependencies (for local testing)
-              restic
-              rclone
-            ])
-            ++ protoPackages;
+          tools = mkToolSets pkgs;
         in
         {
           default = pkgs.mkShell {
-            packages = basePackages;
+            packages = tools.basePackages;
           };
 
-          # Minimal shell with only protobuf/buf compilers for fast proto generation & CI checks.
-          proto = pkgs.mkShell {
-            packages = protoPackages;
+          # Minimal shell (no C compiler) for fast proto generation & CI checks.
+          proto = pkgs.mkShellNoCC {
+            packages = tools.protoPackages;
           };
 
           # Opt-in shell with Playwright browsers and local GitHub Actions tooling.
           # Keep webui's @playwright/test pinned to pkgs.playwright-driver.version.
           e2e = pkgs.mkShell {
-            packages = basePackages ++ (with pkgs; [
+            packages = tools.basePackages ++ (with pkgs; [
               act
               docker
             ]);

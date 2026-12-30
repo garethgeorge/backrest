@@ -1,0 +1,85 @@
+name: CI Images
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "build/ci/**"
+      - "webui/package.json"
+      - "webui/pnpm-lock.yaml"
+      - "webui/pnpm-workspace.yaml"
+      - "docs/pnpm-workspace.yaml"
+      - ".github/actions/build-ci-images/**"
+      - ".github/workflows/ci-image.yml"
+  pull_request:
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "build/ci/**"
+      - "webui/package.json"
+      - "webui/pnpm-lock.yaml"
+      - "webui/pnpm-workspace.yaml"
+      - "docs/pnpm-workspace.yaml"
+      - ".github/actions/build-ci-images/**"
+      - ".github/workflows/ci-image.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  IMAGE_REPO: ghcr.io/garethgeorge/backrest-ci
+
+jobs:
+  # Separate PR validation job so unmerged PR runs never hold packages: write.
+  verify-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-ci-images
+        with:
+          image_repo: ${{ env.IMAGE_REPO }}
+          sha_tag: ${{ github.sha }}
+
+  publish:
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'garethgeorge/backrest'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-ci-images
+        with:
+          image_repo: ${{ env.IMAGE_REPO }}
+          sha_tag: ${{ github.sha }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push CI images to GHCR
+        env:
+          SHA_TAG: ${{ github.sha }}
+        run: ./build/ci/build-images.sh --push-only --sha-tag "${SHA_TAG}"

@@ -1,0 +1,23 @@
+# Browser-specific E2E CI image layered on top of backrest-ci:core.
+# Built with an empty Docker context via build/ci/build-images.sh so nix-store
+# is never re-sent to the Docker daemon.
+
+ARG BASE_IMAGE=ghcr.io/garethgeorge/backrest-ci:core
+FROM ${BASE_IMAGE}
+
+ARG PLAYWRIGHT_VERSION
+ARG PLAYWRIGHT_BROWSER
+
+USER root
+
+ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
+
+RUN test -n "${PLAYWRIGHT_VERSION}" \
+ && test -n "${PLAYWRIGHT_BROWSER}" \
+ && DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive pnpm dlx "playwright@${PLAYWRIGHT_VERSION}" install --with-deps "${PLAYWRIGHT_BROWSER}" \
+ && printf '%s\n' "${PLAYWRIGHT_VERSION}" > /ms-playwright/.playwright-version \
+ && chown -R 1001:1001 /ms-playwright \
+ && rm -rf /var/lib/apt/lists/* /root/.cache /root/.local/share/pnpm /tmp/node-compile-cache
+
+USER runner

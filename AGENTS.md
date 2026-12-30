@@ -23,7 +23,7 @@ Backrest is a self-hosted web-accessible backup orchestrator built on [restic](h
 - `test/e2e/` — backend end-to-end tests
 - `docs/` — VitePress documentation site
 - `nix/` — Nix package (`package.nix`), NixOS module (`module.nix`), release pins (`sources.json`), and module/VM checks (`tests/`)
-- `build/` — packaging/installer assets (including Windows Inno Setup)
+- `build/` — packaging/installer assets (including Windows Inno Setup and CI container images in `build/ci/`)
 - `scripts/` — release, restic update, installer test suite (`test_install.sh`), and local dev helpers (`scripts/testing/`)
 
 ## 2. Development Environment Setup
@@ -32,8 +32,8 @@ Backrest is a self-hosted web-accessible backup orchestrator built on [restic](h
 
 All build dependencies are defined in `flake.nix` and wired into `.envrc` (`use flake`):
 
-- `nix develop` (or `direnv allow` with direnv installed): provides Go 1.27, Node.js 24, pnpm 11, `protobuf`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, `protoc-gen-es`, `goreleaser`, `restic`, `rclone`, `jq`, and `gnumake`.
-- `nix develop .#proto`: minimal shell with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
+- `nix develop` (or `direnv allow` with direnv installed): provides Go 1.27, `gotestsum`, Node.js 24, pnpm 11, `protobuf`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, `protoc-gen-es`, `goreleaser`, `restic`, `rustic`, `rclone`, `jq`, and `gnumake`.
+- `nix develop .#proto`: minimal shell (no C compiler) with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
 - `nix develop .#e2e`: opt-in shell that adds nixpkgs `playwright-driver.browsers` (setting `PLAYWRIGHT_BROWSERS_PATH` and `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true`), `act`, and `docker`. Use this shell when running Playwright E2E tests on NixOS (stock downloaded browsers do not run on NixOS).
 
 ### Dev Container (No Local Nix Required)
@@ -61,7 +61,11 @@ cd webui && pnpm install --frozen-lockfile
 
 # Docs dependencies (only needed for docs changes)
 cd docs && pnpm install --frozen-lockfile
+```
 
+Note: `webui/pnpm-workspace.yaml` and `docs/pnpm-workspace.yaml` declare `packages: ["."]` and `allowBuilds` so `pnpm install --frozen-lockfile` succeeds under both pnpm 11 (Nix) and pnpm 9.
+
+```sh
 # Regenerate protobuf bindings (runs with clean: true into gen/go and webui/gen/ts)
 cd proto && buf generate
 ```
