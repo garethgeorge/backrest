@@ -2,7 +2,14 @@ import React, { useCallback, useMemo, useState } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
-import { FiDatabase, FiEdit2, FiEye, FiPauseCircle, FiPlay } from "react-icons/fi";
+import {
+  FiClock,
+  FiDatabase,
+  FiEdit2,
+  FiEye,
+  FiPauseCircle,
+  FiPlay,
+} from "react-icons/fi";
 import {
   Plan,
   RetentionPolicy,
@@ -14,8 +21,8 @@ import {
   DoRepoTaskRequest_Task,
   DoRepoTaskRequestSchema,
   GetOperationsRequestSchema,
-  type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService } from "../../api/client";
 import {
   canMutateConfig,
@@ -25,6 +32,7 @@ import {
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { StatusBanner } from "../../components/common/StatusBanner";
 import { StatusPill } from "../../components/common/StatusPill";
 import { Button } from "../../components/ui/button";
 import { Link } from "../../components/ui/link";
@@ -225,14 +233,13 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
 
   const handleUnlockNow = async () => {
     try {
-      alerts.info(m.repo_info_unlocking());
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
           repoId: plan.repo!,
           task: DoRepoTaskRequest_Task.UNLOCK,
         }),
       );
-      alerts.success(m.repo_success_unlocked());
+      alerts.success(m.repo_unlock_scheduled());
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }
@@ -246,6 +253,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           selector: {
             planId: plan.id,
             repoGuid: repo!.guid,
+            repoId: repo!.guid ? undefined : repo!.id,
             originalInstanceKeyid: "",
           },
           onlyFailed: true,
@@ -307,6 +315,8 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     );
   }
 
+  const isRepoPending = !repo.guid;
+  const repoHref = `#/repo/${encodeURIComponent(repo.id)}`;
   const dockerPaths = plan.docker ? unionPlanDirectPaths(plan.docker) : [];
   const effectivePaths = plan.docker
     ? dockerPaths.length > 0
@@ -339,6 +349,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
                 variant="outline"
                 colorPalette="orange"
                 onClick={handleResumePlan}
+                disabled={isRepoPending}
                 data-testid="plan-resume"
               >
                 <FiPlay />
@@ -358,10 +369,11 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         primaryLabel={m.plan_button_backup()}
         onPrimaryClick={handleBackupNow}
         primaryTestId="plan-backup-now"
+        primaryDisabled={isRepoPending}
         metadata={
           <>
             <Link
-              href={`#/repo/${repo.id}`}
+              href={repoHref}
               display="inline-flex"
               alignItems="center"
               gap={1}
@@ -371,6 +383,11 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               <FiDatabase />
               {repo.id}
             </Link>
+            {isRepoPending && (
+              <StatusPill size="xs" tone="warn" icon={<FiClock />}>
+                {m.repo_badge_pending_initialization()}
+              </StatusPill>
+            )}
             {pathCount > 0 && (
               <StatusPill size="xs" tone="neutral">
                 {pathCount === 1
@@ -404,11 +421,16 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         }
         menuItems={
           <>
-            <MenuItem value="dry-run-backup" onClick={handleDryRunBackup}>
+            <MenuItem
+              value="dry-run-backup"
+              disabled={isRepoPending}
+              onClick={handleDryRunBackup}
+            >
               {m.op_type_dry_run_backup()}
             </MenuItem>
             <MenuItem
               value="run-command"
+              disabled={isRepoPending}
               onClick={async () => {
                 const { RunCommandModal } =
                   await import("../operations/RunCommandModal");
@@ -417,7 +439,11 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
             >
               {m.op_type_run_command()}
             </MenuItem>
-            <MenuItem value="unlock" onClick={handleUnlockNow}>
+            <MenuItem
+              value="unlock"
+              disabled={isRepoPending}
+              onClick={handleUnlockNow}
+            >
               {m.repo_button_unlock()}
             </MenuItem>
             <MenuItem value="clear-history" onClick={handleClearErrorHistory}>
@@ -427,7 +453,11 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               <>
                 <MenuSeparator />
                 {isPaused && (
-                  <MenuItem value="resume-plan" onClick={handleResumePlan}>
+                  <MenuItem
+                    value="resume-plan"
+                    disabled={isRepoPending}
+                    onClick={handleResumePlan}
+                  >
                     {m.plan_action_resume()}
                   </MenuItem>
                 )}
@@ -435,24 +465,28 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
                   <>
                     <MenuItem
                       value="pause-1h"
+                      disabled={isRepoPending}
                       onClick={() => handlePausePlan(3600)}
                     >
                       {m.plan_action_pause_1h()}
                     </MenuItem>
                     <MenuItem
                       value="pause-6h"
+                      disabled={isRepoPending}
                       onClick={() => handlePausePlan(21600)}
                     >
                       {m.plan_action_pause_6h()}
                     </MenuItem>
                     <MenuItem
                       value="pause-24h"
+                      disabled={isRepoPending}
                       onClick={() => handlePausePlan(86400)}
                     >
                       {m.plan_action_pause_24h()}
                     </MenuItem>
                     <MenuItem
                       value="pause-7d"
+                      disabled={isRepoPending}
                       onClick={() => handlePausePlan(604800)}
                     >
                       {m.plan_action_pause_7d()}
@@ -464,6 +498,25 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           </>
         }
       />
+
+      {isRepoPending && (
+        <StatusBanner
+          status="warning"
+          icon={<FiClock />}
+          mb={4}
+          data-testid="plan-repo-pending-banner"
+        >
+          {m.plan_repo_pending_banner({ repo: repo.id })}{" "}
+          <Link
+            href={repoHref}
+            fontWeight="semibold"
+            textDecoration="underline"
+            data-testid="plan-repo-pending-link"
+          >
+            {m.plan_repo_pending_view_repo()}
+          </Link>
+        </StatusBanner>
+      )}
 
       {plan.docker && (
         <Box mb={4}>
@@ -501,6 +554,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               selector: {
                 instanceId: config?.instance,
                 repoGuid: repo.guid,
+                repoId: isRepoPending ? repo.id : undefined,
                 planId: plan.id!,
               },
               lastN: BigInt(MAX_OPERATION_HISTORY),
@@ -525,6 +579,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               selector: {
                 instanceId: config?.instance,
                 repoGuid: repo.guid,
+                repoId: isRepoPending ? repo.id : undefined,
                 planId: plan.id!,
               },
               lastN: BigInt(MAX_OPERATION_HISTORY),

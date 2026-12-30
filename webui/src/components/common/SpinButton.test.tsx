@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConfirmButton, SpinButton } from "./SpinButton";
 import { renderWithProviders } from "../../test/render";
@@ -70,6 +70,18 @@ describe("SpinButton", () => {
     resolveClick();
     await waitFor(() => expect(button).not.toBeDisabled());
   });
+
+  it("guards same-tick double invocation via ref", async () => {
+    let resolveClick!: () => void;
+    const onClickAsync = vi.fn(() => new Promise<void>((r) => { resolveClick = r; }));
+    renderWithProviders(<SpinButton onClickAsync={onClickAsync}>Run</SpinButton>);
+    const button = screen.getByRole("button", { name: "Run" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onClickAsync).toHaveBeenCalledTimes(1);
+    resolveClick();
+    await waitFor(() => expect(button).not.toBeDisabled());
+  });
 });
 
 describe("ConfirmButton", () => {
@@ -124,5 +136,19 @@ describe("ConfirmButton", () => {
       { timeout: 2000 },
     );
     expect(onClickAsync).not.toHaveBeenCalled();
+  });
+
+  it("clears prior confirmation timer when confirmed and re-armed", async () => {
+    vi.useFakeTimers();
+    try {
+      const onClickAsync = vi.fn().mockResolvedValue(undefined);
+      renderWithProviders(<ConfirmButton onClickAsync={onClickAsync} confirmTitle="Really?" confirmTimeout={1000}>Del</ConfirmButton>);
+      const btn = () => screen.getByRole("button");
+      await act(async () => { fireEvent.click(btn()); await vi.advanceTimersByTimeAsync(600); });
+      await act(async () => { fireEvent.click(btn()); });
+      expect(onClickAsync).toHaveBeenCalledTimes(1);
+      await act(async () => { fireEvent.click(btn()); await vi.advanceTimersByTimeAsync(600); });
+      expect(btn()).toHaveTextContent("Really?");
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -86,6 +86,7 @@ export function keyBy<T>(
 // regex allows alphanumeric, underscore, dash, and dot
 // this should be kept in sync with values permitted by SanitizeID on the backend
 export const namePattern = /^[a-zA-Z0-9_\-\.]+$/;
+export const flagPattern = /^--?[^\s-]/;
 
 /** Reads a nested property at `path`, returning `undefined` if any segment is missing or nullish. */
 export function getAtPath(obj: unknown, path: readonly string[]): any {

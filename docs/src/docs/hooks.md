@@ -114,6 +114,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | --------------- | ---------------------------- | --------------------------- | --------------------------------- |
 | `Event`         | `v1.Hook_Condition`          | The triggering event        | <code v-pre>{{ .Event }}</code>                    |
 | `Task`          | `string`                     | Task name                   | <code v-pre>{{ .Task }}</code>                     |
+| `Instance`      | `tasks.InstanceVars`         | Instance information        | <code v-pre>{{ .Instance.Id }}</code>              |
 | `Repo`          | `v1.Repo`                    | Repository information      | <code v-pre>{{ .Repo.Id }}</code>                  |
 | `Plan`          | `v1.Plan`                    | Plan information            | <code v-pre>{{ .Plan.Id }}</code>                  |
 | `SnapshotId`    | `string`                     | ID of associated snapshot   | <code v-pre>{{ .SnapshotId }}</code>               |

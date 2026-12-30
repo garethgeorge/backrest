@@ -62,3 +62,23 @@ func TestApplyMigrations(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyMigrations_LeavesEmptyRepoGUIDForStartupDiscovery(t *testing.T) {
+	t.Parallel()
+
+	cfg := &v1.Config{
+		Version: 3,
+		Repos: []*v1.Repo{
+			{Id: "legacy-repo", Uri: "/tmp/repo", Password: "secret"},
+		},
+	}
+	if err := ApplyMigrations(cfg); err != nil {
+		t.Fatalf("ApplyMigrations() error = %v", err)
+	}
+	if cfg.Version != CurrentVersion {
+		t.Fatalf("cfg.Version = %d, want %d", cfg.Version, CurrentVersion)
+	}
+	if cfg.Repos[0].Guid != "" {
+		t.Fatalf("expected empty Repo.Guid after migration 004 no-op, got %q", cfg.Repos[0].Guid)
+	}
+}

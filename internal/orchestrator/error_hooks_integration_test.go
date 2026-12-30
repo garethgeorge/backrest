@@ -25,7 +25,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 type recordedHookPing struct {
@@ -206,7 +205,7 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 	planProto := cfg.Plans[0]
 
 	runTask := func(task tasks.Task) (*v1.Operation, error) {
-		st, err := orch.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(task, time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		return st.Op, err
@@ -407,7 +406,7 @@ exit 1
 		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
 	}))
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), tasks.TaskPriorityDefault, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewScheduledBackupTask(cfg.Repos[0], cfg.Plans[0]), time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, st.Op)
 
@@ -487,7 +486,7 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	}
 
 	orch, _ := newTestOrchestratorWithRestic(t, filepath.Join(t.TempDir(), "restic"), cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	err = orch.RunTask(context.Background(), st)
@@ -585,7 +584,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 
 	t.Run("ON_ERROR_CANCEL does not trigger error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -601,7 +600,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 
 	t.Run("ON_ERROR_FATAL triggers error handlers", func(t *testing.T) {
 		resetPings(&pings, &mu)
-		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+		st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[1], time.Now(), false), time.Now())
 		require.NoError(t, err)
 		err = orch.RunTask(context.Background(), st)
 		require.Error(t, err)
@@ -690,7 +689,7 @@ esac
 	}
 
 	orch, opLog := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
 
 	runDone := make(chan error, 1)
@@ -784,23 +783,21 @@ esac
 
 	orch, _ := newTestOrchestratorWithRestic(t, fakeRestic, cfg)
 	// Clear default scheduled tasks so queue assertions check only our task.
-	orch.taskQueue.Reset()
+	orch.queue.Reset()
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), tasks.TaskPriorityInteractive, time.Now())
+	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(cfg.Repos[0], cfg.Plans[0], time.Now(), false), time.Now())
 	require.NoError(t, err)
-	originalOp := proto.Clone(st.Op).(*v1.Operation)
 
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
 
-	stc := stContainer{
+	entry := scheduledEntry{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
-		resetGen:      orch.queueResetGen,
 	}
-	retried := orch.handleTaskCompletion(&stc, err, originalOp)
+	retried := orch.handleCompletion(context.Background(), &entry, err)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
-	for _, queued := range orch.taskQueue.GetAll() {
+	for _, queued := range orch.queue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")
 	}
 

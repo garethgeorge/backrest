@@ -46,6 +46,7 @@ type Manager struct {
 
 	cacheMu         sync.RWMutex
 	hasSynced       bool
+	selfDetected    bool
 	available       bool
 	lastError       string
 	serverVersion   string
@@ -262,12 +263,18 @@ func (m *Manager) PollAndSync(ctx context.Context) error {
 
 	version, err := m.client.Ping(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		m.setUnavailable(err.Error())
 		return nil
 	}
 
 	containers, inContainer, mappings, err := m.discoverContainers(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		m.setUnavailable(err.Error())
 		return err
 	}
@@ -276,6 +283,7 @@ func (m *Manager) PollAndSync(ctx context.Context) error {
 
 	m.cacheMu.Lock()
 	m.hasSynced = true
+	m.selfDetected = true
 	m.available = true
 	m.lastError = ""
 	m.serverVersion = version.Version
@@ -330,17 +338,30 @@ func (m *Manager) discoverContainers(ctx context.Context) ([]*v1.DockerContainer
 
 	inspects := make([]ContainerInspect, 0, len(summaries))
 	summaryByID := make(map[string]ContainerSummary, len(summaries))
+	var firstInspectErr error
 	for _, s := range summaries {
+		if ctx.Err() != nil {
+			return nil, false, nil, ctx.Err()
+		}
 		summaryByID[s.ID] = s
 		insp, err := m.client.InspectContainer(ctx, s.ID)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, nil, ctx.Err()
+			}
 			if errors.Is(err, ErrContainerNotFound) {
 				continue
+			}
+			if firstInspectErr == nil {
+				firstInspectErr = err
 			}
 			zap.L().Warn("skipping container during docker discovery", zap.String("container", s.ID), zap.Error(err))
 			continue
 		}
 		inspects = append(inspects, *insp)
+	}
+	if len(summaries) > 0 && len(inspects) == 0 && firstInspectErr != nil {
+		return nil, false, nil, fmt.Errorf("inspecting docker containers failed: %w", firstInspectErr)
 	}
 
 	inContainer, mappings := m.selfDetect(inspects)
@@ -427,7 +448,10 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 		byName[NormalizeContainerName(c.Name)] = c
 	}
 
-	return m.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+	var prevSyncedPlans []*v1.Plan
+	var updatedDigest bool
+
+	err := m.configMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		before := proto.Clone(cfg).(*v1.Config)
 
 		for _, plan := range cfg.Plans {
@@ -455,7 +479,9 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 
 		digest := extractDockerPlansDigest(cfg)
 		m.selfSyncMu.Lock()
+		prevSyncedPlans = m.lastSyncedPlans
 		m.lastSyncedPlans = digest
+		updatedDigest = true
 		m.selfSyncMu.Unlock()
 
 		if proto.Equal(before, cfg) {
@@ -465,6 +491,12 @@ func (m *Manager) syncConfiguredPlans(containers []*v1.DockerContainer) error {
 		cfg.Modno++
 		return cfg, nil
 	})
+	if err != nil && updatedDigest {
+		m.selfSyncMu.Lock()
+		m.lastSyncedPlans = prevSyncedPlans
+		m.selfSyncMu.Unlock()
+	}
+	return err
 }
 
 func collectDirectPaths(mounts []*v1.DockerMount) []string {
@@ -591,12 +623,12 @@ func (m *Manager) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]stri
 	}
 
 	m.cacheMu.RLock()
-	hasSynced := m.hasSynced
+	selfDetected := m.selfDetected
 	inContainer := m.selfInContainer
 	mappings := slices.Clone(m.selfMappings)
 	m.cacheMu.RUnlock()
 
-	if !hasSynced {
+	if !selfDetected {
 		inContainer, mappings = m.detectSelfMappingsForBackup(ctx, knownInspects...)
 	}
 

@@ -8,10 +8,8 @@ import {
   type Plan,
   type Repo,
 } from "../../../gen/ts/v1/config_pb";
-import {
-  OpSelectorSchema,
-  type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+import { OpSelectorSchema } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService } from "../../api/client";
 import {
   canMutateConfig,
@@ -22,6 +20,7 @@ import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
   IconForResource,
+  PendingResourceIcon,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../../components/layout/SidebarNavRow";
@@ -129,18 +128,21 @@ export const SidebarContainersSection: React.FC<{
           normalizeContainerName(t.containerName),
         ),
       );
-      if (!existingNames.has(normalized)) {
-        const targetJson = targetFromContainer(container);
-        planCopy.docker.containers.push(
-          create(DockerContainerTargetSchema, {
-            containerName: normalized,
-            composeProject: container.composeProject,
-            composeService: container.composeService,
-            autoSyncMounts: true,
-            cachedDirectPaths: targetJson.cachedDirectPaths ?? [],
-          }),
-        );
+      if (existingNames.has(normalized)) {
+        onClose?.();
+        return;
       }
+
+      const targetJson = targetFromContainer(container);
+      planCopy.docker.containers.push(
+        create(DockerContainerTargetSchema, {
+          containerName: normalized,
+          composeProject: container.composeProject,
+          composeService: container.composeService,
+          autoSyncMounts: true,
+          cachedDirectPaths: targetJson.cachedDirectPaths ?? [],
+        }),
+      );
 
       const updated = await backrestService.setConfig(configCopy);
       setConfig(updated);
@@ -247,15 +249,23 @@ export const SidebarContainersSection: React.FC<{
             : formatContainerCount(targets.length);
           const tooltipContent = containerNames.join(", ") || plan.id;
 
+          const targetRepo = reposById[plan.repo];
+          const isRepoPending = Boolean(targetRepo && !targetRepo.guid);
           const sel = create(OpSelectorSchema, {
             originalInstanceKeyid: "",
             planId: plan.id,
-            repoGuid: reposById[plan.repo]?.guid,
+            repoGuid: targetRepo?.guid,
           });
           return (
             <SidebarNavRow
               key={plan.id}
-              icon={<IconForResource selector={sel} />}
+              icon={
+                isRepoPending ? (
+                  <PendingResourceIcon />
+                ) : (
+                  <IconForResource selector={sel} />
+                )
+              }
               label={plan.id}
               subtitle={subtitle}
               tooltipContent={tooltipContent}

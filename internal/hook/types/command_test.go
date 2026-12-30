@@ -20,16 +20,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"go.uber.org/zap"
 )
-
-type stubTaskRunner struct {
-	tasks.TaskRunner
-}
-
-func (stubTaskRunner) Logger(ctx context.Context) *zap.Logger {
-	return zap.NewNop()
-}
 
 func commandHook(tmpl string) *v1.Hook {
 	return &v1.Hook{
@@ -147,7 +138,6 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 		Error:   rawErr,
 	}
 
-	runner := stubTaskRunner{}
 	ctx := context.Background()
 
 	t.Run("healthchecks_summary_and_custom_error", func(t *testing.T) {
@@ -168,7 +158,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 					},
 				},
 			}
-			if err := (healthchecksHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+			if err := (healthchecksHandler{}).Execute(ctx, h, vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 				t.Fatalf("healthchecksHandler.Execute() error: %v", err)
 			}
 		}
@@ -205,7 +195,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (discordHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (discordHandler{}).Execute(ctx, h, vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("discordHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(content, "Error: "+rawErr) {
@@ -234,7 +224,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (slackHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (slackHandler{}).Execute(ctx, h, vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("slackHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(text, "Error: "+rawErr) {
@@ -264,7 +254,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (gotifyHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (gotifyHandler{}).Execute(ctx, h, vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
 			t.Fatalf("gotifyHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(message, "Error: "+rawErr) {
@@ -855,4 +845,12 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 			t.Fatalf("expected marker %q not to exist for pre-cancelled context, stat err=%v", marker, statErr)
 		}
 	})
+}
+
+func TestPreparePowerShellArgsValueFlags(t *testing.T) {
+	in := []string{"pwsh", "-WindowStyle", "Hidden", "-WorkingDirectory", "/tmp", "-OutputFormat:Text", "-ExecutionPolicy", "AllSigned"}
+	got, ok := preparePowerShellArgs(in, 0)
+	if !ok || !slices.Equal(got, in) {
+		t.Fatalf("preparePowerShellArgs() = (%v, %v), want (%v, true)", got, ok, in)
+	}
 }
