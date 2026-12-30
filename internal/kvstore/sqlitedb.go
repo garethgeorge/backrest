@@ -3,14 +3,17 @@ package kvstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ncruces/go-sqlite3/vfs"
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
+	"go.uber.org/zap"
 )
 
 func NewSqliteDbForKvStore(db string) (*sql.DB, error) {
@@ -28,7 +31,20 @@ func NewSqliteDbForKvStore(db string) (*sql.DB, error) {
 		_ = dbpool.Close()
 		return nil, err
 	}
+	ChmodSqliteFiles(db)
 	return dbpool, nil
+}
+
+// ChmodSqliteFiles restricts a SQLite database and its companion files to 0600 (best-effort).
+func ChmodSqliteFiles(db string) {
+	if db == "" || db == ":memory:" || strings.HasPrefix(db, "file:") {
+		return
+	}
+	for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
+		if err := os.Chmod(p, 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			zap.L().Warn("chmod(0600) sqlite file failed", zap.String("path", p), zap.Error(err))
+		}
+	}
 }
 
 // ConfigureSqlitePool configures SQLite connection pool pragmas for WAL mode.

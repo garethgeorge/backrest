@@ -187,6 +187,7 @@ func runApp(parentCtx context.Context) error {
 	if err != nil {
 		zap.L().Fatal("error creating peer state manager", zap.Error(err))
 	}
+	kvstore.ChmodSqliteFiles(kvdbPath)
 	syncMgr := syncapi.NewSyncManager(configMgr, opLog, orch, peerStateManager)
 	authenticator := newAuthenticator(configMgr)
 
@@ -538,7 +539,7 @@ func installLoggers(version, commit string) {
 
 	// JSON logging to log directory
 	logsDir := env.LogsPath()
-	if err := os.MkdirAll(logsDir, 0755); err != nil {
+	if err := os.MkdirAll(logsDir, 0700); err != nil {
 		zap.ReplaceGlobals(zap.New(pretty))
 		zap.L().Error("error creating logs directory, will only log to console for now", zap.String("path", logsDir), zap.Error(err))
 		return

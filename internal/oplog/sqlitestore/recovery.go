@@ -242,6 +242,9 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 		}
 	}
 
+	// Chmod after init/postOpen so SQLite's -wal and -shm files already exist.
+	kvstore.ChmodSqliteFiles(db)
+
 	keepOpen = true
 	return store, nil
 }
