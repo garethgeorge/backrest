@@ -4,11 +4,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/oplog"
+	"github.com/ncruces/go-sqlite3/vfs"
 )
 
 // TestBackup_NewDatabaseCreatesValidBackup verifies that a new database creates
@@ -120,5 +122,33 @@ func TestOgidCacheNotPoisonedOnRollback(t *testing.T) {
 	}
 	if err := store.Add(mk("r4", "d"), mk("r3", "e")); err != nil || count("r3") != 1 || count("r4") != 1 {
 		t.Fatalf("after Transform rollback: err=%v r3=%d r4=%d", err, count("r3"), count("r4"))
+	}
+}
+
+func TestSqliteStorePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dbPath := filepath.Join(t.TempDir(), "oplog.sqlite")
+	store, err := NewSqliteStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	required := []string{dbPath}
+	if vfs.SupportsSharedMemory {
+		required = append(required, dbPath+"-wal", dbPath+"-shm")
+	}
+	for _, p := range required {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, err=%v, want 600", p, info, err)
+		}
+	}
+	backups, err := listBackupFiles(dbPath, false)
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backups=%v err=%v", backups, err)
+	}
+	if info, err := os.Stat(backups[0]); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("backup %s mode = %v, err=%v, want 600", backups[0], info, err)
 	}
 }

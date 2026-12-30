@@ -138,6 +138,7 @@ func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
 		_ = os.Remove(backupPath)
 		return fmt.Errorf("backup sqlite db: %w", err)
 	}
+	kvstore.ChmodSqliteFiles(backupPath)
 
 	if keepCount > 0 && len(matches) > keepCount-1 {
 		for _, oldBackup := range matches[:len(matches)-keepCount+1] {
