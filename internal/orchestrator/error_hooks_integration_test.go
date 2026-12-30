@@ -551,6 +551,14 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 							},
 						},
 					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: srv.URL + "/snap-end",
+							},
+						},
+					},
 				},
 			},
 			{
@@ -575,6 +583,14 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 							},
 						},
 					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: srv.URL + "/snap-end",
+							},
+						},
+					},
 				},
 			},
 		},
@@ -596,6 +612,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		got := snapshotPings(&pings, &mu)
 		assert.Equal(t, 1, countByPath(got, "/failing-start/start"))
 		assert.Equal(t, 0, countByPath(got, "/any-error/fail"))
+		assert.Equal(t, 0, countByPath(got, "/snap-end/log"))
 	})
 
 	t.Run("ON_ERROR_FATAL triggers error handlers", func(t *testing.T) {
@@ -612,6 +629,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		got := snapshotPings(&pings, &mu)
 		assert.Equal(t, 1, countByPath(got, "/failing-start/start"))
 		assert.Equal(t, 1, countByPath(got, "/any-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/snap-end/log"))
 	})
 }
 

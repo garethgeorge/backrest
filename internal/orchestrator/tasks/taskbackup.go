@@ -144,7 +144,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	op.Op = backupOp
 
 	// Helper to notify of errors during backup execution.
-	// Once snapshot start succeeds, also include CONDITION_SNAPSHOT_END so start/end hooks remain paired.
+	// Once snapshot start hooks begin executing, also include CONDITION_SNAPSHOT_END so start/end hooks remain paired on fatal errors.
 	started := false
 	notifyError := func(err error, vars HookVars) error {
 		vars.Task = t.Name()
@@ -167,12 +167,12 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		return notifyError(err, HookVars{})
 	}
 
+	started = true
 	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
 		v1.Hook_CONDITION_SNAPSHOT_START,
 	}, HookVars{}); err != nil {
 		return notifyError(fmt.Errorf("snapshot start hook: %w", err), HookVars{})
 	}
-	started = true
 
 	if err := repo.UnlockIfAutoEnabled(ctx); err != nil {
 		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})

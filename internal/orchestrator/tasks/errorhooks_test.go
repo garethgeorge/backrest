@@ -80,7 +80,7 @@ func TestBackupTaskErrorHookPaths(t *testing.T) {
 			wantNonNilStat: true,
 		},
 		{
-			name: "snapshot start hook fatal error triggers error hooks",
+			name: "snapshot start hook fatal error triggers error, any error, and snapshot end",
 			setup: func(repo *v1.Repo, plan *v1.Plan, runner *testTaskRunner, fake *fakeRepoOrchestrator) {
 				runner.onExecuteHooks = func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
 					if slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_START) {
@@ -93,6 +93,9 @@ func TestBackupTaskErrorHookPaths(t *testing.T) {
 			wantAnyErrCnt:  1,
 			wantSpecErrCnt: 1,
 			wantStartCnt:   1,
+			wantEndCnt:     1,
+			wantEndAfter:   true,
+			wantNonNilStat: true,
 		},
 		{
 			name: "snapshot start hook cancel does not trigger error or end hooks",
