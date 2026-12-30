@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,6 +145,11 @@ func TestParseAndCompareSemVer(t *testing.T) {
 }
 
 func TestFindOrInstallRusticBinary(t *testing.T) {
+	if !autoInstallEnabled && env.RusticBinPath() == "" {
+		if _, err := exec.LookPath("rustic"); err != nil {
+			t.Skip("auto-install disabled by no_auto_install build tag and rustic is not in PATH")
+		}
+	}
 	bin, err := FindOrInstallRusticBinary()
 	if err != nil {
 		t.Fatalf("FindOrInstallRusticBinary() failed: %v", err)

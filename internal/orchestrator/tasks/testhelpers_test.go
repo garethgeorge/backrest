@@ -15,14 +15,20 @@ type fakeRepoOrchestrator struct {
 	unlockErr    error
 	unlockOutput string
 	onUnlock     func(ctx context.Context) error
+	existsErr    error
+	onExists     func(ctx context.Context) error
+	existsCalls  int
 	initErr      error
 	initOutput   string
+	onInit       func(ctx context.Context, output io.Writer) error
+	initCalls    int
 	repoGUID     string
 	guidErr      error
 
-	backupResult *restic.BackupProgressEntry
-	backupErr    error
-	onBackup     func(plan *v1.Plan, paths []string)
+	backupProgress []*restic.BackupProgressEntry
+	backupResult   *restic.BackupProgressEntry
+	backupErr      error
+	onBackup       func(plan *v1.Plan, paths []string)
 
 	forgetResult []*v1.ResticSnapshot
 	forgetErr    error
@@ -66,7 +72,19 @@ func (f *fakeRepoOrchestrator) Unlock(ctx context.Context, output io.Writer) err
 	return f.unlockErr
 }
 
+func (f *fakeRepoOrchestrator) Exists(ctx context.Context) error {
+	f.existsCalls++
+	if f.onExists != nil {
+		return f.onExists(ctx)
+	}
+	return f.existsErr
+}
+
 func (f *fakeRepoOrchestrator) Init(ctx context.Context, output io.Writer) error {
+	f.initCalls++
+	if f.onInit != nil {
+		return f.onInit(ctx, output)
+	}
 	if f.initOutput != "" && output != nil {
 		if _, err := io.WriteString(output, f.initOutput); err != nil {
 			return err
@@ -83,8 +101,13 @@ func (f *fakeRepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths 
 	if f.onBackup != nil {
 		f.onBackup(plan, paths)
 	}
-	if cb != nil && f.backupResult != nil {
-		cb(f.backupResult)
+	if cb != nil {
+		for _, entry := range f.backupProgress {
+			cb(entry)
+		}
+		if f.backupResult != nil {
+			cb(f.backupResult)
+		}
 	}
 	return f.backupResult, f.backupErr
 }

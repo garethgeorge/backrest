@@ -29,6 +29,7 @@ func NewAuthenticator(key []byte, config config.ConfigStore) *Authenticator {
 var ErrUserNotFound = errors.New("user not found")
 var ErrInvalidPassword = errors.New("invalid password")
 var ErrInvalidKey = errors.New("invalid key")
+var ErrEmptyPassword = errors.New("password cannot be empty")
 
 func (a *Authenticator) Login(username, password string) (*v1.User, error) {
 	cfg, err := a.config.Get()
@@ -71,7 +72,7 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 
 	t, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
 		return a.key, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 
 	if err != nil {
 		return nil, fmt.Errorf("parse token: %w", err)
@@ -133,6 +134,9 @@ func checkPassword(user *v1.User, password string) error {
 }
 
 func CreatePassword(password string) (string, error) {
+	if password == "" {
+		return "", ErrEmptyPassword
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return "", fmt.Errorf("generate password: %w", err)

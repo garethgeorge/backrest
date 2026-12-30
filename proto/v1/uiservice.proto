@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+package v1;
+
+option go_package = "github.com/garethgeorge/backrest/gen/go/v1";
+
+import "v1/config.proto";
+import "v1/operations.proto";
+import "types/value.proto";
+import "google/protobuf/empty.proto";
+
+// BackrestUI exposes endpoints that exclusively support the Backrest Web UI.
+service BackrestUI {
+  // PathAutocomplete provides path autocompletion options for a given filesystem path.
+  rpc PathAutocomplete (types.StringValue) returns (types.StringList) {}
+
+  // GetSummaryDashboard returns data for the dashboard view.
+  rpc GetSummaryDashboard(google.protobuf.Empty) returns (SummaryDashboardResponse) {}
+
+  // PreviewSchedule validates a schedule and returns upcoming run times.
+  rpc PreviewSchedule(PreviewScheduleRequest) returns (PreviewScheduleResponse) {}
+
+  // ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
+  rpc ListDockerContainers(ListDockerContainersRequest) returns (ListDockerContainersResponse) {}
+
+  // GetDownloadURL returns a signed download URL given an operation ID and file path.
+  rpc GetDownloadURL(GetDownloadURLRequest) returns (types.StringValue) {}
+
+  // GetCapabilities returns server capabilities including available backup engines and config mutability.
+  rpc GetCapabilities(google.protobuf.Empty) returns (CapabilitiesResponse) {}
+}
+
+message PreviewScheduleRequest {
+  Schedule schedule = 1;
+  int32 count = 2; // number of upcoming runs to return; defaults to 3 if <= 0, capped at 20
+}
+
+message PreviewScheduleResponse {
+  bool valid = 1;
+  string error = 2;
+  repeated int64 next_run_times_ms = 3;
+}
+
+message SummaryDashboardResponse {
+  repeated Summary repo_summaries = 1;
+  repeated Summary plan_summaries = 2;
+
+  string config_path = 10;
+  string data_path = 11;
+
+  message Summary {
+    string id = 1;
+    int64 backups_failed_30days = 2;
+    int64 backups_warning_last_30days = 3;
+    int64 backups_success_last_30days = 4;
+    int64 bytes_scanned_last_30days = 5;
+    int64 bytes_added_last_30days = 6;
+    int64 total_snapshots = 7;
+    int64 bytes_scanned_avg = 8;
+    int64 bytes_added_avg = 9;
+    int64 next_backup_time_ms = 10;
+
+    // Charts
+    BackupChart recent_backups = 11; // recent backups
+
+    int64 protected_bytes = 12; // total bytes processed by the most recent successful/warning backup
+    repeated DayStatusBucket history_last_30days = 13; // per-day backup status for the dashboard history strip, oldest first; absent days precede the plan's first backup
+  }
+
+  message BackupChart {
+    repeated int64 flow_id = 1;
+    repeated int64 timestamp_ms = 2;
+    repeated int64 duration_ms = 3;
+    repeated OperationStatus status = 4;
+    repeated int64 bytes_added = 5;
+  }
+
+  message DayStatusBucket {
+    int64 timestamp_ms = 1; // start-of-day timestamp this bucket represents
+    int64 bytes_added = 2; // bytes added by backups that day
+    int64 bytes_scanned = 3; // bytes scanned by backups that day
+    repeated StatusAndCount status_counts = 4; // backup count per status for the day
+    bool overdue = 5; // gap since the last good backup exceeded the schedule's nominal period during this day
+  }
+
+  message StatusAndCount {
+    int64 count = 1;
+    OperationStatus status = 2;
+  }
+}
+
+message GetDownloadURLRequest {
+  int64 op_id = 1;
+  string file_path = 2;
+}
+
+message ListDockerContainersRequest {
+  bool force_refresh = 1;
+}
+
+message ListDockerContainersResponse {
+  bool available = 1;
+  string error = 2;
+  string server_version = 3;
+  repeated DockerContainer containers = 4;
+  int64 last_synced_unix_ms = 5;
+}
+
+message DockerContainer {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  string state = 4;
+  string status = 5;
+  string compose_project = 6;
+  string compose_service = 7;
+  bool is_database = 8;
+  repeated DockerMount mounts = 9;
+  repeated string plan_ids = 10;
+}
+
+message DockerMount {
+  enum AccessMode {
+    ACCESS_UNKNOWN = 0;
+    ACCESS_DIRECT = 1;      // Backrest can read resolved_path directly on disk.
+    ACCESS_NEEDS_MOUNT = 2; // Volume/bind mount exists but is not directly readable by Backrest; user must grant read-only mount/filesystem access.
+    ACCESS_UNAVAILABLE = 3; // Ephemeral / non-backupable mount (e.g. tmpfs, socket, virtual fs).
+  }
+  string type = 1;
+  string name = 2;
+  string source = 3;
+  string destination = 4;
+  bool rw = 5;
+  AccessMode access_mode = 6;
+  string resolved_path = 7;
+  bool recommended = 8;
+  string skip_reason = 9;
+  string mount_hint = 10;
+}
+
+message CapabilitiesResponse {
+  message EngineInfo {
+    Repo.Engine engine = 1;
+    bool available = 2;
+    string version = 3;
+  }
+  repeated EngineInfo engines = 1;
+  bool config_read_only = 2;
+}

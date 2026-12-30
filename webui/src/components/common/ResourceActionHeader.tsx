@@ -8,25 +8,30 @@ import * as m from "../../paraglide/messages";
 export interface ResourceActionHeaderProps {
   title: React.ReactNode;
   secondaryAction?: React.ReactNode;
-  primaryLabel: React.ReactNode;
-  onPrimaryClick: () => Promise<void>;
+  primaryLabel?: React.ReactNode;
+  onPrimaryClick?: () => Promise<void>;
   primaryTestId?: string;
-  menuItems: React.ReactNode;
+  primaryDisabled?: boolean;
+  menuItems?: React.ReactNode;
   moreActionsLabel?: string;
   metadata?: React.ReactNode;
 }
 
-/** Shared header with wrapping title, optional secondary action, primary SpinButton, action menu, and metadata row. */
+/** Shared header with wrapping title, optional secondary action, optional primary SpinButton / action menu, and metadata row. */
 export const ResourceActionHeader: React.FC<ResourceActionHeaderProps> = ({
   title,
   secondaryAction,
   primaryLabel,
   onPrimaryClick,
   primaryTestId,
+  primaryDisabled,
   menuItems,
   moreActionsLabel,
   metadata,
 }) => {
+  const hasPrimary = Boolean(primaryLabel && onPrimaryClick);
+  const hasMenu = Boolean(menuItems);
+
   return (
     <Box mb={4}>
       <Flex gap={4} align="center" wrap="wrap">
@@ -37,33 +42,44 @@ export const ResourceActionHeader: React.FC<ResourceActionHeaderProps> = ({
 
         <Flex gap={2} align="center" wrap="wrap">
           {secondaryAction}
-          <Flex align="center">
-            <SpinButton
-              type="primary"
-              onClickAsync={onPrimaryClick}
-              data-testid={primaryTestId}
-              borderRightRadius={0}
-            >
-              {primaryLabel}
-            </SpinButton>
-            <MenuRoot>
-              <MenuTrigger asChild>
-                <IconButton
-                  variant="subtle"
-                  colorPalette="blue"
-                  borderLeftRadius={0}
-                  borderLeftWidth="1px"
-                  borderLeftColor="blue.300"
-                  _dark={{ borderLeftColor: "blue.700" }}
-                  ml="-1px"
-                  aria-label={moreActionsLabel ?? m.plan_view_more_actions()}
+          {(hasPrimary || hasMenu) && (
+            <Flex align="center">
+              {hasPrimary && onPrimaryClick && (
+                <SpinButton
+                  type="primary"
+                  onClickAsync={onPrimaryClick}
+                  data-testid={primaryTestId}
+                  disabled={primaryDisabled}
+                  borderRightRadius={hasMenu ? 0 : undefined}
                 >
-                  <FiChevronDown />
-                </IconButton>
-              </MenuTrigger>
-              <MenuContent>{menuItems}</MenuContent>
-            </MenuRoot>
-          </Flex>
+                  {primaryLabel}
+                </SpinButton>
+              )}
+              {hasMenu && (
+                <MenuRoot>
+                  <MenuTrigger asChild>
+                    <IconButton
+                      variant="subtle"
+                      colorPalette="blue"
+                      borderLeftRadius={hasPrimary ? 0 : undefined}
+                      borderLeftWidth={hasPrimary ? "1px" : undefined}
+                      borderLeftColor={hasPrimary ? "blue.300" : undefined}
+                      _dark={
+                        hasPrimary
+                          ? { borderLeftColor: "blue.700" }
+                          : undefined
+                      }
+                      ml={hasPrimary ? "-1px" : undefined}
+                      aria-label={moreActionsLabel ?? m.plan_view_more_actions()}
+                    >
+                      <FiChevronDown />
+                    </IconButton>
+                  </MenuTrigger>
+                  <MenuContent>{menuItems}</MenuContent>
+                </MenuRoot>
+              )}
+            </Flex>
+          )}
         </Flex>
       </Flex>
       {metadata && (

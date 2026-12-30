@@ -111,19 +111,19 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			errContains: "unknown field",
 		},
 		{
-			name:        "rejects runtime-only modno",
+			name:        "rejects local-state modno",
 			json:        `{"instance": "prod", "modno": 5}`,
-			errContains: `"modno" is runtime-only`,
+			errContains: `"modno" is local state`,
 		},
 		{
-			name:        "rejects runtime-only version",
+			name:        "rejects local-state version",
 			json:        `{"instance": "prod", "version": 7}`,
-			errContains: `"version" is runtime-only`,
+			errContains: `"version" is local state`,
 		},
 		{
-			name:        "rejects runtime-only externalConfigState",
+			name:        "rejects local-state externalConfigState",
 			json:        `{"instance": "prod", "externalConfigState": {"repoUriHashes": {"r1": "abc"}}}`,
-			errContains: `"externalConfigState" is runtime-only`,
+			errContains: `"externalConfigState" is local state`,
 		},
 		{
 			name:        "rejects forbidden sync.pairingTokens",
@@ -858,6 +858,8 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			name:   "rejects direct externalConfigState mutation",
 			mutate: func(c *v1.Config) { c.ExternalConfigState = &v1.ExternalConfigState{RepoUriHashes: map[string]string{"x": "y"}} },
 		},
+		{name: "rejects direct version mutation", mutate: func(c *v1.Config) { c.Version = 1 }},
+		{name: "rejects duplicate identity key", mutate: func(c *v1.Config) { c.Repos[1] = proto.Clone(c.Repos[0]).(*v1.Repo) }},
 		{
 			name: "rejects replacing identity once initialized",
 			mutate: func(c *v1.Config) {
@@ -907,4 +909,20 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("allows reordered identity-keyed lists", func(t *testing.T) {
+		_, mgr := setup(t)
+		newGUID := strings.Repeat("d", 64)
+		err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos[0], c.Repos[1] = c.Repos[1], c.Repos[0]
+			FindRepo(c, "repo-unpinned").Guid = newGUID
+			d := FindPlan(c, "plan-docker").Docker
+			d.Containers[0], d.Containers[1] = d.Containers[1], d.Containers[0]
+			c.Modno++
+			return c, nil
+		})
+		if got, _ := mgr.Get(); err != nil || FindRepo(got, "repo-unpinned").Guid != newGUID {
+			t.Fatalf("err=%v guid=%q, want %q", err, FindRepo(got, "repo-unpinned").GetGuid(), newGUID)
+		}
+	})
 }

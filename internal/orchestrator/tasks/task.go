@@ -20,6 +20,7 @@ import (
 type RepoOrchestrator interface {
 	UnlockIfAutoEnabled(ctx context.Context) error
 	Unlock(ctx context.Context, output io.Writer) error
+	Exists(ctx context.Context) error
 	Init(ctx context.Context, output io.Writer) error
 	RepoGUID() (string, error)
 	Backup(ctx context.Context, plan *v1.Plan, paths []string, dryRun bool, progressCallback func(event *restic.BackupProgressEntry)) (*restic.BackupProgressEntry, error)
@@ -41,9 +42,18 @@ type BackupPathResolver interface {
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 }
 
-// PlanPauseProvider is optionally implemented by a TaskRunner to report active in-memory plan pauses.
-type PlanPauseProvider interface {
+// ScheduleContext is the read-only context passed to Task.Next when computing a
+// task's next run time. Keeping it narrow ensures Next cannot mutate
+// orchestrator state or re-enter locks held by the scheduler.
+type ScheduleContext interface {
+	InstanceID() string
+	GetRepo(repoID string) (*v1.Repo, error)
+	GetPlan(planID string) (*v1.Plan, error)
 	PlanPausedUntil(planID string) time.Time
+	// RescheduleAfter returns a non-zero lower bound for lastRan when rescheduling
+	// after a cancelled run; otherwise it returns the zero time.
+	RescheduleAfter() time.Time
+	QueryOperations(oplog.Query, func(*v1.Operation) error) error
 }
 
 var NeverScheduledTask = ScheduledTask{}
@@ -62,6 +72,12 @@ const (
 	TaskPriorityInteractive    = 1 << 6 // highest priority for tasks a user can request
 	TaskPriorityUnlock         = 1 << 7 // stale locks are removed before any other task runs.
 )
+
+// IsSyntheticPlanID reports whether planID is empty or one of Backrest's
+// built-in non-user plan sentinels (_system_, _unassociated_).
+func IsSyntheticPlanID(planID string) bool {
+	return planID == "" || planID == PlanForSystemTasks || planID == PlanForUnassociatedOperations
+}
 
 // Task type identifiers returned by Task.Type(). These are also used as the
 // task_type label on exported Prometheus metrics, so changing a value is a
@@ -118,10 +134,6 @@ type TaskRunner interface {
 	LogrefWriter() (id string, w io.WriteCloser, err error)
 }
 
-type TaskExecutor interface {
-	RunTask(ctx context.Context, st ScheduledTask) error
-}
-
 // ScheduledTask is a task that is scheduled to run at a specific time.
 type ScheduledTask struct {
 	Task  Task          // the task to run
@@ -142,20 +154,22 @@ func (s ScheduledTask) Less(other ScheduledTask) bool {
 
 // Task is a task that can be scheduled to run at a specific time.
 type Task interface {
-	Name() string                                                       // human readable name for this task.
-	Type() string                                                       // simple string 'type' for this task.
-	Next(now time.Time, runner TaskRunner) (ScheduledTask, error)       // returns the next scheduled task.
-	Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error // run the task.
-	PlanID() string                                                     // the ID of the plan this task is associated with.
-	RepoID() string                                                     // the ID of the repo this task is associated with.
-	Repo() *v1.Repo                                                     // the repo this task is associated with.
+	Name() string                                                        // human readable name for this task.
+	Type() string                                                        // simple string 'type' for this task.
+	Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error)     // returns the next scheduled task.
+	Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error  // run the task.
+	PlanID() string                                                      // the ID of the plan this task is associated with.
+	RepoID() string                                                      // the ID of the repo this task is associated with.
+	Repo() *v1.Repo                                                      // the repo this task is associated with.
+	RequiresPlanInConfig() bool                                          // whether the task requires its PlanID to remain configured.
 }
 
 type BaseTask struct {
-	TaskType   string
-	TaskName   string
-	TaskPlanID string
-	TaskRepo   *v1.Repo
+	TaskType     string
+	TaskName     string
+	TaskPlanID   string
+	TaskRepo     *v1.Repo
+	PlanOptional bool // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
 }
 
 func (b BaseTask) Type() string {
@@ -181,6 +195,13 @@ func (b BaseTask) Repo() *v1.Repo {
 	return b.TaskRepo
 }
 
+// RequiresPlanInConfig reports whether the task depends on its PlanID
+// remaining configured. Tasks with synthetic plan IDs or PlanOptional=true
+// return false.
+func (b BaseTask) RequiresPlanInConfig() bool {
+	return !b.PlanOptional && !IsSyntheticPlanID(b.TaskPlanID)
+}
+
 type GenericOneoffTask struct {
 	BaseTask
 	RunAt       time.Time
@@ -190,7 +211,7 @@ type GenericOneoffTask struct {
 	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
 }
 
-func (o *GenericOneoffTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (o *GenericOneoffTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if o.DidSchedule {
 		return NeverScheduledTask, nil
 	}

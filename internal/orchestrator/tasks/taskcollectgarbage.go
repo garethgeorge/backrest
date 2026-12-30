@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -79,9 +80,15 @@ var defaultGcSettings = gcSettingsForType{
 	keepMax: 100,
 }
 
+var pendingInitializeGcSettings = gcSettingsForType{
+	maxAge:  7 * 24 * time.Hour,
+	keepMin: 0,
+	keepMax: 5,
+}
+
 type CollectGarbageTask struct {
 	BaseTask
-	firstRun bool
+	ranOnce  atomic.Bool
 	logstore *logstore.LogStore
 }
 
@@ -97,22 +104,20 @@ func NewCollectGarbageTask(logstore *logstore.LogStore) *CollectGarbageTask {
 
 var _ Task = &CollectGarbageTask{}
 
-func (t *CollectGarbageTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
-	if !t.firstRun {
-		t.firstRun = true
-		runAt := now.Add(gcStartupDelay)
+func (t *CollectGarbageTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
+	if !t.ranOnce.Load() {
 		return ScheduledTask{
-			RunAt: runAt,
+			RunAt: now.Add(gcStartupDelay),
 		}, nil
 	}
 
-	runAt := now.Add(gcInterval)
 	return ScheduledTask{
-		RunAt: runAt,
+		RunAt: now.Add(gcInterval),
 	}, nil
 }
 
 func (t *CollectGarbageTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
+	t.ranOnce.Store(true)
 	if err := t.gcOperations(runner); err != nil {
 		return fmt.Errorf("collecting garbage: %w", err)
 	}
@@ -155,7 +160,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 	var updateOps []*v1.Operation
 	curTime := time.Now().UnixMilli()
 
-	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid int
+	var deletedByMaxAge, deletedByMaxCount, deletedByForgottenSnapshot, deletedByUnknownPeerKeyid, deletedBySystemCancelled int
 	deletedByType := make(map[string]int)
 	counts := make(map[groupByKey]int)
 	recordDelete := func(op *v1.Operation, counter *int) {
@@ -174,6 +179,26 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 				recordDelete(op, &deletedByUnknownPeerKeyid)
 				return nil
 			}
+		}
+
+		// Never delete active or scheduled operations, and do not count them
+		// toward keepMin/keepMax retention budgets.
+		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_INPROGRESS {
+			return nil
+		}
+
+		// System-cancelled operations are transient (hidden in the UI and scrubbed
+		// on restart); never count them toward keepMin/keepMax, and delete them
+		// directly once past a 1h grace window.
+		if op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
+			opTime := op.UnixTimeStartMs
+			if op.UnixTimeEndMs > 0 {
+				opTime = op.UnixTimeEndMs
+			}
+			if curTime-opTime > time.Hour.Milliseconds() {
+				recordDelete(op, &deletedBySystemCancelled)
+			}
+			return nil
 		}
 
 		forgot, hasSnapshot := snapshotForgottenForFlow[op.FlowId]
@@ -199,6 +224,9 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		if !ok {
 			st = defaultGcSettings
 		}
+		if op.RepoGuid == "" && op.GetOperationInitialize() != nil {
+			st = pendingInitializeGcSettings
+		}
 
 		counts[key]++
 		count := counts[key]
@@ -211,7 +239,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		}
 
 		deleted := false
-		if count > st.keepMin || (op.RepoGuid == "" && op.GetOperationInitialize() != nil) {
+		if count > st.keepMin {
 			if st.keepMax > 0 && count > st.keepMax {
 				recordDelete(op, &deletedByMaxCount)
 				deleted = true
@@ -257,6 +285,7 @@ func (t *CollectGarbageTask) gcOperations(runner TaskRunner) error {
 		zap.Int("removed_by_age", deletedByMaxAge),
 		zap.Int("removed_by_limit", deletedByMaxCount),
 		zap.Int("removed_by_snapshot_forgotten", deletedByForgottenSnapshot),
+		zap.Int("removed_by_system_cancelled", deletedBySystemCancelled),
 		zap.Any("removed_by_type", deletedByType),
 		zap.Any("removed_by_unknown_peer_keyid", deletedByUnknownPeerKeyid))
 

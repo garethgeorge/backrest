@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os/exec"
@@ -11,17 +12,30 @@ import (
 
 	"fyne.io/systray"
 	"github.com/garethgeorge/backrest/internal/env"
+	"go.uber.org/zap"
 )
 
-func startTray() {
+func startTray() int {
+	ctx, cancel := context.WithCancel(context.Background())
 	status := newTrayStatus()
 	// Observe oplog status in-process so the icon can reflect backup state.
 	onOpLogReady = status.attach
+	appErr := make(chan error, 1)
 	go func() {
-		runApp()
+		appErr <- runApp(ctx)
 		systray.Quit()
 	}()
-	systray.Run(func() { onReady(status) }, func() {})
+	systray.Run(func() { onReady(status) }, cancel)
+	cancel()
+	select {
+	case err := <-appErr:
+		if err != nil {
+			return 1
+		}
+	case <-time.After(15 * time.Second):
+		zap.L().Warn("timed out waiting for graceful shutdown, exiting tray")
+	}
+	return 0
 }
 
 var mStatusText *systray.MenuItem
@@ -55,6 +69,7 @@ func onReady(status *trayStatus) {
 			case <-mOpenLog.ClickedCh:
 				openFileManager(env.LogsPath())
 			case <-mQuit.ClickedCh:
+				mQuit.Disable()
 				systray.Quit()
 				return
 			}
@@ -62,16 +77,19 @@ func onReady(status *trayStatus) {
 	}()
 }
 
-func openWebUI() {
-	bindaddr := env.BindAddress()
-	if bindaddr == "" {
-		bindaddr = ":9898"
-	}
-	_, port, err := net.SplitHostPort(bindaddr)
+func webUIURL(bindaddr string) string {
+	host, port, err := net.SplitHostPort(bindaddr)
 	if err != nil {
-		port = "9898"
+		return "http://localhost:9898"
 	}
-	if err := openBrowser(fmt.Sprintf("http://localhost:%v", port)); err != nil {
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func openWebUI() {
+	if err := openBrowser(webUIURL(env.BindAddress())); err != nil {
 		reportError(err)
 	}
 }
@@ -104,7 +122,7 @@ func openFileManager(dir string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("explorer", `/select,`, dir)
+		cmd = exec.Command("explorer", dir)
 	case "darwin":
 		cmd = exec.Command("open", dir)
 	case "linux":
@@ -112,6 +130,9 @@ func openFileManager(dir string) {
 	default:
 		return
 	}
-	cmd.Start()
+	if err := cmd.Start(); err != nil {
+		reportError(err)
+		return
+	}
 	go cmd.Wait()
 }

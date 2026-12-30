@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   OperationBackupSchema,
   OperationIndexSnapshotSchema,
+  OperationInitialize_Action,
   OperationInitializeSchema,
   OperationSchema,
   OperationStatus,
@@ -172,7 +173,12 @@ describe("displayInfoForFlow", () => {
       unixTimeEndMs: 1_700_000_002_000n,
       op: {
         case: "operationInitialize",
-        value: create(OperationInitializeSchema, { outputLogref: "i-1" }),
+        value: create(OperationInitializeSchema, {
+          action: OperationInitialize_Action.INITIALIZED,
+          repositoryId: "abcdef1234567890",
+          repositoryUri: "/srv/repo1",
+          outputLogref: "i-1",
+        }),
       },
     });
 
@@ -183,5 +189,13 @@ describe("displayInfoForFlow", () => {
     expect(getTypeForDisplay(initOp)).toBe(DisplayType.INITIALIZE);
     expect(displayTypeToString(DisplayType.INITIALIZE)).toBe("Initialize");
     expect(displayInfoForFlow([initOp]).type).toBe(DisplayType.INITIALIZE);
+  });
+
+  it("enforces status precedence (INPROGRESS > ERROR > WARNING)", () => {
+    const err = create(OperationSchema, { ...makeForgotBackupOp(false), id: 1n, status: OperationStatus.STATUS_ERROR });
+    const warn = create(OperationSchema, { ...makeForgotIndexOp(false), id: 2n, status: OperationStatus.STATUS_WARNING });
+    const prog = create(OperationSchema, { ...makeForgotIndexOp(false), id: 3n, status: OperationStatus.STATUS_INPROGRESS });
+    expect(displayInfoForFlow([err, warn]).status).toBe(OperationStatus.STATUS_ERROR);
+    expect(displayInfoForFlow([prog, err, warn]).status).toBe(OperationStatus.STATUS_INPROGRESS);
   });
 });

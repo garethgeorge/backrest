@@ -92,38 +92,24 @@ curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.
 curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --uninstall
 ```
 
-### SteamOS / Read-Only `/usr`
-
-On systems where `/usr/local/bin` is read-only (such as SteamOS), pass `--bin-dir "$HOME/.local/bin"` (or set `BACKREST_BIN_DIR="$HOME/.local/bin"`) so the binary installs to your home directory:
-
-```sh
-# Rootless tray install (no sudo required):
-curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --experimental-linux-tray --bin-dir "$HOME/.local/bin"
-
-# Or system service install (uses sudo only for systemd unit):
-curl -fsSL https://raw.githubusercontent.com/garethgeorge/backrest/main/install.sh | bash -s -- --no-tray --bin-dir "$HOME/.local/bin"
-```
-
-If `~/.local/bin` is not already in your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile (e.g. `~/.bashrc`).
-
 The service runs as your user by default (so config and data live under your `$HOME`). To install as `root` instead, pass `--root`. After install, access Backrest at `http://localhost:9898`.
 
 > [!TIP]
 > Review [install.sh](./install.sh) before piping it into a shell. You can also clone the repo and run `./install.sh` locally; it accepts the same flags.
 
-### macOS — Homebrew (alternative)
+### macOS / Linux — Homebrew (alternative)
 
 [Homebrew tap](https://github.com/garethgeorge/homebrew-backrest-tap):
 
 ```sh
-brew tap garethgeorge/homebrew-backrest-tap
-brew trust garethgeorge/backrest-tap
-brew install backrest
-brew services start backrest
+brew install --cask garethgeorge/backrest-tap/backrest
+backrest
 ```
 
 > [!NOTE]
-> You may need to grant Full Disk Access to Backrest. Go to `System Preferences > Security & Privacy > Privacy > Full Disk Access` and add `/usr/local/bin/backrest` (or your custom `--bin-dir` binary path).
+> The Homebrew cask installs the standalone `backrest` CLI binary only — Homebrew casks do not support `brew services`. If you want Backrest managed as a background service (LaunchAgent on macOS or systemd/OpenRC on Linux), **use [install.sh](#linux--macos-recommended) instead** (don't install both, as `install.sh` downloads its own binary into `/usr/local/bin`). On macOS, you can also download the signed `Backrest.app` bundle (with menu bar tray) from [GitHub Releases](https://github.com/garethgeorge/backrest/releases).
+>
+> On macOS, you may need to grant Full Disk Access to Backrest. Go to `System Settings > Privacy & Security > Full Disk Access` and add the `backrest` binary (e.g. `$(which backrest)`).
 
 ### Arch Linux (AUR)
 
@@ -133,6 +119,18 @@ brew services start backrest
 paru -Sy backrest  # or: yay -Sy backrest
 sudo systemctl enable --now backrest@$USER.service
 ```
+
+### Nix / NixOS
+
+Backrest is packaged in nixpkgs (`pkgs.backrest`) and via this repository's flake (pinned to tagged releases via `nix/sources.json`):
+
+```sh
+nix run nixpkgs#backrest                  # from nixpkgs
+nix run github:garethgeorge/backrest      # latest stable release
+nix run github:garethgeorge/backrest#backrest-beta  # latest beta release (when available)
+```
+
+For declarative NixOS deployments using `--external-config` and systemd `LoadCredential`, import `nixosModules.default` from this flake and configure `services.backrest`. See the [Declarative External Configuration cookbook](./docs/src/cookbooks/declarative-config.md) for a full example.
 
 ## Docker
 
@@ -212,25 +210,31 @@ Download the Windows installer for your architecture from the [releases page](ht
 
 ## Contributing
 
-Contributions are welcome! See the [issues](https://github.com/garethgeorge/backrest/issues) or feel free to open a new issue to discuss a project. Beyond the core codebase, contributions to [documentation](https://garethgeorge.github.io/backrest/introduction/getting-started), [cookbooks](https://garethgeorge.github.io/backrest/cookbooks/command-hook-examples), and testing are always welcome.
+Contributions are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelines on issues, PRs, and AI-assisted contributions, and [AGENTS.md](./AGENTS.md) for development setup, build, protobuf generation, and testing commands.
+
+Beyond the core codebase, contributions to [documentation](https://garethgeorge.github.io/backrest/introduction/getting-started), [cookbooks](https://garethgeorge.github.io/backrest/cookbooks/command-hook-examples), and testing are always welcome.
 
 ## Build Dependencies
 
-All build dependencies are defined in `shell.nix` and can be activated automatically using [Nix](https://nixos.org/) and [direnv](https://direnv.net/).
+All build dependencies are defined in [flake.nix](./flake.nix) and can be activated automatically using [Nix](https://nixos.org/) and [direnv](https://direnv.net/).
 
 ### Using Nix + direnv (Recommended)
 
 1. Install [Nix](https://nixos.org/download/) and [direnv](https://direnv.net/docs/installation.html)
 2. [Hook direnv into your shell](https://direnv.net/docs/hook.html) (e.g. `eval "$(direnv hook bash)"` in your `.bashrc`)
 3. Clone the repo and `cd` into it
-4. Run `direnv allow` to trust the `.envrc` — all dependencies (Go, Node.js, pnpm, protoc, buf, etc.) will be available in your shell automatically
+4. Run `direnv allow` to trust `.envrc` — or run `nix develop` directly — to get Go, Node.js, pnpm, protoc, buf, `protoc-gen-es`, restic, rclone, and more. For Playwright E2E tests (and `act`/`docker`), enter `nix develop .#e2e`.
+
+### Using a Dev Container (No Local Nix)
+
+If you don't have Nix installed locally, open the repo in VS Code Dev Containers or GitHub Codespaces using [`.devcontainer/devcontainer.json`](./.devcontainer/devcontainer.json) — it installs Nix with flakes and `direnv`/`nix-direnv` so you can use `flake.nix` directly (especially helpful when regenerating protobuf definitions). See [AGENTS.md](./AGENTS.md) for commands.
 
 ### Manual Setup
 
 If you prefer not to use Nix, install the following manually:
 
-- [Go](https://go.dev/) 1.26 or greater
-- [Node.js](https://nodejs.org/en) 20.x and [pnpm](https://pnpm.io/) 9
+- [Go](https://go.dev/) 1.27 or greater
+- [Node.js](https://nodejs.org/en) 24.x and [pnpm](https://pnpm.io/) 9+
 - [goreleaser](https://github.com/goreleaser/goreleaser) `go install github.com/goreleaser/goreleaser/v2@latest`
 
 **(Optional) To edit protobuf definitions:**
@@ -247,25 +251,14 @@ npm install -g @bufbuild/protoc-gen-es
 ## Compiling
 
 ```sh
-(cd webui && pnpm i && pnpm run build)
+(cd webui && pnpm install --frozen-lockfile && pnpm run build)
 (cd cmd/backrest && go build .)
 ```
 
-## Using VSCode Dev Containers
-
-The dev container uses Nix and direnv to provide all dependencies. When the container starts, `direnv allow` runs automatically so the Nix shell is activated in every terminal.
-
-0. Make sure Docker and VSCode with the [Dev Containers](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers) extension is installed
-1. Clone this repository
-2. Open this folder in VSCode
-3. When prompted, click on `Open in Container` button, or run `> Dev Containers: Rebuild and Reopen in Containers` command
-4. When the container is started, go to `Run and Debug`, choose `Debug Backrest (backend+frontend)` and run it
-
-> [!NOTE]
-> Provided launch configuration has hot reload for the typescript frontend.
+See [AGENTS.md](./AGENTS.md) for testing, protobuf regeneration, local dev runners, and E2E instructions.
 
 ## Translations
 
-Translations are stored in [./webui/messages](./webui/messages) and are generated using [inlang](https://inlang.com/). Machine translations can be updated by running `npx @inlang/cli machine translate --project ./project.inlang`. 
+Translations are stored in [./webui/messages](./webui/messages) and compiled with [Paraglide / inlang](https://inlang.com/).
 
-Text is translated on a best-effort basis and is not guaranteed to be accurate. If you find any translations that are incorrect, please submit a pull request to fix them. Contributions here are greatly appreciated!
+Text is translated on a best-effort basis and is not guaranteed to be accurate. If you find any translations that are incorrect, please submit a pull request to fix them. See [AGENTS.md](./AGENTS.md) for how to add and compile new message keys.

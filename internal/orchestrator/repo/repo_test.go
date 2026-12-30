@@ -14,10 +14,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"github.com/garethgeorge/backrest/test/helpers"
 	test "github.com/garethgeorge/backrest/test/helpers"
 	"golang.org/x/sync/errgroup"
@@ -365,8 +368,8 @@ func initRepoHelper(t *testing.T, config *v1.Config, repo *v1.Repo) *RepoOrchest
 	if err != nil {
 		t.Fatalf("init error: %v", err)
 	}
-	if initBuf.Len() == 0 {
-		t.Fatalf("expected Init() output to be captured")
+	if initBuf.Len() != 0 {
+		t.Fatalf("expected empty non-JSON Init() output for clean restic init, got: %q", initBuf.String())
 	}
 
 	return orchestrator
@@ -1123,6 +1126,47 @@ func TestSnapshotListingTakesNoLock(t *testing.T) {
 	}
 }
 
+func TestDumpTakesNoLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test substitutes a shell script for the restic binary")
+	}
+	t.Parallel()
+
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	resticShim := filepath.Join(dir, "restic")
+
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$@\" > %q\n", argsFile)
+	if err := os.WriteFile(resticShim, []byte(script), 0o700); err != nil {
+		t.Fatalf("write restic shim: %v", err)
+	}
+
+	orchestrator, err := NewRepoOrchestrator(configForTest, &v1.Repo{
+		Id:       "test",
+		Uri:      t.TempDir(),
+		Password: "test",
+	}, resticShim)
+	if err != nil {
+		t.Fatalf("failed to create repo orchestrator: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := orchestrator.Dump(context.Background(), "snap123", "/file.txt", &buf); err != nil {
+		t.Fatalf("dump snapshot: %v", err)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read recorded args: %v", err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(recorded), "\x00"), "\x00")
+	if len(args) == 0 || args[0] != "dump" {
+		t.Fatalf("expected dump command, got %q", args)
+	}
+	if !slices.Contains(args, "--no-lock") {
+		t.Errorf("missing --no-lock argument: %q", args)
+	}
+}
+
 func TestSFTPProbeArgs(t *testing.T) {
 	t.Parallel()
 
@@ -1304,4 +1348,137 @@ func TestRepoSecretFileExpansion(t *testing.T) {
 			t.Fatal("expected error for missing uri secret file on rustic repo")
 		}
 	})
+}
+
+func TestValidateRepoPasswordSyntax(t *testing.T) {
+	for _, k := range passwordEnvVars {
+		t.Setenv(k, "")
+	}
+	for _, k := range rusticPasswordEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("TEST_EMPTY_PW", "")
+
+	missingFile := filepath.Join(t.TempDir(), "does-not-exist.txt")
+
+	cases := []struct {
+		name    string
+		repo    *v1.Repo
+		wantErr bool
+	}{
+		{
+			name: "allows unmounted file secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${file:" + missingFile + "}"},
+		},
+		{
+			name: "allows unset env secret in Password",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${UNSET_PW_VAR}"},
+		},
+		{
+			name: "allows unset env secret in RESTIC_PASSWORD env",
+			repo: &v1.Repo{Id: "r", Uri: "/tmp/r", Env: []string{"RESTIC_PASSWORD=${UNSET_PW_VAR}"}},
+		},
+		{
+			name: "allows plaintext password when URI has unmounted secret",
+			repo: &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b", Password: "pw"},
+		},
+		{
+			name:    "rejects missing password even when URI has unmounted secret",
+			repo:    &v1.Repo{Id: "r", Uri: "s3:${UNSET_HOST}/b"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects explicitly empty resolved env var in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${TEST_EMPTY_PW}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects malformed secret syntax in Password",
+			repo:    &v1.Repo{Id: "r", Uri: "/tmp/r", Password: "${bad-var}"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects rustic insecure-no-password even with unmounted secret",
+			repo:    &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Flags: []string{"--insecure-no-password"}},
+			wantErr: true,
+		},
+		{
+			name: "allows rustic unmounted secret password",
+			repo: &v1.Repo{Id: "r", Engine: v1.Repo_ENGINE_RUSTIC, Uri: "s3:${UNSET_HOST}/b", Password: "${file:" + missingFile + "}"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRepoPasswordSyntax(tc.repo)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateRepoPasswordSyntax() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+type closeableTestBuffer struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	closed bool
+}
+
+func (b *closeableTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, os.ErrClosed
+	}
+	return b.buf.Write(p)
+}
+
+func (b *closeableTestBuffer) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+
+func (b *closeableTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestForwardResticLogsFlushesBeforeReturn(t *testing.T) {
+	t.Parallel()
+
+	for i := 0; i < 20; i++ {
+		buf := &closeableTestBuffer{}
+		ctx, flush := forwardResticLogs(logging.ContextWithWriter(context.Background(), buf))
+		logger := restic.LoggerFromContext(ctx)
+		if logger == nil {
+			t.Fatal("expected restic logger in context")
+		}
+		if _, err := fmt.Fprintln(logger, `{"message_type":"exit_error","code":1,"message":"boom"}`); err != nil {
+			t.Fatalf("write to restic logger: %v", err)
+		}
+		flush()
+		if err := buf.Close(); err != nil {
+			t.Fatalf("close buffer: %v", err)
+		}
+		if got := buf.String(); !strings.Contains(got, `"message_type":"exit_error"`) {
+			t.Fatalf("iteration %d: expected flushed restic log line before writer close, got %q", i, got)
+		}
+	}
+}
+
+func TestResticRestoreSpec(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ in, spec, inc string }{
+		{"", "snap1", ""}, {"/", "snap1", ""}, {"///", "snap1", ""}, {`\`, "snap1", ""},
+		{"/foo/bar", "snap1:/foo", "/bar"}, {"/foo/bar/", "snap1:/foo", "/bar"},
+		{"/foo/bar///", "snap1:/foo", "/bar"}, {"/foo/", "snap1:/", "/foo"},
+		{`C:\foo\bar\`, "snap1:C:/foo", "/bar"},
+	} {
+		if gs, gi := resticRestoreSpec("snap1", tc.in); gs != tc.spec || gi != tc.inc {
+			t.Fatalf("resticRestoreSpec(%q) = (%q, %q), want (%q, %q)", tc.in, gs, gi, tc.spec, tc.inc)
+		}
+	}
 }

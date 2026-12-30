@@ -13,8 +13,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
+	"github.com/garethgeorge/backrest/internal/ioutil"
 	"golang.org/x/crypto/blake2b"
+)
+
+const (
+	metadataHTTPTimeout  = 30 * time.Second
+	downloadHTTPTimeout  = 5 * time.Minute
+	maxMetadataSizeBytes = 10 * 1024 * 1024  // 10 MiB
+	maxDownloadSizeBytes = 256 * 1024 * 1024 // 256 MiB
+)
+
+var (
+	metadataHTTPClient = &http.Client{Timeout: metadataHTTPTimeout}
+	downloadHTTPClient = &http.Client{Timeout: downloadHTTPTimeout}
 )
 
 func getURL(url string) ([]byte, error) {
@@ -22,7 +37,7 @@ func getURL(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := metadataHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("http GET %v: %w", url, err)
 	}
@@ -33,7 +48,7 @@ func getURL(url string) ([]byte, error) {
 	}
 
 	var body bytes.Buffer
-	if _, err := io.Copy(&body, resp.Body); err != nil {
+	if _, err := io.Copy(&ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: &body}, Limit: maxMetadataSizeBytes}, resp.Body); err != nil {
 		return nil, fmt.Errorf("copy response body: %w", err)
 	}
 	return body.Bytes(), nil
@@ -65,6 +80,9 @@ func downloadAndVerifyArchive(archiveURL string, targetPath string) error {
 	}
 
 	binaryTmp := targetPath + ".tmp"
+	if runtime.GOOS == "windows" {
+		binaryTmp = strings.TrimSuffix(targetPath, ".exe") + ".tmp.exe"
+	}
 	defer os.Remove(binaryTmp)
 
 	if err := extractBinaryFromTarGz(archiveTmp, rusticBinaryName(), binaryTmp); err != nil {
@@ -75,6 +93,10 @@ func downloadAndVerifyArchive(archiveURL string, targetPath string) error {
 		if err := os.Chmod(binaryTmp, 0755); err != nil {
 			return fmt.Errorf("chmod %v: %w", binaryTmp, err)
 		}
+	}
+
+	if err := assertRusticVersion(binaryTmp, true /* strict */); err != nil {
+		return fmt.Errorf("verifying extracted binary version: %w", err)
 	}
 
 	if err := os.Rename(binaryTmp, targetPath); err != nil {
@@ -90,7 +112,7 @@ func downloadFileWithHashes(url string, downloadPath string) (string, []byte, er
 		return "", nil, err
 	}
 	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadHTTPClient.Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("http GET %v: %w", url, err)
 	}
@@ -116,7 +138,7 @@ func downloadFileWithHashes(url string, downloadPath string) (string, []byte, er
 	}
 
 	reader := io.TeeReader(resp.Body, io.MultiWriter(shasum, b2sum))
-	if _, err := io.Copy(dst, reader); err != nil {
+	if _, err := io.Copy(&ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: dst}, Limit: maxDownloadSizeBytes}, reader); err != nil {
 		dst.Close()
 		return "", nil, fmt.Errorf("copy response body to %v: %w", downloadPath, err)
 	}
@@ -160,7 +182,7 @@ func extractBinaryFromTarGz(archivePath string, binName string, destPath string)
 		if err != nil {
 			return fmt.Errorf("create %v: %w", destPath, err)
 		}
-		if _, err := io.Copy(dst, tr); err != nil {
+		if _, err := io.Copy(&ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: dst}, Limit: maxDownloadSizeBytes}, tr); err != nil {
 			dst.Close()
 			return fmt.Errorf("write %v: %w", destPath, err)
 		}

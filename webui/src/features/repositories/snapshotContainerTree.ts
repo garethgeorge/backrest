@@ -1,5 +1,5 @@
 import type { DockerContainerTarget } from "../../../gen/ts/v1/config_pb";
-import type { DockerContainer } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import {
   isSkippedNeedsMount,
   normalizeContainerName,
@@ -43,10 +43,9 @@ type ContainerTargetLike = DockerContainerTarget | DockerContainerTargetJson;
  * used by restic snapshots (e.g. `C:\foo\bar` -> `/C/foo/bar`, `/foo/` -> `/foo`).
  */
 export const toResticSnapshotPath = (rawPath: string): string => {
-  const trimmed = rawPath.trim();
-  if (!trimmed) return "";
+  if (!rawPath || !rawPath.trim()) return "";
 
-  const winMatch = /^([a-zA-Z]):(?:[\\/](.*))?$/.exec(trimmed);
+  const winMatch = /^([a-zA-Z]):(?:[\\/](.*))?$/.exec(rawPath);
   if (winMatch) {
     const drive = winMatch[1].toUpperCase();
     const rest = (winMatch[2] ?? "")
@@ -56,7 +55,19 @@ export const toResticSnapshotPath = (rawPath: string): string => {
     return rest ? `/${drive}/${rest}` : `/${drive}`;
   }
 
-  let norm = trimmed.replace(/\\/g, "/").replace(/\/+/g, "/");
+  // Preserve UNC paths (`\\server\share\dir` or `//server/share/dir`) as `//server/share/dir`.
+  if (rawPath.startsWith("\\\\") || rawPath.startsWith("//")) {
+    const rest = (
+      rawPath.startsWith("\\\\")
+        ? rawPath.slice(2).replace(/\\/g, "/")
+        : rawPath.slice(2)
+    )
+      .replace(/\/+/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    return rest ? `//${rest}` : "//";
+  }
+
+  let norm = rawPath.replace(/\/+/g, "/");
   if (!norm.startsWith("/")) {
     norm = `/${norm}`;
   }
