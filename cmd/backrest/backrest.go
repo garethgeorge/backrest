@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -42,12 +43,14 @@ import (
 	"go.uber.org/zap/zapcore"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var installDepsOnly = flag.Bool("install-deps-only", false, "install dependencies and exit")
 var printVersion = flag.Bool("version", false, "print version and exit")
 var validateConfig = flag.Bool("validate-config", false, "validate config (or --external-config) offline and exit")
+var strictFlag = flag.Bool("strict", false, "with --validate-config, reject unknown fields and enum names in config.json")
 
 var (
 	version = "unknown"
@@ -66,7 +69,7 @@ func runApp() {
 		os.Exit(0)
 	}
 	if *validateConfig {
-		if err := validateConfigOffline(); err != nil {
+		if err := validateConfigOffline(*strictFlag, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "config validation failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -246,7 +249,7 @@ func newAppConfigManager() (*config.ConfigManager, error) {
 	return configMgr, nil
 }
 
-func validateConfigOffline() error {
+func validateConfigOffline(strict bool, stderr io.Writer) error {
 	if extPath := env.ExternalConfigPath(); extPath != "" {
 		ext, err := config.LoadExternalConfig(extPath)
 		if err != nil {
@@ -259,12 +262,16 @@ func validateConfigOffline() error {
 	}
 
 	cfgPath := env.ConfigFilePath()
-	cfg, err := (&config.JsonFileStore{Path: cfgPath}).Get()
+	data, err := os.ReadFile(cfgPath)
 	if err != nil {
-		if errors.Is(err, config.ErrConfigNotFound) {
+		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("config file not found at %q", cfgPath)
 		}
-		return err
+		return fmt.Errorf("failed to read config file: %w", err)
+	}
+	cfg := new(v1.Config)
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, cfg); err != nil {
+		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	if cfg.GetExternalConfigState() != nil {
 		return config.ErrExternalConfigRequired
@@ -280,7 +287,21 @@ func validateConfigOffline() error {
 			return fmt.Errorf("populate required fields after migration: %w", err)
 		}
 	}
-	return config.ValidateConfig(cfg)
+	if err := config.ValidateConfig(cfg); err != nil {
+		return err
+	}
+	if cfg.Instance == "" {
+		fmt.Fprintln(stderr, "WARNING: instance ID is empty and will be required in a future release. Set a unique instance ID in the Backrest UI.")
+	}
+
+	// Check the original JSON separately so obsolete fields do not prevent migration.
+	if err := protojson.Unmarshal(data, new(v1.Config)); err != nil {
+		if strict {
+			return fmt.Errorf("failed to unmarshal config: %w", err)
+		}
+		fmt.Fprintf(stderr, "WARNING: Backrest ignored an unknown field or enum name in %q: %v\n", cfgPath, err)
+	}
+	return nil
 }
 
 func newOpLog() (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
