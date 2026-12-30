@@ -810,3 +810,112 @@ func TestScopeStackExitContextReattachesRootCancel(t *testing.T) {
 		assert.False(t, statelessRan)
 	})
 }
+
+func TestScopeFramePopIgnoresOnErrorCancel(t *testing.T) {
+	t.Parallel()
+
+	findHookOps := func(t *testing.T, opLog *oplog.OpLog, edge v1.Hook_Edge) []*v1.Operation {
+		t.Helper()
+		var ops []*v1.Operation
+		require.NoError(t, opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if rh := op.GetOperationRunHook(); rh != nil && rh.Edge == edge {
+				ops = append(ops, op)
+			}
+			return nil
+		}))
+		return ops
+	}
+
+	t.Run("bracketed exit hook ON_ERROR_CANCEL is ignored on Pop", func(t *testing.T) {
+		t.Parallel()
+		var edges []v1.Hook_Edge
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterDual(reg, &recordingDualHandler{
+			name: "cmd",
+			onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
+				return "entered", nil
+			},
+			onExit: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+				return errors.New("exit boom")
+			},
+			onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+				edges = append(edges, ev.Edge)
+				return nil
+			},
+		})
+
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				OnError:  v1.Hook_ON_ERROR_CANCEL,
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "paired"}},
+			},
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_SUCCESS}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "on-ok"}},
+			},
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "on-err"}},
+			},
+		}
+
+		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+		stack := newScopeStack(orch, context.Background())
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+			TaskName:     "backup",
+			RepoID:       repo.Id,
+			FallbackRepo: repo,
+			PlanID:       plan.Id,
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+		assert.Equal(t, []v1.Hook_Edge{v1.Hook_EDGE_EXIT_SUCCESS}, edges)
+
+		exitOps := findHookOps(t, opLog, v1.Hook_EDGE_EXIT)
+		require.Len(t, exitOps, 1)
+		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, exitOps[0].Status)
+	})
+
+	t.Run("stateless exit hook ON_ERROR_CANCEL is ignored on Pop", func(t *testing.T) {
+		t.Parallel()
+		reg := types.DefaultRegistry().Clone()
+		reg.RegisterHandler(&recordingStatelessHandler{
+			name: "cmd",
+			fn: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) error {
+				return errors.New("stateless exit boom")
+			},
+		})
+
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT}}},
+				OnError:  v1.Hook_ON_ERROR_CANCEL,
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "on-exit"}},
+			},
+		}
+
+		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+		stack := newScopeStack(orch, context.Background())
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+			TaskName:     "backup",
+			RepoID:       repo.Id,
+			FallbackRepo: repo,
+			PlanID:       plan.Id,
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+
+		exitOps := findHookOps(t, opLog, v1.Hook_EDGE_EXIT)
+		require.Len(t, exitOps, 1)
+		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, exitOps[0].Status)
+	})
+}

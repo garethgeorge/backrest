@@ -348,21 +348,39 @@ func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error
 	return frame, nil
 }
 
-func wrapHookControlError(title string, err error, allowRetry bool) error {
+func wrapEnterHookControlError(title string, err error) error {
 	var cancelErr *hook.HookErrorRequestCancel
 	if errors.As(err, &cancelErr) {
 		return fmt.Errorf("%v: %w: %w", title, tasks.TaskCancelledError{}, cancelErr.Err)
 	}
 	var retryErr *hook.HookErrorRetry
 	if errors.As(err, &retryErr) {
-		wrapped := &tasks.TaskRetryError{
+		return fmt.Errorf("%v: %w", title, &tasks.TaskRetryError{
 			Err:     retryErr.Err,
 			Backoff: retryErr.Backoff,
-		}
-		if allowRetry {
-			return fmt.Errorf("%v: %w", title, wrapped)
-		}
-		return tasks.PostCompletionHookError(zap.L(), title, wrapped)
+		})
+	}
+	return fmt.Errorf("%v: %w", title, err)
+}
+
+func wrapExitHookError(title string, err error) error {
+	if err == nil || !hook.IsHaltingError(err) {
+		return nil
+	}
+	var cancelErr *hook.HookErrorRequestCancel
+	if errors.As(err, &cancelErr) {
+		zap.L().Warn("ignoring ON_ERROR_CANCEL on exit hook; operation already completed",
+			zap.String("hook", title),
+			zap.Error(cancelErr.Err),
+		)
+		return nil
+	}
+	var retryErr *hook.HookErrorRetry
+	if errors.As(err, &retryErr) {
+		return tasks.PostCompletionHookError(zap.L(), title, &tasks.TaskRetryError{
+			Err:     retryErr.Err,
+			Backoff: retryErr.Backoff,
+		})
 	}
 	return fmt.Errorf("%v: %w", title, err)
 }
@@ -376,7 +394,7 @@ func classifyEnterHookError(parentCtx context.Context, title string, err error) 
 	}
 	var fatalErr *hook.HookErrorFatal
 	isFatal = errors.As(err, &fatalErr)
-	return wrapHookControlError(title, err, true), true, isFatal
+	return wrapEnterHookControlError(title, err), true, isFatal
 }
 
 func (f *ScopeFrame) unwindAndPopOnEnterFailure(ctx context.Context, res tasks.ScopeResult, fireExitErrorOnly bool) {
@@ -599,8 +617,8 @@ func (f *ScopeFrame) runExitStack(ctx context.Context, merged *tasks.ScopeResult
 				return entry.exitFn(hCtx, ev)
 			})
 		}
-		if err != nil && hook.IsHaltingError(err) {
-			multiErr = multierr.Append(multiErr, wrapHookControlError(entry.title, err, false))
+		if exitErr := wrapExitHookError(entry.title, err); exitErr != nil {
+			multiErr = multierr.Append(multiErr, exitErr)
 		}
 	}
 	f.exitStack = nil
@@ -628,8 +646,8 @@ func (f *ScopeFrame) runStatelessExitHooks(ctx context.Context, merged *tasks.Sc
 			err := f.runHookOpWithResult(runCtx, b.title, b.hook, matchedScope, matchedEdge, *merged, func(hCtx context.Context, ev types.EdgeEvent) error {
 				return b.stateless.Execute(hCtx, ev, b.hook)
 			})
-			if err != nil && hook.IsHaltingError(err) {
-				multiErr = multierr.Append(multiErr, wrapHookControlError(b.title, err, false))
+			if exitErr := wrapExitHookError(b.title, err); exitErr != nil {
+				multiErr = multierr.Append(multiErr, exitErr)
 			}
 		}
 	}
