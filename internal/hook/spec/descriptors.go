@@ -97,42 +97,22 @@ func DescriptorForAction(actionName string) *v1.HookTypeDescriptor {
 	return proto.Clone(d).(*v1.HookTypeDescriptor)
 }
 
-// ActionName returns the protojson oneof field name for h.Action, or "" if unset.
-func ActionName(h *v1.Hook) string {
-	if h == nil || h.Action == nil {
+var hookActionOneof = (&v1.Hook{}).ProtoReflect().Descriptor().Oneofs().ByName("action")
+
+// ActionJSONName returns the protojson oneof field name for h.Action, or "" if unset.
+func ActionJSONName(h *v1.Hook) string {
+	if h == nil {
 		return ""
 	}
-	switch h.Action.(type) {
-	case *v1.Hook_ActionCommand:
-		return "actionCommand"
-	case *v1.Hook_ActionBackgroundCommand:
-		return "actionBackgroundCommand"
-	case *v1.Hook_ActionWebhook:
-		return "actionWebhook"
-	case *v1.Hook_ActionDiscord:
-		return "actionDiscord"
-	case *v1.Hook_ActionGotify:
-		return "actionGotify"
-	case *v1.Hook_ActionSlack:
-		return "actionSlack"
-	case *v1.Hook_ActionShoutrrr:
-		return "actionShoutrrr"
-	case *v1.Hook_ActionHealthchecks:
-		return "actionHealthchecks"
-	case *v1.Hook_ActionTelegram:
-		return "actionTelegram"
-	case *v1.Hook_ActionDocker:
-		return "actionDocker"
-	case *v1.Hook_ActionDockerLifecycle:
-		return "actionDockerLifecycle"
-	default:
-		return ""
+	if fd := h.ProtoReflect().WhichOneof(hookActionOneof); fd != nil {
+		return fd.JSONName()
 	}
+	return ""
 }
 
 // DescriptorForHook returns the descriptor for h's action, or nil for legacy/proto-only/unset actions.
 func DescriptorForHook(h *v1.Hook) *v1.HookTypeDescriptor {
-	return DescriptorForAction(ActionName(h))
+	return DescriptorForAction(ActionJSONName(h))
 }
 
 // EffectiveEdges returns the active edges for trigger on h, expanding default bracketed
@@ -205,7 +185,7 @@ func ValidateHook(h *v1.Hook) error {
 		}
 	}
 
-	desc := descriptorByAction[ActionName(h)]
+	desc := descriptorByAction[ActionJSONName(h)]
 	for i, c := range h.Conditions {
 		if _, ok := v1.Hook_Condition_name[int32(c)]; !ok {
 			return fmt.Errorf("conditions[%d] %v is invalid", i, c)
@@ -266,7 +246,7 @@ func ValidateHook(h *v1.Hook) error {
 		if desc == nil {
 			// Legacy action_docker and proto-only action_webhook are always explicit-edge hooks.
 			if h.Action != nil && len(trig.Edges) == 0 {
-				return fmt.Errorf("triggers[%d].edges is required for %s", i, ActionName(h))
+				return fmt.Errorf("triggers[%d].edges is required for %s", i, ActionJSONName(h))
 			}
 			continue
 		}

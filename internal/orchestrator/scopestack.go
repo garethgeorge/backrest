@@ -195,7 +195,7 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 			}
 			zap.L().Warn("skipping hook with no registered handler",
 				zap.String("target", fmt.Sprintf("%s/%d", prefix, idx)),
-				zap.String("action", spec.ActionName(h)))
+				zap.String("action", spec.ActionJSONName(h)))
 		}
 	}
 

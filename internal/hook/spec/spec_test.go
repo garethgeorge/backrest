@@ -414,3 +414,37 @@ func TestEffectiveEdges(t *testing.T) {
 		t.Fatalf("discord EffectiveEdges with empty edges = %v, want empty", got)
 	}
 }
+
+func TestActionJSONNameAndBuiltinDescriptorsMatchProto(t *testing.T) {
+	if got := ActionJSONName(nil); got != "" {
+		t.Fatalf("ActionJSONName(nil) = %q, want empty", got)
+	}
+	if got := ActionJSONName(&v1.Hook{}); got != "" {
+		t.Fatalf("ActionJSONName(unset) = %q, want empty", got)
+	}
+	cases := []struct {
+		hook *v1.Hook
+		want string
+	}{
+		{&v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}}}, "actionCommand"},
+		{&v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{}}}, "actionBackgroundCommand"},
+		{&v1.Hook{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{}}}, "actionDocker"},
+		{&v1.Hook{Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{}}}, "actionDockerLifecycle"},
+	}
+	for _, tc := range cases {
+		if got := ActionJSONName(tc.hook); got != tc.want {
+			t.Errorf("ActionJSONName() = %q, want %q", got, tc.want)
+		}
+	}
+
+	validJSONNames := make(map[string]bool)
+	fields := hookActionOneof.Fields()
+	for i := 0; i < fields.Len(); i++ {
+		validJSONNames[fields.Get(i).JSONName()] = true
+	}
+	for _, d := range BuiltinDescriptors() {
+		if !validJSONNames[d.ActionName] {
+			t.Errorf("BuiltinDescriptors() entry %q does not match any Hook.action oneof field JSONName", d.ActionName)
+		}
+	}
+}
