@@ -12,30 +12,36 @@ import (
 var (
 	handlerHooksMu       sync.RWMutex
 	handlerDescLookup    func(h *v1.Hook) *v1.HookTypeDescriptor
+	handlerNormalizer    func(h *v1.Hook) (bool, error)
 	handlerActionChecker func(h *v1.Hook) error
 )
 
-// RegisterHandlerHooks registers the descriptor lookup and action validator
-// invoked by ValidateHook. Called by internal/hook/types during init so
-// hook metadata and action-specific rules live on the handlers without an
-// import cycle.
-func RegisterHandlerHooks(lookup func(h *v1.Hook) *v1.HookTypeDescriptor, validate func(h *v1.Hook) error) {
+// RegisterHandlerHooks registers the descriptor lookup, legacy condition
+// normalizer, and action validator invoked by NormalizeHook and ValidateHook.
+// Called by internal/hook/types during init so hook metadata and action-specific
+// rules live on the handlers without an import cycle.
+func RegisterHandlerHooks(
+	lookup func(h *v1.Hook) *v1.HookTypeDescriptor,
+	normalize func(h *v1.Hook) (bool, error),
+	validate func(h *v1.Hook) error,
+) {
 	handlerHooksMu.Lock()
 	defer handlerHooksMu.Unlock()
 	handlerDescLookup = lookup
+	handlerNormalizer = normalize
 	handlerActionChecker = validate
 }
 
-func currentHandlerHooks() (func(h *v1.Hook) *v1.HookTypeDescriptor, func(h *v1.Hook) error) {
+func currentHandlerHooks() (func(h *v1.Hook) *v1.HookTypeDescriptor, func(h *v1.Hook) (bool, error), func(h *v1.Hook) error) {
 	handlerHooksMu.RLock()
 	defer handlerHooksMu.RUnlock()
-	return handlerDescLookup, handlerActionChecker
+	return handlerDescLookup, handlerNormalizer, handlerActionChecker
 }
 
 // NormalizeHook canonicalizes legacy hook.Conditions into hook.Triggers in place
 // so config boundaries (SetConfig, sync, external configs) do not persist raw
 // deprecated conditions that the WebUI cannot display.
-// Non-Healthchecks BRACKET hooks retain Conditions so ValidateHook rejects them.
+// BRACKET hooks without a Normalizer retain Conditions so ValidateHook rejects them.
 func NormalizeHook(h *v1.Hook) error {
 	if h == nil || len(h.Conditions) == 0 {
 		return nil
@@ -48,30 +54,25 @@ func NormalizeHook(h *v1.Hook) error {
 			return fmt.Errorf("unknown or unsupported hook condition %v", cond)
 		}
 	}
-	triggers := ConditionsToTriggers(h.Conditions)
-	if h.GetActionHealthchecks() != nil {
-		scope, _, err := CollapseHealthchecksScope(triggers, v1.Hook_SCOPE_UNSPECIFIED)
-		if err != nil {
+	lookup, normalize, _ := currentHandlerHooks()
+	if normalize != nil {
+		if handled, err := normalize(h); handled {
 			return err
 		}
-		h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
-		h.Conditions = nil
-		return nil
 	}
-	lookup, _ := currentHandlerHooks()
 	if lookup != nil {
 		if desc := lookup(h); desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
 			return nil
 		}
 	}
-	h.Triggers = triggers
+	h.Triggers = ConditionsToTriggers(h.Conditions)
 	h.Conditions = nil
 	return nil
 }
 
 // ValidateHook validates hook trigger exclusivity, descriptor trigger constraints,
 // and delegates action-specific validation to the registered handler hooks.
-// Proto-only action_webhook is accepted without a descriptor.
+// Unregistered actions (such as proto-only action_webhook) require explicit edges.
 func ValidateHook(h *v1.Hook) error {
 	if h == nil {
 		return errors.New("hook must not be null")
@@ -87,7 +88,7 @@ func ValidateHook(h *v1.Hook) error {
 		return errors.New("cannot set both deprecated conditions and triggers")
 	}
 
-	lookup, validate := currentHandlerHooks()
+	lookup, _, validate := currentHandlerHooks()
 	var desc *v1.HookTypeDescriptor
 	if lookup != nil {
 		desc = lookup(h)
@@ -106,9 +107,15 @@ func ValidateHook(h *v1.Hook) error {
 		if trig.Scope == v1.Hook_SCOPE_UNSPECIFIED {
 			return fmt.Errorf("triggers[%d].scope is required", i)
 		}
+		if _, ok := v1.Hook_Scope_name[int32(trig.Scope)]; !ok {
+			return fmt.Errorf("triggers[%d].scope: unknown scope %v", i, trig.Scope)
+		}
 		for j, e := range trig.Edges {
 			if e == v1.Hook_EDGE_UNSPECIFIED {
 				return fmt.Errorf("triggers[%d].edges[%d] must not be EDGE_UNSPECIFIED", i, j)
+			}
+			if _, ok := v1.Hook_Edge_name[int32(e)]; !ok {
+				return fmt.Errorf("triggers[%d].edges[%d]: unknown edge %v", i, j, e)
 			}
 		}
 
@@ -117,7 +124,6 @@ func ValidateHook(h *v1.Hook) error {
 		}
 
 		if desc == nil {
-			// Proto-only action_webhook is always an explicit-edge hook.
 			if lookup != nil && h.Action != nil && len(trig.Edges) == 0 {
 				return fmt.Errorf("triggers[%d].edges is required for %s", i, ActionJSONName(h))
 			}

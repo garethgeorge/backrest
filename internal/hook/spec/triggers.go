@@ -29,14 +29,9 @@ var AllEdges = []v1.Hook_Edge{
 }
 
 // ConcreteScopes lists scopes representing a single execution unit (excluding wildcard SCOPE_TASK).
-var ConcreteScopes = []v1.Hook_Scope{
-	v1.Hook_SCOPE_FLOW,
-	v1.Hook_SCOPE_TASK_BACKUP,
-	v1.Hook_SCOPE_TASK_FORGET,
-	v1.Hook_SCOPE_TASK_PRUNE,
-	v1.Hook_SCOPE_TASK_CHECK,
-	v1.Hook_SCOPE_TASK_RESTORE,
-}
+var ConcreteScopes = slices.DeleteFunc(slices.Clone(AllScopes), func(s v1.Hook_Scope) bool {
+	return s == v1.Hook_SCOPE_TASK
+})
 
 type triggerPair struct {
 	scope v1.Hook_Scope
@@ -83,18 +78,23 @@ func ScopeChain(scope v1.Hook_Scope) []v1.Hook_Scope {
 
 // IsTaskScope reports whether scope is SCOPE_TASK or any SCOPE_TASK_* subscope.
 func IsTaskScope(scope v1.Hook_Scope) bool {
-	return scope == v1.Hook_SCOPE_TASK ||
-		scope == v1.Hook_SCOPE_TASK_BACKUP ||
-		scope == v1.Hook_SCOPE_TASK_FORGET ||
-		scope == v1.Hook_SCOPE_TASK_PRUNE ||
-		scope == v1.Hook_SCOPE_TASK_CHECK ||
-		scope == v1.Hook_SCOPE_TASK_RESTORE
+	_, ok := v1.Hook_Scope_name[int32(scope)]
+	return ok && scope != v1.Hook_SCOPE_UNSPECIFIED && scope != v1.Hook_SCOPE_FLOW
 }
 
-// CollapseHealthchecksScope resolves triggers onto a single concrete bracket scope.
+// IsPlanScope reports whether scope can fire for a plan-scoped hook.
+// Repo-only maintenance scopes (prune and check) always run under PlanForSystemTasks.
+func IsPlanScope(scope v1.Hook_Scope) bool {
+	if scope == v1.Hook_SCOPE_FLOW {
+		return true
+	}
+	return IsTaskScope(scope) && scope != v1.Hook_SCOPE_TASK_PRUNE && scope != v1.Hook_SCOPE_TASK_CHECK
+}
+
+// CollapseBracketScope resolves triggers onto a single concrete bracket scope.
 // When triggers contain multiple concrete scopes or wildcard SCOPE_TASK, fallbackScope
 // is returned (with usedFallback=true) if non-unspecified; otherwise an error is returned.
-func CollapseHealthchecksScope(triggers []*v1.Hook_ScopeTrigger, fallbackScope v1.Hook_Scope) (scope v1.Hook_Scope, usedFallback bool, err error) {
+func CollapseBracketScope(triggers []*v1.Hook_ScopeTrigger, fallbackScope v1.Hook_Scope) (scope v1.Hook_Scope, usedFallback bool, err error) {
 	var concrete []v1.Hook_Scope
 	hasWildcard := false
 	for _, trig := range triggers {
@@ -115,7 +115,7 @@ func CollapseHealthchecksScope(triggers []*v1.Hook_ScopeTrigger, fallbackScope v
 	if fallbackScope != v1.Hook_SCOPE_UNSPECIFIED {
 		return fallbackScope, len(triggers) > 0, nil
 	}
-	return v1.Hook_SCOPE_UNSPECIFIED, false, errors.New("actionHealthchecks legacy conditions span multiple scopes or wildcard; migrate to a single bracket trigger")
+	return v1.Hook_SCOPE_UNSPECIFIED, false, errors.New("legacy conditions span multiple scopes or wildcard; migrate to a single bracket trigger")
 }
 
 // ConditionsToTriggers losslessly maps legacy Hook.Condition values into grouped,
@@ -172,31 +172,6 @@ func EffectiveTriggers(hook *v1.Hook) []*v1.Hook_ScopeTrigger {
 		return ConditionsToTriggers(hook.Conditions)
 	}
 	return nil
-}
-
-// TaskTypeScope maps a Backrest task type string (tasks.TaskType*) to its leaf
-// scope and whether it participates in SCOPE_FLOW and/or a task scope.
-// Internal housekeeping and unknown task types return (SCOPE_UNSPECIFIED, false, false).
-func TaskTypeScope(taskType string) (scope v1.Hook_Scope, hasFlow bool, hasTask bool) {
-	switch taskType {
-	case "backup":
-		return v1.Hook_SCOPE_TASK_BACKUP, true, true
-	case "forget", "scheduled_forget":
-		return v1.Hook_SCOPE_TASK_FORGET, true, true
-	case "prune":
-		return v1.Hook_SCOPE_TASK_PRUNE, true, true
-	case "check":
-		return v1.Hook_SCOPE_TASK_CHECK, true, true
-	case "restore":
-		return v1.Hook_SCOPE_TASK_RESTORE, true, true
-	case "forget_snapshot", "index_snapshots", "stats", "unlock", "initialize":
-		return v1.Hook_SCOPE_TASK, true, true
-	case "run_command":
-		return v1.Hook_SCOPE_TASK, false, true
-	default:
-		// Includes internal housekeeping tasks ("collect_garbage", "hook") and unknown task types.
-		return v1.Hook_SCOPE_UNSPECIFIED, false, false
-	}
 }
 
 var hookActionOneof = (&v1.Hook{}).ProtoReflect().Descriptor().Oneofs().ByName("action")

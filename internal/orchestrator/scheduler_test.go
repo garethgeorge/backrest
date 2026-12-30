@@ -300,6 +300,7 @@ func (t *opProducingTask) PlanID() string             { return t.inner.PlanID() 
 func (t *opProducingTask) RepoID() string             { return t.inner.RepoID() }
 func (t *opProducingTask) Repo() *v1.Repo             { return t.inner.Repo() }
 func (t *opProducingTask) RequiresPlanInConfig() bool { return t.inner.RequiresPlanInConfig() }
+func (t *opProducingTask) Scope() v1.Hook_Scope       { return t.inner.Scope() }
 func (t *opProducingTask) Run(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
 	return t.inner.Run(ctx, st, runner)
 }

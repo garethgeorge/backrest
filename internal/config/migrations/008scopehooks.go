@@ -138,7 +138,7 @@ func dockerLifecycleScope(h *v1.Hook, defaultScope v1.Hook_Scope) v1.Hook_Scope 
 
 func migrateHealthchecksHook(h *v1.Hook, owner string, idx int, defaultScope v1.Hook_Scope) {
 	triggers := spec.EffectiveTriggers(h)
-	scope, usedFallback, _ := spec.CollapseHealthchecksScope(triggers, defaultScope)
+	scope, usedFallback, _ := spec.CollapseBracketScope(triggers, defaultScope)
 	if len(h.Conditions) == 0 && len(h.Triggers) == 1 && h.Triggers[0] != nil && len(h.Triggers[0].Edges) == 0 && h.Triggers[0].Scope == scope {
 		return
 	}

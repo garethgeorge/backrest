@@ -18,7 +18,6 @@ import {
   type HookActionKey,
   type HookFields,
 } from "../../../lib/hookSpec";
-import { hookKindLabel } from "../../../lib/hookLabels";
 import * as m from "../../../paraglide/messages";
 import {
   BackgroundCommandHookEditor,
@@ -34,7 +33,6 @@ import type { PairedToggleConfig } from "./HookTriggersEditor";
 export interface HookTypeDef {
   actionKey: HookActionKey;
   Icon: IconType;
-  getLabel: () => string;
   createTemplate: () => HookFields;
   supportsOnError?: boolean;
   pairedToggle?: PairedToggleConfig;
@@ -136,7 +134,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionCommand",
     Icon: FiTerminal,
-    getLabel: () => hookKindLabel("actionCommand"),
     createTemplate: () => ({
       actionCommand: { command: "echo {{ .ShellEscape .Summary }}" },
     }),
@@ -159,7 +156,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionBackgroundCommand",
     Icon: FiLayers,
-    getLabel: () => hookKindLabel("actionBackgroundCommand"),
     createTemplate: () => ({
       actionBackgroundCommand: {
         command: "",
@@ -173,14 +169,12 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionShoutrrr",
     Icon: FiRadio,
-    getLabel: () => hookKindLabel("actionShoutrrr"),
     createTemplate: () => ({ actionShoutrrr: { template: "{{ .Summary }}" } }),
     Editor: ShoutrrrHookEditor,
   },
   {
     actionKey: "actionDiscord",
     Icon: FiMessageSquare,
-    getLabel: () => hookKindLabel("actionDiscord"),
     createTemplate: () => ({
       actionDiscord: { webhookUrl: "", template: "{{ .Summary }}" },
     }),
@@ -189,7 +183,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionGotify",
     Icon: FiBell,
-    getLabel: () => hookKindLabel("actionGotify"),
     createTemplate: () => ({
       actionGotify: {
         baseUrl: "",
@@ -204,7 +197,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionSlack",
     Icon: FiHash,
-    getLabel: () => hookKindLabel("actionSlack"),
     createTemplate: () => ({
       actionSlack: { webhookUrl: "", template: "{{ .Summary }}" },
     }),
@@ -213,7 +205,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionHealthchecks",
     Icon: FiActivity,
-    getLabel: () => hookKindLabel("actionHealthchecks"),
     createTemplate: () => ({
       actionHealthchecks: { webhookUrl: "", template: "{{ .Summary }}" },
     }),
@@ -222,7 +213,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionTelegram",
     Icon: FiSend,
-    getLabel: () => hookKindLabel("actionTelegram"),
     createTemplate: () => ({
       actionTelegram: { botToken: "", chatId: "", template: "{{ .Summary }}" },
     }),
@@ -231,7 +221,6 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionDockerLifecycle",
     Icon: FiBox,
-    getLabel: () => hookKindLabel("actionDockerLifecycle"),
     createTemplate: () => {
       const created = createDockerLifecycleHook("MODE_STOP_AND_RESTART");
       delete created.triggers;

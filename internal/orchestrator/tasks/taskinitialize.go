@@ -28,6 +28,7 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("initialize repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt: at,
 		ProtoOp: &v1.Operation{
@@ -272,6 +273,7 @@ func NewPendingInitializeTask(
 			TaskName:   fmt.Sprintf("initialize repo %q", repoID),
 			TaskRepo:   repoCopy,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		allowInit:      allowInit,
 		initialBackoff: initialBackoff,

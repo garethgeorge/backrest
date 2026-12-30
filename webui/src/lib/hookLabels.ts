@@ -5,7 +5,7 @@ import {
 } from "../../gen/ts/v1/config_pb";
 import type { OperationRunHook } from "../../gen/ts/v1/operations_pb";
 import * as m from "../paraglide/messages";
-import { hookEdgeName, hookScopeName } from "./hookSpec";
+import { hookEdgeName, hookScopeName, type HookActionKey } from "./hookSpec";
 
 export const hookScopeLabel = (scope: Hook_Scope | string): string => {
   const key = typeof scope === "string" ? scope : hookScopeName(scope);
@@ -49,43 +49,42 @@ export const hookEdgeLabel = (edge: Hook_Edge | string): string => {
   }
 };
 
-export const hookKindLabel = (kindOrActionName: string): string => {
-  switch (kindOrActionName.toLowerCase()) {
-    case "command":
-    case "actioncommand":
-      return m.repo_hooks_command_label();
-    case "background_command":
-    case "actionbackgroundcommand":
-      return m.hooks_background_command_label();
-    case "docker_lifecycle":
-    case "actiondockerlifecycle":
-      return m.hooks_docker_lifecycle_label();
-    case "discord":
-    case "actiondiscord":
-      return "Discord";
-    case "gotify":
-    case "actiongotify":
-      return "Gotify";
-    case "healthchecks":
-    case "actionhealthchecks":
-      return "Healthchecks";
-    case "shoutrrr":
-    case "actionshoutrrr":
-      return "Shoutrrr";
-    case "slack":
-    case "actionslack":
-      return "Slack";
-    case "telegram":
-    case "actiontelegram":
-      return "Telegram";
-    default:
-      return kindOrActionName
-        .split(/[_\s]+/)
-        .filter(Boolean)
-        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-        .join(" ");
-  }
+const HOOK_ACTION_LABELS: Record<HookActionKey, () => string> = {
+  actionCommand: () => m.repo_hooks_command_label(),
+  actionBackgroundCommand: () => m.hooks_background_command_label(),
+  actionDockerLifecycle: () => m.hooks_docker_lifecycle_label(),
+  actionDiscord: () => "Discord",
+  actionGotify: () => "Gotify",
+  actionHealthchecks: () => "Healthchecks",
+  actionShoutrrr: () => "Shoutrrr",
+  actionSlack: () => "Slack",
+  actionTelegram: () => "Telegram",
+  actionWebhook: () => "Webhook",
 };
+
+const humanizeFallback = (raw: string): string =>
+  raw
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+
+export const hookActionLabel = (actionName: string): string => {
+  const getter = (
+    HOOK_ACTION_LABELS as Partial<Record<string, () => string>>
+  )[actionName];
+  return getter ? getter() : humanizeFallback(actionName);
+};
+
+// Maps legacy Go Handler.Name() strings (e.g. "background_command") from
+// historical oplog rows onto protojson action oneof names.
+const legacyKindToActionName = (kind: string): string =>
+  "action" +
+  kind
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join("");
 
 export const hookConditionLabel = (condition: Hook_Condition): string => {
   switch (condition) {
@@ -127,17 +126,24 @@ export const hookConditionLabel = (condition: Hook_Condition): string => {
 };
 
 export const formatHookRunName = (
-  rawName: string | undefined,
+  hookOp: OperationRunHook | undefined,
   fallback: string,
 ): string => {
-  const trimmed = rawName?.trim();
+  if (hookOp?.actionName) {
+    const label = hookActionLabel(hookOp.actionName);
+    return hookOp.ownerId
+      ? `${label} · ${hookOp.ownerId} #${hookOp.hookIndex + 1}`
+      : label;
+  }
+  const trimmed = hookOp?.name?.trim();
   if (!trimmed) return fallback;
+  // Backwards-compat fallback for pre-structured oplog rows and older sync peers.
   const match = /^(.+?)\s+hook\s+(?:plan|repo)\/(.+?)\/hook\/(\d+)$/i.exec(
     trimmed,
   );
   if (match) {
     const [, kind, target, idx] = match;
-    return `${hookKindLabel(kind)} · ${target} #${Number(idx) + 1}`;
+    return `${hookActionLabel(legacyKindToActionName(kind))} · ${target} #${Number(idx) + 1}`;
   }
   return trimmed;
 };

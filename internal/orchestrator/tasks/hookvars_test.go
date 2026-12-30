@@ -73,26 +73,19 @@ func TestSummaryFormatsTotalDuration(t *testing.T) {
 func TestHookVarsScopeEdgeAndSummary(t *testing.T) {
 	t.Run("all scopes and edges named", func(t *testing.T) {
 		vars := HookVars{}
-		for _, sc := range []v1.Hook_Scope{
-			v1.Hook_SCOPE_FLOW,
-			v1.Hook_SCOPE_TASK,
-			v1.Hook_SCOPE_TASK_BACKUP,
-			v1.Hook_SCOPE_TASK_FORGET,
-			v1.Hook_SCOPE_TASK_PRUNE,
-			v1.Hook_SCOPE_TASK_CHECK,
-			v1.Hook_SCOPE_TASK_RESTORE,
-		} {
-			assert.NotEqual(t, "unknown", vars.ScopeName(sc), sc.String())
+		for val, name := range v1.Hook_Scope_name {
+			sc := v1.Hook_Scope(val)
+			if sc == v1.Hook_SCOPE_UNSPECIFIED {
+				continue
+			}
+			assert.NotEqual(t, "unknown", vars.ScopeName(sc), name)
 		}
-		for _, e := range []v1.Hook_Edge{
-			v1.Hook_EDGE_ENTER,
-			v1.Hook_EDGE_EXIT,
-			v1.Hook_EDGE_EXIT_SUCCESS,
-			v1.Hook_EDGE_EXIT_WARNING,
-			v1.Hook_EDGE_EXIT_ERROR,
-			v1.Hook_EDGE_EXIT_SKIPPED,
-		} {
-			assert.NotEqual(t, "unknown", vars.EdgeName(e), e.String())
+		for val, name := range v1.Hook_Edge_name {
+			e := v1.Hook_Edge(val)
+			if e == v1.Hook_EDGE_UNSPECIFIED {
+				continue
+			}
+			assert.NotEqual(t, "unknown", vars.EdgeName(e), name)
 		}
 		assert.True(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT_ERROR))
 		assert.False(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT))

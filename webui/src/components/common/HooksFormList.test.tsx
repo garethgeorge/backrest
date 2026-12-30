@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { BUILTIN_HOOK_TYPE_DESCRIPTORS, makeCapabilities } from "../../test/proto";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
+import { HOOK_TYPES } from "./hooks/hookRegistry";
+import { HOOK_ACTION_KEYS, hasEmptyEdgeTriggers } from "../../lib/hookSpec";
 import { renderWithProviders } from "../../test/render";
 
 const openAddHookMenu = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -445,5 +447,18 @@ describe("HooksFormList", () => {
         },
       },
     ]);
+  });
+
+  it("keeps HOOK_TYPES aligned with proto HookSchema action keys and validates actionWebhook empty edges", () => {
+    const expected = HOOK_ACTION_KEYS.filter((k) => k !== "actionWebhook").sort();
+    const actual = HOOK_TYPES.map((t) => t.actionKey).sort();
+    expect(actual).toEqual(expected);
+    expect(HOOK_ACTION_KEYS).toContain("actionWebhook");
+    expect(
+      hasEmptyEdgeTriggers(
+        [{ triggers: [{ scope: "SCOPE_FLOW", edges: [] }], actionWebhook: { webhookUrl: "https://example.com" } }],
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(true);
   });
 });

@@ -19,6 +19,7 @@ func NewOneoffUnlockTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("unlock repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt: at,
 		ProtoOp: &v1.Operation{

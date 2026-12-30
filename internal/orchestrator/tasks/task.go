@@ -166,6 +166,7 @@ type Task interface {
 	RepoID() string                                                      // the ID of the repo this task is associated with.
 	Repo() *v1.Repo                                                      // the repo this task is associated with.
 	RequiresPlanInConfig() bool                                          // whether the task requires its PlanID to remain configured.
+	Scope() v1.Hook_Scope                                                // hook scope for this task; SCOPE_UNSPECIFIED omits hook and flow framing.
 }
 
 type BaseTask struct {
@@ -173,7 +174,8 @@ type BaseTask struct {
 	TaskName     string
 	TaskPlanID   string
 	TaskRepo     *v1.Repo
-	PlanOptional bool // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
+	PlanOptional bool          // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
+	TaskScope    v1.Hook_Scope // hook scope for this task; zero value (SCOPE_UNSPECIFIED) omits hook and flow framing.
 }
 
 func (b BaseTask) Type() string {
@@ -204,6 +206,10 @@ func (b BaseTask) Repo() *v1.Repo {
 // return false.
 func (b BaseTask) RequiresPlanInConfig() bool {
 	return !b.PlanOptional && !IsSyntheticPlanID(b.TaskPlanID)
+}
+
+func (b BaseTask) Scope() v1.Hook_Scope {
+	return b.TaskScope
 }
 
 type GenericOneoffTask struct {

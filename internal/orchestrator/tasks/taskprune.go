@@ -24,6 +24,7 @@ func NewPruneTask(repo *v1.Repo, planID string, force bool) Task {
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_PRUNE,
 		},
 		force: force,
 	}

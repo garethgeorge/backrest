@@ -410,7 +410,7 @@ export const OperationRow = ({
   const hookOp =
     operation.op.case === "operationRunHook" ? operation.op.value : undefined;
   const headerTitle = hookOp
-    ? formatHookRunName(hookOp.name, opName)
+    ? formatHookRunName(hookOp, opName)
     : opName;
   const hookTriggerLabel = formatHookTriggerLabel(hookOp);
 

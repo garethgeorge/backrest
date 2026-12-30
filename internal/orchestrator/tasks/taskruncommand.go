@@ -19,6 +19,7 @@ func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK,
 		},
 		FlowID: flowID,
 		RunAt:  at,

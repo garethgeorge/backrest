@@ -35,6 +35,18 @@ func (healthchecksHandler) Descriptor() *v1.HookTypeDescriptor {
 	}
 }
 
+var _ Normalizer = healthchecksHandler{}
+
+func (healthchecksHandler) NormalizeLegacyConditions(h *v1.Hook) (bool, error) {
+	scope, _, err := spec.CollapseBracketScope(spec.ConditionsToTriggers(h.Conditions), v1.Hook_SCOPE_UNSPECIFIED)
+	if err != nil {
+		return true, err
+	}
+	h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
+	h.Conditions = nil
+	return true, nil
+}
+
 func buildHealthchecksPingURL(baseURL string, edge v1.Hook_Edge) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {

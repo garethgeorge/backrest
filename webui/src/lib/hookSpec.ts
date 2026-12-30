@@ -3,6 +3,8 @@ import {
   Hook_EdgeSchema,
   Hook_Scope,
   Hook_ScopeSchema,
+  HookSchema,
+  type Hook,
 } from "../../gen/ts/v1/config_pb";
 import {
   HookTypeDescriptor_TriggerMode,
@@ -81,16 +83,10 @@ export interface WebhookHookFields {
   template?: string;
 }
 
-export type HookActionKey =
-  | "actionCommand"
-  | "actionBackgroundCommand"
-  | "actionDockerLifecycle"
-  | "actionShoutrrr"
-  | "actionDiscord"
-  | "actionGotify"
-  | "actionSlack"
-  | "actionHealthchecks"
-  | "actionTelegram";
+export type HookActionKey = Exclude<
+  NonNullable<Hook["action"]["case"]>,
+  "actionDocker"
+>;
 
 export interface HookFields {
   triggers?: ScopeTriggerFields[];
@@ -115,11 +111,6 @@ export const ALL_HOOK_EDGES: Hook_Edge[] = Hook_EdgeSchema.values
   .map((v) => v.number as Hook_Edge)
   .filter((e) => e !== Hook_Edge.UNSPECIFIED);
 
-const PLAN_DISALLOWED_SCOPES = new Set<string>([
-  "SCOPE_TASK_PRUNE",
-  "SCOPE_TASK_CHECK",
-]);
-
 const scopeNameByValue = new Map<Hook_Scope, string>(
   Hook_ScopeSchema.values.map((v) => [v.number as Hook_Scope, v.name]),
 );
@@ -133,22 +124,32 @@ export const hookScopeName = (scope: Hook_Scope): string =>
 export const hookEdgeName = (edge: Hook_Edge): string =>
   edgeNameByValue.get(edge) ?? "EDGE_UNSPECIFIED";
 
+export const WILDCARD_TASK_SCOPE = hookScopeName(Hook_Scope.TASK);
+
+export const isWildcardTaskScope = (scope: string): boolean =>
+  scope === WILDCARD_TASK_SCOPE;
+
+export const filterBracketScopeNames = (scopes: string[]): string[] =>
+  scopes.filter((s) => !isWildcardTaskScope(s));
+
 export const getHookTypeDescriptor = (
   caps: CapabilitiesResponse | null,
   actionName: string,
 ): HookTypeDescriptor | undefined =>
   caps?.hookTypes?.find((d) => d.actionName === actionName);
 
-export const filterScopeNamesForContext = (
-  scopes: Hook_Scope[],
+export const allowedScopeNamesForContext = (
+  desc: HookTypeDescriptor | undefined,
   context?: HookEditorContext,
-): string[] =>
-  scopes
+): string[] => {
+  const scopes =
+    context === "plan" && desc && desc.allowedPlanScopes.length > 0
+      ? desc.allowedPlanScopes
+      : (desc?.allowedScopes ?? ALL_HOOK_SCOPES);
+  return scopes
     .map(hookScopeName)
-    .filter((name) => name !== "SCOPE_UNSPECIFIED")
-    .filter(
-      (name) => context !== "plan" || !PLAN_DISALLOWED_SCOPES.has(name),
-    );
+    .filter((name) => name !== "SCOPE_UNSPECIFIED");
+};
 
 export const toEdgeNames = (edges: Hook_Edge[]): string[] =>
   edges.map(hookEdgeName).filter((e) => e !== "EDGE_UNSPECIFIED");
@@ -163,7 +164,7 @@ export const defaultTriggersForDescriptor = (
   const preferred =
     context === "repo" ? desc.defaultRepoScope : desc.defaultPlanScope;
   const scope = hookScopeName(preferred);
-  const allowed = filterScopeNamesForContext(desc.allowedScopes, context);
+  const allowed = allowedScopeNamesForContext(desc, context);
   const chosenScope = allowed.includes(scope)
     ? scope
     : (allowed[0] ?? "SCOPE_FLOW");
@@ -176,7 +177,7 @@ export const defaultTriggersForDescriptor = (
 export const isExplicitTriggerSet = (triggers: ScopeTriggerFields[]): boolean =>
   triggers.length > 1 ||
   triggers.some(
-    (t) => (t.edges?.length ?? 0) > 0 || t.scope === "SCOPE_TASK",
+    (t) => (t.edges?.length ?? 0) > 0 || isWildcardTaskScope(t.scope),
   );
 
 export const resolveEffectiveTriggerMode = (
@@ -204,11 +205,8 @@ export const applyTriggerModeSwitch = (
   context: HookEditorContext | undefined,
   nextMode: EffectiveTriggerMode,
 ): ScopeTriggerFields[] => {
-  const allowedScopes = filterScopeNamesForContext(
-    desc?.allowedScopes ?? ALL_HOOK_SCOPES,
-    context,
-  );
-  const bracketScopes = allowedScopes.filter((s) => s !== "SCOPE_TASK");
+  const allowedScopes = allowedScopeNamesForContext(desc, context);
+  const bracketScopes = filterBracketScopeNames(allowedScopes);
   const currentScope = triggers[0]?.scope ?? "";
   const firstBracketScope = bracketScopes.includes(currentScope)
     ? currentScope
@@ -222,17 +220,12 @@ export const applyTriggerModeSwitch = (
   return [{ scope: firstBracketScope, edges: defaultEdges }];
 };
 
-const HOOK_ACTION_KEYS: readonly HookActionKey[] = [
-  "actionCommand",
-  "actionBackgroundCommand",
-  "actionDockerLifecycle",
-  "actionShoutrrr",
-  "actionDiscord",
-  "actionGotify",
-  "actionSlack",
-  "actionHealthchecks",
-  "actionTelegram",
-];
+const hookActionOneof = HookSchema.oneofs.find((o) => o.name === "action");
+export const HOOK_ACTION_KEYS: readonly HookActionKey[] = (
+  hookActionOneof?.fields ?? []
+)
+  .filter((f) => !f.deprecated)
+  .map((f) => f.jsonName as HookActionKey);
 
 export const findHookActionKey = (
   hook: HookFields | undefined,

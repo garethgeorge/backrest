@@ -74,4 +74,28 @@ describe("HookRunList", () => {
     renderWithProviders(<HookRunList operations={[op]} />);
     expect(screen.getByText(/Snapshot Error/)).toBeInTheDocument();
   });
+
+  it("formats structured actionName/ownerId/hookIndex without regex and preserves displayMessage", () => {
+    const op = create(OperationSchema, {
+      id: 4n,
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1000n,
+      unixTimeEndMs: 1500n,
+      displayMessage: "running custom hook status",
+      op: {
+        case: "operationRunHook",
+        value: {
+          actionName: "actionDockerLifecycle",
+          ownerId: "p1",
+          hookIndex: 0,
+          scope: Hook_Scope.FLOW,
+          edge: Hook_Edge.ENTER,
+          condition: Hook_Condition.UNKNOWN,
+        },
+      },
+    });
+    renderWithProviders(<HookRunList operations={[op]} />);
+    expect(screen.getByText("Docker Lifecycle · p1 #1")).toBeInTheDocument();
+    expect(screen.getByText("running custom hook status")).toBeInTheDocument();
+  });
 });

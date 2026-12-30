@@ -26,6 +26,7 @@ func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("index snapshots for repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt:   at,
 		ProtoOp: nil,

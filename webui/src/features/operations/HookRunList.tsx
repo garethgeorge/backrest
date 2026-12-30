@@ -164,7 +164,7 @@ const HookRunItem = ({ op }: { op: Operation }) => {
   const opName = displayTypeToString(displayType);
   const statusName = nameForStatus(op.status);
   const hookOp = op.op.case === "operationRunHook" ? op.op.value : undefined;
-  const hookLabel = formatHookRunName(hookOp?.name, opName);
+  const hookLabel = formatHookRunName(hookOp, opName);
   const triggerLabel = formatHookTriggerLabel(hookOp);
   const durationMs = Number(op.unixTimeEndMs - op.unixTimeStartMs);
 
@@ -174,7 +174,9 @@ const HookRunItem = ({ op }: { op: Operation }) => {
   const trimmedMessage = op.displayMessage?.trim() ?? "";
   const showMessage =
     trimmedMessage.length > 0 &&
-    (isErrorOrWarn || !isRedundantHookMessage(trimmedMessage));
+    (isErrorOrWarn ||
+      Boolean(hookOp?.actionName) ||
+      !isRedundantHookMessage(trimmedMessage));
 
   const isActive =
     op.status === OperationStatus.STATUS_INPROGRESS ||

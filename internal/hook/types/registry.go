@@ -34,6 +34,12 @@ type Validator interface {
 	Validate(hook *v1.Hook) error
 }
 
+// Normalizer may be implemented by a Handler or StatelessHandler to handle
+// action-specific legacy condition canonicalization during spec.NormalizeHook.
+type Normalizer interface {
+	NormalizeLegacyConditions(hook *v1.Hook) (handled bool, err error)
+}
+
 // Op represents a single OperationRunHook created lazily by a HookExecutionBinding.
 type Op interface {
 	Ctx() context.Context
@@ -122,6 +128,13 @@ func (a *statelessAdapter) Validate(hook *v1.Hook) error {
 	return nil
 }
 
+func (a *statelessAdapter) NormalizeLegacyConditions(hook *v1.Hook) (bool, error) {
+	if n, ok := a.h.(Normalizer); ok {
+		return n.NormalizeLegacyConditions(hook)
+	}
+	return false, nil
+}
+
 func (a *statelessAdapter) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
 		Name:    a.h.Name(),
@@ -159,6 +172,13 @@ func cloneDescriptor(h Handler) *v1.HookTypeDescriptor {
 	}
 	cloned := proto.Clone(d).(*v1.HookTypeDescriptor)
 	cloned.Available = isHandlerSupported(h)
+	if len(cloned.AllowedPlanScopes) == 0 {
+		for _, sc := range cloned.AllowedScopes {
+			if spec.IsPlanScope(sc) {
+				cloned.AllowedPlanScopes = append(cloned.AllowedPlanScopes, sc)
+			}
+		}
+	}
 	return cloned
 }
 
@@ -178,7 +198,7 @@ var defaultRegistry = &HandlerRegistry{
 }
 
 func init() {
-	spec.RegisterHandlerHooks(DefaultRegistry().DescriptorForHook, DefaultRegistry().ValidateHook)
+	spec.RegisterHandlerHooks(DefaultRegistry().DescriptorForHook, DefaultRegistry().NormalizeHook, DefaultRegistry().ValidateHook)
 }
 
 func DefaultRegistry() *HandlerRegistry {
@@ -229,6 +249,20 @@ func (r *HandlerRegistry) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) 
 		return BoundHook{}, err
 	}
 	return h.Bind(hook, triggers), nil
+}
+
+// NormalizeHook delegates legacy condition canonicalization to the registered
+// handler for hook.Action when it implements Normalizer.
+func (r *HandlerRegistry) NormalizeHook(hook *v1.Hook) (bool, error) {
+	if hook == nil || hook.Action == nil {
+		return false, nil
+	}
+	if h, ok := r.handlers[reflect.TypeOf(hook.Action)]; ok {
+		if n, ok := h.(Normalizer); ok {
+			return n.NormalizeLegacyConditions(hook)
+		}
+	}
+	return false, nil
 }
 
 // ValidateHook delegates action-specific config validation to the registered

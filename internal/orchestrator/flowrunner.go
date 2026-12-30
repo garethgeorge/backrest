@@ -8,7 +8,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
@@ -56,8 +55,7 @@ func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry
 		entry.originalOp = proto.Clone(entry.Op).(*v1.Operation)
 	}
 
-	scope, hasFlow, hasTask := spec.TaskTypeScope(entry.root().Task.Type())
-	if entry.flow != nil || (hasFlow && hasTask) {
+	if entry.flow != nil || entry.root().Task.Scope() != v1.Hook_SCOPE_UNSPECIFIED {
 		return o.runFlow(parentCtx, flowCtx, entry, tok, allowRetry)
 	}
 
@@ -65,16 +63,7 @@ func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry
 	if err != nil {
 		return err
 	}
-	var stack *ScopeStack
-	if hasTask {
-		stack = newScopeStack(o, parentCtx)
-	}
-	stepErr := o.execScopedTask(sess, &entry.ScheduledTask, scopedExecOpts{
-		stack:      stack,
-		scope:      scope,
-		flowID:     entry.Op.GetFlowId(),
-		parentOpID: entry.Op.GetId(),
-	})
+	stepErr := o.execScopedTask(sess, &entry.ScheduledTask, scopedExecOpts{})
 	return sess.FinishTask(stepErr, allowRetry)
 }
 
@@ -226,9 +215,9 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 			return nil
 		}
 
-		stepScope, _, hasTask := spec.TaskTypeScope(entry.Task.Type())
+		stepScope := entry.Task.Scope()
 		var stepStack *ScopeStack
-		if hasTask {
+		if stepScope != v1.Hook_SCOPE_UNSPECIFIED {
 			stepStack = stack
 		}
 		stepParentOpID := effectiveParentOpID(entry.Op, root.Op)

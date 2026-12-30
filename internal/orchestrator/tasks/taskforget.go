@@ -22,6 +22,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,
+			TaskScope:  v1.Hook_SCOPE_TASK_FORGET,
 		},
 		FlowID: flowID,
 		RunAt:  at,
@@ -80,6 +81,7 @@ func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task 
 			TaskRepo:     repoProto,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_FORGET,
 		},
 		force: force,
 	}

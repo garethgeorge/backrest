@@ -1300,11 +1300,14 @@ func (x *OperationStats) GetStats() *RepoStats {
 type OperationRunHook struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ParentOp      int64                  `protobuf:"varint,4,opt,name=parent_op,json=parentOp,proto3" json:"parent_op,omitempty"`            // ID of the operation that ran the hook.
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                     // description of the hook that was run. typically repo/hook_idx or plan/hook_idx.
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                     // legacy/human-readable identifier (kept populated for logs and older sync peers).
 	OutputLogref  string                 `protobuf:"bytes,2,opt,name=output_logref,json=outputLogref,proto3" json:"output_logref,omitempty"` // logref of the hook's output. DEPRECATED.
 	Condition     Hook_Condition         `protobuf:"varint,3,opt,name=condition,proto3,enum=v1.Hook_Condition" json:"condition,omitempty"`   // triggering condition of the hook (populated when a legacy equivalent exists).
 	Scope         Hook_Scope             `protobuf:"varint,5,opt,name=scope,proto3,enum=v1.Hook_Scope" json:"scope,omitempty"`               // triggering scope of the hook.
 	Edge          Hook_Edge              `protobuf:"varint,6,opt,name=edge,proto3,enum=v1.Hook_Edge" json:"edge,omitempty"`                  // triggering edge of the hook.
+	ActionName    string                 `protobuf:"bytes,7,opt,name=action_name,json=actionName,proto3" json:"action_name,omitempty"`       // protojson Hook.action oneof name (e.g. "actionCommand", "actionDockerLifecycle").
+	OwnerId       string                 `protobuf:"bytes,8,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`                // ID of the repo or plan that owns this hook.
+	HookIndex     int32                  `protobuf:"varint,9,opt,name=hook_index,json=hookIndex,proto3" json:"hook_index,omitempty"`         // 0-based index of the hook in its owner's hooks list.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1379,6 +1382,27 @@ func (x *OperationRunHook) GetEdge() Hook_Edge {
 		return x.Edge
 	}
 	return Hook_EDGE_UNSPECIFIED
+}
+
+func (x *OperationRunHook) GetActionName() string {
+	if x != nil {
+		return x.ActionName
+	}
+	return ""
+}
+
+func (x *OperationRunHook) GetOwnerId() string {
+	if x != nil {
+		return x.OwnerId
+	}
+	return ""
+}
+
+func (x *OperationRunHook) GetHookIndex() int32 {
+	if x != nil {
+		return x.HookIndex
+	}
+	return 0
 }
 
 var File_v1_operations_proto protoreflect.FileDescriptor
@@ -1473,14 +1497,19 @@ const file_v1_operations_proto_rawDesc = "" +
 	"\vlast_status\x18\x03 \x01(\v2\x18.v1.RestoreProgressEntryR\n" +
 	"lastStatus\"5\n" +
 	"\x0eOperationStats\x12#\n" +
-	"\x05stats\x18\x01 \x01(\v2\r.v1.RepoStatsR\x05stats\"\xe3\x01\n" +
+	"\x05stats\x18\x01 \x01(\v2\r.v1.RepoStatsR\x05stats\"\xbe\x02\n" +
 	"\x10OperationRunHook\x12\x1b\n" +
 	"\tparent_op\x18\x04 \x01(\x03R\bparentOp\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12#\n" +
 	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\x120\n" +
 	"\tcondition\x18\x03 \x01(\x0e2\x12.v1.Hook.ConditionR\tcondition\x12$\n" +
 	"\x05scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x05scope\x12!\n" +
-	"\x04edge\x18\x06 \x01(\x0e2\r.v1.Hook.EdgeR\x04edge*`\n" +
+	"\x04edge\x18\x06 \x01(\x0e2\r.v1.Hook.EdgeR\x04edge\x12\x1f\n" +
+	"\vaction_name\x18\a \x01(\tR\n" +
+	"actionName\x12\x19\n" +
+	"\bowner_id\x18\b \x01(\tR\aownerId\x12\x1d\n" +
+	"\n" +
+	"hook_index\x18\t \x01(\x05R\thookIndex*`\n" +
 	"\x12OperationEventType\x12\x11\n" +
 	"\rEVENT_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rEVENT_CREATED\x10\x01\x12\x11\n" +

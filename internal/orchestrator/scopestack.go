@@ -30,6 +30,9 @@ type scopeSpec struct {
 
 type hookBinding struct {
 	title      string
+	actionName string
+	ownerID    string
+	hookIndex  int32
 	hook       *v1.Hook
 	triggers   []*v1.Hook_ScopeTrigger
 	bound      types.BoundHook
@@ -193,7 +196,8 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 
 	reg := s.registry()
 	var bindings []hookBinding
-	appendFrom := func(hooks []*v1.Hook, prefix string, isPlan bool) {
+	appendFrom := func(hooks []*v1.Hook, ownerKind, ownerID string, isPlan bool) {
+		prefix := fmt.Sprintf("%s/%s/hook", ownerKind, ownerID)
 		for idx, h := range hooks {
 			if h == nil || h.Action == nil {
 				continue
@@ -211,6 +215,9 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 			}
 			bindings = append(bindings, hookBinding{
 				title:      fmt.Sprintf("%s hook %s/%d", bound.Name, prefix, idx),
+				actionName: spec.ActionJSONName(h),
+				ownerID:    ownerID,
+				hookIndex:  int32(idx),
 				hook:       h,
 				triggers:   triggers,
 				bound:      bound,
@@ -219,9 +226,9 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 		}
 	}
 
-	appendFrom(repo.GetHooks(), fmt.Sprintf("repo/%s/hook", repo.Id), false)
+	appendFrom(repo.GetHooks(), "repo", repo.Id, false)
 	if realPlan != nil {
-		appendFrom(realPlan.GetHooks(), fmt.Sprintf("plan/%s/hook", realPlan.Id), true)
+		appendFrom(realPlan.GetHooks(), "plan", realPlan.Id, true)
 	}
 	return bindings, repo, plan
 }
@@ -438,31 +445,27 @@ func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEnter
 	return exitErr
 }
 
-func (f *ScopeFrame) newHookOperation(title string, ev types.EdgeEvent) *v1.Operation {
+func (f *ScopeFrame) newHookOperation(b hookBinding, ev types.EdgeEvent) *v1.Operation {
 	legacyCond := spec.TriggerToCondition(ev.Scope, ev.Edge)
 	planID := f.planID
 	if planID == "" {
 		planID = tasks.PlanForSystemTasks
 	}
-	triggerLabel := ev.Edge.String()
-	if legacyCond != v1.Hook_CONDITION_UNKNOWN {
-		triggerLabel = legacyCond.String()
-	} else if ev.Scope != v1.Hook_SCOPE_UNSPECIFIED {
-		triggerLabel = fmt.Sprintf("%s:%s", ev.Scope, ev.Edge)
-	}
 	return &v1.Operation{
-		PlanId:         planID,
-		RepoId:         f.repo.GetId(),
-		RepoGuid:       f.repo.GetGuid(),
-		FlowId:         f.flowID,
-		DisplayMessage: fmt.Sprintf("running %v triggered by %v", title, triggerLabel),
+		PlanId:   planID,
+		RepoId:   f.repo.GetId(),
+		RepoGuid: f.repo.GetGuid(),
+		FlowId:   f.flowID,
 		Op: &v1.Operation_OperationRunHook{
 			OperationRunHook: &v1.OperationRunHook{
-				Name:      title,
-				Condition: legacyCond,
-				Scope:     ev.Scope,
-				Edge:      ev.Edge,
-				ParentOp:  f.parentOpID,
+				Name:       b.title,
+				Condition:  legacyCond,
+				Scope:      ev.Scope,
+				Edge:       ev.Edge,
+				ParentOp:   f.parentOpID,
+				ActionName: b.actionName,
+				OwnerId:    b.ownerID,
+				HookIndex:  b.hookIndex,
 			},
 		},
 	}
@@ -474,7 +477,7 @@ func (f *ScopeFrame) startHookSession(ctx context.Context, b hookBinding, ev typ
 	}
 
 	o := f.stack.orch
-	op := f.newHookOperation(b.title, ev)
+	op := f.newHookOperation(b, ev)
 
 	var (
 		opCtx   context.Context

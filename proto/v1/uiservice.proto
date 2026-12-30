@@ -152,6 +152,7 @@ message HookTypeDescriptor {
   Hook.Scope default_plan_scope = 5;
   bool available = 6;
   repeated Hook.Edge default_edges = 7;
+  repeated Hook.Scope allowed_plan_scopes = 8;
 }
 
 message CapabilitiesResponse {

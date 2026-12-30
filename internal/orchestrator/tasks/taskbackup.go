@@ -36,6 +36,7 @@ func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
+			TaskScope:  v1.Hook_SCOPE_TASK_BACKUP,
 		},
 	}
 }
@@ -47,6 +48,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
+			TaskScope:  v1.Hook_SCOPE_TASK_BACKUP,
 		},
 		force:  true,
 		dryRun: dryRun,

@@ -6,8 +6,9 @@ import {
 } from "../../../../gen/ts/v1/uiservice_pb";
 import {
   ALL_HOOK_EDGES,
-  ALL_HOOK_SCOPES,
-  filterScopeNamesForContext,
+  WILDCARD_TASK_SCOPE,
+  allowedScopeNamesForContext,
+  filterBracketScopeNames,
   toEdgeNames,
   type EffectiveTriggerMode,
   type HookEditorContext,
@@ -78,7 +79,7 @@ const EdgeTriggerRows = ({
   const rows =
     triggers.length > 0
       ? triggers
-      : [{ scope: allowedScopes[0] ?? "SCOPE_TASK", edges: fallbackEdges }];
+      : [{ scope: allowedScopes[0] ?? WILDCARD_TASK_SCOPE, edges: fallbackEdges }];
   const usedScopes = new Set(rows.map((r) => r.scope));
   const unusedScopes = allowedScopes.filter((s) => !usedScopes.has(s));
   const edgeOptions = toEnumOptions(edgeNames, hookEdgeLabel);
@@ -202,16 +203,13 @@ export const HookTriggersEditor = ({
   onToggleMode?: (nextMode: EffectiveTriggerMode) => void;
   onChange: (next: ScopeTriggerFields[]) => void;
 }) => {
-  const allowedScopes = filterScopeNamesForContext(
-    desc?.allowedScopes ?? ALL_HOOK_SCOPES,
-    context,
-  );
+  const allowedScopes = allowedScopeNamesForContext(desc, context);
   const defaultEdges = toEdgeNames(
     desc && desc.defaultEdges.length > 0 ? desc.defaultEdges : ALL_HOOK_EDGES,
   );
   const isFlexible =
     desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE;
-  const bracketScopes = allowedScopes.filter((s) => s !== "SCOPE_TASK");
+  const bracketScopes = filterBracketScopeNames(allowedScopes);
   const bracketValue = bracketScopes.includes(triggers[0]?.scope ?? "")
     ? triggers[0].scope
     : triggers[0]?.scope || bracketScopes[0] || "SCOPE_FLOW";

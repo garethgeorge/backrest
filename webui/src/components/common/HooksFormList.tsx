@@ -28,6 +28,7 @@ import {
   type HookFields,
   type ScopeTriggerFields,
 } from "../../lib/hookSpec";
+import { hookActionLabel } from "../../lib/hookLabels";
 import * as m from "../../paraglide/messages";
 import { Link } from "../ui/link";
 import {
@@ -124,7 +125,7 @@ const HookItem = ({
         <Flex align="center" justify="space-between" gap={2}>
           <Text fontWeight="bold">
             {m.hooks_form_list_hook()} {index + 1}:{" "}
-            {hookType ? hookType.getLabel() : "Unknown"}
+            {hookType ? hookActionLabel(hookType.actionKey) : "Unknown"}
           </Text>
           <HStack gap={0.5}>
             <IconButton
@@ -349,7 +350,7 @@ export const HooksFormList = ({
                   <type.Icon size={14} />
                 </Box>
                 {/* @ts-ignore */}
-                <MenuItemText>{type.getLabel()}</MenuItemText>
+                <MenuItemText>{hookActionLabel(type.actionKey)}</MenuItemText>
               </MenuItem>
             ))}
           </SimpleGrid>

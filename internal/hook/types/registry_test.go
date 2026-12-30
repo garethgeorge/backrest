@@ -302,4 +302,29 @@ func TestValidateHookWithBuiltinHandlers(t *testing.T) {
 			}
 		})
 	}
+
+	// Verify AllowedPlanScopes excludes repo-only prune/check while keeping restore.
+	for _, d := range DefaultRegistry().Descriptors() {
+		if slices.Contains(d.AllowedScopes, v1.Hook_SCOPE_TASK_PRUNE) && slices.Contains(d.AllowedPlanScopes, v1.Hook_SCOPE_TASK_PRUNE) {
+			t.Fatalf("%s AllowedPlanScopes must exclude SCOPE_TASK_PRUNE", d.ActionName)
+		}
+		if slices.Contains(d.AllowedScopes, v1.Hook_SCOPE_TASK_CHECK) && slices.Contains(d.AllowedPlanScopes, v1.Hook_SCOPE_TASK_CHECK) {
+			t.Fatalf("%s AllowedPlanScopes must exclude SCOPE_TASK_CHECK", d.ActionName)
+		}
+		if slices.Contains(d.AllowedScopes, v1.Hook_SCOPE_TASK_RESTORE) && !slices.Contains(d.AllowedPlanScopes, v1.Hook_SCOPE_TASK_RESTORE) {
+			t.Fatalf("%s AllowedPlanScopes must preserve SCOPE_TASK_RESTORE", d.ActionName)
+		}
+	}
+
+	// Verify healthchecksHandler.NormalizeLegacyConditions runs via spec.NormalizeHook.
+	hc := &v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_END},
+		Action:     &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{}},
+	}
+	if err := spec.NormalizeHook(hc); err != nil {
+		t.Fatalf("spec.NormalizeHook(healthchecks): %v", err)
+	}
+	if len(hc.Conditions) != 0 || len(hc.Triggers) != 1 || hc.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(hc.Triggers[0].Edges) != 0 {
+		t.Fatalf("unexpected normalized healthchecks hook: %+v", hc)
+	}
 }

@@ -1031,17 +1031,25 @@ func TestNewHookOperationDefaultsAndLabels(t *testing.T) {
 		flowID:     7,
 		parentOpID: 42,
 	}
-	op := frame.newHookOperation("flow-hook", types.EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER})
+	op := frame.newHookOperation(hookBinding{
+		title:      "command hook repo/repo1/hook/0",
+		actionName: "actionCommand",
+		ownerID:    "repo1",
+		hookIndex:  0,
+	}, types.EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER})
 	assert.Equal(t, tasks.PlanForSystemTasks, op.GetPlanId())
 	assert.Equal(t, "repo1", op.GetRepoId())
 	assert.Equal(t, "guid1", op.GetRepoGuid())
 	assert.Equal(t, int64(7), op.GetFlowId())
-	assert.Contains(t, op.GetDisplayMessage(), "SCOPE_FLOW:EDGE_ENTER")
+	assert.Empty(t, op.GetDisplayMessage())
 	rh := op.GetOperationRunHook()
 	assert.Equal(t, v1.Hook_SCOPE_FLOW, rh.GetScope())
 	assert.Equal(t, v1.Hook_EDGE_ENTER, rh.GetEdge())
 	assert.Equal(t, int64(42), rh.GetParentOp())
-	assert.Equal(t, "flow-hook", rh.GetName())
+	assert.Equal(t, "command hook repo/repo1/hook/0", rh.GetName())
+	assert.Equal(t, "actionCommand", rh.GetActionName())
+	assert.Equal(t, "repo1", rh.GetOwnerId())
+	assert.Equal(t, int32(0), rh.GetHookIndex())
 
 	legacyFrame := &ScopeFrame{
 		repo:       &v1.Repo{Id: "repo1"},
@@ -1049,9 +1057,18 @@ func TestNewHookOperationDefaultsAndLabels(t *testing.T) {
 		flowID:     9,
 		parentOpID: 11,
 	}
-	legacyOp := legacyFrame.newHookOperation("legacy-hook", types.EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_ENTER})
+	legacyOp := legacyFrame.newHookOperation(hookBinding{
+		title:      "docker_lifecycle hook plan/plan1/hook/2",
+		actionName: "actionDockerLifecycle",
+		ownerID:    "plan1",
+		hookIndex:  2,
+	}, types.EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_ENTER})
 	assert.Equal(t, "plan1", legacyOp.GetPlanId())
-	assert.Contains(t, legacyOp.GetDisplayMessage(), "CONDITION_SNAPSHOT_START")
+	assert.Empty(t, legacyOp.GetDisplayMessage())
+	assert.Equal(t, v1.Hook_CONDITION_SNAPSHOT_START, legacyOp.GetOperationRunHook().GetCondition())
+	assert.Equal(t, "actionDockerLifecycle", legacyOp.GetOperationRunHook().GetActionName())
+	assert.Equal(t, "plan1", legacyOp.GetOperationRunHook().GetOwnerId())
+	assert.Equal(t, int32(2), legacyOp.GetOperationRunHook().GetHookIndex())
 }
 
 func TestStartHookSessionPreCancelledSkipsOpLogAdd(t *testing.T) {

@@ -77,10 +77,23 @@ func syntheticDescriptorLookup(h *v1.Hook) *v1.HookTypeDescriptor {
 	}
 }
 
+func syntheticHealthchecksNormalizer(h *v1.Hook) (bool, error) {
+	if h.GetActionHealthchecks() == nil {
+		return false, nil
+	}
+	scope, _, err := CollapseBracketScope(ConditionsToTriggers(h.Conditions), v1.Hook_SCOPE_UNSPECIFIED)
+	if err != nil {
+		return true, err
+	}
+	h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
+	h.Conditions = nil
+	return true, nil
+}
+
 func TestValidateHook(t *testing.T) {
-	prevLookup, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevValidate) })
-	RegisterHandlerHooks(syntheticDescriptorLookup, nil)
+	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
+	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
+	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, nil)
 
 	cmdAction := &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}}
 	hcAction := &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}}
@@ -101,6 +114,8 @@ func TestValidateHook(t *testing.T) {
 		{"nil trigger", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{nil}, Action: cmdAction}, true},
 		{"unspecified scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_UNSPECIFIED}}, Action: cmdAction}, true},
 		{"unspecified edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_UNSPECIFIED}}}, Action: cmdAction}, true},
+		{"unknown numeric scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_Scope(999)}}, Action: cmdAction}, true},
+		{"unknown numeric edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_Edge(999)}}}, Action: cmdAction}, true},
 		{"bracket valid", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: hcAction}, false},
 		{"bracket rejects explicit edges", &v1.Hook{Triggers: bkEnter, Action: hcAction}, true},
 		{"bracket rejects SCOPE_TASK", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: hcAction}, true},
@@ -123,10 +138,10 @@ func TestValidateHook(t *testing.T) {
 	}
 }
 
-func TestNormalizeHookAndCollapseHealthchecksScope(t *testing.T) {
-	prevLookup, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevValidate) })
-	RegisterHandlerHooks(syntheticDescriptorLookup, nil)
+func TestNormalizeHookAndCollapseBracketScope(t *testing.T) {
+	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
+	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
+	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, nil)
 
 	t.Run("converts lossless conditions and clears field", func(t *testing.T) {
 		h := &v1.Hook{
@@ -173,9 +188,9 @@ func TestNormalizeHookAndCollapseHealthchecksScope(t *testing.T) {
 			t.Fatal("expected error for multi-scope healthchecks conditions")
 		}
 
-		sc, usedFallback, err := CollapseHealthchecksScope(ConditionsToTriggers(ambig.Conditions), v1.Hook_SCOPE_FLOW)
+		sc, usedFallback, err := CollapseBracketScope(ConditionsToTriggers(ambig.Conditions), v1.Hook_SCOPE_FLOW)
 		if err != nil || !usedFallback || sc != v1.Hook_SCOPE_FLOW {
-			t.Fatalf("CollapseHealthchecksScope = (%v, %v, %v), want (SCOPE_FLOW, true, nil)", sc, usedFallback, err)
+			t.Fatalf("CollapseBracketScope = (%v, %v, %v), want (SCOPE_FLOW, true, nil)", sc, usedFallback, err)
 		}
 	})
 
@@ -197,12 +212,12 @@ func TestNormalizeHookAndCollapseHealthchecksScope(t *testing.T) {
 }
 
 func TestValidateHookDelegatesToActionValidator(t *testing.T) {
-	prevLookup, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevValidate) })
+	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
+	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
 
 	called := 0
 	var retErr error
-	RegisterHandlerHooks(syntheticDescriptorLookup, func(*v1.Hook) error {
+	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, func(*v1.Hook) error {
 		called++
 		return retErr
 	})
@@ -261,6 +276,54 @@ func TestActionJSONName(t *testing.T) {
 	for _, tc := range cases {
 		if got := ActionJSONName(tc.hook); got != tc.want {
 			t.Errorf("ActionJSONName() = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestScopeAndEdgeEnumCompleteness(t *testing.T) {
+	for val, name := range v1.Hook_Scope_name {
+		sc := v1.Hook_Scope(val)
+		if sc == v1.Hook_SCOPE_UNSPECIFIED {
+			if IsTaskScope(sc) || IsPlanScope(sc) || len(ScopeChain(sc)) != 0 {
+				t.Fatalf("SCOPE_UNSPECIFIED must not match scope helpers")
+			}
+			continue
+		}
+		if !slices.Contains(AllScopes, sc) {
+			t.Fatalf("AllScopes missing %s", name)
+		}
+		if sc == v1.Hook_SCOPE_TASK {
+			if slices.Contains(ConcreteScopes, sc) {
+				t.Fatalf("ConcreteScopes must exclude wildcard %s", name)
+			}
+		} else if !slices.Contains(ConcreteScopes, sc) {
+			t.Fatalf("ConcreteScopes missing %s", name)
+		}
+		if sc == v1.Hook_SCOPE_FLOW {
+			if IsTaskScope(sc) || !IsPlanScope(sc) {
+				t.Fatalf("SCOPE_FLOW: IsTaskScope=%v IsPlanScope=%v", IsTaskScope(sc), IsPlanScope(sc))
+			}
+		} else if !IsTaskScope(sc) {
+			t.Fatalf("IsTaskScope(%s) = false, want true", name)
+		}
+		wantPlan := sc != v1.Hook_SCOPE_TASK_PRUNE && sc != v1.Hook_SCOPE_TASK_CHECK
+		if got := IsPlanScope(sc); got != wantPlan {
+			t.Fatalf("IsPlanScope(%s) = %v, want %v", name, got, wantPlan)
+		}
+		if chain := ScopeChain(sc); len(chain) == 0 || chain[0] != sc {
+			t.Fatalf("invalid ScopeChain(%s): %v", name, chain)
+		}
+	}
+	if IsTaskScope(v1.Hook_Scope(999)) || IsPlanScope(v1.Hook_Scope(999)) {
+		t.Fatal("unknown numeric scope must return false")
+	}
+	for val, name := range v1.Hook_Edge_name {
+		e := v1.Hook_Edge(val)
+		if e == v1.Hook_EDGE_UNSPECIFIED {
+			continue
+		}
+		if !slices.Contains(AllEdges, e) {
+			t.Fatalf("AllEdges missing %s", name)
 		}
 	}
 }
