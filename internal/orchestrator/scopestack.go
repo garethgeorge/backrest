@@ -54,18 +54,15 @@ type exitEntry struct {
 	liveLogger         *zap.Logger
 }
 
-// ScopeStack tracks nested SCOPE_FLOW / SCOPE_TASK* frames for one execution
-// and owns ephemeral legacy Docker flow state for its lifetime.
+// ScopeStack tracks nested SCOPE_FLOW / SCOPE_TASK* frames for one execution.
 type ScopeStack struct {
-	orch         *Orchestrator
-	frames       []*ScopeFrame
-	legacyDocker *types.LegacyDockerFlowState
+	orch   *Orchestrator
+	frames []*ScopeFrame
 }
 
 func newScopeStack(orch *Orchestrator) *ScopeStack {
 	return &ScopeStack{
-		orch:         orch,
-		legacyDocker: &types.LegacyDockerFlowState{},
+		orch: orch,
 	}
 }
 
@@ -649,11 +646,10 @@ func (f *ScopeFrame) buildEdgeEvent(ctx context.Context, scope v1.Hook_Scope, ed
 		hv.Error = res.Warning
 	}
 	return types.EdgeEvent{
-		Scope:             scope,
-		Edge:              edge,
-		Vars:              hv,
-		Logger:            logger,
-		LegacyDockerState: f.stack.legacyDocker,
+		Scope:  scope,
+		Edge:   edge,
+		Vars:   hv,
+		Logger: logger,
 	}
 }
 

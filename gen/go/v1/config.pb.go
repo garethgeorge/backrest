@@ -2019,6 +2019,7 @@ func (x *Hook) GetActionTelegram() *Hook_Telegram {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in v1/config.proto.
 func (x *Hook) GetActionDocker() *Hook_Docker {
 	if x != nil {
 		if x, ok := x.Action.(*Hook_ActionDocker); ok {
@@ -2083,6 +2084,7 @@ type Hook_ActionTelegram struct {
 }
 
 type Hook_ActionDocker struct {
+	// Deprecated: Marked as deprecated in v1/config.proto.
 	ActionDocker *Hook_Docker `protobuf:"bytes,108,opt,name=action_docker,json=actionDocker,proto3,oneof"`
 }
 
@@ -3404,7 +3406,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xf8\x1b\n" +
+	"\bschedule\"\xfc\x1b\n" +
 	"\x04Hook\x126\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionB\x02\x18\x01R\n" +
@@ -3418,8 +3420,8 @@ const file_v1_config_proto_rawDesc = "" +
 	"\faction_slack\x18h \x01(\v2\x0e.v1.Hook.SlackH\x00R\vactionSlack\x12<\n" +
 	"\x0faction_shoutrrr\x18i \x01(\v2\x11.v1.Hook.ShoutrrrH\x00R\x0eactionShoutrrr\x12H\n" +
 	"\x13action_healthchecks\x18j \x01(\v2\x15.v1.Hook.HealthchecksH\x00R\x12actionHealthchecks\x12<\n" +
-	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x126\n" +
-	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerH\x00R\factionDocker\x12R\n" +
+	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x12:\n" +
+	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerB\x02\x18\x01H\x00R\factionDocker\x12R\n" +
 	"\x17action_docker_lifecycle\x18m \x01(\v2\x18.v1.Hook.DockerLifecycleH\x00R\x15actionDockerLifecycle\x12X\n" +
 	"\x19action_background_command\x18n \x01(\v2\x1a.v1.Hook.BackgroundCommandH\x00R\x17actionBackgroundCommand\x1aY\n" +
 	"\fScopeTrigger\x12$\n" +

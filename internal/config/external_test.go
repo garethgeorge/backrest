@@ -99,7 +99,7 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts legacy conditions with actionDocker and new triggers with paired actions", func(t *testing.T) {
+	t.Run("accepts legacy conditions on non-docker hooks and new triggers with paired actions", func(t *testing.T) {
 		p := writeTempJSON(t, `{
 			"instance": "prod-host",
 			"repos": [
@@ -115,12 +115,11 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			],
 			"plans": [
 				{
-					"id": "legacy-docker",
+					"id": "hooks-plan",
 					"repo": "r1",
 					"paths": ["/data"],
 					"hooks": [
-						{"conditions": ["CONDITION_SNAPSHOT_START"], "onError": "ON_ERROR_FATAL", "actionDocker": {"action": "ACTION_STOP", "containers": ["/pg"]}},
-						{"conditions": ["CONDITION_SNAPSHOT_END"], "actionDocker": {"action": "ACTION_START", "containers": ["pg"], "onlyRestoreAffected": true}},
+						{"conditions": ["CONDITION_SNAPSHOT_START"], "actionCommand": {"command": "echo start"}},
 						{"triggers": [{"scope": "SCOPE_TASK_BACKUP"}], "onError": "ON_ERROR_FATAL", "actionDockerLifecycle": {"mode": "MODE_PAUSE_AND_UNPAUSE", "containers": ["/redis"]}}
 					]
 				}
@@ -135,13 +134,10 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
 		}
-		if len(reconciled.Plans[0].Hooks) != 3 {
-			t.Fatalf("expected 3 hooks preserved without migration, got %d", len(reconciled.Plans[0].Hooks))
+		if len(reconciled.Plans[0].Hooks) != 2 {
+			t.Fatalf("expected 2 hooks preserved without migration, got %d", len(reconciled.Plans[0].Hooks))
 		}
-		if got := reconciled.Plans[0].Hooks[0].GetActionDocker().GetContainers(); len(got) != 1 || got[0] != "pg" {
-			t.Fatalf("expected normalized legacy docker container [pg], got %v", got)
-		}
-		if got := reconciled.Plans[0].Hooks[2].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
+		if got := reconciled.Plans[0].Hooks[1].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
 			t.Fatalf("expected normalized lifecycle docker container [redis], got %v", got)
 		}
 	})
@@ -156,8 +152,7 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 				"repo": "r1",
 				"paths": ["/data"],
 				"hooks": [
-					{"conditions": ["CONDITION_SNAPSHOT_START"], "onError": "ON_ERROR_FATAL", "actionDocker": {"action": "ACTION_STOP", "containers": ["/pg"]}},
-					{"conditions": ["CONDITION_SNAPSHOT_END"], "actionDocker": {"action": "ACTION_START", "containers": ["pg"], "onlyRestoreAffected": true}}
+					{"conditions": ["CONDITION_SNAPSHOT_START"], "actionCommand": {"command": "echo start"}}
 				]
 			}]
 		}`)
@@ -169,7 +164,7 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("mgr.Get() unexpected error: %v", err)
 		}
-		if len(got.Plans[0].Hooks) != 2 || len(got.Plans[0].Hooks[0].Conditions) != 1 || len(got.Plans[0].Hooks[0].Triggers) != 0 {
+		if len(got.Plans[0].Hooks) != 1 || len(got.Plans[0].Hooks[0].Conditions) != 1 || len(got.Plans[0].Hooks[0].Triggers) != 0 {
 			t.Fatalf("expected external legacy hooks to remain unmigrated, got %+v", got.Plans[0].Hooks)
 		}
 	})
@@ -225,6 +220,12 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			name:            "rejects missing instance at reconcile",
 			json:            `{"repos": []}`,
 			errContains:     "instance ID",
+			failAtReconcile: true,
+		},
+		{
+			name:            "rejects legacy actionDocker at reconcile",
+			json:            `{"instance": "prod", "repos": [{"id": "r1", "uri": "/tmp/r", "hooks": [{"conditions": ["CONDITION_SNAPSHOT_START"], "actionDocker": {"action": "ACTION_STOP"}}]}]}`,
+			errContains:     "legacy action_docker is no longer supported",
 			failAtReconcile: true,
 		},
 		{

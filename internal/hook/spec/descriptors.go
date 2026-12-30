@@ -155,10 +155,13 @@ func currentActionValidator() func(h *v1.Hook) error {
 
 // ValidateHook validates hook trigger exclusivity, descriptor trigger constraints,
 // and delegates action-specific validation to the registered action validator.
-// Legacy action_docker and proto-only action_webhook are accepted without a descriptor.
+// Proto-only action_webhook is accepted without a descriptor.
 func ValidateHook(h *v1.Hook) error {
 	if h == nil {
 		return errors.New("hook must not be null")
+	}
+	if h.GetActionDocker() != nil {
+		return errors.New("legacy action_docker is no longer supported; use action_docker_lifecycle instead")
 	}
 
 	if len(h.Conditions) > 0 && len(h.Triggers) > 0 {
@@ -191,7 +194,7 @@ func ValidateHook(h *v1.Hook) error {
 		}
 
 		if desc == nil {
-			// Legacy action_docker and proto-only action_webhook are always explicit-edge hooks.
+			// Proto-only action_webhook is always an explicit-edge hook.
 			if h.Action != nil && len(trig.Edges) == 0 {
 				return fmt.Errorf("triggers[%d].edges is required for %s", i, ActionJSONName(h))
 			}

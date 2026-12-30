@@ -23,7 +23,6 @@ import {
   ConfigSchema,
   DockerPlanConfigSchema,
   Hook_Condition,
-  Hook_Docker_Action,
   Hook_DockerLifecycle_Mode,
   Hook_OnError,
   Hook_Scope,
@@ -915,7 +914,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     });
   });
 
-  it("deduplicates Docker lifecycle presets against both new and legacy pairs", () => {
+  it("deduplicates Docker lifecycle presets", () => {
     expect(
       hasDockerLifecycleMode(
         [
@@ -931,23 +930,8 @@ describe("AddPlanModal multi-container Docker integration", () => {
       hasDockerLifecycleMode(
         [
           {
-            conditions: ["CONDITION_SNAPSHOT_START"],
-            actionDocker: { action: "ACTION_PAUSE" },
-          },
-          {
-            conditions: ["CONDITION_SNAPSHOT_END"],
-            actionDocker: { action: "ACTION_UNPAUSE" },
-          },
-        ],
-        "pause-unpause",
-      ),
-    ).toBe(true);
-    expect(
-      hasDockerLifecycleMode(
-        [
-          {
-            conditions: ["CONDITION_SNAPSHOT_START"],
-            actionDocker: { action: "ACTION_STOP" },
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_PAUSE_AND_UNPAUSE" },
           },
         ],
         "stop-start",

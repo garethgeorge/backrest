@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
@@ -17,52 +16,12 @@ import (
 
 var ErrHandlerNotFound = errors.New("handler not found")
 
-// LegacyDockerFlowState holds ephemeral per-flow container state solely for
-// legacy unpaired Hook.ActionDocker STOP/START and PAUSE/UNPAUSE hooks.
-// Owned by the active FlowRunner and discarded when the flow ends.
-type LegacyDockerFlowState struct {
-	mu      sync.Mutex
-	stopped []string
-	paused  []string
-}
-
-func (s *LegacyDockerFlowState) record(stopped bool, refs []string) {
-	if s == nil || len(refs) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if stopped {
-		s.stopped = append(s.stopped, refs...)
-	} else {
-		s.paused = append(s.paused, refs...)
-	}
-}
-
-func (s *LegacyDockerFlowState) pop(stopped bool) []string {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []string
-	if stopped {
-		out = s.stopped
-		s.stopped = nil
-	} else {
-		out = s.paused
-		s.paused = nil
-	}
-	return out
-}
-
 // EdgeEvent describes a single scope edge invocation delivered to a hook handler.
 type EdgeEvent struct {
-	Scope             v1.Hook_Scope
-	Edge              v1.Hook_Edge
-	Vars              tasks.HookVars
-	Logger            *zap.Logger
-	LegacyDockerState *LegacyDockerFlowState
+	Scope  v1.Hook_Scope
+	Edge   v1.Hook_Edge
+	Vars   tasks.HookVars
+	Logger *zap.Logger
 	// LiveCtx is set only for LiveLogScopedHandler hooks and stays open across
 	// the scope until cancelled or Exit completes.
 	LiveCtx context.Context

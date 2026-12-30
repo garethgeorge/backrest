@@ -359,11 +359,6 @@ export const buildDockerLifecycleHook = (
   },
 });
 
-const hasDockerHookAction = (
-  hooks: HookFields[] | undefined,
-  action: string,
-): boolean => (hooks ?? []).some((h) => h.actionDocker?.action === action);
-
 export const hasDockerLifecycleMode = (
   hooks: HookFields[] | undefined,
   mode: "stop-start" | "pause-unpause",
@@ -372,19 +367,7 @@ export const hasDockerLifecycleMode = (
     mode === "stop-start"
       ? "MODE_STOP_AND_RESTART"
       : "MODE_PAUSE_AND_UNPAUSE";
-  if (
-    (hooks ?? []).some((h) => h.actionDockerLifecycle?.mode === lifecycleMode)
-  ) {
-    return true;
-  }
-  if (mode === "stop-start") {
-    return (
-      hasDockerHookAction(hooks, "ACTION_STOP") &&
-      hasDockerHookAction(hooks, "ACTION_START")
-    );
-  }
-  return (
-    hasDockerHookAction(hooks, "ACTION_PAUSE") &&
-    hasDockerHookAction(hooks, "ACTION_UNPAUSE")
+  return (hooks ?? []).some(
+    (h) => h.actionDockerLifecycle?.mode === lifecycleMode,
   );
 };

@@ -159,7 +159,7 @@ func runApp() {
 	dockerClient := docker.NewClientFromEnv()
 	dockerMgr := docker.NewManager(dockerClient, configMgr)
 	hookRegistry := types.DefaultRegistry().Clone()
-	types.RegisterDockerHandlers(hookRegistry, dockerClient)
+	types.RegisterStateful(hookRegistry, types.NewDockerLifecycleHandler(dockerClient))
 
 	orch, err := orchestrator.NewOrchestratorWithEngines(
 		engines,

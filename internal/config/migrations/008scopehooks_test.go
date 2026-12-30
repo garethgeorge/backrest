@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"slices"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -34,6 +35,21 @@ func TestMigration008ScopeHooks(t *testing.T) {
 							v1.Hook_CONDITION_SNAPSHOT_ERROR,
 						},
 						Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc.example/id"}},
+					},
+					// Repo-level paired docker hook with non-lifecycle trigger scope defaults to SCOPE_FLOW.
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_START},
+						OnError:    v1.Hook_ON_ERROR_FATAL,
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"/db"}, StopTimeoutSeconds: 15}},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_SUCCESS},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, Containers: []string{"db"}, OnlyRestoreAffected: true}},
+					},
+					// Unpaired repo-level docker hook is dropped.
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_START},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_PAUSE, Containers: []string{"orphan"}}},
 					},
 					{},
 				},
@@ -80,25 +96,25 @@ func TestMigration008ScopeHooks(t *testing.T) {
 				},
 			},
 			{
-				Id:   "p-non-preset-docker",
+				Id:   "p-docker-variants",
 				Repo: "r1",
 				Hooks: []*v1.Hook{
-					// Explicit containers: must NOT collapse.
+					// Explicit containers with normalization (/pg vs pg).
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"pg"}}},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"/pg"}}},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 						OnError:    v1.Hook_ON_ERROR_IGNORE,
 						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, Containers: []string{"pg"}, OnlyRestoreAffected: true}},
 					},
-					// Non-adjacent: must NOT collapse.
+					// Non-adjacent pair with OnlyRestoreAffected=false.
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
+						OnError:    v1.Hook_ON_ERROR_CANCEL,
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, StopTimeoutSeconds: 20}},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
@@ -107,40 +123,39 @@ func TestMigration008ScopeHooks(t *testing.T) {
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 						OnError:    v1.Hook_ON_ERROR_IGNORE,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, OnlyRestoreAffected: true}},
-					},
-					// Reversed order: must NOT collapse.
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						OnError:    v1.Hook_ON_ERROR_IGNORE,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, OnlyRestoreAffected: true}},
-					},
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-					},
-					// Non-default end OnError: must NOT collapse.
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-					},
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, OnlyRestoreAffected: true}},
-					},
-					// OnlyRestoreAffected == false: must NOT collapse.
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-					},
-					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						OnError:    v1.Hook_ON_ERROR_IGNORE,
 						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, OnlyRestoreAffected: false}},
+					},
+					// Reversed order (START before STOP) with explicit SCOPE_FLOW trigger on START.
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						OnError:    v1.Hook_ON_ERROR_IGNORE,
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, Containers: []string{"redis", "web"}, OnlyRestoreAffected: true}},
+					},
+					{
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+						OnError:  v1.Hook_ON_ERROR_FATAL,
+						Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"web", "/redis"}, StopTimeoutSeconds: 5}},
+					},
+					// Unpaired STOP, PAUSE, START, UNPAUSE, and ACTION_UNKNOWN are all dropped.
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"lone-stop"}}},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_PAUSE, Containers: []string{"lone-pause"}}},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, Containers: []string{"lone-start"}}},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_UNPAUSE, Containers: []string{"lone-unpause"}}},
+					},
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+						Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_UNKNOWN}},
 					},
 				},
 			},
@@ -154,14 +169,24 @@ func TestMigration008ScopeHooks(t *testing.T) {
 		t.Fatalf("Version = %d, want %d", cfg.Version, CurrentVersion)
 	}
 
-	// Repo hooks converted uniformly.
-	discord := cfg.Repos[1].Hooks[0]
-	if len(discord.Conditions) != 0 || len(discord.Triggers) != 3 {
-		t.Fatalf("unexpected discord hook: %+v", discord)
+	// Repo hooks: discord, healthchecks, paired docker lifecycle on SCOPE_FLOW, empty hook.
+	repoHooks := cfg.Repos[1].Hooks
+	if len(repoHooks) != 4 {
+		t.Fatalf("repo hooks len = %d, want 4: %+v", len(repoHooks), repoHooks)
 	}
-	hc := cfg.Repos[1].Hooks[1]
-	if len(hc.Conditions) != 0 || len(hc.Triggers) != 2 {
-		t.Fatalf("unexpected healthchecks hook: %+v", hc)
+	if len(repoHooks[0].Conditions) != 0 || len(repoHooks[0].Triggers) != 3 {
+		t.Fatalf("unexpected discord hook: %+v", repoHooks[0])
+	}
+	if len(repoHooks[1].Conditions) != 0 || len(repoHooks[1].Triggers) != 2 {
+		t.Fatalf("unexpected healthchecks hook: %+v", repoHooks[1])
+	}
+	repoDL := repoHooks[2].GetActionDockerLifecycle()
+	if repoDL == nil || repoDL.Mode != v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART ||
+		repoDL.StopTimeoutSeconds != 15 || !repoDL.OnlyRestoreAffected ||
+		!slices.Equal(repoDL.Containers, []string{"/db"}) ||
+		repoHooks[2].OnError != v1.Hook_ON_ERROR_FATAL ||
+		len(repoHooks[2].Triggers) != 1 || repoHooks[2].Triggers[0].Scope != v1.Hook_SCOPE_FLOW || len(repoHooks[2].Triggers[0].Edges) != 0 {
+		t.Fatalf("unexpected repo docker lifecycle hook: %+v", repoHooks[2])
 	}
 
 	// Both adjacent DockerPlanControls presets collapsed; other hooks converted uniformly.
@@ -191,26 +216,36 @@ func TestMigration008ScopeHooks(t *testing.T) {
 		t.Fatalf("expected already-migrated slack trigger preserved, got %+v", p1[4].Triggers)
 	}
 
-	// All non-preset Docker hooks remained action_docker with conditions converted to triggers.
+	// Non-preset Docker variants: explicit container pair, non-adjacent pair + command, reversed pair; unpaired dropped.
 	p2 := cfg.Plans[2].Hooks
-	if len(p2) != 11 {
-		t.Fatalf("p-non-preset-docker hooks len = %d, want 11", len(p2))
+	if len(p2) != 4 {
+		t.Fatalf("p-docker-variants hooks len = %d, want 4: %+v", len(p2), p2)
 	}
-	for i, h := range p2 {
-		if len(h.Conditions) != 0 || len(h.Triggers) != 1 {
-			t.Errorf("p2[%d] conditions not converted uniformly: %+v", i, h)
-		}
-		if i != 3 && h.GetActionDocker() == nil {
-			t.Errorf("p2[%d] expected legacy action_docker preserved, got %+v", i, h)
-		}
+	if dl := p2[0].GetActionDockerLifecycle(); dl == nil || !slices.Equal(dl.Containers, []string{"/pg"}) || !dl.OnlyRestoreAffected {
+		t.Fatalf("p2[0] unexpected explicit-container pair: %+v", p2[0])
+	}
+	if dl := p2[1].GetActionDockerLifecycle(); dl == nil || dl.StopTimeoutSeconds != 20 || dl.OnlyRestoreAffected || p2[1].OnError != v1.Hook_ON_ERROR_CANCEL {
+		t.Fatalf("p2[1] unexpected non-adjacent pair: %+v", p2[1])
+	}
+	if p2[2].GetActionCommand() == nil {
+		t.Fatalf("p2[2] expected command hook preserved, got %+v", p2[2])
+	}
+	if dl := p2[3].GetActionDockerLifecycle(); dl == nil || dl.StopTimeoutSeconds != 5 || !dl.OnlyRestoreAffected ||
+		!slices.Equal(dl.Containers, []string{"web", "/redis"}) ||
+		p2[3].OnError != v1.Hook_ON_ERROR_FATAL ||
+		p2[3].Triggers[0].Scope != v1.Hook_SCOPE_FLOW {
+		t.Fatalf("p2[3] unexpected reversed pair: %+v", p2[3])
 	}
 
-	// Every migrated hook must pass spec.ValidateHook.
+	// Zero action_docker hooks remain and every remaining hook passes spec.ValidateHook.
 	for _, r := range cfg.Repos {
 		if r == nil {
 			continue
 		}
 		for _, h := range r.Hooks {
+			if h.GetActionDocker() != nil {
+				t.Errorf("repo %s retained legacy action_docker: %+v", r.Id, h)
+			}
 			if err := spec.ValidateHook(h); err != nil {
 				t.Errorf("repo %s hook invalid: %v (%+v)", r.Id, err, h)
 			}
@@ -221,6 +256,9 @@ func TestMigration008ScopeHooks(t *testing.T) {
 			continue
 		}
 		for _, h := range p.Hooks {
+			if h.GetActionDocker() != nil {
+				t.Errorf("plan %s retained legacy action_docker: %+v", p.Id, h)
+			}
 			if err := spec.ValidateHook(h); err != nil {
 				t.Errorf("plan %s hook invalid: %v (%+v)", p.Id, err, h)
 			}

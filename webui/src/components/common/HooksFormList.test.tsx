@@ -33,9 +33,6 @@ describe("HooksFormList", () => {
     );
 
     await openAddHookMenu(user);
-    expect(
-      screen.queryByRole("menuitem", { name: m.hooks_docker_label() }),
-    ).not.toBeInTheDocument();
     await user.click(
       await screen.findByRole("menuitem", {
         name: m.repo_hooks_command_label(),
@@ -359,20 +356,6 @@ describe("HooksFormList", () => {
     expect(
       within(screen.getByTestId("hook-trigger-scope")).getByRole("combobox"),
     ).toHaveTextContent(m.hook_scope_task_prune());
-  });
-
-  it("keeps legacy actionDocker editable with a notice", () => {
-    const initial: HookFields[] = [
-      {
-        conditions: ["CONDITION_SNAPSHOT_START"],
-        actionDocker: { action: "ACTION_STOP", containers: ["pg"] },
-      },
-    ];
-    renderWithProviders(<HooksFormList defaultValue={initial} />);
-    expect(screen.getByTestId("hook-docker-fields")).toBeInTheDocument();
-    expect(
-      screen.getByText(m.hooks_legacy_docker_notice()),
-    ).toBeInTheDocument();
   });
 
   it("reorders and removes hooks", async () => {

@@ -301,9 +301,17 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "legacy actionDocker with empty trigger edges rejected",
+			name: "legacy actionDocker rejected with conditions",
 			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "legacy actionDocker rejected with triggers",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
 				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
 			},
 			wantErr: true,

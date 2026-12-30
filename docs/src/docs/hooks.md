@@ -84,7 +84,7 @@ The `Docker Lifecycle` hook type (`actionDockerLifecycle`) manages Docker contai
 - **Stateful restore (`only_restore_affected`)**: Tracks in memory which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left alone on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
 - **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself (including on `MODE_START_AND_STOP` exit).
 
-The legacy unpaired `actionDocker` hook (`ACTION_STOP`, `ACTION_START`, `ACTION_PAUSE`, `ACTION_UNPAUSE`) remains supported for backward compatibility using ephemeral per-flow state, but is hidden from the "Add Hook" menu for new hooks.
+Legacy unpaired `actionDocker` hooks are no longer supported at runtime or in declarative external configs; config migration v8 pairs legacy `actionDocker` hooks into `actionDockerLifecycle` and drops unpaired hooks with a warning.
 
 ::: warning Docker Socket Permissions
 Docker lifecycle hooks require read-write access to the Docker socket (mount `/var/run/docker.sock:/var/run/docker.sock` without `:ro`). Read-only discovery and backups work with `:ro`.
