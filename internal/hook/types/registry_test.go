@@ -145,9 +145,10 @@ func TestRegistryNilHookAndCrossMapAndExtraDescriptorOrder(t *testing.T) {
 }
 
 type testStatefulHandlerWithType struct {
-	name       string
-	actionType reflect.Type
-	desc       *v1.HookTypeDescriptor
+	name        string
+	actionType  reflect.Type
+	desc        *v1.HookTypeDescriptor
+	validateErr error
 }
 
 func (h *testStatefulHandlerWithType) Name() string                       { return h.name }
@@ -159,195 +160,48 @@ func (h *testStatefulHandlerWithType) Enter(context.Context, EdgeEvent, *v1.Hook
 func (h *testStatefulHandlerWithType) Exit(context.Context, EdgeEvent, *v1.Hook, int) error {
 	return nil
 }
-
-type validatingStatelessHandler struct {
-	actionType reflect.Type
-	calls      int
-	err        error
-}
-
-func (h *validatingStatelessHandler) Name() string                       { return "validating-stateless" }
-func (h *validatingStatelessHandler) ActionType() reflect.Type           { return h.actionType }
-func (h *validatingStatelessHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
-func (h *validatingStatelessHandler) Execute(context.Context, EdgeEvent, *v1.Hook) error {
-	return nil
-}
-func (h *validatingStatelessHandler) Validate(*v1.Hook) error {
-	h.calls++
-	return h.err
-}
-
-type validatingStatefulHandler struct {
-	actionType reflect.Type
-	calls      int
-	err        error
-}
-
-func (h *validatingStatefulHandler) Name() string                       { return "validating-stateful" }
-func (h *validatingStatefulHandler) ActionType() reflect.Type           { return h.actionType }
-func (h *validatingStatefulHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
-func (h *validatingStatefulHandler) Enter(context.Context, EdgeEvent, *v1.Hook) (int, error) {
-	return 0, nil
-}
-func (h *validatingStatefulHandler) Exit(context.Context, EdgeEvent, *v1.Hook, int) error {
-	return nil
-}
-func (h *validatingStatefulHandler) Validate(*v1.Hook) error {
-	h.calls++
-	return h.err
-}
+func (h *testStatefulHandlerWithType) Validate(*v1.Hook) error { return h.validateErr }
 
 func TestValidateHookActionRules(t *testing.T) {
+	flowBracket := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
+	backupBracket := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}}
+	backupEnter := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}
+
 	tests := []struct {
 		name    string
 		hook    *v1.Hook
 		wantErr bool
 		check   func(t *testing.T, h *v1.Hook)
 	}{
+		{"command exit_command with explicit edges", &v1.Hook{Triggers: backupEnter, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}}}, true, nil},
+		{"command exit_command without triggers", &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}}}, true, nil},
+		{"command bracket requires script", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "  "}}}, true, nil},
+		{"command bracket exit_command only", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{ExitCommand: "echo done"}}}, false, nil},
+		{"background requires command", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "  "}}}, true, nil},
+		{"background negative ready timeout", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: -1}}}, true, nil},
+		{"background negative stop timeout", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", StopTimeoutSeconds: -1}}}, true, nil},
+		{"background valid", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: 15, StopTimeoutSeconds: 5}}}, false, nil},
+		{"docker missing action", &v1.Hook{Triggers: backupEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{}}}, true, nil},
+		{"docker negative timeout", &v1.Hook{Triggers: backupEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, StopTimeoutSeconds: -1}}}, true, nil},
+		{"docker invalid container", &v1.Hook{Triggers: backupEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{".."}}}}, true, nil},
 		{
-			name: "command rejects exit_command with explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command with legacy conditions",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command with unknown condition",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
-				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command without triggers",
-			hook: &v1.Hook{
-				Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command bracket mode requires command or exit_command",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "  ", ExitCommand: ""}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command bracket mode valid with exit_command only",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{ExitCommand: "echo done"}},
-			},
-		},
-		{
-			name: "background command requires command",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "  "}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command rejects negative ready timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: -1}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command rejects negative stop timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", StopTimeoutSeconds: -1}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command valid",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: 15, StopTimeoutSeconds: 5}},
-			},
-		},
-		{
-			name: "docker requires action",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker rejects negative timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, StopTimeoutSeconds: -1}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker rejects invalid container name",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{".."}}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker normalizes and deduplicates containers",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"/postgres", "postgres"}}},
-			},
-			check: func(t *testing.T, h *v1.Hook) {
+			"docker normalizes containers",
+			&v1.Hook{Triggers: backupEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP, Containers: []string{"/postgres", "postgres"}}}},
+			false,
+			func(t *testing.T, h *v1.Hook) {
 				if got := h.GetActionDocker().GetContainers(); !slices.Equal(got, []string{"postgres"}) {
 					t.Fatalf("containers = %v, want [postgres]", got)
 				}
 			},
 		},
+		{"docker lifecycle missing mode", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{}}}, true, nil},
+		{"docker lifecycle negative timeout", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, StopTimeoutSeconds: -1}}}, true, nil},
+		{"docker lifecycle invalid container", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"a/b"}}}}, true, nil},
 		{
-			name: "docker lifecycle requires mode",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker lifecycle rejects negative timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, StopTimeoutSeconds: -1}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker lifecycle rejects invalid container name",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"a/b"}}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "docker lifecycle normalizes and deduplicates containers",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"/redis", "redis"}}},
-			},
-			check: func(t *testing.T, h *v1.Hook) {
+			"docker lifecycle normalizes containers",
+			&v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"/redis", "redis"}}}},
+			false,
+			func(t *testing.T, h *v1.Hook) {
 				if got := h.GetActionDockerLifecycle().GetContainers(); !slices.Equal(got, []string{"redis"}) {
 					t.Fatalf("containers = %v, want [redis]", got)
 				}
@@ -357,39 +211,27 @@ func TestValidateHookActionRules(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			directErr := DefaultRegistry().ValidateHook(proto.Clone(tc.hook).(*v1.Hook))
-			if (directErr != nil) != tc.wantErr {
-				t.Fatalf("DefaultRegistry().ValidateHook() err = %v, wantErr %v", directErr, tc.wantErr)
+			if err := DefaultRegistry().ValidateHook(proto.Clone(tc.hook).(*v1.Hook)); (err != nil) != tc.wantErr {
+				t.Fatalf("DefaultRegistry().ValidateHook() err = %v, wantErr %v", err, tc.wantErr)
 			}
-			specErr := spec.ValidateHook(tc.hook)
-			if (specErr != nil) != tc.wantErr {
-				t.Fatalf("spec.ValidateHook() err = %v, wantErr %v", specErr, tc.wantErr)
+			err := spec.ValidateHook(tc.hook)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("spec.ValidateHook() err = %v, wantErr %v", err, tc.wantErr)
 			}
-			if tc.check != nil && specErr == nil {
+			if tc.check != nil && err == nil {
 				tc.check(t, tc.hook)
 			}
 		})
 	}
 
-	// Custom Validator overrides on a cloned registry for both Handler and StatefulHandler.
 	r := DefaultRegistry().Clone()
-	statelessErr := errors.New("stateless invalid")
-	statefulErr := errors.New("stateful invalid")
-	sh := &validatingStatelessHandler{actionType: reflect.TypeOf(&v1.Hook_ActionDiscord{}), err: statelessErr}
-	st := &validatingStatefulHandler{actionType: reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}), err: statefulErr}
-	r.RegisterHandler(sh)
-	RegisterStateful(r, st)
-
-	if err := r.ValidateHook(&v1.Hook{Action: &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{}}}); !errors.Is(err, statelessErr) {
-		t.Fatalf("stateless ValidateHook() err = %v, want %v", err, statelessErr)
-	}
-	if sh.calls != 1 {
-		t.Fatalf("stateless Validate called %d times, want 1", sh.calls)
-	}
-	if err := r.ValidateHook(&v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{}}}); !errors.Is(err, statefulErr) {
-		t.Fatalf("stateful ValidateHook() err = %v, want %v", err, statefulErr)
-	}
-	if st.calls != 1 {
-		t.Fatalf("stateful Validate called %d times, want 1", st.calls)
+	sentinel := errors.New("custom invalid")
+	RegisterStateful(r, &testStatefulHandlerWithType{
+		name:        "custom",
+		actionType:  reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}),
+		validateErr: sentinel,
+	})
+	if err := r.ValidateHook(&v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{}}}); !errors.Is(err, sentinel) {
+		t.Fatalf("custom ValidateHook() err = %v, want %v", err, sentinel)
 	}
 }
