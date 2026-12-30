@@ -32,8 +32,8 @@ Backrest is a self-hosted web-accessible backup orchestrator built on [restic](h
 
 All build dependencies are defined in `flake.nix` and wired into `.envrc` (`use flake`):
 
-- `nix develop` (or `direnv allow` with direnv installed): provides Go 1.27, Node.js 24, pnpm 11, `protobuf`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, `protoc-gen-es`, `goreleaser`, `restic`, `rclone`, `jq`, and `gnumake`.
-- `nix develop .#proto`: minimal shell with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
+- `nix develop` (or `direnv allow` with direnv installed): provides Go 1.27, `gotestsum`, Node.js 24, pnpm 11, `protobuf`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, `protoc-gen-es`, `goreleaser`, `restic`, `rustic`, `rclone`, `jq`, and `gnumake`.
+- `nix develop .#proto`: minimal `mkShellNoCC` shell with only the protobuf/`buf` compilers and plugins (used by CI's `Test` workflow (`verify-protos`) to verify generated files match `proto/` and `flake.lock`).
 - `nix develop .#e2e`: opt-in shell that adds nixpkgs `playwright-driver.browsers` (setting `PLAYWRIGHT_BROWSERS_PATH` and `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true`), `act`, and `docker`. Use this shell when running Playwright E2E tests on NixOS (stock downloaded browsers do not run on NixOS).
 
 ### Dev Container (No Local Nix Required)
@@ -49,7 +49,7 @@ nix develop .#proto --command sh -c 'cd proto && buf generate'
 ### Manual Setup (Non-Nix)
 
 - Go 1.27+
-- Node.js 24.x and pnpm 9+ (note: CI uses pnpm 9; Nix uses pnpm 11 — both support the v9 lockfile)
+- Node.js 24.x and pnpm 11+ (matching Nix and CI; `webui/pnpm-workspace.yaml` and `docs/pnpm-workspace.yaml` configure `allowBuilds` for pnpm 11)
 - `restic` (for local runs/tests)
 - Optional, to edit protobuf definitions: `protobuf-compiler`, `buf`, `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-connect-go`, and `@bufbuild/protoc-gen-es`
 
