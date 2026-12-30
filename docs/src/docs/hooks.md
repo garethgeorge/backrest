@@ -60,7 +60,7 @@ Docker lifecycle hooks require read-write access to the Docker socket (mount `/v
 
 ### Healthchecks.io Integration
 
-The Healthchecks hook type is specifically designed to integrate with [Healthchecks.io](https://healthchecks.io/) or compatible self-hosted instances (such as Watchgoose).
+The Healthchecks hook type is specifically designed to integrate with [Healthchecks.io](https://healthchecks.io/) or compatible services (such as Watchgoose or [Heartbell](https://heartbell.dev/)).
 
 Enter the **plain ping URL** (for example, `https://hc-ping.com/<uuid>`) without appending `/start` or `/fail`. Backrest appends the appropriate endpoint path automatically based on the triggering hook condition, and preserves any query parameters on the URL (such as `?rid=<uuid>` or `?create=1`):
 
