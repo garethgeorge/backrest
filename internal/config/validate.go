@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -205,6 +206,29 @@ func validateHooks(hooks []*v1.Hook) error {
 				}
 			}
 			d.Containers = normalized
+		}
+		if d.AllRunning && len(d.Containers) > 0 {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker: all_running and containers are mutually exclusive", i))
+		}
+		if len(d.Exclude) > 0 {
+			seen := make(map[string]struct{}, len(d.Exclude))
+			normalized := make([]string, 0, len(d.Exclude))
+			for j, raw := range d.Exclude {
+				pattern := strings.TrimSpace(raw)
+				if pattern == "" {
+					err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.exclude[%d]: must not be empty", i, j))
+					continue
+				}
+				if _, matchErr := path.Match(pattern, ""); matchErr != nil {
+					err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.exclude[%d]: %w", i, j, matchErr))
+					continue
+				}
+				if _, dup := seen[pattern]; !dup {
+					seen[pattern] = struct{}{}
+					normalized = append(normalized, pattern)
+				}
+			}
+			d.Exclude = normalized
 		}
 	}
 	return err

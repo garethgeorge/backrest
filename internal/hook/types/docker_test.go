@@ -25,6 +25,7 @@ type hookTestContainer struct {
 	name    string
 	running bool
 	paused  bool
+	labels  map[string]string
 }
 
 type fakeHookDockerServer struct {
@@ -46,6 +47,31 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 		if s.forbidAll && r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"message":"read-only socket"}`))
+			return
+		}
+
+		if r.Method == http.MethodGet && reqPath == "/containers/json" {
+			items := make([]map[string]any, 0, len(s.containers))
+			for _, c := range s.containers {
+				state := "exited"
+				if c.running {
+					state = "running"
+				}
+				if c.paused {
+					state = "paused"
+				}
+				labels := c.labels
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				items = append(items, map[string]any{
+					"Id":     c.id,
+					"Names":  []string{"/" + c.name},
+					"State":  state,
+					"Labels": labels,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(items)
 			return
 		}
 
@@ -417,5 +443,128 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 		if slices.Contains(calls, forbidden) {
 			t.Fatalf("unexpected call %q on self container: %v", forbidden, calls)
 		}
+	}
+}
+
+// TestDockerHookHostWideExcludesGlob covers issue #1568: target every running container
+// on the host, excluding a stack by glob, while preserving stateful restoration.
+func TestDockerHookHostWideExcludesGlob(t *testing.T) {
+	state := &fakeHookDockerServer{
+		containers: map[string]*hookTestContainer{
+			"pg":            {id: "id-pg", name: "pg", running: true},
+			"redis":         {id: "id-redis", name: "redis", running: true},
+			"immich-server": {id: "id-immich-server", name: "immich-server", running: true, labels: map[string]string{"com.docker.compose.project": "immich"}},
+			"immich-db":     {id: "id-immich-db", name: "immich-db", running: true, labels: map[string]string{"com.docker.compose.project": "immich"}},
+			"backrest":      {id: "id-backrest", name: "backrest", running: true},
+		},
+	}
+	handler := setupDockerHookTest(t, state)
+	handler.isSelf = func(insp docker.ContainerInspect) bool { return insp.ID == "id-backrest" }
+
+	// Plain folder plan: no containers configured, exactly the issue's setup.
+	plan := &v1.Plan{Id: "main", Repo: "r1"}
+
+	ctx := ContextWithFlowID(context.Background(), 1568)
+	vars := tasks.HookVars{Plan: plan}
+
+	stopHook := &v1.Hook{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{
+		Action:     v1.Hook_Docker_ACTION_STOP,
+		AllRunning: true,
+		Exclude:    []string{"immich*"},
+	}}}
+	if err := handler.Execute(ctx, stopHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		t.Fatalf("STOP error = %v", err)
+	}
+	if state.containers["pg"].running || state.containers["redis"].running {
+		t.Fatal("expected pg and redis to be stopped")
+	}
+	if !state.containers["immich-server"].running || !state.containers["immich-db"].running {
+		t.Fatal("excluded immich containers must keep running")
+	}
+	if !state.containers["backrest"].running {
+		t.Fatal("Backrest's own container must keep running")
+	}
+
+	// Stateful restoration: only the containers this flow stopped come back.
+	startHook := &v1.Hook{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{
+		Action:              v1.Hook_Docker_ACTION_START,
+		AllRunning:          true,
+		Exclude:             []string{"immich*"},
+		OnlyRestoreAffected: true,
+	}}}
+	if err := handler.Execute(ctx, startHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+		t.Fatalf("START error = %v", err)
+	}
+	if !state.containers["pg"].running || !state.containers["redis"].running {
+		t.Fatal("expected pg and redis to be restarted")
+	}
+
+	state.mu.Lock()
+	calls := slices.Clone(state.calls)
+	state.mu.Unlock()
+	for _, forbidden := range []string{
+		"POST /containers/immich-server/stop",
+		"POST /containers/immich-db/stop",
+		"POST /containers/immich-server/start",
+		"POST /containers/immich-db/start",
+		"POST /containers/backrest/stop",
+		"POST /containers/backrest/start",
+	} {
+		if slices.Contains(calls, forbidden) {
+			t.Fatalf("excluded/self container touched: %q in %v", forbidden, calls)
+		}
+	}
+}
+
+// TestDockerHookExcludeByComposeProject covers excluding a whole stack by project name.
+func TestDockerHookExcludeByComposeProject(t *testing.T) {
+	state := &fakeHookDockerServer{
+		containers: map[string]*hookTestContainer{
+			"pg":            {id: "id-pg", name: "pg", running: true},
+			"immich-server": {id: "id-immich-server", name: "immich-server", running: true, labels: map[string]string{"com.docker.compose.project": "immich"}},
+		},
+	}
+	handler := setupDockerHookTest(t, state)
+
+	err := handler.Execute(ContextWithFlowID(context.Background(), 1), &v1.Hook{
+		Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{
+			Action:     v1.Hook_Docker_ACTION_STOP,
+			AllRunning: true,
+			Exclude:    []string{"immich"},
+		}},
+	}, tasks.HookVars{Plan: &v1.Plan{Id: "p"}}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	if err != nil {
+		t.Fatalf("STOP error = %v", err)
+	}
+	if state.containers["pg"].running {
+		t.Fatal("pg should have been stopped")
+	}
+	if !state.containers["immich-server"].running {
+		t.Fatal("immich stack excluded by compose project must keep running")
+	}
+}
+
+// TestDockerHookHostWideRollbackOnFailure verifies rollback still works host-wide.
+func TestDockerHookHostWideRollbackOnFailure(t *testing.T) {
+	state := &fakeHookDockerServer{
+		containers: map[string]*hookTestContainer{
+			"first":  {id: "id-1", name: "first", running: true},
+			"second": {id: "id-2", name: "second", running: true},
+		},
+		failStopFor: "second",
+	}
+	handler := setupDockerHookTest(t, state)
+
+	err := handler.Execute(ContextWithFlowID(context.Background(), 5), &v1.Hook{
+		Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{
+			Action:     v1.Hook_Docker_ACTION_STOP,
+			AllRunning: true,
+		}},
+	}, tasks.HookVars{Plan: &v1.Plan{Id: "p"}}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	if err == nil {
+		t.Fatal("expected STOP error for failing container")
+	}
+	if !state.containers["first"].running {
+		t.Fatal("expected rollback to restart 'first' after 'second' failed")
 	}
 }

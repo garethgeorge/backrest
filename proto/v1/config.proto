@@ -355,6 +355,8 @@ message Hook {
     repeated string containers = 2 [json_name="containers"]; // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
     int32 stop_timeout_seconds = 3 [json_name="stopTimeoutSeconds"]; // Graceful stop timeout for ACTION_STOP (default 10s).
     bool only_restore_affected = 4 [json_name="onlyRestoreAffected"]; // When true, START/UNPAUSE only restores containers stopped/paused earlier in the same backup flow.
+    bool all_running = 5 [json_name="allRunning"]; // Opt-in host-wide targeting: when true, every container running on the host at execution time is targeted. Mutually exclusive with containers.
+    repeated string exclude = 6 [json_name="exclude"]; // Container-name or compose-project glob patterns this hook never stops/pauses; applied after targets are resolved.
   }
 }
 

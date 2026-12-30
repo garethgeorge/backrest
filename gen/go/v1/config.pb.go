@@ -27,24 +27,33 @@ type Multihost_Permission_Type int32
 const (
 	Multihost_Permission_PERMISSION_UNKNOWN Multihost_Permission_Type = 0
 	// Granted on a knownHost (by client → host): the local instance pushes
-	//   operations for in-scope repos/plans up to that known host, and
-	//   exposes those resource IDs/GUIDs in the resource list it sends.
+	//
+	//	operations for in-scope repos/plans up to that known host, and
+	//	exposes those resource IDs/GUIDs in the resource list it sends.
+	//
 	// Granted on an authorizedClient: no effect. The host never pushes
-	//   operations down to clients.
+	//
+	//	operations down to clients.
 	Multihost_Permission_PERMISSION_READ_OPERATIONS Multihost_Permission_Type = 1
 	// Granted on an authorizedClient (by host → client): in-scope repos/plans
-	//   are included in the host's RemoteConfig and resource list sent to
-	//   the client (read-only view of host config).
+	//
+	//	are included in the host's RemoteConfig and resource list sent to
+	//	the client (read-only view of host config).
+	//
 	// Granted on a knownHost (by client → host): in-scope repos/plans are
-	//   included in the client's RemoteConfig and resource list sent to the
-	//   host (read-only view of client config).
+	//
+	//	included in the client's RemoteConfig and resource list sent to the
+	//	host (read-only view of client config).
 	Multihost_Permission_PERMISSION_READ_CONFIG Multihost_Permission_Type = 2
 	// Granted on an authorizedClient (by host → client): same view as
-	//   READ_CONFIG. There is no client→host SetConfig path, so the "write"
-	//   half is currently a no-op on the host side.
+	//
+	//	READ_CONFIG. There is no client→host SetConfig path, so the "write"
+	//	half is currently a no-op on the host side.
+	//
 	// Granted on a knownHost (by client → host): everything READ_CONFIG does,
-	//   plus the client accepts SetConfig from the host for in-scope IDs
-	//   (create/update/delete plans, create/update/delete repos).
+	//
+	//	plus the client accepts SetConfig from the host for in-scope IDs
+	//	(create/update/delete plans, create/update/delete repos).
 	Multihost_Permission_PERMISSION_READ_WRITE_CONFIG Multihost_Permission_Type = 3
 	// Both peers must grant this for shared repos to flow:
 	//   - Granted on an authorizedClient (by host → client): host pushes
@@ -55,6 +64,7 @@ const (
 	//     shared repos that are new or already owned by this host. Always
 	//     evaluated scope-lessly on the client — scopes are ignored here
 	//     because the client doesn't pre-know the incoming repo IDs.
+	//
 	// If either side is missing the grant, no shared repos are transferred.
 	Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS Multihost_Permission_Type = 4
 )
@@ -577,10 +587,10 @@ type Config struct {
 	Multihost *Multihost `protobuf:"bytes,7,opt,name=multihost,json=sync,proto3" json:"multihost,omitempty"`
 	// Bookkeeping metadata persisted in config.json when running in external config mode.
 	// Serves two purposes:
-	//   1. Its presence marks config.json as sparse external-mode state so Backrest refuses
-	//      to start without --external-config / BACKREST_EXTERNAL_CONFIG.
-	//   2. Stores SHA-256 digests of repo URIs for unpinned discovered GUIDs so URI changes
-	//      across restarts fail fast without writing raw credential-bearing URIs to config.json.
+	//  1. Its presence marks config.json as sparse external-mode state so Backrest refuses
+	//     to start without --external-config / BACKREST_EXTERNAL_CONFIG.
+	//  2. Stores SHA-256 digests of repo URIs for unpinned discovered GUIDs so URI changes
+	//     across restarts fail fast without writing raw credential-bearing URIs to config.json.
 	ExternalConfigState *ExternalConfigState `protobuf:"bytes,8,opt,name=external_config_state,json=externalConfigState,proto3" json:"external_config_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
@@ -2782,6 +2792,8 @@ type Hook_Docker struct {
 	Containers          []string               `protobuf:"bytes,2,rep,name=containers,proto3" json:"containers,omitempty"`                                                 // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
 	StopTimeoutSeconds  int32                  `protobuf:"varint,3,opt,name=stop_timeout_seconds,json=stopTimeoutSeconds,proto3" json:"stop_timeout_seconds,omitempty"`    // Graceful stop timeout for ACTION_STOP (default 10s).
 	OnlyRestoreAffected bool                   `protobuf:"varint,4,opt,name=only_restore_affected,json=onlyRestoreAffected,proto3" json:"only_restore_affected,omitempty"` // When true, START/UNPAUSE only restores containers stopped/paused earlier in the same backup flow.
+	AllRunning          bool                   `protobuf:"varint,5,opt,name=all_running,json=allRunning,proto3" json:"all_running,omitempty"`                              // Opt-in host-wide targeting: when true, every container running on the host at execution time is targeted. Mutually exclusive with containers.
+	Exclude             []string               `protobuf:"bytes,6,rep,name=exclude,proto3" json:"exclude,omitempty"`                                                       // Container-name or compose-project glob patterns this hook never stops/pauses; applied after targets are resolved.
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2842,6 +2854,20 @@ func (x *Hook_Docker) GetOnlyRestoreAffected() bool {
 		return x.OnlyRestoreAffected
 	}
 	return false
+}
+
+func (x *Hook_Docker) GetAllRunning() bool {
+	if x != nil {
+		return x.AllRunning
+	}
+	return false
+}
+
+func (x *Hook_Docker) GetExclude() []string {
+	if x != nil {
+		return x.Exclude
+	}
+	return nil
 }
 
 var File_v1_config_proto protoreflect.FileDescriptor
@@ -2992,7 +3018,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xf9\x12\n" +
+	"\bschedule\"\xb4\x13\n" +
 	"\x04Hook\x122\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionR\n" +
@@ -3042,14 +3068,17 @@ const file_v1_config_proto_rawDesc = "" +
 	"\bTelegram\x12#\n" +
 	"\tbot_token\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\bbotToken\x12\x17\n" +
 	"\achat_id\x18\x02 \x01(\tR\x06chatId\x12\x1a\n" +
-	"\btemplate\x18\x03 \x01(\tR\btemplate\x1a\xa5\x02\n" +
+	"\btemplate\x18\x03 \x01(\tR\btemplate\x1a\xe0\x02\n" +
 	"\x06Docker\x12.\n" +
 	"\x06action\x18\x01 \x01(\x0e2\x16.v1.Hook.Docker.ActionR\x06action\x12\x1e\n" +
 	"\n" +
 	"containers\x18\x02 \x03(\tR\n" +
 	"containers\x120\n" +
 	"\x14stop_timeout_seconds\x18\x03 \x01(\x05R\x12stopTimeoutSeconds\x122\n" +
-	"\x15only_restore_affected\x18\x04 \x01(\bR\x13onlyRestoreAffected\"e\n" +
+	"\x15only_restore_affected\x18\x04 \x01(\bR\x13onlyRestoreAffected\x12\x1f\n" +
+	"\vall_running\x18\x05 \x01(\bR\n" +
+	"allRunning\x12\x18\n" +
+	"\aexclude\x18\x06 \x03(\tR\aexclude\"e\n" +
 	"\x06Action\x12\x12\n" +
 	"\x0eACTION_UNKNOWN\x10\x00\x12\x0f\n" +
 	"\vACTION_STOP\x10\x01\x12\x10\n" +
