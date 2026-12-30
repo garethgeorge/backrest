@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -379,11 +380,34 @@ func runCommandWithProgress[T ProgressEntryValidator](ctx context.Context, r *Re
 	return summary, nil
 }
 
-func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*BackupProgressEntry), opts ...GenericOption) (*BackupProgressEntry, error) {
+// expandBackupPaths validates backup paths and expands glob patterns (such as
+// /test/*/etc) when a path does not exist literally on disk.
+func expandBackupPaths(paths []string) ([]string, error) {
+	expanded := make([]string, 0, len(paths))
 	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
+		if _, err := os.Stat(p); err == nil {
+			expanded = append(expanded, p)
+			continue
+		} else if strings.ContainsAny(p, "*?[") {
+			matches, globErr := filepath.Glob(p)
+			if globErr != nil {
+				return nil, fmt.Errorf("invalid glob pattern %s: %w", p, globErr)
+			}
+			if len(matches) == 0 {
+				return nil, fmt.Errorf("path %s does not exist: %w", p, err)
+			}
+			expanded = append(expanded, matches...)
+		} else {
 			return nil, fmt.Errorf("path %s does not exist: %w", p, err)
 		}
+	}
+	return expanded, nil
+}
+
+func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*BackupProgressEntry), opts ...GenericOption) (*BackupProgressEntry, error) {
+	paths, err := expandBackupPaths(paths)
+	if err != nil {
+		return nil, err
 	}
 
 	args := []string{"backup", "--json"}
