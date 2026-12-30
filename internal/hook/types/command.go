@@ -74,20 +74,54 @@ func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook
 	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
 }
 
-func (h commandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (ExitFunc, error) {
-	cmd := hook.GetActionCommand()
-	if script := cmd.GetCommand(); strings.TrimSpace(script) != "" {
-		if err := h.executeScript(ctx, script, ev.Vars); err != nil {
-			return nil, err
+func (h commandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	if !hasEmptyEdges(triggers) {
+		return BoundHook{
+			Name:     h.Name(),
+			Triggers: triggers,
+			Binding:  &statelessBinding{h: h, hook: hook},
 		}
 	}
-	exitScript := cmd.GetExitCommand()
-	if strings.TrimSpace(exitScript) == "" {
-		return nil, nil
+	return BoundHook{
+		Name:     h.Name(),
+		Triggers: enterOnlyTriggers(triggers),
+		Binding:  &commandBracketBinding{h: h, hook: hook},
 	}
-	return func(exitCtx context.Context, exitEv EdgeEvent) error {
-		return h.executeScript(exitCtx, exitScript, exitEv.Vars)
-	}, nil
+}
+
+type commandBracketBinding struct {
+	h       commandHandler
+	hook    *v1.Hook
+	entered bool
+}
+
+func (b *commandBracketBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !ev.IsEnter() {
+		return nil
+	}
+	script := b.hook.GetActionCommand().GetCommand()
+	if strings.TrimSpace(script) == "" {
+		b.entered = true
+		return nil
+	}
+	err := RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+		return b.h.executeScript(opCtx, script, ev.Vars)
+	})
+	if err != nil {
+		return err
+	}
+	b.entered = true
+	return nil
+}
+
+func (b *commandBracketBinding) Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	exitScript := b.hook.GetActionCommand().GetExitCommand()
+	if !b.entered || strings.TrimSpace(exitScript) == "" {
+		return nil
+	}
+	return RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+		return b.h.executeScript(opCtx, exitScript, ev.Vars)
+	})
 }
 
 func prepareCommandExec(rawTemplate string, vars tasks.HookVars, goos string) (execArgs []string, command string, stdin io.Reader, cleanup func(), err error) {
@@ -390,5 +424,5 @@ func wrapVarsForShell(vars interface{}, isPS bool) interface{} {
 }
 
 func init() {
-	DefaultRegistry().RegisterDualHandler(&commandHandler{})
+	DefaultRegistry().Register(&commandHandler{})
 }

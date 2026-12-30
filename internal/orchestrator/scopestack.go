@@ -33,16 +33,13 @@ type hookBinding struct {
 	hook       *v1.Hook
 	bound      types.BoundHook
 	isPlanHook bool
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
-type exitEntry struct {
-	title     string
-	hook      *v1.Hook
-	scope     v1.Hook_Scope
-	exitFn    types.ExitFunc
-	live      *opSession
-	liveStart time.Time
-	liveTask  tasks.Task
+type teardownEntry struct {
+	binding hookBinding
+	scope   v1.Hook_Scope
 }
 
 // ScopeStack tracks nested SCOPE_FLOW / SCOPE_TASK* frames for one execution.
@@ -115,8 +112,8 @@ func (s *ScopeStack) AssertInScope(scope v1.Hook_Scope) error {
 	return nil
 }
 
-// ScopeFrame represents one active scope (flow or task) with snapshotted hooks,
-// entered paired-hook exit closures, and outcome roll-up state.
+// ScopeFrame represents one active scope (flow or task) with snapshotted hook
+// bindings, entered teardown bindings, and outcome roll-up state.
 type ScopeFrame struct {
 	stack       *ScopeStack
 	scope       v1.Hook_Scope
@@ -128,7 +125,7 @@ type ScopeFrame struct {
 	parentOpID  int64
 	startedAt   time.Time
 	hooks       []hookBinding // repo hooks (outer) followed by plan hooks (inner)
-	exitStack   []exitEntry
+	teardowns   []teardownEntry
 	taskResult  tasks.ScopeResult
 	childResult tasks.ScopeResult
 	popped      bool
@@ -253,49 +250,39 @@ func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error
 	}
 	s.frames = append(s.frames, frame)
 
+	for i := range frame.hooks {
+		frame.hooks[i].ctx, frame.hooks[i].cancel = context.WithCancel(ctx)
+	}
+
 	chain := spec.ScopeChain(sp.Scope)
 	for _, b := range frame.hooks {
-		var (
-			matchedScope v1.Hook_Scope
-			matchedEdge  v1.Hook_Edge
-		)
-		if b.bound.Paired {
-			matchedScope = firstMatchingScope(b.bound.Triggers, chain)
-			if matchedScope == v1.Hook_SCOPE_UNSPECIFIED {
-				continue
-			}
-			matchedEdge = v1.Hook_EDGE_ENTER
-		} else {
-			matchedScope, matchedEdge = firstMatchingTrigger(b.bound.Triggers, chain, []v1.Hook_Edge{v1.Hook_EDGE_ENTER})
-			if matchedEdge == v1.Hook_EDGE_UNSPECIFIED {
-				continue
-			}
+		matchedScope, matchedEdge := firstMatchingTrigger(b.bound.Triggers, chain, []v1.Hook_Edge{v1.Hook_EDGE_ENTER})
+		if matchedEdge == v1.Hook_EDGE_UNSPECIFIED {
+			continue
 		}
-
 		if err := ctx.Err(); err != nil {
-			_ = frame.exit(ctx, tasks.ScopeResult{Err: err}, false)
-			return nil, err
+			unwindErr := frame.exit(ctx, tasks.ScopeResult{Err: err}, false)
+			return nil, multierr.Combine(err, unwindErr)
 		}
-
-		var err error
-		if b.bound.Paired {
-			var entry exitEntry
-			var hasExit bool
-			entry, hasExit, err = frame.runPairedEnter(ctx, b, matchedScope)
-			if err == nil && hasExit {
-				frame.exitStack = append(frame.exitStack, entry)
-			}
-		} else {
-			err = frame.runHookOp(ctx, b.title, b.hook, matchedScope, matchedEdge, tasks.ScopeResult{}, func(hCtx context.Context, ev types.EdgeEvent) error {
-				return b.bound.Execute(hCtx, ev, b.hook)
-			})
-		}
+		ev := frame.buildEdgeEvent(matchedScope, matchedEdge, tasks.ScopeResult{})
+		err := b.bound.Binding.OnEdge(b.ctx, ev, frame.opRunnerFor(b))
 		if err != nil {
 			if handledErr := translateHookError(false, ctx, b.title, err); handledErr != nil {
-				_ = frame.exit(ctx, tasks.ScopeResult{Err: handledErr}, false)
+				unwindErr := frame.exit(ctx, tasks.ScopeResult{Err: handledErr}, false)
+				if unwindErr != nil {
+					var retryErr *tasks.TaskRetryError
+					if errors.As(handledErr, &retryErr) {
+						return nil, fmt.Errorf("%v (teardown failed during unwind: %w)", retryErr.Err, unwindErr)
+					}
+					if !errors.Is(handledErr, tasks.TaskCancelledError{}) {
+						return nil, multierr.Combine(handledErr, unwindErr)
+					}
+				}
 				return nil, handledErr
 			}
+			continue
 		}
+		frame.teardowns = append(frame.teardowns, teardownEntry{binding: b, scope: matchedScope})
 	}
 
 	return frame, nil
@@ -403,11 +390,19 @@ func (f *ScopeFrame) rollUpToParent(merged tasks.ScopeResult) {
 	}
 }
 
-// Pop unwinds all entered paired hooks in LIFO order (Phase 2a), runs matching
-// stateless exit hooks (Phase 2b), and rolls outcome status up to the parent frame.
+// Pop unwinds all entered hook bindings in LIFO order (Phase 2a), dispatches
+// matching exit observers (Phase 2b), and rolls outcome status up to the parent frame.
 // Pop is idempotent and safe to both defer and call explicitly.
 func (f *ScopeFrame) Pop(ctx context.Context, res tasks.ScopeResult) error {
 	return f.exit(ctx, res, true)
+}
+
+func (f *ScopeFrame) cancelBindings() {
+	for _, b := range f.hooks {
+		if b.cancel != nil {
+			b.cancel()
+		}
+	}
 }
 
 func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEntered bool) error {
@@ -415,6 +410,7 @@ func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEnter
 		return nil
 	}
 	f.popFromStack()
+	defer f.cancelBindings()
 
 	merged := f.mergeResults(res)
 	if merged.Err != nil && merged.Status < tasks.ScopeStatusRetrying {
@@ -422,14 +418,14 @@ func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEnter
 	}
 
 	var exitErr error
-	if unwindErr := f.runExitStack(ctx, &merged); unwindErr != nil {
+	if unwindErr := f.runTeardowns(ctx, &merged); unwindErr != nil {
 		exitErr = multierr.Append(exitErr, unwindErr)
 		merged.Merge(tasks.ScopeResult{Status: tasks.ScopeStatusError, Err: unwindErr})
 	}
 
 	if candidateEdges := exitCandidateEdges(merged.Status, scopeEntered); len(candidateEdges) > 0 {
-		if statErr := f.runStatelessExitHooks(ctx, &merged, candidateEdges); statErr != nil {
-			exitErr = multierr.Append(exitErr, statErr)
+		if obsErr := f.runExitObservers(ctx, &merged, candidateEdges); obsErr != nil {
+			exitErr = multierr.Append(exitErr, obsErr)
 		}
 	}
 
@@ -437,9 +433,9 @@ func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEnter
 	return exitErr
 }
 
-func (f *ScopeFrame) openHookOp(ctx context.Context, title string, h *v1.Hook, scope v1.Hook_Scope, edge v1.Hook_Edge, keepOpen bool) (tasks.Task, *opSession, error) {
-	legacyCond := spec.TriggerToCondition(scope, edge)
-	hookTask := hook.NewRunHookTask(title, f.repo, f.planID, f.flowID, f.parentOpID, h, scope, edge, legacyCond, nil)
+func (f *ScopeFrame) openHookOp(ctx context.Context, b hookBinding, ev types.EdgeEvent) (tasks.Task, *opSession, error) {
+	legacyCond := spec.TriggerToCondition(ev.Scope, ev.Edge)
+	hookTask := hook.NewRunHookTask(b.title, f.repo, f.planID, f.flowID, f.parentOpID, b.hook, ev.Scope, ev.Edge, legacyCond, nil)
 
 	o := f.stack.orch
 	if o == nil {
@@ -452,101 +448,92 @@ func (f *ScopeFrame) openHookOp(ctx context.Context, title string, h *v1.Hook, s
 	if err != nil {
 		return hookTask, nil, fmt.Errorf("creating task for hook: %w", err)
 	}
-	sessionParent := ctx
-	if keepOpen {
-		// Live op context outlives Enter until Exit completes or the user cancels the hook op.
-		sessionParent = context.Background()
-	}
-	sess, err := startOpSession(o, sessionParent, &st, opSessionOpts{normalizeCancelErr: false})
+	sess, err := startOpSession(o, ctx, &st, opSessionOpts{normalizeCancelErr: false})
 	if err != nil {
 		return hookTask, nil, err
 	}
 	return hookTask, sess, nil
 }
 
-func (f *ScopeFrame) runPairedEnter(ctx context.Context, b hookBinding, matchedScope v1.Hook_Scope) (exitEntry, bool, error) {
-	if !b.bound.LiveOp {
-		var exitFn types.ExitFunc
-		err := f.runHookOp(ctx, b.title, b.hook, matchedScope, v1.Hook_EDGE_ENTER, tasks.ScopeResult{}, func(hCtx context.Context, ev types.EdgeEvent) error {
-			var enterErr error
-			exitFn, enterErr = b.bound.Enter(hCtx, ev, b.hook)
-			return enterErr
-		})
-		if err != nil || exitFn == nil {
-			return exitEntry{}, false, err
-		}
-		return exitEntry{title: b.title, hook: b.hook, scope: matchedScope, exitFn: exitFn}, true, nil
-	}
-
-	start := time.Now()
-	hookTask, sess, err := f.openHookOp(ctx, b.title, b.hook, matchedScope, v1.Hook_EDGE_ENTER, true)
-	if err != nil {
-		return exitEntry{}, false, err
-	}
-
-	enterCtx, enterCancel := context.WithCancel(ctx)
-	stopWatch := context.AfterFunc(sess.Ctx(), enterCancel)
-
-	logCtx := sess.WithLog(enterCtx)
-	logger := sess.Logger(logCtx)
-	ev := f.buildEdgeEvent(matchedScope, v1.Hook_EDGE_ENTER, tasks.ScopeResult{}, logger)
-	ev.LiveCtx = sess.Ctx()
-
-	exitFn, enterErr := b.bound.Enter(logCtx, ev, b.hook)
-	stopWatch()
-
-	if enterErr != nil {
-		policyErr := hook.ApplyErrorPolicyForContext(enterCtx, b.hook.GetOnError(), enterErr)
-		logAndRecordTaskResult(enterCtx, logger, hookTask, start, policyErr)
-		_ = sess.FinishWithCtx(enterCtx, policyErr)
-		enterCancel()
-		return exitEntry{}, false, policyErr
-	}
-	enterCancel()
-	if exitFn == nil {
-		logAndRecordTaskResult(sess.Ctx(), logger, hookTask, start, nil)
-		_ = sess.Finish(nil)
-		return exitEntry{}, false, nil
-	}
-	return exitEntry{
-		title:     b.title,
-		hook:      b.hook,
-		scope:     matchedScope,
-		exitFn:    exitFn,
-		live:      sess,
-		liveStart: start,
-		liveTask:  hookTask,
-	}, true, nil
+func (f *ScopeFrame) opRunnerFor(b hookBinding) types.OpRunner {
+	return frameOpRunner{frame: f, binding: b}
 }
 
-func (f *ScopeFrame) runExitStack(ctx context.Context, merged *tasks.ScopeResult) error {
+type frameOpRunner struct {
+	frame   *ScopeFrame
+	binding hookBinding
+}
+
+func (r frameOpRunner) StartOp(ctx context.Context, ev types.EdgeEvent) (types.Op, error) {
+	start := time.Now()
+	hookTask, sess, err := r.frame.openHookOp(ctx, r.binding, ev)
+	if err != nil {
+		zap.L().Error("failed to open hook operation", zap.String("hook", r.binding.title), zap.Error(err))
+		return nil, hook.ApplyErrorPolicyForContext(ctx, r.binding.hook.GetOnError(), err)
+	}
+	var stopWatch func() bool
+	if r.binding.cancel != nil {
+		stopWatch = context.AfterFunc(sess.Ctx(), func() {
+			if sess.orch != nil && sess.orch.getCancelStatus(sess.registeredOpID) != v1.OperationStatus_STATUS_UNKNOWN {
+				r.binding.cancel()
+			}
+		})
+	}
+	return &hookOp{
+		hook:      r.binding.hook,
+		task:      hookTask,
+		sess:      sess,
+		start:     start,
+		stopWatch: stopWatch,
+	}, nil
+}
+
+type hookOp struct {
+	hook      *v1.Hook
+	task      tasks.Task
+	sess      *opSession
+	start     time.Time
+	stopWatch func() bool
+}
+
+func (o *hookOp) Ctx() context.Context {
+	return o.sess.Ctx()
+}
+
+func (o *hookOp) Finish(rawErr error) error {
+	if o.stopWatch != nil {
+		o.stopWatch()
+	}
+	ctx := o.sess.Ctx()
+	policyErr := hook.ApplyErrorPolicyForContext(ctx, o.hook.GetOnError(), rawErr)
+	logMetricCtx, logErr := ctx, policyErr
+	if o.sess.orch != nil && o.sess.ctx.Err() != nil && o.sess.orch.getCancelStatus(o.sess.registeredOpID) != v1.OperationStatus_STATUS_UNKNOWN {
+		logMetricCtx = o.sess.ctx
+		if logErr == nil {
+			logErr = o.sess.ctx.Err()
+		}
+	}
+	logAndRecordTaskResult(logMetricCtx, o.sess.Logger(ctx), o.task, o.start, logErr)
+	return o.sess.FinishWithCtx(ctx, policyErr)
+}
+
+func (f *ScopeFrame) runTeardowns(ctx context.Context, merged *tasks.ScopeResult) error {
 	unwindCtx, cancel := f.stack.exitContext(ctx)
 	defer cancel()
 	var multiErr error
-	for i := len(f.exitStack) - 1; i >= 0; i-- {
-		entry := f.exitStack[i]
-		var err error
-		if entry.live != nil {
-			logCtx := entry.live.WithLog(unwindCtx)
-			logger := entry.live.Logger(logCtx)
-			ev := f.buildEdgeEvent(entry.scope, v1.Hook_EDGE_EXIT, *merged, logger)
-			err = hook.ApplyErrorPolicyForContext(logCtx, entry.hook.GetOnError(), entry.exitFn(logCtx, ev))
-			logAndRecordTaskResult(logCtx, logger, entry.liveTask, entry.liveStart, err)
-			err = entry.live.FinishWithCtx(logCtx, err)
-		} else {
-			err = f.runHookOp(unwindCtx, entry.title, entry.hook, entry.scope, v1.Hook_EDGE_EXIT, *merged, func(hCtx context.Context, ev types.EdgeEvent) error {
-				return entry.exitFn(hCtx, ev)
-			})
-		}
-		if exitErr := translateHookError(true, unwindCtx, entry.title, err); exitErr != nil {
+	for i := len(f.teardowns) - 1; i >= 0; i-- {
+		entry := f.teardowns[i]
+		ev := f.buildEdgeEvent(entry.scope, v1.Hook_EDGE_EXIT, *merged)
+		err := entry.binding.bound.Binding.Teardown(unwindCtx, ev, f.opRunnerFor(entry.binding))
+		if exitErr := translateHookError(true, unwindCtx, entry.binding.title, err); exitErr != nil {
 			multiErr = multierr.Append(multiErr, exitErr)
 		}
 	}
-	f.exitStack = nil
+	f.teardowns = nil
 	return multiErr
 }
 
-func (f *ScopeFrame) runStatelessExitHooks(ctx context.Context, merged *tasks.ScopeResult, candidateEdges []v1.Hook_Edge) error {
+func (f *ScopeFrame) runExitObservers(ctx context.Context, merged *tasks.ScopeResult, candidateEdges []v1.Hook_Edge) error {
 	runCtx, cancel := f.stack.exitContext(ctx)
 	defer cancel()
 
@@ -557,16 +544,15 @@ func (f *ScopeFrame) runStatelessExitHooks(ctx context.Context, merged *tasks.Sc
 			if runCtx.Err() != nil {
 				return
 			}
-			if b.isPlanHook != isPlan || b.bound.Paired {
+			if b.isPlanHook != isPlan {
 				continue
 			}
 			matchedScope, matchedEdge := firstMatchingTrigger(b.bound.Triggers, chain, candidateEdges)
 			if matchedEdge == v1.Hook_EDGE_UNSPECIFIED {
 				continue
 			}
-			err := f.runHookOp(runCtx, b.title, b.hook, matchedScope, matchedEdge, *merged, func(hCtx context.Context, ev types.EdgeEvent) error {
-				return b.bound.Execute(hCtx, ev, b.hook)
-			})
+			ev := f.buildEdgeEvent(matchedScope, matchedEdge, *merged)
+			err := b.bound.Binding.OnEdge(runCtx, ev, f.opRunnerFor(b))
 			if exitErr := translateHookError(true, runCtx, b.title, err); exitErr != nil {
 				multiErr = multierr.Append(multiErr, exitErr)
 			}
@@ -578,7 +564,7 @@ func (f *ScopeFrame) runStatelessExitHooks(ctx context.Context, merged *tasks.Sc
 	return multiErr
 }
 
-func (f *ScopeFrame) buildEdgeEvent(scope v1.Hook_Scope, edge v1.Hook_Edge, res tasks.ScopeResult, logger *zap.Logger) types.EdgeEvent {
+func (f *ScopeFrame) buildEdgeEvent(scope v1.Hook_Scope, edge v1.Hook_Edge, res tasks.ScopeResult) types.EdgeEvent {
 	now := f.stack.curTime()
 	hv := tasks.HookVars{
 		Task:    f.taskName,
@@ -601,38 +587,10 @@ func (f *ScopeFrame) buildEdgeEvent(scope v1.Hook_Scope, edge v1.Hook_Edge, res 
 		hv.Error = res.Warning
 	}
 	return types.EdgeEvent{
-		Scope:  scope,
-		Edge:   edge,
-		Vars:   hv,
-		Logger: logger,
+		Scope: scope,
+		Edge:  edge,
+		Vars:  hv,
 	}
-}
-
-func (f *ScopeFrame) runHookOp(ctx context.Context, title string, h *v1.Hook, scope v1.Hook_Scope, edge v1.Hook_Edge, res tasks.ScopeResult, fn func(context.Context, types.EdgeEvent) error) error {
-	start := time.Now()
-	hookTask, sess, err := f.openHookOp(ctx, title, h, scope, edge, false)
-	if err != nil {
-		return err
-	}
-	defer sess.Close()
-
-	hCtx := sess.Ctx()
-	logger := sess.Logger(hCtx)
-	ev := f.buildEdgeEvent(scope, edge, res, logger)
-	runErr := hook.ApplyErrorPolicyForContext(hCtx, h.GetOnError(), fn(hCtx, ev))
-	logAndRecordTaskResult(hCtx, logger, hookTask, start, runErr)
-	return sess.Finish(runErr)
-}
-
-func firstMatchingScope(triggers []*v1.Hook_ScopeTrigger, chain []v1.Hook_Scope) v1.Hook_Scope {
-	for _, sc := range chain {
-		for _, trig := range triggers {
-			if trig != nil && trig.Scope == sc && len(trig.Edges) == 0 {
-				return sc
-			}
-		}
-	}
-	return v1.Hook_SCOPE_UNSPECIFIED
 }
 
 func firstMatchingTrigger(triggers []*v1.Hook_ScopeTrigger, chain []v1.Hook_Scope, candidateEdges []v1.Hook_Edge) (v1.Hook_Scope, v1.Hook_Edge) {

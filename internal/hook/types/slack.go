@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -36,7 +37,7 @@ func (slackHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.Hook) err
 	}
 	redactedURL := secret.RedactForLog(rawURL, webhookURL)
 
-	l := hookLogger(ev.Logger)
+	l := logging.FromContext(ctx)
 
 	var requestBytes []byte
 	if isJSONObject(payload) {
@@ -73,5 +74,5 @@ func (slackHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&slackHandler{})
+	DefaultRegistry().RegisterStateless(&slackHandler{})
 }

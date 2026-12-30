@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -282,17 +281,6 @@ func TestOrchestratorLookupsScrubAndRuntimeEvents(t *testing.T) {
 	})
 }
 
-type testHookHandler struct {
-	fn func(ctx context.Context, h *v1.Hook) error
-}
-
-func (h *testHookHandler) Name() string                       { return "test" }
-func (h *testHookHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
-func (h *testHookHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
-func (h *testHookHandler) Execute(ctx context.Context, _ types.EdgeEvent, hk *v1.Hook) error {
-	return h.fn(ctx, hk)
-}
-
 func TestExecuteHooksCancellation(t *testing.T) {
 	t.Parallel()
 
@@ -343,7 +331,12 @@ func TestExecuteHooksCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 		reg := types.DefaultRegistry().Clone()
-		reg.RegisterHandler(&testHookHandler{fn: fn})
+		reg.Register(&recordingHandler{
+			name: "test",
+			onExec: func(ctx context.Context, _ types.EdgeEvent, hk *v1.Hook) error {
+				return fn(ctx, hk)
+			},
+		})
 		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
 		orch, err := NewOrchestrator("", cfgMgr, opLog, nil, WithHookRegistry(reg))
 		if err != nil {

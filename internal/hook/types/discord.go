@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -60,7 +61,7 @@ func (discordHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) err
 	}
 	redactedURL := secret.RedactForLog(rawURL, webhookURL)
 
-	l := hookLogger(ev.Logger)
+	l := logging.FromContext(ctx)
 	l.Sugar().Infof("Sending discord message to %s", redactedURL)
 	l.Debug("Sending discord message", zap.String("payload", payload))
 
@@ -86,5 +87,5 @@ func (discordHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&discordHandler{})
+	DefaultRegistry().RegisterStateless(&discordHandler{})
 }

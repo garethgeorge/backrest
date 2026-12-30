@@ -14,7 +14,6 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"go.uber.org/zap"
 )
 
 func newTestHookVars(event v1.Hook_Condition) tasks.HookVars {
@@ -36,7 +35,7 @@ func TestHealthchecksHandlerRegistration(t *testing.T) {
 		},
 	}
 
-	handler, err := DefaultRegistry().GetHandler(hook)
+	handler, err := DefaultRegistry().Get(hook)
 	if err != nil {
 		t.Fatalf("failed to get healthchecks handler: %v", err)
 	}
@@ -78,7 +77,7 @@ func TestHealthchecksHandlerStatusCodes(t *testing.T) {
 				},
 			}
 
-			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
+			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for status %d, got nil", tc.statusCode)
 			}
@@ -296,7 +295,7 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 			}
 
 			_, edge, _ := spec.ConditionToTrigger(tc.event)
-			if err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(tc.event), Edge: edge, Logger: zap.NewNop()}, hook); err != nil {
+			if err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(tc.event), Edge: edge}, hook); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
@@ -497,7 +496,7 @@ func TestHealthchecksHandlerInvalidWebhookURL(t *testing.T) {
 					},
 				},
 			}
-			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER, Logger: zap.NewNop()}, hook)
+			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER}, hook)
 			if err == nil {
 				t.Fatalf("expected error for invalid webhook URL %q, got nil", rawURL)
 			}
@@ -532,7 +531,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
+		err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -571,7 +570,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		defer cancel()
 
 		start := time.Now()
-		err := h.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
+		err := h.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -589,12 +588,12 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 	makeHooks := func(url string) []struct {
 		name    string
-		handler Handler
+		handler StatelessHandler
 		hook    *v1.Hook
 	} {
 		return []struct {
 			name    string
-			handler Handler
+			handler StatelessHandler
 			hook    *v1.Hook
 		}{
 			{
@@ -634,7 +633,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 			}))
 
 			for _, tc := range makeHooks(srv.URL) {
-				err := tc.handler.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, tc.hook)
+				err := tc.handler.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, tc.hook)
 				if status == http.StatusCreated && err != nil {
 					t.Errorf("%s: expected 201 to succeed, got %v", tc.name, err)
 				}
@@ -659,7 +658,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 
 		for _, tc := range makeHooks(srv.URL) {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			err := tc.handler.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, tc.hook)
+			err := tc.handler.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, tc.hook)
 			cancel()
 
 			if !errors.Is(err, context.DeadlineExceeded) {
@@ -703,7 +702,6 @@ func TestHealthchecksHandlerExplicitEdges(t *testing.T) {
 				Scope:  v1.Hook_SCOPE_FLOW,
 				Edge:   tc.edge,
 				Vars:   tasks.HookVars{Scope: v1.Hook_SCOPE_FLOW, Edge: tc.edge},
-				Logger: zap.NewNop(),
 			}
 			if err := (healthchecksHandler{}).Execute(context.Background(), ev, hook); err != nil {
 				t.Fatalf("Execute(%v) error: %v", tc.edge, err)

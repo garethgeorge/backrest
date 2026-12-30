@@ -46,7 +46,7 @@ func (h *dockerLifecycleHandler) prepare(ctx context.Context, ev EdgeEvent, reso
 	if planID == "" {
 		planID = "_unknown_"
 	}
-	logf := newDockerLogf(ctx, ev.Logger, planID)
+	logf := newDockerLogf(ctx, planID)
 	var targets []string
 	if resolveTargets {
 		targets = resolveDockerTargets(explicit, plan)
@@ -54,16 +54,28 @@ func (h *dockerLifecycleHandler) prepare(ctx context.Context, ev EdgeEvent, reso
 	return h.getClient(), targets, logf
 }
 
-func newDockerLogf(ctx context.Context, logger *zap.Logger, planID string) func(string, ...any) {
+func newDockerLogf(ctx context.Context, planID string) func(string, ...any) {
+	taskLogger := logging.LoggerFromContext(ctx)
 	logWriter := logging.WriterFromContext(ctx)
-	l := hookLogger(logger)
 	return func(format string, args ...any) {
 		msg := fmt.Sprintf("[docker-hook] "+format, args...)
+		if taskLogger != nil {
+			taskLogger.Info(msg, zap.String("plan", planID))
+			return
+		}
 		if logWriter != nil {
 			_, _ = fmt.Fprintln(logWriter, msg)
 		}
-		l.Info(msg, zap.String("plan", planID))
+		zap.L().Info(msg, zap.String("plan", planID))
 	}
+}
+
+func appendUnique(out []string, seen map[string]struct{}, name string) []string {
+	if _, dup := seen[name]; dup {
+		return out
+	}
+	seen[name] = struct{}{}
+	return append(out, name)
 }
 
 func resolveDockerTargets(explicit []string, plan *v1.Plan) []string {
@@ -80,13 +92,8 @@ func resolveDockerTargets(explicit []string, plan *v1.Plan) []string {
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, entry := range raw {
-		name := docker.NormalizeContainerName(entry)
-		if name == "" {
-			continue
-		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			out = append(out, name)
+		if name := docker.NormalizeContainerName(entry); name != "" {
+			out = appendUnique(out, seen, name)
 		}
 	}
 	return out
@@ -100,10 +107,7 @@ func containerRef(insp *docker.ContainerInspect) string {
 }
 
 func effectiveStopTimeout(seconds int32) int {
-	if seconds <= 0 {
-		return 10
-	}
-	return int(seconds)
+	return positiveOrDefault(seconds, 10)
 }
 
 func perContainerRollbackTimeout(stopTimeoutSeconds int) time.Duration {
@@ -280,10 +284,7 @@ func normalizeDockerContainerList(containers []string, field string) ([]string, 
 			err = multierror.Append(err, fmt.Errorf("%s[%d]: %w", field, j, nameErr))
 			continue
 		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			normalized = append(normalized, name)
-		}
+		normalized = appendUnique(normalized, seen, name)
 	}
 	return normalized, err
 }
@@ -292,9 +293,54 @@ type dockerLifecycleState struct {
 	Affected []string
 }
 
-// NewDockerLifecycleHandler creates a paired Docker lifecycle hook handler using the given client.
-func NewDockerLifecycleHandler(client *docker.Client) StatefulHandler[dockerLifecycleState] {
+// NewDockerLifecycleHandler creates a Docker lifecycle hook handler using the given client.
+func NewDockerLifecycleHandler(client *docker.Client) Handler {
 	return &dockerLifecycleHandler{client: client}
+}
+
+func (h *dockerLifecycleHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	return BoundHook{
+		Name:     h.Name(),
+		Triggers: enterOnlyTriggers(triggers),
+		Binding:  &dockerLifecycleBinding{h: h, hook: hook},
+	}
+}
+
+type dockerLifecycleBinding struct {
+	h        *dockerLifecycleHandler
+	hook     *v1.Hook
+	entered  bool
+	affected []string
+}
+
+func (b *dockerLifecycleBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !ev.IsEnter() {
+		return nil
+	}
+	var affected []string
+	err := RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+		st, enterErr := b.h.enter(opCtx, ev, b.hook)
+		if enterErr != nil {
+			return enterErr
+		}
+		affected = st.Affected
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	b.entered = true
+	b.affected = affected
+	return nil
+}
+
+func (b *dockerLifecycleBinding) Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !b.entered {
+		return nil
+	}
+	return RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+		return b.h.exit(opCtx, ev, b.hook, dockerLifecycleState{Affected: b.affected})
+	})
 }
 
 func (h *dockerLifecycleHandler) Name() string             { return "docker_lifecycle" }
@@ -334,7 +380,7 @@ func (h *dockerLifecycleHandler) Validate(hook *v1.Hook) error {
 	return nil
 }
 
-func (h *dockerLifecycleHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (dockerLifecycleState, error) {
+func (h *dockerLifecycleHandler) enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (dockerLifecycleState, error) {
 	d := hook.GetActionDockerLifecycle()
 	if d == nil {
 		return dockerLifecycleState{}, nil
@@ -351,7 +397,7 @@ func (h *dockerLifecycleHandler) Enter(ctx context.Context, ev EdgeEvent, hook *
 	return dockerLifecycleState{Affected: affected}, nil
 }
 
-func (h *dockerLifecycleHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, st dockerLifecycleState) error {
+func (h *dockerLifecycleHandler) exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, st dockerLifecycleState) error {
 	d := hook.GetActionDockerLifecycle()
 	if d == nil {
 		return nil
@@ -378,5 +424,5 @@ func (h *dockerLifecycleHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v
 }
 
 func init() {
-	RegisterStateful(DefaultRegistry(), NewDockerLifecycleHandler(nil))
+	DefaultRegistry().Register(NewDockerLifecycleHandler(nil))
 }

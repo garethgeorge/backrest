@@ -46,12 +46,12 @@ wait "$child"
 `, cleanupFile)
 
 	h := backgroundCommandHandler{}
-	st, err := h.Enter(ctx, EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
+	st, err := h.enter(ctx, EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
 	if err != nil {
 		t.Fatalf("Enter: %v\nlogs:\n%s", err, logs.String())
 	}
 
-	if err := h.Exit(ctx, EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 5), st); err != nil {
+	if err := h.exit(ctx, st); err != nil {
 		t.Fatalf("Exit: %v\nlogs:\n%s", err, logs.String())
 	}
 	got, err := os.ReadFile(cleanupFile)
@@ -77,7 +77,7 @@ wait
 
 	h := backgroundCommandHandler{}
 	start := time.Now()
-	st, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
+	st, err := h.enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
 	if err != nil {
 		t.Fatalf("Enter: %v", err)
 	}
@@ -94,7 +94,7 @@ wait
 		t.Fatalf("parse child pid %q: %v", string(rawPid), err)
 	}
 
-	if err := h.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 5), st); err != nil {
+	if err := h.exit(context.Background(), st); err != nil {
 		t.Fatalf("Exit should treat SIGTERM/143 as clean stop: %v", err)
 	}
 	// Process group SIGTERM should leave no live grandchild.
@@ -111,12 +111,12 @@ echo >&"$BACKREST_READY_FD"
 sleep 30
 `
 	h := backgroundCommandHandler{}
-	st, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 1))
+	st, err := h.enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 1))
 	if err != nil {
 		t.Fatalf("Enter: %v", err)
 	}
 	start := time.Now()
-	err = h.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 1), st)
+	err = h.exit(context.Background(), st)
 	if err == nil || !strings.Contains(err.Error(), "SIGKILL") {
 		t.Fatalf("expected SIGKILL timeout error, got %v", err)
 	}
@@ -130,14 +130,14 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 
 	t.Run("exits before signaling ready", func(t *testing.T) {
 		script := "#!/bin/sh\nexit 7\n"
-		if _, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 2)); err == nil {
+		if _, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 2)); err == nil {
 			t.Fatal("expected Enter error when command exits before readiness")
 		}
 	})
 
 	t.Run("crashes mid-scope after signaling ready", func(t *testing.T) {
 		script := "#!/bin/sh\necho >&\"$BACKREST_READY_FD\"\nexit 3\n"
-		st, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 2))
+		st, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 2))
 		if err != nil {
 			t.Fatalf("Enter: %v", err)
 		}
@@ -146,7 +146,7 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for background command to exit")
 		}
-		exitErr := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 2), st)
+		exitErr := h.exit(context.Background(), st)
 		if exitErr == nil || !strings.Contains(exitErr.Error(), "exited unexpectedly") {
 			t.Fatalf("expected mid-scope unexpected exit error, got %v", exitErr)
 		}
@@ -156,7 +156,7 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 		pidFile := filepath.Join(t.TempDir(), "pid")
 		script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 30\n", pidFile)
 		start := time.Now()
-		_, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 1, 1))
+		_, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 1, 1))
 		if err == nil || !strings.Contains(err.Error(), "BACKREST_READY_FD") {
 			t.Fatalf("expected readiness timeout error, got %v", err)
 		}
@@ -181,7 +181,7 @@ trap 'echo term >> %q; exit 0' TERM
 echo >&"$BACKREST_READY_FD"
 while :; do sleep 0.05; done
 `, trapCountFile)
-		st, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER, LiveCtx: liveCtx}, bgHook(script, 5, 5))
+		st, err := h.enter(liveCtx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
 		if err != nil {
 			t.Fatalf("Enter: %v", err)
 		}
@@ -192,7 +192,7 @@ while :; do sleep 0.05; done
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for LiveCtx cancel to stop process")
 		}
-		if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 5), st); err != nil {
+		if err := h.exit(context.Background(), st); err != nil {
 			t.Fatalf("Exit after LiveCtx cancel = %v, want nil", err)
 		}
 		if raw, err := os.ReadFile(trapCountFile); err == nil {
@@ -200,6 +200,134 @@ while :; do sleep 0.05; done
 			if len(lines) != 1 {
 				t.Fatalf("expected exactly 1 SIGTERM delivery, got %d (%q)", len(lines), string(raw))
 			}
+		}
+	})
+}
+
+func TestBackgroundCommandBindingLifecycle(t *testing.T) {
+	script := "#!/bin/sh\necho >&\"$BACKREST_READY_FD\"\nsleep 30\n"
+	hk := bgHook(script, 5, 5)
+	hk.Triggers = []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
+	var h backgroundCommandHandler
+	bound := h.Bind(hk, hk.Triggers)
+	if len(bound.Triggers) != 1 || len(bound.Triggers[0].Edges) != 1 || bound.Triggers[0].Edges[0] != v1.Hook_EDGE_ENTER {
+		t.Fatalf("triggers = %v, want [EDGE_ENTER]", bound.Triggers)
+	}
+
+	liveCtx, liveCancel := context.WithCancel(context.Background())
+	defer liveCancel()
+	liveOp := &testOp{ctx: liveCtx}
+	ops := &testOpRunner{op: liveOp}
+
+	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
+		t.Fatalf("OnEdge: %v", err)
+	}
+	if liveOp.finished {
+		t.Fatal("op must stay open after OnEdge(ENTER)")
+	}
+	if err := bound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+		t.Fatalf("Teardown: %v", err)
+	}
+	if !liveOp.finished || liveOp.finishErr != nil {
+		t.Fatalf("op after Teardown: finished=%v err=%v", liveOp.finished, liveOp.finishErr)
+	}
+
+	// Failed enter finishes op immediately and makes Teardown a no-op.
+	failHK := bgHook("#!/bin/sh\nexit 9\n", 5, 2)
+	failHK.Triggers = []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
+	failBound := h.Bind(failHK, failHK.Triggers)
+	failLive := &testOp{ctx: context.Background()}
+	failOps := &testOpRunner{op: failLive}
+	if err := failBound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, failOps); err == nil {
+		t.Fatal("expected error from failing background command")
+	}
+	if !failLive.finished || failLive.finishErr == nil {
+		t.Fatalf("failLive after failed OnEdge: finished=%v err=%v", failLive.finished, failLive.finishErr)
+	}
+	if err := failBound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, failOps); err != nil {
+		t.Fatalf("Teardown after failed enter = %v, want nil", err)
+	}
+	if len(failOps.edges) != 1 || failOps.edges[0] != v1.Hook_EDGE_ENTER {
+		t.Fatalf("failOps.edges = %v, want [EDGE_ENTER]", failOps.edges)
+	}
+}
+
+func TestBackgroundCommand_LiveCancelEscalatesDuringTeardownAndPrematureExitCleansGroup(t *testing.T) {
+	t.Run("mid-teardown liveCtx cancel escalates SIGTERM to SIGKILL", func(t *testing.T) {
+		liveCtx, liveCancel := context.WithCancel(context.Background())
+		script := "#!/bin/sh\ntrap '' TERM\necho >&\"$BACKREST_READY_FD\"\nsleep 30\n"
+		var h backgroundCommandHandler
+		st, err := h.enter(liveCtx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 10))
+		if err != nil {
+			t.Fatalf("enter: %v", err)
+		}
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			liveCancel()
+		}()
+		start := time.Now()
+		exitErr := h.exit(context.Background(), st)
+		if exitErr == nil || !strings.Contains(exitErr.Error(), "SIGKILL") {
+			t.Fatalf("expected SIGKILL escalation error, got %v", exitErr)
+		}
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("mid-teardown liveCtx cancel waited %v instead of escalating promptly", elapsed)
+		}
+	})
+
+	t.Run("premature leader exit sends SIGTERM to grandchild and honors ctx cancel", func(t *testing.T) {
+		childPidFile := filepath.Join(t.TempDir(), "child.pid")
+		script := fmt.Sprintf("#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > %q\necho >&\"$BACKREST_READY_FD\"\nexit 0\n", childPidFile)
+		var h backgroundCommandHandler
+		st, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
+		if err != nil {
+			t.Fatalf("enter: %v", err)
+		}
+		select {
+		case <-st.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for leader exit")
+		}
+		rawPid, err := os.ReadFile(childPidFile)
+		if err != nil {
+			t.Fatalf("read child pid: %v", err)
+		}
+		childPid, err := strconv.Atoi(strings.TrimSpace(string(rawPid)))
+		if err != nil {
+			t.Fatalf("parse child pid: %v", err)
+		}
+		if err := h.exit(context.Background(), st); err != nil {
+			t.Fatalf("exit: %v", err)
+		}
+		if err := syscall.Kill(childPid, 0); err == nil {
+			_ = syscall.Kill(childPid, syscall.SIGKILL)
+			t.Fatalf("expected grandchild pid %d terminated by SIGTERM", childPid)
+		}
+
+		// Grandchild ignoring SIGTERM escalates immediately when exit ctx cancels.
+		gcPidFile := filepath.Join(t.TempDir(), "gc-term.pid")
+		ignoreScript := fmt.Sprintf("#!/bin/sh\n(trap '' TERM; sleep 30) >/dev/null 2>&1 &\necho $! > %q\necho >&\"$BACKREST_READY_FD\"\nexit 0\n", gcPidFile)
+		st2, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(ignoreScript, 5, 10))
+		if err != nil {
+			t.Fatalf("enter(ignore): %v", err)
+		}
+		select {
+		case <-st2.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for leader exit(ignore)")
+		}
+		exitCtx, exitCancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			exitCancel()
+		}()
+		start := time.Now()
+		exitErr := h.exit(exitCtx, st2)
+		if exitErr == nil || !strings.Contains(exitErr.Error(), "SIGKILL") {
+			t.Fatalf("expected SIGKILL error on ctx cancel during group cleanup, got %v", exitErr)
+		}
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("group cleanup waited %v instead of honoring ctx cancel", elapsed)
 		}
 	})
 }

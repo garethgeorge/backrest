@@ -14,12 +14,14 @@ import (
 // while keeping Descriptor available for config validation.
 func (backgroundCommandHandler) Supported() bool { return false }
 
-func (backgroundCommandHandler) KeepOpOpenUntilExit() bool { return false }
-
-func (backgroundCommandHandler) Enter(context.Context, EdgeEvent, *v1.Hook) (struct{}, error) {
-	return struct{}{}, errors.New("background command hooks are not supported on Windows")
+func (h backgroundCommandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	return BoundHook{
+		Name:     h.Name(),
+		Triggers: enterOnlyTriggers(triggers),
+		Binding:  &statelessBinding{h: h, hook: hook},
+	}
 }
 
-func (backgroundCommandHandler) Exit(context.Context, EdgeEvent, *v1.Hook, struct{}) error {
-	return nil
+func (backgroundCommandHandler) Execute(context.Context, EdgeEvent, *v1.Hook) error {
+	return errors.New("background command hooks are not supported on Windows")
 }

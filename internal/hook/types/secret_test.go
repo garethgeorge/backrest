@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -48,7 +49,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (discordHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
+		if err := (discordHandler{}).Execute(logging.ContextWithLogger(context.Background(), logger), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook); err != nil {
 			t.Fatalf("discord Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -61,7 +62,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 		}
 
 		fail = true
-		err := (discordHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook)
+		err := (discordHandler{}).Execute(logging.ContextWithLogger(context.Background(), logger), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook)
 		if err == nil || strings.Contains(err.Error(), "secret-discord-token") {
 			t.Fatalf("expected non-leaking error, got: %v", err)
 		}
@@ -85,7 +86,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (slackHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
+		if err := (slackHandler{}).Execute(logging.ContextWithLogger(context.Background(), logger), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook); err != nil {
 			t.Fatalf("slack Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -141,7 +142,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (healthchecksHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER, Logger: logger}, hook); err != nil {
+		if err := (healthchecksHandler{}).Execute(logging.ContextWithLogger(context.Background(), logger), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER}, hook); err != nil {
 			t.Fatalf("healthchecks Execute: %v", err)
 		}
 		if gotPath != secretPath+"/start" {
@@ -175,7 +176,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (shoutrrrHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
+		if err := (shoutrrrHandler{}).Execute(logging.ContextWithLogger(context.Background(), logger), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook); err != nil {
 			t.Fatalf("shoutrrr Execute: %v", err)
 		}
 		if gotPath != secretPath {

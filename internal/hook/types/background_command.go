@@ -48,5 +48,5 @@ func (backgroundCommandHandler) Validate(h *v1.Hook) error {
 }
 
 func init() {
-	RegisterStateful(DefaultRegistry(), &backgroundCommandHandler{})
+	DefaultRegistry().Register(&backgroundCommandHandler{})
 }

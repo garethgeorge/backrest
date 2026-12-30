@@ -14,6 +14,53 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type testOp struct {
+	ctx       context.Context
+	finished  bool
+	finishErr error
+}
+
+func (o *testOp) Ctx() context.Context { return o.ctx }
+
+func (o *testOp) Finish(err error) error {
+	o.finished = true
+	o.finishErr = err
+	return err
+}
+
+type testOpRunner struct {
+	edges []v1.Hook_Edge
+	op    *testOp
+}
+
+func (r *testOpRunner) StartOp(ctx context.Context, ev EdgeEvent) (Op, error) {
+	r.edges = append(r.edges, ev.Edge)
+	if r.op != nil && !r.op.finished {
+		return r.op, nil
+	}
+	op := &testOp{ctx: ctx}
+	r.op = op
+	return op, nil
+}
+
+func TestEdgeEventHelpers(t *testing.T) {
+	if !(EdgeEvent{Edge: v1.Hook_EDGE_ENTER}).IsEnter() {
+		t.Fatal("EDGE_ENTER.IsEnter() = false")
+	}
+	for _, e := range []v1.Hook_Edge{
+		v1.Hook_EDGE_UNSPECIFIED,
+		v1.Hook_EDGE_EXIT,
+		v1.Hook_EDGE_EXIT_SUCCESS,
+		v1.Hook_EDGE_EXIT_WARNING,
+		v1.Hook_EDGE_EXIT_SKIPPED,
+		v1.Hook_EDGE_EXIT_ERROR,
+	} {
+		if (EdgeEvent{Edge: e}).IsEnter() {
+			t.Fatalf("%v.IsEnter() = true, want false", e)
+		}
+	}
+}
+
 func TestDefaultRegistryDescriptors(t *testing.T) {
 	got := DefaultRegistry().Descriptors()
 	wantNames := []string{
@@ -63,23 +110,29 @@ func TestDefaultRegistryDescriptors(t *testing.T) {
 	}
 }
 
-type testStatefulHandlerWithType struct {
+type testBindingHandler struct {
 	name        string
 	actionType  reflect.Type
 	desc        *v1.HookTypeDescriptor
 	validateErr error
 }
 
-func (h *testStatefulHandlerWithType) Name() string                       { return h.name }
-func (h *testStatefulHandlerWithType) ActionType() reflect.Type           { return h.actionType }
-func (h *testStatefulHandlerWithType) Descriptor() *v1.HookTypeDescriptor { return h.desc }
-func (h *testStatefulHandlerWithType) Enter(context.Context, EdgeEvent, *v1.Hook) (int, error) {
-	return 0, nil
+func (h *testBindingHandler) Name() string                       { return h.name }
+func (h *testBindingHandler) ActionType() reflect.Type           { return h.actionType }
+func (h *testBindingHandler) Descriptor() *v1.HookTypeDescriptor { return h.desc }
+func (h *testBindingHandler) Validate(*v1.Hook) error            { return h.validateErr }
+func (h *testBindingHandler) Bind(_ *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	return BoundHook{
+		Name:     h.name,
+		Triggers: triggers,
+		Binding:  noopBinding{},
+	}
 }
-func (h *testStatefulHandlerWithType) Exit(context.Context, EdgeEvent, *v1.Hook, int) error {
-	return nil
-}
-func (h *testStatefulHandlerWithType) Validate(*v1.Hook) error { return h.validateErr }
+
+type noopBinding struct{}
+
+func (noopBinding) OnEdge(context.Context, EdgeEvent, OpRunner) error   { return nil }
+func (noopBinding) Teardown(context.Context, EdgeEvent, OpRunner) error { return nil }
 
 func TestRegistryCloneOverrideAndBind(t *testing.T) {
 	orig := DefaultRegistry()
@@ -89,66 +142,63 @@ func TestRegistryCloneOverrideAndBind(t *testing.T) {
 	}
 
 	bgHook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
-	RegisterStateful(cloned, &testStatefulHandlerWithType{
+	cloned.Register(&testBindingHandler{
 		name:       "override",
 		actionType: reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}),
 	})
-	if h, err := cloned.GetScopedHandler(bgHook); err != nil || h.Name() != "override" {
-		t.Fatalf("cloned.GetScopedHandler = (%v, %v), want override", h, err)
+	if h, err := cloned.Get(bgHook); err != nil || h.Name() != "override" {
+		t.Fatalf("cloned.Get = (%v, %v), want override", h, err)
 	}
-	if h, err := orig.GetScopedHandler(bgHook); err != nil || h.Name() != "background_command" {
-		t.Fatalf("orig.GetScopedHandler mutated: (%v, %v)", h, err)
+	if h, err := orig.Get(bgHook); err != nil || h.Name() != "background_command" {
+		t.Fatalf("orig.Get mutated: (%v, %v)", h, err)
 	}
 
 	// Nil hook errors.
-	if _, err := cloned.GetHandler(nil); err == nil {
-		t.Fatal("expected error for GetHandler(nil)")
-	}
-	if _, err := cloned.GetScopedHandler(nil); err == nil {
-		t.Fatal("expected error for GetScopedHandler(nil)")
+	if _, err := cloned.Get(nil); err == nil {
+		t.Fatal("expected error for Get(nil)")
 	}
 	if _, err := cloned.Bind(nil, nil); err == nil {
 		t.Fatal("expected error for Bind(nil)")
 	}
 
-	// Dual command handler binds paired for bracket triggers and edge-reactive for explicit edges.
+	// Command handler binds bracketed triggers to [EDGE_ENTER] with commandBracketBinding
+	// and preserves explicit-edge triggers with statelessBinding.
 	cmdHook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
-	if b, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}); err != nil || !b.Paired {
-		t.Fatalf("Bind(bracket cmd) = (%+v, %v), want Paired=true", b, err)
+	bracketBound, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}})
+	if err != nil || len(bracketBound.Triggers) != 1 || !slices.Equal(bracketBound.Triggers[0].Edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
+		t.Fatalf("Bind(bracket cmd) = (%+v, %v), want [EDGE_ENTER]", bracketBound, err)
 	}
-	if b, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}); err != nil || b.Paired {
-		t.Fatalf("Bind(explicit cmd) = (%+v, %v), want Paired=false", b, err)
+	if _, ok := bracketBound.Binding.(*commandBracketBinding); !ok {
+		t.Fatalf("Bind(bracket cmd) binding = %T, want *commandBracketBinding", bracketBound.Binding)
 	}
 
-	// Bracket-mode stateless handler (Healthchecks) generically expands empty edges to spec.AllEdges.
+	explicitEdges := []v1.Hook_Edge{v1.Hook_EDGE_ENTER}
+	explicitBound, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: explicitEdges}})
+	if err != nil || len(explicitBound.Triggers) != 1 || !slices.Equal(explicitBound.Triggers[0].Edges, explicitEdges) {
+		t.Fatalf("Bind(explicit cmd) = (%+v, %v), want [EDGE_ENTER]", explicitBound, err)
+	}
+	if _, ok := explicitBound.Binding.(*statelessBinding); !ok {
+		t.Fatalf("Bind(explicit cmd) binding = %T, want *statelessBinding", explicitBound.Binding)
+	}
+
+	// Healthchecks expands empty edges to spec.AllEdges without aliasing it.
 	hcHook := &v1.Hook{Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{}}}
 	hcBound, err := orig.Bind(hcHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}})
-	if err != nil || hcBound.Paired || len(hcBound.Triggers) != 1 || !slices.Equal(hcBound.Triggers[0].Edges, spec.AllEdges) {
+	if err != nil || len(hcBound.Triggers) != 1 || !slices.Equal(hcBound.Triggers[0].Edges, spec.AllEdges) {
 		t.Fatalf("Bind(healthchecks) = (%+v, %v), want expanded AllEdges", hcBound, err)
 	}
-	// Mutating expanded slice must not affect spec.AllEdges.
 	hcBound.Triggers[0].Edges[0] = v1.Hook_EDGE_UNSPECIFIED
 	if spec.AllEdges[0] != v1.Hook_EDGE_ENTER {
 		t.Fatalf("Bind aliased spec.AllEdges: %v", spec.AllEdges)
 	}
 
-	// Overriding dual handler with scoped-only removes stateless handler.
-	cmdType := reflect.TypeOf(&v1.Hook_ActionCommand{})
-	RegisterStateful(cloned, &testStatefulHandlerWithType{name: "override-scoped", actionType: cmdType})
-	if _, err := cloned.GetHandler(cmdHook); err == nil {
-		t.Fatal("RegisterScoped should remove existing stateless handler for same action type")
-	}
-	if _, err := cloned.GetScopedHandler(cmdHook); err != nil {
-		t.Fatalf("expected scoped handler after override: %v", err)
-	}
-
 	// Register two extra descriptors in reverse order; Descriptors() sorts deterministically and clones.
-	RegisterStateful(cloned, &testStatefulHandlerWithType{
+	cloned.Register(&testBindingHandler{
 		name:       "z",
 		actionType: reflect.TypeOf(&v1.Hook_ActionWebhook{}),
 		desc:       &v1.HookTypeDescriptor{ActionName: "zetaAction"},
 	})
-	RegisterStateful(cloned, &testStatefulHandlerWithType{
+	cloned.Register(&testBindingHandler{
 		name:       "a",
 		actionType: reflect.TypeOf(&v1.Hook_ActionDocker{}),
 		desc:       &v1.HookTypeDescriptor{ActionName: "alphaAction"},
@@ -166,19 +216,6 @@ func TestRegistryCloneOverrideAndBind(t *testing.T) {
 	descs[zetaIdx].ActionName = "mutated"
 	if !slices.ContainsFunc(cloned.Descriptors(), func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" }) {
 		t.Fatal("Descriptors() did not defensively clone custom descriptor")
-	}
-}
-
-func TestCommandHandlerBracketWithoutExitReturnsNilExitFunc(t *testing.T) {
-	_, h := makeRecordingCommandHandler("linux", nil)
-	exitFn, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, &v1.Hook{
-		Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-	})
-	if err != nil {
-		t.Fatalf("Enter: %v", err)
-	}
-	if exitFn != nil {
-		t.Fatal("expected nil ExitFunc when exit_command is empty")
 	}
 }
 
@@ -233,7 +270,7 @@ func TestValidateHookActionRules(t *testing.T) {
 
 	r := DefaultRegistry().Clone()
 	sentinel := errors.New("custom invalid")
-	RegisterStateful(r, &testStatefulHandlerWithType{
+	r.Register(&testBindingHandler{
 		name:        "custom",
 		actionType:  reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}),
 		validateErr: sentinel,

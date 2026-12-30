@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -35,7 +36,7 @@ func (telegramHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) er
 	}
 	payload = truncateByWeight(payload, telegramMaxUTF16Units, messageTruncateSuffix, utf16.RuneLen)
 
-	l := hookLogger(ev.Logger)
+	l := logging.FromContext(ctx)
 
 	message := struct {
 		ChatID    string `json:"chat_id"`
@@ -79,5 +80,5 @@ func (telegramHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&telegramHandler{})
+	DefaultRegistry().RegisterStateless(&telegramHandler{})
 }

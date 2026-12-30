@@ -55,6 +55,9 @@ func NewRunHookTask(
 			},
 		},
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
+			if run == nil {
+				return nil
+			}
 			if err := run(ctx, taskRunner); err != nil {
 				return ApplyErrorPolicyForContext(ctx, hook.GetOnError(), err)
 			}

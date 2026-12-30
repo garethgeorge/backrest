@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -68,7 +69,7 @@ func (h healthchecksHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := hookLogger(ev.Logger)
+	l := logging.FromContext(ctx)
 	rawURL := cmd.GetActionHealthchecks().GetWebhookUrl()
 	baseURL, err := secret.Expand(rawURL)
 	if err != nil {
@@ -94,10 +95,18 @@ func (h healthchecksHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.
 	return nil
 }
 
+func (h healthchecksHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	return BoundHook{
+		Name:     h.Name(),
+		Triggers: expandEmptyEdges(triggers, spec.AllEdges),
+		Binding:  &statelessBinding{h: h, hook: hook},
+	}
+}
+
 func (healthchecksHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionHealthchecks{})
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&healthchecksHandler{})
+	DefaultRegistry().Register(&healthchecksHandler{})
 }

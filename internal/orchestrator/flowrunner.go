@@ -66,7 +66,7 @@ func (o *Orchestrator) runTaskOp(
 	sess, err := startOpSession(o, parentCtx, st, opSessionOpts{
 		retryCount:         retryCount,
 		originalOp:         originalOp,
-		normalizeCancelErr: st.Task.Type() != tasks.TaskTypeHook,
+		normalizeCancelErr: true,
 	})
 	if err != nil {
 		return err
@@ -99,8 +99,15 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, st *tasks.ScheduledTas
 	flowID := rootSess.Op().GetFlowId()
 	step0Ctx := rootSess.Ctx()
 
+	flowCtx, flowCancel := context.WithCancel(parentCtx)
+	defer flowCancel()
+	stopStep0Watch := context.AfterFunc(step0Ctx, flowCancel)
+	if step0Ctx.Err() != nil {
+		flowCancel()
+	}
+
 	stack := newScopeStack(o, parentCtx)
-	flowFrame, err := stack.Push(step0Ctx, scopeSpec{
+	flowFrame, err := stack.Push(flowCtx, scopeSpec{
 		Scope:        v1.Hook_SCOPE_FLOW,
 		TaskName:     st.Task.Name(),
 		RepoID:       st.Task.RepoID(),
@@ -110,6 +117,7 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, st *tasks.ScheduledTas
 		ParentOpID:   rootOpID,
 	})
 	if err != nil {
+		stopStep0Watch()
 		return rootSess.Finish(err)
 	}
 	defer func() {
@@ -131,8 +139,13 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, st *tasks.ScheduledTas
 	}
 
 	// Capture root cancellation before Finish cancels rootSess.ctx so cancelling
-	// rootOp right as step 0 returned nil still prevents follow-ups from starting.
+	// rootOp right as step 0 returned nil still prevents follow-ups from starting,
+	// while normal step 0 completion leaves flowCtx alive for follow-up steps.
 	rootCancelled := step0Ctx.Err() != nil
+	stopStep0Watch()
+	if rootCancelled {
+		flowCancel()
+	}
 	// Persist rootOp (including SnapshotId) and close its log BEFORE draining followups.
 	step0Err = rootSess.Finish(step0Err)
 

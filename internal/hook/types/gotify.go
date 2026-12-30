@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -40,7 +41,7 @@ func (gotifyHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) erro
 
 	priority := int(g.Priority)
 
-	l := hookLogger(ev.Logger)
+	l := logging.FromContext(ctx)
 
 	message := struct {
 		Message  string `json:"message"`
@@ -93,5 +94,5 @@ func (gotifyHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&gotifyHandler{})
+	DefaultRegistry().RegisterStateless(&gotifyHandler{})
 }

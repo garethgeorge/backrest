@@ -94,6 +94,7 @@ type opSession struct {
 	ctx                context.Context
 	cancel             context.CancelFunc
 	logWriter          io.WriteCloser
+	logger             *zap.Logger
 	registeredOpID     int64
 	normalizeCancelErr bool
 	closed             bool
@@ -113,7 +114,8 @@ func startOpSession(o *Orchestrator, parentCtx context.Context, st *tasks.Schedu
 		normalizeCancelErr: opts.normalizeCancelErr,
 	}
 	if o == nil || st.Op == nil {
-		sess.ctx = contextWithOpLogWriter(ctx, nil)
+		sess.logger = logging.Logger(contextWithOpLogWriter(ctx, nil), "[tasklog] ").Named(sess.taskName)
+		sess.ctx = sess.WithLog(ctx)
 		return sess, nil
 	}
 
@@ -189,7 +191,8 @@ func startOpSession(o *Orchestrator, parentCtx context.Context, st *tasks.Schedu
 			zap.S().Errorf("failed to update operation in oplog: %v", err)
 		}
 	}
-	sess.ctx = contextWithOpLogWriter(ctx, sess.logWriter)
+	sess.logger = logging.Logger(contextWithOpLogWriter(ctx, sess.logWriter), "[tasklog] ").Named(sess.taskName)
+	sess.ctx = sess.WithLog(ctx)
 	return sess, nil
 }
 
@@ -197,10 +200,13 @@ func (s *opSession) Ctx() context.Context { return s.ctx }
 func (s *opSession) Op() *v1.Operation    { return s.op }
 
 func (s *opSession) WithLog(baseCtx context.Context) context.Context {
-	return contextWithOpLogWriter(baseCtx, s.logWriter)
+	return logging.ContextWithLogger(contextWithOpLogWriter(baseCtx, s.logWriter), s.logger)
 }
 
 func (s *opSession) Logger(ctx context.Context) *zap.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
 	return logging.Logger(ctx, "[tasklog] ").Named(s.taskName)
 }
 

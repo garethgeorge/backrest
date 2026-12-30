@@ -48,8 +48,6 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 		t.Skip("skipping POSIX sh test on windows")
 	}
 
-	rawErr := `open 'file'; $(touch /tmp/should-not-run); "quoted"`
-
 	t.Run("raw_fields_preserved_without_auto_quoting", func(t *testing.T) {
 		t.Parallel()
 		vars := tasks.HookVars{
@@ -110,8 +108,6 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 			t.Fatalf("stdin = %q, want %q", rec.stdinBody, want)
 		}
 	})
-
-	_ = rawErr
 }
 
 func TestCommandHandlerExecuteWithoutLogContext(t *testing.T) {
@@ -863,6 +859,7 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 
 	logFile := filepath.Join(t.TempDir(), "seq.txt")
 	hook := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
 		Action: &v1.Hook_ActionCommand{
 			ActionCommand: &v1.Hook_Command{
 				Command:     fmt.Sprintf(`echo enter >> %q`, logFile),
@@ -872,15 +869,19 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 	}
 
 	h := commandHandler{}
-	exitFn, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, hook)
-	if err != nil {
-		t.Fatalf("Enter: %v", err)
+	bound := h.Bind(hook, hook.Triggers)
+	if len(bound.Triggers) != 1 || !slices.Equal(bound.Triggers[0].Edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
+		t.Fatalf("bracket triggers = %v, want [EDGE_ENTER]", bound.Triggers)
 	}
-	if exitFn == nil {
-		t.Fatal("expected non-nil ExitFunc")
+	ops := &testOpRunner{}
+	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
+		t.Fatalf("OnEdge(ENTER): %v", err)
 	}
-	if err := exitFn(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}); err != nil {
-		t.Fatalf("Exit: %v", err)
+	if err := bound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+		t.Fatalf("Teardown: %v", err)
+	}
+	if !slices.Equal(ops.edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT}) {
+		t.Fatalf("ops.edges = %v, want [EDGE_ENTER EDGE_EXIT]", ops.edges)
 	}
 	raw, err := os.ReadFile(logFile)
 	if err != nil {
@@ -890,14 +891,63 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 		t.Fatalf("sequence = %q, want enter\\nexit", got)
 	}
 
-	// Empty enter / exit scripts are clean no-ops with nil ExitFunc.
-	emptyBoth := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}}}
-	exitFn2, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyBoth)
-	if err != nil {
-		t.Fatalf("Enter(empty): %v", err)
+	// exit_command-only bracket creates no Enter op and runs 1 Exit op.
+	exitOnlyLog := filepath.Join(t.TempDir(), "exit-only.txt")
+	exitOnly := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+		Action: &v1.Hook_ActionCommand{
+			ActionCommand: &v1.Hook_Command{
+				ExitCommand: fmt.Sprintf(`echo done >> %q`, exitOnlyLog),
+			},
+		},
 	}
-	if exitFn2 != nil {
-		t.Fatal("expected nil ExitFunc when exit_command is empty")
+	exitOnlyBound := h.Bind(exitOnly, exitOnly.Triggers)
+	exitOnlyOps := &testOpRunner{}
+	if err := exitOnlyBound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, exitOnlyOps); err != nil {
+		t.Fatalf("exit-only OnEdge: %v", err)
+	}
+	if len(exitOnlyOps.edges) != 0 {
+		t.Fatalf("exit-only OnEdge created ops %v, want none", exitOnlyOps.edges)
+	}
+	if err := exitOnlyBound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, exitOnlyOps); err != nil {
+		t.Fatalf("exit-only Teardown: %v", err)
+	}
+	if !slices.Equal(exitOnlyOps.edges, []v1.Hook_Edge{v1.Hook_EDGE_EXIT}) {
+		t.Fatalf("exit-only ops = %v, want [EDGE_EXIT]", exitOnlyOps.edges)
+	}
+
+	// command-only bracket creates 1 Enter op and no Exit op.
+	enterOnly := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+	}
+	enterOnlyBound := h.Bind(enterOnly, enterOnly.Triggers)
+	enterOnlyOps := &testOpRunner{}
+	if err := enterOnlyBound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, enterOnlyOps); err != nil {
+		t.Fatalf("enter-only OnEdge: %v", err)
+	}
+	if err := enterOnlyBound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, enterOnlyOps); err != nil {
+		t.Fatalf("enter-only Teardown: %v", err)
+	}
+	if !slices.Equal(enterOnlyOps.edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
+		t.Fatalf("enter-only ops = %v, want [EDGE_ENTER]", enterOnlyOps.edges)
+	}
+
+	// Empty enter / exit scripts are clean no-ops with zero ops created.
+	emptyBoth := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}},
+	}
+	emptyBound := h.Bind(emptyBoth, emptyBoth.Triggers)
+	emptyOps := &testOpRunner{}
+	if err := emptyBound.Binding.OnEdge(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyOps); err != nil {
+		t.Fatalf("empty OnEdge: %v", err)
+	}
+	if err := emptyBound.Binding.Teardown(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, emptyOps); err != nil {
+		t.Fatalf("empty Teardown: %v", err)
+	}
+	if len(emptyOps.edges) != 0 {
+		t.Fatalf("empty bracket ops = %v, want none", emptyOps.edges)
 	}
 }
 

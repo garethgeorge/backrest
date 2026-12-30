@@ -190,6 +190,9 @@ func (t *taskRunnerImpl) Config() *v1.Config {
 }
 
 func (t *taskRunnerImpl) Logger(ctx context.Context) *zap.Logger {
+	if l := logging.LoggerFromContext(ctx); l != nil {
+		return l
+	}
 	return logging.Logger(ctx, "[tasklog] ").Named(t.t.Name())
 }
 

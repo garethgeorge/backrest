@@ -71,9 +71,9 @@ func TestFlowScopeVsBackupScopeLifetimeAndIsolation(t *testing.T) {
 	var flowExitVars tasks.HookVars
 
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterScoped(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		name: "scoped",
-		onEnter: func(_ context.Context, _ types.EdgeEvent, hk *v1.Hook) (types.ExitFunc, error) {
+		onEnter: func(_ context.Context, _ types.EdgeEvent, hk *v1.Hook) (func(context.Context, types.EdgeEvent) error, error) {
 			id := hk.GetActionCommand().GetCommand()
 			mu.Lock()
 			events = append(events, "enter:"+id)
@@ -136,7 +136,7 @@ func TestRunCommandDoesNotTriggerFlowHooks(t *testing.T) {
 
 	var seen []v1.Hook_Scope
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterHandler(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 			seen = append(seen, ev.Scope)
 			return nil
@@ -161,7 +161,7 @@ func TestKeepAllForgetSkipsFlowAndTaskScopes(t *testing.T) {
 
 	var hookCalls int
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterHandler(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		onExec: func(context.Context, types.EdgeEvent, *v1.Hook) error {
 			hookCalls++
 			return nil
@@ -208,7 +208,7 @@ func TestFollowupRetryDetachesWithoutRetryingBackupAndStatsSharesFlowID(t *testi
 	fakeRestic := writeFakeFlowRestic(t, "")
 
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterHandler(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 			if ev.Scope == v1.Hook_SCOPE_TASK_FORGET && ev.Edge == v1.Hook_EDGE_ENTER {
 				return errors.New("transient forget hook failure")
@@ -271,7 +271,7 @@ func TestCancelFollowupWaitsForFlowPreservesBackupAndSuppressesFlowError(t *test
 	var step2Ran bool
 
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterHandler(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 			if ev.Scope == v1.Hook_SCOPE_FLOW {
 				mu.Lock()
@@ -378,7 +378,7 @@ func TestDynamicFollowupStepsExecuteAndOplessHooksInheritFlowID(t *testing.T) {
 	var sawIndexErr bool
 
 	reg := types.DefaultRegistry().Clone()
-	reg.RegisterHandler(&recordingDualHandler{
+	reg.Register(&recordingHandler{
 		onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 			if ev.Scope == v1.Hook_SCOPE_TASK && ev.Edge == v1.Hook_EDGE_EXIT_ERROR {
 				mu.Lock()

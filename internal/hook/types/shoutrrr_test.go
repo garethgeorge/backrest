@@ -26,7 +26,7 @@ func TestShoutrrrHandlerRegistration(t *testing.T) {
 		},
 	}
 
-	handler, err := DefaultRegistry().GetHandler(hook)
+	handler, err := DefaultRegistry().Get(hook)
 	if err != nil {
 		t.Fatalf("failed to get shoutrrr handler: %v", err)
 	}

@@ -21,7 +21,7 @@ func TestTelegramHandlerRegistration(t *testing.T) {
 		},
 	}
 
-	handler, err := DefaultRegistry().GetHandler(hook)
+	handler, err := DefaultRegistry().Get(hook)
 	if err != nil {
 		t.Fatalf("Failed to get telegram handler: %v", err)
 	}
