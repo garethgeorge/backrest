@@ -293,6 +293,14 @@ export const RepoView = ({
         }
       />
 
+      {repoInConfig.description && (
+        <Box mb={4}>
+          <Text color="fg.muted" fontSize="sm" whiteSpace="pre-line">
+            {repoInConfig.description}
+          </Text>
+        </Box>
+      )}
+
       {isPending && (
         <StatusBanner
           status="warning"

@@ -453,6 +453,24 @@ describe("AddPlanModal", () => {
     );
   });
 
+  it("renders the description field with maxLength and template value", async () => {
+    const plan = makePlan({
+      id: "described-plan",
+      repo: "r1",
+      paths: ["/data"],
+      description: "Back up family photos",
+    });
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [plan],
+    });
+    renderModal({ config, template: plan });
+
+    const descInput = await screen.findByTestId("add-plan-description");
+    expect(descInput).toHaveValue("Back up family photos");
+    expect(descInput).toHaveAttribute("maxlength", "1024");
+  });
+
   it("badges pending repos in the repository selector and displays a warning hint when selected", async () => {
     const config = makeConfig({
       repos: [

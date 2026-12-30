@@ -631,6 +631,7 @@ const SummaryCardShell = ({
   to,
   title,
   subtitle,
+  description,
   status,
   hasOlderBackups,
   historyBuckets,
@@ -640,6 +641,7 @@ const SummaryCardShell = ({
   to: string;
   title: string;
   subtitle?: string | null;
+  description?: string | null;
   status: SummaryStatus;
   hasOlderBackups: boolean;
   historyBuckets: SummaryDashboardResponse_Summary["historyLast30days"];
@@ -692,6 +694,19 @@ const SummaryCardShell = ({
             {subtitle && (
               <Text fontSize="12.5px" color="fg.muted" mt="2px">
                 {subtitle}
+              </Text>
+            )}
+            {description && (
+              <Text
+                fontSize="12.5px"
+                color="fg.muted"
+                mt="2px"
+                overflow="hidden"
+                textOverflow="ellipsis"
+                whiteSpace="nowrap"
+                title={description}
+              >
+                {description.split("\n")[0]}
               </Text>
             )}
           </Box>
@@ -779,6 +794,7 @@ const PlanCard = ({
       to={`/plan/${summary.id}`}
       title={prettyPlanId(summary.id)}
       subtitle={schedLine}
+      description={planCfg?.description}
       status={status}
       hasOlderBackups={summary.historyLast30days.length >= 30}
       historyBuckets={summary.historyLast30days}
@@ -865,6 +881,7 @@ const RepoCard = ({
     <SummaryCardShell
       to={`/repo/${summary.id}`}
       title={summary.id}
+      description={repoCfg?.description}
       status={status}
       hasOlderBackups={summary.historyLast30days.length >= 30}
       historyBuckets={summary.historyLast30days}

@@ -460,6 +460,21 @@ describe("PlanView", () => {
     });
   });
 
+  it("renders the plan description under the header when set", async () => {
+    const describedPlan = makePlan({
+      id: "described-plan",
+      repo: "test-repo",
+      description: "Daily backup of photos",
+    });
+    renderWithProviders(<PlanView plan={describedPlan} />, {
+      config: makeConfig({ repos: config.repos, plans: [describedPlan] }),
+    });
+
+    expect(
+      await screen.findByText("Daily backup of photos"),
+    ).toBeInTheDocument();
+  });
+
   it("shows pending repo banner linking to /repo/:id and disables Backup Now, Dry Run, Unlock, Run Command, and Pause when target repo is pending", async () => {
     const pendingRepo = makeRepo({
       id: "pending-repo",

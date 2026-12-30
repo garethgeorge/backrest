@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Flex, Heading } from "@chakra-ui/react";
+import { Box, Flex, Heading, Text } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
 import {
   FiClock,
@@ -444,6 +444,14 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
           </>
         }
       />
+
+      {plan.description && (
+        <Box mb={4}>
+          <Text color="fg.muted" fontSize="sm" whiteSpace="pre-line">
+            {plan.description}
+          </Text>
+        </Box>
+      )}
 
       {isRepoPending && (
         <StatusBanner

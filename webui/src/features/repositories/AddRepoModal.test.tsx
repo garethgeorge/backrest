@@ -1705,6 +1705,20 @@ describe("AddRepoModal SFTP behavior", () => {
     ).toHaveTextContent("Env: CREDS_DIR");
   });
 
+  it("renders the description field with maxLength and template value", async () => {
+    const template = makeRepo({
+      id: "described-repo",
+      description: "Offsite S3 archive",
+    });
+    renderWithProviders(<AddRepoModal template={template} />, {
+      config: makeConfig({ repos: [template] }),
+    });
+
+    const descInput = await screen.findByTestId("add-repo-description");
+    expect(descInput).toHaveValue("Offsite S3 archive");
+    expect(descInput).toHaveAttribute("maxlength", "1024");
+  });
+
   it("validates SFTP port/quotes, guards setupSftp races, strips flags on Rustic, and handles clipboard errors", async () => {
     let resolveFirst!: (v: any) => void, resolveSecond!: (v: any) => void;
     vi.mocked(backrestService.setupSftp)
