@@ -75,10 +75,9 @@ Built-in Docker lifecycle hooks send `POST` requests to stop, start, pause, or u
 
 Key safety and behavior details:
 
-- **Stateful per-scope restore (`only_restore_affected`):** Tracks in memory which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left untouched on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
+- **Stateful per-scope restore (`only_restore_affected`):** Tracks which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left untouched on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
 - **Dynamic plan targeting:** Leave **Target Containers** empty on a Docker lifecycle hook to automatically follow the plan's configured container list as containers are added or removed, or specify an explicit list of container names.
-- **Self-container protection:** Backrest detects its own container ID and refuses to stop or pause itself (including on `MODE_START_AND_STOP` exit), logging a warning and skipping its own container instead of interrupting the backup mid-flight.
-- **Migration from legacy `actionDocker`:** Config migration v8 pairs legacy `actionDocker` hooks (`ACTION_STOP`+`ACTION_START` and `ACTION_PAUSE`+`ACTION_UNPAUSE` matching normalized containers) into `actionDockerLifecycle` and drops any unpaired hooks with a warning. Legacy `actionDocker` is rejected in validation and must be replaced with `actionDockerLifecycle` in declarative external configs.
+- **Self-container protection:** Backrest detects its own container ID and refuses to stop or pause itself, logging a warning and skipping its own container instead of interrupting the backup mid-flight.
 
 ::: tip Databases
 For databases such as PostgreSQL, MySQL/MariaDB, or Redis, `Stop / Restart` hooks provide crash-consistent cold file backups with brief downtime. If you need zero-downtime hot backups, keep the container running and use a [Command hook](./hooks) (`pg_dump`, `mysqldump`, etc.) instead.

@@ -116,14 +116,12 @@ Creates snapshots of your data using `restic backup`.
    - Triggers `EDGE_ENTER` hooks (matching `SCOPE_TASK_BACKUP` and wildcard `SCOPE_TASK`)
    - Runs `restic backup`, tagging the snapshot with `plan:{PLAN_ID}` and `created-by:{INSTANCE_ID}`
    - Records operation metadata (files, bytes, snapshot ID)
-   - Triggers exit outcome edge (`EDGE_EXIT_ERROR`, `EDGE_EXIT_WARNING`, `EDGE_EXIT_SKIPPED`, or `EDGE_EXIT_SUCCESS`) plus `EDGE_EXIT` (mutually exclusive outcomes — skipped backups do not emit `EDGE_EXIT_SUCCESS`)
+   - Triggers the matching exit outcome edge (`EDGE_EXIT_ERROR`, `EDGE_EXIT_WARNING`, `EDGE_EXIT_SKIPPED`, or `EDGE_EXIT_SUCCESS`) plus `EDGE_EXIT`
 3. **Follow-up Operations (inside `SCOPE_FLOW`)**
    - Indexes the newly created snapshot (`IndexSnapshots`)
    - Runs the follow-up forget operation (`OneoffForget`, scope `SCOPE_TASK_FORGET`) if a retention policy applies
 4. **Flow Exit (`SCOPE_FLOW` / `EDGE_EXIT_*` + `EDGE_EXIT`)**
    - Triggers flow-scoped exit hooks (in reverse/LIFO order for paired lifecycle hooks) using the aggregated flow outcome
-
-Each `OperationRunHook` record stores its triggering `scope` and `edge` (plus the legacy `condition` field when a 1:1 equivalent exists).
 
 **Snapshot Tags:**
 - `plan:{PLAN_ID}`: Groups snapshots by backup plan

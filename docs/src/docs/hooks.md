@@ -23,32 +23,14 @@ Hooks are triggered by `triggers` entries, each pairing a **Scope** with one or 
 - `EDGE_EXIT_SKIPPED`: Fired when leaving a scope that was skipped (for example, an unchanged backup with `--skip-if-unchanged`).
 - `EDGE_EXIT_ERROR`: Fired when leaving a scope with an error outcome.
 
-::: info Skipped Backup Edge (`--skip-if-unchanged`)
-Outcome edges are mutually exclusive: an unchanged backup emits `EDGE_EXIT_SKIPPED` (and `EDGE_EXIT`), **not** `EDGE_EXIT_SUCCESS`. Healthchecks hooks run in bracketed mode and automatically handle `EDGE_EXIT_SKIPPED` by pinging the base URL as up.
-:::
+On exit, Backrest fires `EDGE_EXIT` together with exactly one mutually exclusive outcome edge (`EDGE_EXIT_SUCCESS`, `EDGE_EXIT_WARNING`, `EDGE_EXIT_SKIPPED`, or `EDGE_EXIT_ERROR`).
 
-### Trigger Modes & Legacy `conditions`
+### Trigger Modes
 
-Each hook type advertises its allowed scopes, default edges, and trigger mode via `BackrestUI.GetCapabilities`:
-- **Edges (`TRIGGER_MODE_EDGES`)**: Notification hooks require explicit `edges` on every trigger.
-- **Bracket (`TRIGGER_MODE_BRACKET`)**: Lifecycle hooks (`actionDockerLifecycle`, `actionBackgroundCommand`, `actionHealthchecks`) omit `edges` and bind to a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope; `SCOPE_FLOW` and task scopes cannot be combined on the same bracketed hook).
-- **Flexible (`TRIGGER_MODE_FLEXIBLE`)**:
-  - `actionCommand` runs either on explicit `edges` (`command` only) or in bracketed paired enter/exit mode (omitting `edges` on a concrete scope, running `command` on `EDGE_ENTER` and `exit_command` on `EDGE_EXIT` in LIFO order if enter succeeded).
-  - `SCOPE_TASK` requires explicit edges, and bracketed and explicit triggers cannot be mixed on the same hook.
-
-The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, `CONDITION_CHECK_*`, `CONDITION_FORGET_*`, `CONDITION_ANY_ERROR`) remains readable for declarative external configs and legacy clients, but cannot be set alongside `triggers` on the same hook (and cannot be used with `actionDockerLifecycle`, `actionBackgroundCommand`, `actionHealthchecks`, or `actionCommand.exit_command`).
-
-### Config Migration (v8) & Multihost Sync
-
-On startup, config migration v8 updates mutable `config.json` files:
-- Converts legacy `conditions` to equivalent `triggers` across all hooks.
-- Collapses adjacent legacy `DockerPlanControls` preset pairs (`ACTION_STOP`+`ACTION_START` and `ACTION_PAUSE`+`ACTION_UNPAUSE` targeting plan containers with `onlyRestoreAffected: true`, `CONDITION_SNAPSHOT_START` followed by `CONDITION_SNAPSHOT_END` with `ON_ERROR_IGNORE`) into a single `actionDockerLifecycle` hook on `SCOPE_TASK_BACKUP`.
-
-Declarative `--external-config` files are not migrated in place, so legacy `conditions` remain supported indefinitely there.
-
-::: warning Multihost Sync Upgrade Order
-Older Backrest peers unmarshaling config updates with `protojson` silently ignore unknown fields (`triggers`, `actionDockerLifecycle`, `actionBackgroundCommand`). Upgrade sync clients before pushing v8 configs from a newer server.
-:::
+Hook types support one of three trigger styles:
+- **Explicit edges:** Notification hooks (Discord, Slack, Gotify, Shoutrrr, Telegram) require one or more explicit `edges` on every trigger.
+- **Bracketed lifecycle:** Lifecycle hooks (`actionDockerLifecycle`, `actionBackgroundCommand`, `actionHealthchecks`) omit `edges` and bind to a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope).
+- **Flexible (`actionCommand`):** Command hooks can either run a single `command` on explicit `edges`, or run in paired enter/exit mode (omitting `edges` on a concrete scope to run `command` on `EDGE_ENTER` and `exit_command` on `EDGE_EXIT` in reverse/LIFO order when enter succeeds). Wildcard `SCOPE_TASK` requires explicit edges.
 
 ## Notification Services
 
@@ -67,11 +49,26 @@ Backrest supports multiple notification services for hook delivery:
 
 ### Background Command Hooks
 
-The `Background Command` hook type (`actionBackgroundCommand`) runs a single long-lived script across a concrete scope (`SCOPE_FLOW` or a `SCOPE_TASK_*` scope, omitting `edges`) on Unix platforms (Linux, macOS, FreeBSD). It is hidden from `BackrestUI.GetCapabilities` and rejected at runtime on Windows because readiness signaling uses inherited Unix pipe file descriptors.
+The `Background Command` hook type (`actionBackgroundCommand`) runs a long-lived process across a concrete scope (`SCOPE_FLOW` or a `SCOPE_TASK_*` scope, omitting `edges`). It is supported on Unix platforms (Linux, macOS, FreeBSD) only.
 
-- **Readiness via `BACKREST_READY_FD`**: Backrest creates an OS pipe, passes the write end as FD 3 to the child process, and sets `BACKREST_READY_FD=3`. Once your setup is ready (for example after mounting a disk or waiting for a local server port), write any byte to it (e.g. `echo >&"$BACKREST_READY_FD"`). Backrest blocks `EDGE_ENTER` up to `ready_timeout_seconds` (default 30s), fails immediately if the process exits or closes the FD before writing, and drains any extra bytes so multi-byte writes never trigger `SIGPIPE` or block on inherited grandchild FDs.
-- **Process-group shutdown**: On `EDGE_EXIT` (in LIFO order relative to other bracketed hooks), Backrest sends `SIGTERM` to the entire process group (`-pid`), waits up to `stop_timeout_seconds` (default 10s), and escalates to `SIGKILL` if the group does not exit in time. Exit code `0` or signal termination from `SIGTERM`/`SIGINT` (`143`/`130`) is treated as a clean stop; crashing unexpectedly before `EDGE_EXIT` reports an error.
-- **Live operation log**: Backrest keeps a single `OperationRunHook` in `STATUS_INPROGRESS` for the duration of the scope so stdout/stderr streams live into the Operation Tree until shutdown completes.
+- **Readiness via `$BACKREST_READY_FD`**: Backrest creates a pipe, passes its write end to the child process, and sets `BACKREST_READY_FD` to that file descriptor number. Once your setup is ready, write any byte to it (for example `echo ready >&"$BACKREST_READY_FD"`). Backrest waits up to `ready_timeout_seconds` (default 30s) before starting the scope, and fails if the process exits or closes the FD before signaling readiness.
+- **Process-group shutdown**: On `EDGE_EXIT`, Backrest sends `SIGTERM` to the hook's process group, waits up to `stop_timeout_seconds` (default 10s), and escalates to `SIGKILL` if it does not exit in time. Exit code `0` or termination by `SIGTERM`/`SIGINT` (`143`/`130`) counts as a clean stop; crashing before `EDGE_EXIT` reports an error.
+- **Live operation log**: stdout and stderr stream live into the hook's operation entry until shutdown completes.
+
+Minimal example:
+
+```bash
+#!/bin/sh
+trap 'echo "cleaning up"; exit 0' TERM INT
+
+# Run setup (e.g. start a tunnel or mount a volume), then signal readiness:
+echo ready >&"$BACKREST_READY_FD"
+
+# Stay alive until Backrest sends SIGTERM on scope exit:
+while :; do sleep 60 & wait $!; done
+```
+
+See the [command cookbook](../cookbooks/command-hook-examples) for fuller examples such as running an `rclone serve` proxy or mounting a disk.
 
 ### Docker Lifecycle Hooks
 
@@ -80,10 +77,8 @@ The `Docker Lifecycle` hook type (`actionDockerLifecycle`) manages Docker contai
 - **Modes**: `MODE_STOP_AND_RESTART`, `MODE_PAUSE_AND_UNPAUSE`, and `MODE_START_AND_STOP` (with optional `stop_timeout_seconds` for stop actions).
 - **Scopes**: Supported on `SCOPE_TASK_BACKUP`, `SCOPE_FLOW` (keeps containers stopped/paused across follow-up operations such as `IndexSnapshots` and `OneoffForget`), and `SCOPE_TASK_RESTORE`.
 - **Dynamic container targeting**: Leave the hook's target container list empty to automatically target all containers configured in the plan, or specify an explicit list of container names.
-- **Stateful restore (`only_restore_affected`)**: Tracks in memory which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left alone on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
-- **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself (including on `MODE_START_AND_STOP` exit).
-
-Legacy unpaired `actionDocker` hooks are no longer supported at runtime or in declarative external configs; config migration v8 pairs legacy `actionDocker` hooks into `actionDockerLifecycle` and drops unpaired hooks with a warning.
+- **Stateful restore (`only_restore_affected`)**: Tracks which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left alone on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
+- **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself.
 
 ::: warning Docker Socket Permissions
 Docker lifecycle hooks require read-write access to the Docker socket (mount `/var/run/docker.sock:/var/run/docker.sock` without `:ro`). Read-only discovery and backups work with `:ro`.
@@ -97,10 +92,10 @@ Enter the **plain ping URL** (for example, `https://hc-ping.com/<uuid>`) without
 
 - **Enter edge (`/start`)**: `EDGE_ENTER` — appends `/start` to signal that the scope is running.
 - **Success, warning & skipped edges (`/` — base ping URL)**: `EDGE_EXIT_SUCCESS`, `EDGE_EXIT_WARNING`, and `EDGE_EXIT_SKIPPED` — pings the configured base URL directly to mark the check **up**.
-- **Error edge (`/fail`)**: `EDGE_EXIT_ERROR` (and any unknown edge) — appends `/fail` to mark the check **down**.
+- **Error edge (`/fail`)**: `EDGE_EXIT_ERROR` — appends `/fail` to mark the check **down**.
 - **Exit edge (`/log`)**: `EDGE_EXIT` — appends `/log` to attach an informational log entry without changing the check's up/down status.
 
-Healthchecks always uses `TRIGGER_MODE_BRACKET` on a single concrete scope (such as `SCOPE_FLOW` or `SCOPE_TASK_BACKUP`), omitting `edges` so all lifecycle edges above are handled automatically. Warnings (`EDGE_EXIT_WARNING`) and skipped backups (`EDGE_EXIT_SKIPPED`) ping the base URL as up with the details in the POST body; only errors (`EDGE_EXIT_ERROR`) ping `/fail`.
+Healthchecks hooks always run in bracketed mode on a single concrete scope (such as `SCOPE_FLOW` or `SCOPE_TASK_BACKUP`), omitting `edges` so all lifecycle edges above are handled automatically. Warnings (`EDGE_EXIT_WARNING`) and skipped backups (`EDGE_EXIT_SKIPPED`) ping the base URL as up with the details in the POST body; only errors (`EDGE_EXIT_ERROR`) ping `/fail`.
 
 Backrest sends the formatted template summary as the HTTP POST body in plain text, which Healthchecks.io captures as the "ping payload". This is particularly useful for reading error messages or backup statistics directly from the Healthchecks.io dashboard.
 
@@ -143,7 +138,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | --------------- | ---------------------------- | --------------------------- | --------------------------------- |
 | `Scope`         | `v1.Hook_Scope`              | The triggering scope        | <code v-pre>{{ .ScopeName .Scope }}</code>           |
 | `Edge`          | `v1.Hook_Edge`               | The triggering edge         | <code v-pre>{{ .EdgeName .Edge }}</code>             |
-| `Event`         | `v1.Hook_Condition`          | Legacy condition equivalent, if any | <code v-pre>{{ .EventName .Event }}</code>   |
+| `Event`         | `v1.Hook_Condition`          | Condition equivalent, if any | <code v-pre>{{ .EventName .Event }}</code>   |
 | `Task`          | `string`                     | Task name                   | <code v-pre>{{ .Task }}</code>                     |
 | `Repo`          | `v1.Repo`                    | Repository information      | <code v-pre>{{ .Repo.Id }}</code>                  |
 | `Plan`          | `v1.Plan`                    | Plan information            | <code v-pre>{{ .Plan.Id }}</code>                  |
@@ -158,7 +153,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | Function           | Description                     | Example                             |
 | ------------------ | ------------------------------- | ----------------------------------- |
 | `.Summary`         | Generates default event summary | <code v-pre>{{ .Summary }}</code>                    |
-| `.EventLabel`      | Human-readable label for the current scope/edge (uses legacy `.EventName .Event` when mapped) | <code v-pre>{{ .EventLabel }}</code> |
+| `.EventLabel`      | Human-readable label for the current scope and edge | <code v-pre>{{ .EventLabel }}</code> |
 | `.ScopeName`       | Short name for a `v1.Hook_Scope` (`flow`, `task`, `backup`, `forget`, `prune`, `check`, `restore`) | <code v-pre>{{ .ScopeName .Scope }}</code> |
 | `.EdgeName`        | Short name for a `v1.Hook_Edge` (`enter`, `exit`, `success`, `warning`, `error`, `skipped`) | <code v-pre>{{ .EdgeName .Edge }}</code> |
 | `.IsErrorEdge`     | Returns `true` when the edge is `EDGE_EXIT_ERROR` | <code v-pre>{{ .IsErrorEdge .Edge }}</code> |

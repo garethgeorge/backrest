@@ -30,10 +30,6 @@ curl -X POST 'localhost:9898/v1.Backrest/Backup' --data '{"value": "ID_OF_NEXT_P
 
 `-m 1 || exit 0` tells curl to _not_ wait for a 200 response, instead quickly exit with status 0, which allows the next plan to start running immediately.
 
-### UI Capabilities
-
-The internal `BackrestUI.GetCapabilities` endpoint also returns `hookTypes` (`HookTypeDescriptor` entries advertising each hook action's `triggerMode`, `allowedScopes`, default repo/plan scopes, and `defaultEdges`).
-
 ### Operations API 
 
 The operations API can be used to fetch operation history e.g. 

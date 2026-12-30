@@ -14,10 +14,6 @@ When using command hooks with `EDGE_ENTER` (for example on `SCOPE_TASK_BACKUP`),
 | `ON_ERROR_FATAL`  | Treats non-zero exit as backup failure and triggers error notifications |
 | `ON_ERROR_IGNORE` | Continues backup operation regardless of script exit status             |
 
-::: info Legacy `conditions` Notation
-These examples use the unified `Scope` + `Edge` trigger model. Legacy `CONDITION_*` values remain accepted in declarative external configs (see [Hooks](../docs/hooks#triggers-scopes-edges)).
-:::
-
 ## Unix/MacOS Examples
 
 ### Health Monitoring
