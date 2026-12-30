@@ -472,7 +472,7 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	orch, cfgMgr, _ := newTestOrchestratorWithOpLog(t, cfg)
 
 	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
-	stack := newScopeStack(orch)
+	stack := newScopeStack(orch, context.Background())
 
 	// Update orchestrator config AFTER stack creation; Push snapshots live config.
 	newCfg := proto.Clone(cfg).(*v1.Config)

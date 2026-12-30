@@ -27,7 +27,7 @@ func shouldSkipTaskScope(o *Orchestrator, t tasks.Task) bool {
 }
 
 func (o *Orchestrator) runTaskWithScopeOnly(parentCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation, scope v1.Hook_Scope) error {
-	stack := newScopeStack(o)
+	stack := newScopeStack(o, parentCtx)
 	return o.runSingleOpWithScope(parentCtx, st, retryCount, originalOp, stack, scope, 0, 0, nil)
 }
 
@@ -68,7 +68,7 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, st *tasks.ScheduledTas
 		return err
 	}
 
-	stack := newScopeStack(o)
+	stack := newScopeStack(o, parentCtx)
 	flowFrame, err := stack.Push(flowCtx, scopeSpec{
 		Scope:        v1.Hook_SCOPE_FLOW,
 		TaskName:     st.Task.Name(),

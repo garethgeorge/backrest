@@ -192,7 +192,7 @@ func TestScopeStackPartialEnterLIFOUnwind(t *testing.T) {
 			}
 
 			orch, _ := newScopeTestOrch(t, repo, plan, reg)
-			stack := newScopeStack(orch)
+			stack := newScopeStack(orch, context.Background())
 			frame, err := stack.Push(context.Background(), scopeSpec{
 				Scope:        v1.Hook_SCOPE_TASK_BACKUP,
 				TaskName:     "backup",
@@ -260,7 +260,7 @@ func TestScopeFramePopIdempotentAndResilientUnwind(t *testing.T) {
 	}
 
 	orch, _ := newScopeTestOrch(t, repo, plan, reg)
-	stack := newScopeStack(orch)
+	stack := newScopeStack(orch, context.Background())
 	frame, err := stack.Push(context.Background(), scopeSpec{
 		Scope:        v1.Hook_SCOPE_TASK_BACKUP,
 		TaskName:     "backup",
@@ -345,7 +345,7 @@ func TestScopeStackDeadlineVsCancelExitEdges(t *testing.T) {
 			}
 
 			orch, _ := newScopeTestOrch(t, repo, plan, reg)
-			stack := newScopeStack(orch)
+			stack := newScopeStack(orch, context.Background())
 			frame, err := stack.Push(context.Background(), scopeSpec{
 				Scope:        v1.Hook_SCOPE_TASK_CHECK,
 				TaskName:     "check",
@@ -389,7 +389,7 @@ func TestScopeStackPushDeadlineAndTeardownReplacesCancelErr(t *testing.T) {
 			},
 		}
 		orch, _ := newScopeTestOrch(t, repo, plan, reg)
-		stack := newScopeStack(orch)
+		stack := newScopeStack(orch, context.Background())
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 
@@ -431,7 +431,7 @@ func TestScopeStackPushDeadlineAndTeardownReplacesCancelErr(t *testing.T) {
 			},
 		}
 		orch, _ := newScopeTestOrch(t, repo, plan, reg)
-		stack := newScopeStack(orch)
+		stack := newScopeStack(orch, context.Background())
 		frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_TASK_BACKUP, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
 		require.NoError(t, err)
 
@@ -479,7 +479,7 @@ func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
 			},
 		}
 		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
-		stack := newScopeStack(orch)
+		stack := newScopeStack(orch, context.Background())
 		frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
 		require.NoError(t, err)
 
@@ -518,7 +518,7 @@ func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
 				},
 			}
 			orch, opLog := newScopeTestOrch(t, repo, plan, reg)
-			stack := newScopeStack(orch)
+			stack := newScopeStack(orch, context.Background())
 			frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
 			if failOnEnter {
 				require.ErrorContains(t, err, "ready failed")
@@ -553,7 +553,7 @@ func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
 			},
 		}
 		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
-		stack := newScopeStack(orch)
+		stack := newScopeStack(orch, context.Background())
 		frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
 		require.NoError(t, err)
 
@@ -603,7 +603,7 @@ func TestScopeStackBracketHealthchecks(t *testing.T) {
 			mu.Lock()
 			paths = nil
 			mu.Unlock()
-			stack := newScopeStack(orch)
+			stack := newScopeStack(orch, context.Background())
 			frame, err := stack.Push(context.Background(), scopeSpec{
 				Scope:        v1.Hook_SCOPE_TASK_BACKUP,
 				TaskName:     "backup",
@@ -619,4 +619,194 @@ func TestScopeStackBracketHealthchecks(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestScopeStackExitContextReattachesRootCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cancelled popCtx with live rootCtx runs exit hooks without deadline", func(t *testing.T) {
+		t.Parallel()
+		var pairedErr error
+		var pairedHasDeadline bool
+		var statelessErr error
+		var statelessHasDeadline bool
+
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterDual(reg, &recordingDualHandler{
+			name: "cmd",
+			onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
+				return "x", nil
+			},
+			onExit: func(ctx context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+				pairedErr = ctx.Err()
+				_, pairedHasDeadline = ctx.Deadline()
+				return nil
+			},
+			onExec: func(ctx context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+				if ev.Edge == v1.Hook_EDGE_EXIT {
+					statelessErr = ctx.Err()
+					_, statelessHasDeadline = ctx.Deadline()
+				}
+				return nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "paired"}},
+			},
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "stateless"}},
+			},
+		}
+		orch, _ := newScopeTestOrch(t, repo, plan, reg)
+		rootCtx, rootCancel := context.WithCancel(context.Background())
+		defer rootCancel()
+		stack := newScopeStack(orch, rootCtx)
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+			TaskName:     "backup",
+			RepoID:       repo.Id,
+			FallbackRepo: repo,
+			PlanID:       plan.Id,
+		})
+		require.NoError(t, err)
+
+		popCtx, popCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		popCancel()
+		require.NoError(t, frame.Pop(popCtx, tasks.ScopeResult{Status: tasks.ScopeStatusCancelled, Err: context.Canceled}))
+		assert.NoError(t, pairedErr)
+		assert.False(t, pairedHasDeadline)
+		assert.NoError(t, statelessErr)
+		assert.False(t, statelessHasDeadline)
+	})
+
+	t.Run("rootCtx cancelled mid-exit cancels paired hook with cause and skips stateless hooks", func(t *testing.T) {
+		t.Parallel()
+		causeErr := errors.New("daemon shutdown")
+		enteredExit := make(chan struct{})
+		var observedCause error
+		var statelessRan bool
+
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterDual(reg, &recordingDualHandler{
+			name: "cmd",
+			onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
+				return "x", nil
+			},
+			onExit: func(ctx context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+				close(enteredExit)
+				<-ctx.Done()
+				observedCause = context.Cause(ctx)
+				return ctx.Err()
+			},
+			onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+				if ev.Edge == v1.Hook_EDGE_EXIT {
+					statelessRan = true
+				}
+				return nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "paired"}},
+			},
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "stateless"}},
+			},
+		}
+		orch, _ := newScopeTestOrch(t, repo, plan, reg)
+		rootCtx, rootCancel := context.WithCancelCause(context.Background())
+		stack := newScopeStack(orch, rootCtx)
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+			TaskName:     "backup",
+			RepoID:       repo.Id,
+			FallbackRepo: repo,
+			PlanID:       plan.Id,
+		})
+		require.NoError(t, err)
+
+		popDone := make(chan error, 1)
+		go func() {
+			popDone <- frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess})
+		}()
+
+		select {
+		case <-enteredExit:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for paired Exit to start")
+		}
+		rootCancel(causeErr)
+
+		select {
+		case <-popDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Pop to finish after rootCtx cancellation")
+		}
+		assert.ErrorIs(t, observedCause, causeErr)
+		assert.False(t, statelessRan)
+	})
+
+	t.Run("rootCtx already cancelled before Pop still calls paired Exit with canceled ctx and skips stateless hooks", func(t *testing.T) {
+		t.Parallel()
+		var pairedCalled bool
+		var pairedCtxErr error
+		var statelessRan bool
+
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterDual(reg, &recordingDualHandler{
+			name: "cmd",
+			onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
+				return "x", nil
+			},
+			onExit: func(ctx context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+				pairedCalled = true
+				pairedCtxErr = ctx.Err()
+				return nil
+			},
+			onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+				if ev.Edge == v1.Hook_EDGE_EXIT {
+					statelessRan = true
+				}
+				return nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "paired"}},
+			},
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "stateless"}},
+			},
+		}
+		orch, _ := newScopeTestOrch(t, repo, plan, reg)
+		rootCtx, rootCancel := context.WithCancel(context.Background())
+		stack := newScopeStack(orch, rootCtx)
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+			TaskName:     "backup",
+			RepoID:       repo.Id,
+			FallbackRepo: repo,
+			PlanID:       plan.Id,
+		})
+		require.NoError(t, err)
+
+		rootCancel()
+		require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+		assert.True(t, pairedCalled)
+		assert.ErrorIs(t, pairedCtxErr, context.Canceled)
+		assert.False(t, statelessRan)
+	})
 }

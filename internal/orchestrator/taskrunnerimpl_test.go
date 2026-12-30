@@ -392,7 +392,7 @@ func TestExecuteHooksCancellation(t *testing.T) {
 				parentCtx, parentCancel := context.WithCancel(context.Background())
 				defer parentCancel()
 
-				stack := newScopeStack(orch)
+				stack := newScopeStack(orch, context.Background())
 				done := make(chan error, 1)
 				go func() {
 					_, err := stack.Push(parentCtx, scopeSpec{
@@ -474,7 +474,7 @@ func TestExecuteHooksCancellation(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 
-				stack := newScopeStack(orch)
+				stack := newScopeStack(orch, context.Background())
 				frame, err := stack.Push(ctx, scopeSpec{
 					Scope:        tc.scope,
 					TaskName:     "task",
@@ -554,7 +554,7 @@ func TestExecuteHooksCancellation(t *testing.T) {
 					return nil
 				})
 
-				stack := newScopeStack(orch)
+				stack := newScopeStack(orch, context.Background())
 				done := make(chan error, 1)
 				go func() {
 					_, err := stack.Push(context.Background(), scopeSpec{
@@ -617,7 +617,7 @@ func TestExecuteHooksCancellation(t *testing.T) {
 		t.Parallel()
 		repo1 := makeTestRepo(t, "repo1")
 		bare := &Orchestrator{}
-		stack := newScopeStack(bare)
+		stack := newScopeStack(bare, context.Background())
 		frame, err := stack.Push(context.Background(), scopeSpec{
 			Scope:        v1.Hook_SCOPE_TASK_CHECK,
 			TaskName:     "check",

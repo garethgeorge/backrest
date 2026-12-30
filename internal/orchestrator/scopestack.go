@@ -18,8 +18,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const defaultScopedExitTimeout = 2 * time.Minute
-
 type scopeSpec struct {
 	Scope        v1.Hook_Scope
 	TaskName     string
@@ -45,7 +43,6 @@ type exitEntry struct {
 	hook               *v1.Hook
 	scope              v1.Hook_Scope
 	exitFn             types.ExitFunc
-	timeout            time.Duration
 	liveOp             *v1.Operation
 	liveLogWriter      io.WriteCloser
 	liveRegisteredOpID int64
@@ -56,13 +53,44 @@ type exitEntry struct {
 
 // ScopeStack tracks nested SCOPE_FLOW / SCOPE_TASK* frames for one execution.
 type ScopeStack struct {
-	orch   *Orchestrator
-	frames []*ScopeFrame
+	orch    *Orchestrator
+	rootCtx context.Context
+	frames  []*ScopeFrame
 }
 
-func newScopeStack(orch *Orchestrator) *ScopeStack {
+func newScopeStack(orch *Orchestrator, rootCtx context.Context) *ScopeStack {
+	if rootCtx == nil {
+		rootCtx = context.Background()
+	}
 	return &ScopeStack{
-		orch: orch,
+		orch:    orch,
+		rootCtx: rootCtx,
+	}
+}
+
+// exitContext detaches cancellation and deadlines from baseCtx (so a
+// cancelled flow/task can still run its exit hooks to completion) while
+// reattaching cancellation to the stack's rootCtx (so orchestrator/daemon
+// shutdown still cancels exit hooks).
+func (s *ScopeStack) exitContext(baseCtx context.Context) (context.Context, context.CancelFunc) {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	detached := context.WithoutCancel(baseCtx)
+	if s == nil || s.rootCtx == nil {
+		return detached, func() {}
+	}
+	ctx, cancel := context.WithCancelCause(detached)
+	if s.rootCtx.Err() != nil {
+		cancel(context.Cause(s.rootCtx))
+		return ctx, func() {}
+	}
+	stop := context.AfterFunc(s.rootCtx, func() {
+		cancel(context.Cause(s.rootCtx))
+	})
+	return ctx, func() {
+		stop()
+		cancel(nil)
 	}
 }
 
@@ -283,11 +311,10 @@ func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error
 				if err == nil {
 					if exitFn != nil {
 						frame.exitStack = append(frame.exitStack, exitEntry{
-							title:   b.title,
-							hook:    b.hook,
-							scope:   matchedScope,
-							exitFn:  exitFn,
-							timeout: scopedExitTimeout(b.hook, frame.plan),
+							title:  b.title,
+							hook:   b.hook,
+							scope:  matchedScope,
+							exitFn: exitFn,
 						})
 					}
 					continue
@@ -477,11 +504,10 @@ func (f *ScopeFrame) runLiveScopedEnter(ctx context.Context, b hookBinding, matc
 			return exitEntry{}, false, nil
 		}
 		return exitEntry{
-			title:   b.title,
-			hook:    b.hook,
-			scope:   matchedScope,
-			exitFn:  exitFn,
-			timeout: scopedExitTimeout(b.hook, f.plan),
+			title:  b.title,
+			hook:   b.hook,
+			scope:  matchedScope,
+			exitFn: exitFn,
 		}, true, nil
 	}
 
@@ -535,7 +561,6 @@ func (f *ScopeFrame) runLiveScopedEnter(ctx context.Context, b hookBinding, matc
 		hook:               b.hook,
 		scope:              matchedScope,
 		exitFn:             exitFn,
-		timeout:            scopedExitTimeout(b.hook, f.plan),
 		liveOp:             op,
 		liveLogWriter:      logWriter,
 		liveRegisteredOpID: registeredOpID,
@@ -546,14 +571,11 @@ func (f *ScopeFrame) runLiveScopedEnter(ctx context.Context, b hookBinding, matc
 }
 
 func (f *ScopeFrame) runExitStack(ctx context.Context, merged *tasks.ScopeResult) error {
-	baseCtx := ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
+	unwindCtx, cancel := f.stack.exitContext(ctx)
+	defer cancel()
 	var multiErr error
 	for i := len(f.exitStack) - 1; i >= 0; i-- {
 		entry := f.exitStack[i]
-		unwindCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), entry.timeout)
 		var err error
 		if entry.liveOp != nil && f.stack.orch != nil {
 			logCtx := contextWithOpLogWriter(unwindCtx, entry.liveLogWriter)
@@ -577,7 +599,6 @@ func (f *ScopeFrame) runExitStack(ctx context.Context, merged *tasks.ScopeResult
 				return entry.exitFn(hCtx, ev)
 			})
 		}
-		cancel()
 		if err != nil && hook.IsHaltingError(err) {
 			multiErr = multierr.Append(multiErr, wrapHookControlError(entry.title, err, false))
 		}
@@ -587,21 +608,16 @@ func (f *ScopeFrame) runExitStack(ctx context.Context, merged *tasks.ScopeResult
 }
 
 func (f *ScopeFrame) runStatelessExitHooks(ctx context.Context, merged *tasks.ScopeResult, candidateEdges []v1.Hook_Edge) error {
-	baseCtx := ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	runCtx := baseCtx
-	var cancel context.CancelFunc
-	if baseCtx.Err() != nil {
-		runCtx, cancel = context.WithTimeout(context.WithoutCancel(baseCtx), 30*time.Second)
-		defer cancel()
-	}
+	runCtx, cancel := f.stack.exitContext(ctx)
+	defer cancel()
 
 	chain := spec.ScopeChain(f.scope)
 	var multiErr error
 	dispatch := func(isPlan bool) {
 		for _, b := range f.hooks {
+			if runCtx.Err() != nil {
+				return
+			}
 			if b.isPlanHook != isPlan || b.stateless == nil {
 				continue
 			}
@@ -715,33 +731,4 @@ func firstMatchingTrigger(b hookBinding, chain []v1.Hook_Scope, candidateEdges [
 		}
 	}
 	return v1.Hook_SCOPE_UNSPECIFIED, v1.Hook_EDGE_UNSPECIFIED
-}
-
-func clampExitTimeout(stopSec int32, count int) time.Duration {
-	if stopSec <= 0 {
-		stopSec = 10
-	}
-	if count < 1 {
-		count = 1
-	}
-	timeout := time.Duration(stopSec)*time.Duration(count)*time.Second + 30*time.Second
-	if timeout < defaultScopedExitTimeout {
-		return defaultScopedExitTimeout
-	}
-	return timeout
-}
-
-func scopedExitTimeout(h *v1.Hook, plan *v1.Plan) time.Duration {
-	if bg := h.GetActionBackgroundCommand(); bg != nil {
-		return clampExitTimeout(bg.StopTimeoutSeconds, 1)
-	}
-	d := h.GetActionDockerLifecycle()
-	if d == nil {
-		return defaultScopedExitTimeout
-	}
-	count := len(d.Containers)
-	if count == 0 && plan != nil {
-		count = len(plan.GetDocker().GetContainers())
-	}
-	return clampExitTimeout(d.StopTimeoutSeconds, count)
 }
