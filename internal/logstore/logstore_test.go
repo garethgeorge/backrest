@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ncruces/go-sqlite3/vfs"
 )
 
 func TestReadWrite(t *testing.T) {
@@ -460,4 +464,42 @@ func TestConcurrentWriterAndCloseEdgeCases(t *testing.T) {
 	wg.Go(func() { _ = fr.Close() })
 	_, _ = io.ReadAll(fr)
 	wg.Wait()
+}
+
+func TestLogStorePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "tasklogs")
+	ls, err := NewLogStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	w, err := ls.Create("perm-log", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	wantModes := map[string]os.FileMode{
+		dir:                              0o700,
+		ls.inprogressDir:                 0o700,
+		filepath.Join(dir, "logs.sqlite"): 0o600,
+	}
+	if vfs.SupportsSharedMemory {
+		wantModes[filepath.Join(dir, "logs.sqlite-wal")] = 0o600
+		wantModes[filepath.Join(dir, "logs.sqlite-shm")] = 0o600
+	}
+	for p, want := range wantModes {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, err=%v, want %o", p, info, err, want)
+		}
+	}
+	entries := getInprogressEntries(t, ls)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 inprogress file, got %d", len(entries))
+	}
+	if info, err := entries[0].Info(); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("inprogress log mode = %v, err=%v, want 600", info, err)
+	}
 }

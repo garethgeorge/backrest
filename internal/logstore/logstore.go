@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/hashicorp/go-multierror"
 	_ "github.com/ncruces/go-sqlite3/driver"
 	"go.uber.org/zap"
@@ -42,7 +43,7 @@ type LogStore struct {
 }
 
 func NewLogStore(dir string) (*LogStore, error) {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create dir: %v", err)
 	}
 
@@ -64,12 +65,13 @@ func NewLogStore(dir string) (*LogStore, error) {
 		_ = dbpool.Close()
 		return nil, fmt.Errorf("init log store: %v", err)
 	}
+	kvstore.ChmodSqliteFiles(dbpath)
 
 	return ls, nil
 }
 
 func (ls *LogStore) init() error {
-	if err := os.MkdirAll(ls.inprogressDir, 0755); err != nil {
+	if err := os.MkdirAll(ls.inprogressDir, 0700); err != nil {
 		return fmt.Errorf("create inprogress dir: %v", err)
 	}
 
@@ -158,7 +160,7 @@ func (ls *LogStore) Create(id string, parentOpID int64, ttl time.Duration) (io.W
 	}
 	fname := hex.EncodeToString(randBytes) + ".log"
 	fpath := filepath.Join(ls.inprogressDir, fname)
-	f, err := os.Create(fpath)
+	f, err := os.OpenFile(fpath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %v", err)
 	}
