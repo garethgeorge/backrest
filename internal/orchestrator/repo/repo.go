@@ -477,7 +477,7 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []st
 	}
 
 	for _, f := range plan.GetBackupFlags() {
-		args, err := shlex.Split(f)
+		args, err := splitFlags(f)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse backup flag %q for plan %q: %w", f, plan.Id, err)
 		}
@@ -772,7 +772,7 @@ func escapeGlob(s string) string {
 func parseRepoFlags(rawFlags []string, repoID string) ([]string, error) {
 	var parsedFlags []string
 	for _, f := range rawFlags {
-		args, err := shlex.Split(f)
+		args, err := splitFlags(f)
 		if err != nil {
 			return nil, fmt.Errorf("parse flag %q for repo %q: %w", f, repoID, err)
 		}
