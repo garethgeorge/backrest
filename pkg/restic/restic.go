@@ -558,9 +558,9 @@ func (r *Repo) ListRecursive(ctx context.Context, snapshot string, path string, 
 		args = append(args, path)
 	}
 	cmd := r.commandWithContext(ctx, args, opts...)
-	errorCollector := errorMessageCollector{}
+	errorCollector := ErrorMessageCollector{}
 	pr, pw := io.Pipe()
-	r.handleOutput(cmd, withStdOutTo(pw), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdOutTo(pw), withStdErrTo(&errorCollector), withLogWriterFromContext(ctx))
 
 	type parsed struct {
 		entries []*LsEntry
@@ -613,7 +613,7 @@ func (r *Repo) ListRecursive(ctx context.Context, snapshot string, path string, 
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
 	errorCollector := ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"unlock"}, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdErrTo(&errorCollector), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
@@ -637,7 +637,7 @@ func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string,
 
 	errorCollector := ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, args, opts...)
-	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
+	r.handleOutput(cmd, withStdErrTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
 	}
