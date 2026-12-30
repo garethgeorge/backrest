@@ -42,6 +42,7 @@ import { Tooltip } from "../ui/tooltip";
 import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
+import { HookAutocompleteInput } from "./HookAutocompleteInput";
 import { SecretRefHint } from "./SecretRefHint";
 import * as m from "../../paraglide/messages";
 
@@ -332,6 +333,7 @@ export const HooksFormList = ({
           key={index}
           index={index}
           hook={hook}
+          allHooks={hooks || []}
           onRemove={() => removeHook(index)}
           onChange={(updated) => updateHook(index, updated)}
         />
@@ -391,11 +393,13 @@ export const HooksFormList = ({
 const HookItem = ({
   index,
   hook,
+  allHooks,
   onRemove,
   onChange,
 }: {
   index: number;
   hook: HookFields;
+  allHooks: HookFields[];
   onRemove: () => void;
   onChange: (h: HookFields) => void;
 }) => {
@@ -444,7 +448,7 @@ const HookItem = ({
           </HookConditionsTooltip>
         </Field>
 
-        <HookBuilder hook={hook} onChange={onChange} />
+        <HookBuilder hook={hook} allHooks={allHooks} onChange={onChange} />
       </Card.Body>
     </Card.Root>
   );
@@ -457,9 +461,11 @@ const hookTypes: {
   oneofKey: string;
   component: ({
     hook,
+    allHooks,
     onChange,
   }: {
     hook: HookFields;
+    allHooks: HookFields[];
     onChange: (h: HookFields) => void;
   }) => React.ReactNode;
 }[] = [
@@ -506,7 +512,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionShoutrrr",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateShoutrrr = (field: string, val: string) => {
         onChange({
           ...hook,
@@ -516,11 +522,13 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_service_url()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_service_url({ service: "Shoutrrr" })}
               value={hook.actionShoutrrr?.shoutrrrUrl || ""}
-              onChange={(e) => updateShoutrrr("shoutrrrUrl", e.target.value)}
-              size="sm"
+              onChange={(val) => updateShoutrrr("shoutrrrUrl", val)}
+              action="actionShoutrrr"
+              field="shoutrrrUrl"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionShoutrrr?.shoutrrrUrl} />
           </Field>
@@ -547,7 +555,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionDiscord",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateDiscord = (field: string, val: string) => {
         onChange({
           ...hook,
@@ -557,11 +565,13 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_webhook_url()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_webhook_url({ service: "Discord" })}
               value={hook.actionDiscord?.webhookUrl || ""}
-              onChange={(e) => updateDiscord("webhookUrl", e.target.value)}
-              size="sm"
+              onChange={(val) => updateDiscord("webhookUrl", val)}
+              action="actionDiscord"
+              field="webhookUrl"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionDiscord?.webhookUrl} />
           </Field>
@@ -592,7 +602,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionGotify",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateGotify = (field: string, val: any) => {
         onChange({
           ...hook,
@@ -602,19 +612,23 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_base_url()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_service_base_url({ service: "Gotify" })}
               value={hook.actionGotify?.baseUrl || ""}
-              onChange={(e) => updateGotify("baseUrl", e.target.value)}
-              size="sm"
+              onChange={(val) => updateGotify("baseUrl", val)}
+              action="actionGotify"
+              field="baseUrl"
+              allHooks={allHooks}
             />
           </Field>
           <Field label={m.hooks_field_token()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_service_token({ service: "Gotify" })}
               value={hook.actionGotify?.token || ""}
-              onChange={(e) => updateGotify("token", e.target.value)}
-              size="sm"
+              onChange={(val) => updateGotify("token", val)}
+              action="actionGotify"
+              field="token"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionGotify?.token} />
           </Field>
@@ -668,7 +682,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionSlack",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateSlack = (field: string, val: string) => {
         onChange({
           ...hook,
@@ -678,11 +692,13 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_webhook_url()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_service_url({ service: "Slack" })}
               value={hook.actionSlack?.webhookUrl || ""}
-              onChange={(e) => updateSlack("webhookUrl", e.target.value)}
-              size="sm"
+              onChange={(val) => updateSlack("webhookUrl", val)}
+              action="actionSlack"
+              field="webhookUrl"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionSlack?.webhookUrl} />
           </Field>
@@ -709,7 +725,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionHealthchecks",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateHealthchecks = (field: string, val: string) => {
         onChange({
           ...hook,
@@ -719,11 +735,13 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_ping_url()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_ping_url({ service: "Ping" })}
               value={hook.actionHealthchecks?.webhookUrl || ""}
-              onChange={(e) => updateHealthchecks("webhookUrl", e.target.value)}
-              size="sm"
+              onChange={(val) => updateHealthchecks("webhookUrl", val)}
+              action="actionHealthchecks"
+              field="webhookUrl"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionHealthchecks?.webhookUrl} />
           </Field>
@@ -751,7 +769,7 @@ const hookTypes: {
       conditions: [],
     },
     oneofKey: "actionTelegram",
-    component: ({ hook, onChange }) => {
+    component: ({ hook, allHooks, onChange }) => {
       const updateTelegram = (field: string, val: string) => {
         onChange({
           ...hook,
@@ -761,20 +779,24 @@ const hookTypes: {
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_bot_token()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_service_token({ service: "Bot" })}
               value={hook.actionTelegram?.botToken || ""}
-              onChange={(e) => updateTelegram("botToken", e.target.value)}
-              size="sm"
+              onChange={(val) => updateTelegram("botToken", val)}
+              action="actionTelegram"
+              field="botToken"
+              allHooks={allHooks}
             />
             <SecretRefHint value={hook.actionTelegram?.botToken} />
           </Field>
           <Field label={m.hooks_field_chat_id()}>
-            <Input
+            <HookAutocompleteInput
               placeholder={m.hooks_form_list_chat_id()}
               value={hook.actionTelegram?.chatId || ""}
-              onChange={(e) => updateTelegram("chatId", e.target.value)}
-              size="sm"
+              onChange={(val) => updateTelegram("chatId", val)}
+              action="actionTelegram"
+              field="chatId"
+              allHooks={allHooks}
             />
           </Field>
           <Field label={m.hooks_field_text_template()}>
@@ -821,9 +843,11 @@ const findHookTypeName = (field: HookFields): string => {
 
 const HookBuilder = ({
   hook,
+  allHooks,
   onChange,
 }: {
   hook: HookFields;
+  allHooks: HookFields[];
   onChange: (h: HookFields) => void;
 }) => {
   if (!hook) {
@@ -832,7 +856,7 @@ const HookBuilder = ({
 
   for (const hookType of hookTypes) {
     if (hook[hookType.oneofKey as keyof HookFields] != null) {
-      return hookType.component({ hook, onChange });
+      return hookType.component({ hook, allHooks, onChange });
     }
   }
 
