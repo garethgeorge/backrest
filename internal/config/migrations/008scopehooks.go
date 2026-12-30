@@ -1,10 +1,7 @@
 package migrations
 
 import (
-	"slices"
-
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
 )
 
@@ -13,126 +10,31 @@ var migration008ScopeHooks = func(cfg *v1.Config) error {
 		if repo == nil {
 			continue
 		}
-		repo.Hooks = migrateHookSlice(repo.Hooks)
+		repo.Hooks = migrateHooks(repo.Hooks, false)
 	}
 	for _, plan := range cfg.GetPlans() {
 		if plan == nil {
 			continue
 		}
-		plan.Hooks = migrateHookSlice(plan.Hooks)
+		plan.Hooks = migrateHooks(plan.Hooks, true)
 	}
 	return nil
 }
 
-func migrateHookSlice(hooks []*v1.Hook) []*v1.Hook {
+func migrateHooks(hooks []*v1.Hook, collapseDockerPresets bool) []*v1.Hook {
 	if len(hooks) == 0 {
 		return hooks
 	}
-
-	// First pass: collapse strictly matched Docker STOP+START / PAUSE+UNPAUSE pairs
-	// into a single action_docker_lifecycle hook on SCOPE_TASK_BACKUP at the start hook's index.
-	consumed := make([]bool, len(hooks))
-	replacements := make(map[int]*v1.Hook)
-
-	tryMatchPartner := func(i int, startDocker *v1.Hook_Docker, startHook *v1.Hook, startOrdered, startSorted []string, endAction v1.Hook_Docker_Action, mode v1.Hook_DockerLifecycle_Mode, j int) bool {
-		if consumed[j] || j == i || hooks[j] == nil {
-			return false
-		}
-		if _, alreadyReplaced := replacements[j]; alreadyReplaced {
-			return false
-		}
-		endHook := hooks[j]
-		endDocker := endHook.GetActionDocker()
-		if endDocker == nil || endDocker.Action != endAction {
-			return false
-		}
-		if !isSingleLegacyCondition(endHook, v1.Hook_CONDITION_SNAPSHOT_END) {
-			return false
-		}
-		// Do not silently drop an explicit non-default OnError on the end hook.
-		if endHook.OnError != v1.Hook_ON_ERROR_IGNORE && endHook.OnError != startHook.OnError {
-			return false
-		}
-		if (len(startDocker.Containers) == 0) != (len(endDocker.Containers) == 0) {
-			return false
-		}
-		_, endSorted, endValid := normalizeContainersOrdered(endDocker.Containers)
-		if !endValid || !slices.Equal(startSorted, endSorted) {
-			return false
-		}
-
-		// Preserve start hook container order (stop in order, restart in reverse).
-		replacements[i] = &v1.Hook{
-			OnError: startHook.OnError,
-			Triggers: []*v1.Hook_ScopeTrigger{
-				{Scope: v1.Hook_SCOPE_TASK_BACKUP},
-			},
-			Action: &v1.Hook_ActionDockerLifecycle{
-				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
-					Mode:                mode,
-					Containers:          slices.Clone(startOrdered),
-					StopTimeoutSeconds:  startDocker.StopTimeoutSeconds,
-					OnlyRestoreAffected: endDocker.OnlyRestoreAffected,
-				},
-			},
-		}
-		consumed[j] = true
-		return true
-	}
-
-	for i, h := range hooks {
-		if consumed[i] || h == nil {
-			continue
-		}
-		startDocker := h.GetActionDocker()
-		if startDocker == nil {
-			continue
-		}
-		var endAction v1.Hook_Docker_Action
-		var mode v1.Hook_DockerLifecycle_Mode
-		switch startDocker.Action {
-		case v1.Hook_Docker_ACTION_STOP:
-			endAction = v1.Hook_Docker_ACTION_START
-			mode = v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART
-		case v1.Hook_Docker_ACTION_PAUSE:
-			endAction = v1.Hook_Docker_ACTION_UNPAUSE
-			mode = v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE
-		default:
-			continue
-		}
-		if !isSingleLegacyCondition(h, v1.Hook_CONDITION_SNAPSHOT_START) {
-			continue
-		}
-		startOrdered, startSorted, startValid := normalizeContainersOrdered(startDocker.Containers)
-		if !startValid {
-			continue
-		}
-
-		matched := false
-		for j := i + 1; j < len(hooks); j++ {
-			if tryMatchPartner(i, startDocker, h, startOrdered, startSorted, endAction, mode, j) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			for j := 0; j < i; j++ {
-				if tryMatchPartner(i, startDocker, h, startOrdered, startSorted, endAction, mode, j) {
-					break
-				}
-			}
-		}
-	}
-
 	out := make([]*v1.Hook, 0, len(hooks))
-	for i, h := range hooks {
-		if consumed[i] {
-			continue
+	for i := 0; i < len(hooks); i++ {
+		if collapseDockerPresets && i+1 < len(hooks) {
+			if merged := matchDockerPlanPresetPair(hooks[i], hooks[i+1]); merged != nil {
+				out = append(out, merged)
+				i++
+				continue
+			}
 		}
-		if repl, ok := replacements[i]; ok {
-			out = append(out, repl)
-			continue
-		}
+		h := hooks[i]
 		if h != nil && len(h.Triggers) == 0 && len(h.Conditions) > 0 {
 			h.Triggers = spec.ConditionsToTriggers(h.Conditions)
 			h.Conditions = nil
@@ -142,39 +44,46 @@ func migrateHookSlice(hooks []*v1.Hook) []*v1.Hook {
 	return out
 }
 
-func isSingleLegacyCondition(h *v1.Hook, want v1.Hook_Condition) bool {
-	if h == nil || len(h.Triggers) > 0 {
-		return false
+// matchDockerPlanPresetPair collapses only the exact adjacent pair shape emitted
+// by the legacy DockerPlanControls preset (buildDockerLifecycleHookPair).
+func matchDockerPlanPresetPair(start, end *v1.Hook) *v1.Hook {
+	if start == nil || end == nil || len(start.Triggers) > 0 || len(end.Triggers) > 0 {
+		return nil
 	}
-	var found v1.Hook_Condition
-	count := 0
-	for _, c := range h.Conditions {
-		if c == v1.Hook_CONDITION_UNKNOWN {
-			continue
-		}
-		found = c
-		count++
+	if !isExactCondition(start.Conditions, v1.Hook_CONDITION_SNAPSHOT_START) ||
+		!isExactCondition(end.Conditions, v1.Hook_CONDITION_SNAPSHOT_END) ||
+		end.OnError != v1.Hook_ON_ERROR_IGNORE {
+		return nil
 	}
-	return count == 1 && found == want
+	sd := start.GetActionDocker()
+	ed := end.GetActionDocker()
+	if sd == nil || ed == nil || len(sd.Containers) > 0 || len(ed.Containers) > 0 || !ed.OnlyRestoreAffected {
+		return nil
+	}
+
+	var mode v1.Hook_DockerLifecycle_Mode
+	switch {
+	case sd.Action == v1.Hook_Docker_ACTION_STOP && ed.Action == v1.Hook_Docker_ACTION_START:
+		mode = v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART
+	case sd.Action == v1.Hook_Docker_ACTION_PAUSE && ed.Action == v1.Hook_Docker_ACTION_UNPAUSE:
+		mode = v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE
+	default:
+		return nil
+	}
+
+	return &v1.Hook{
+		OnError:  start.OnError,
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+		Action: &v1.Hook_ActionDockerLifecycle{
+			ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+				Mode:                mode,
+				StopTimeoutSeconds:  sd.StopTimeoutSeconds,
+				OnlyRestoreAffected: true,
+			},
+		},
+	}
 }
 
-func normalizeContainersOrdered(raw []string) (ordered []string, sorted []string, ok bool) {
-	if len(raw) == 0 {
-		return nil, nil, true
-	}
-	seen := make(map[string]struct{}, len(raw))
-	ordered = make([]string, 0, len(raw))
-	for _, entry := range raw {
-		name := validationutil.NormalizeContainerName(entry)
-		if name == "" {
-			return nil, nil, false
-		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			ordered = append(ordered, name)
-		}
-	}
-	sorted = slices.Clone(ordered)
-	slices.Sort(sorted)
-	return ordered, sorted, true
+func isExactCondition(conds []v1.Hook_Condition, want v1.Hook_Condition) bool {
+	return len(conds) == 1 && conds[0] == want
 }

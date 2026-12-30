@@ -42,8 +42,8 @@ The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, 
 ### Config Migration (v8) & Multihost Sync
 
 On startup, config migration v8 updates mutable `config.json` files:
-- Strictly matched legacy `actionDocker` `ACTION_STOP`+`ACTION_START` and `ACTION_PAUSE`+`ACTION_UNPAUSE` pairs (`CONDITION_SNAPSHOT_START` + `CONDITION_SNAPSHOT_END`, matching normalized container sets, compatible `on_error`) are collapsed into a single `actionDockerLifecycle` hook on `SCOPE_TASK_BACKUP`.
-- All remaining legacy `conditions` hooks are converted to equivalent `triggers`.
+- Converts legacy `conditions` to equivalent `triggers` across all hooks.
+- Collapses adjacent legacy `DockerPlanControls` preset pairs (`ACTION_STOP`+`ACTION_START` and `ACTION_PAUSE`+`ACTION_UNPAUSE` targeting plan containers with `onlyRestoreAffected: true`, `CONDITION_SNAPSHOT_START` followed by `CONDITION_SNAPSHOT_END` with `ON_ERROR_IGNORE`) into a single `actionDockerLifecycle` hook on `SCOPE_TASK_BACKUP`.
 
 Declarative `--external-config` files are not migrated in place, so legacy `conditions` remain supported indefinitely there.
 
