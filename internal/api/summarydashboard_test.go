@@ -178,6 +178,10 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 		if s.ProtectedBytes != 4200 {
 			t.Errorf("expected ProtectedBytes=4200, got %d", s.ProtectedBytes)
 		}
+		if s.BackupsSuccessLast_30Days != 0 || s.BytesScannedLast_30Days != 0 || s.BytesAddedLast_30Days != 0 {
+			t.Errorf("expected dry-run excluded from 30d totals, got success=%d scanned=%d added=%d",
+				s.BackupsSuccessLast_30Days, s.BytesScannedLast_30Days, s.BytesAddedLast_30Days)
+		}
 		if len(s.RecentBackups.FlowId) != 2 || s.RecentBackups.FlowId[0] != 1 || s.RecentBackups.FlowId[1] != 3 {
 			t.Errorf("expected RecentBackups flow IDs [1, 3], got %v", s.RecentBackups.FlowId)
 		}
@@ -439,7 +443,7 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 
 	runTask := func(task tasks.Task) {
 		t.Helper()
-		st, err := sut.orch.CreateUnscheduledTask(task, tasks.TaskPriorityDefault, now)
+		st, err := sut.orch.CreateUnscheduledTask(task, now)
 		if err != nil {
 			t.Fatalf("CreateUnscheduledTask(%s) error = %v", task.Name(), err)
 		}
@@ -527,7 +531,7 @@ func TestIndexDeduplicationForgetGCAndDashboardIntegration(t *testing.T) {
 	}
 
 	// 5. GetSummaryDashboard reflects all 4 backups across 30 days and flags day -2 as overdue.
-	dashResp, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	dashResp, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1226,7 +1230,7 @@ func TestGetSummaryDashboardExternalStatsForgottenAndUnmatchedIntegration(t *tes
 		}},
 	})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1373,7 +1377,7 @@ func TestGetSummaryDashboardSharedRepoPostGCPlanIsolation(t *testing.T) {
 		}},
 	})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1408,5 +1412,152 @@ func TestGetSummaryDashboardSharedRepoPostGCPlanIsolation(t *testing.T) {
 	if repo.ProtectedBytes != 4200 || repo.TotalSnapshots != 1 {
 		t.Errorf("shared-repo: expected ProtectedBytes=4200 TotalSnapshots=1, got %d/%d",
 			repo.ProtectedBytes, repo.TotalSnapshots)
+	}
+}
+
+func TestGetSummaryDashboard_MultiplePendingReposIsolated(t *testing.T) {
+	t.Parallel()
+
+	activeGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "dash-pending-test",
+		Repos: []*v1.Repo{
+			{Id: "pending-a", Uri: filepath.Join(t.TempDir(), "pending-a"), Guid: "", Password: "pw", Flags: []string{"--no-cache"}},
+			{Id: "pending-b", Uri: filepath.Join(t.TempDir(), "pending-b"), Guid: "", Password: "pw", Flags: []string{"--no-cache"}},
+			{Id: "active-r", Uri: filepath.Join(t.TempDir(), "active-r"), Guid: activeGUID, Password: "pw", Flags: []string{"--no-cache"}},
+		},
+		Plans: []*v1.Plan{
+			{Id: "plan-pending-a", Repo: "pending-a", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+			{Id: "plan-pending-b", Repo: "pending-b", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+			{Id: "plan-active", Repo: "active-r", Paths: []string{t.TempDir()}, Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}},
+		},
+	}))
+
+	now := time.Now()
+	addOp := func(op *v1.Operation) {
+		t.Helper()
+		if err := sut.oplog.Add(op); err != nil {
+			t.Fatalf("oplog.Add: %v", err)
+		}
+	}
+
+	// Seed empty-GUID OperationInitialize ops for both pending repos.
+	for _, repoID := range []string{"pending-a", "pending-b"} {
+		addOp(&v1.Operation{
+			InstanceId:      "dash-pending-test",
+			RepoId:          repoID,
+			RepoGuid:        "",
+			PlanId:          tasks.PlanForSystemTasks,
+			Status:          v1.OperationStatus_STATUS_ERROR,
+			UnixTimeStartMs: now.Add(-10 * time.Minute).UnixMilli(),
+			UnixTimeEndMs:   now.Add(-10 * time.Minute).UnixMilli(),
+			Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+		})
+	}
+
+	// Seed real backup + stats operations on active-r.
+	snapID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	addOp(&v1.Operation{
+		InstanceId:      "dash-pending-test",
+		RepoId:          "active-r",
+		RepoGuid:        activeGUID,
+		PlanId:          "plan-active",
+		FlowId:          1,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-time.Hour).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-time.Hour + time.Minute).UnixMilli(),
+		SnapshotId:      snapID,
+		Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{
+			LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{
+				Summary: &v1.BackupProgressSummary{SnapshotId: snapID, TotalBytesProcessed: 8192, DataAdded: 1024},
+			}},
+		}},
+	})
+	addOp(&v1.Operation{
+		InstanceId:      "dash-pending-test",
+		RepoId:          "active-r",
+		RepoGuid:        activeGUID,
+		PlanId:          tasks.PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.Add(-30 * time.Minute).UnixMilli(),
+		UnixTimeEndMs:   now.Add(-30 * time.Minute).UnixMilli(),
+		Op: &v1.Operation_OperationStats{OperationStats: &v1.OperationStats{
+			Stats: &v1.RepoStats{TotalSize: 8192, SnapshotCount: 1},
+		}},
+	})
+
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	if err != nil {
+		t.Fatalf("GetSummaryDashboard() error = %v", err)
+	}
+	if len(resp.Msg.RepoSummaries) != 3 {
+		t.Fatalf("expected 3 repo summaries, got %d", len(resp.Msg.RepoSummaries))
+	}
+
+	byID := make(map[string]*v1.SummaryDashboardResponse_Summary, len(resp.Msg.RepoSummaries))
+	for _, s := range resp.Msg.RepoSummaries {
+		byID[s.Id] = s
+	}
+	for _, pendingID := range []string{"pending-a", "pending-b"} {
+		s := byID[pendingID]
+		if s == nil {
+			t.Fatalf("missing summary for %q", pendingID)
+		}
+		if s.ProtectedBytes != 0 || s.TotalSnapshots != 0 || s.BackupsSuccessLast_30Days != 0 || s.BackupsFailed_30Days != 0 {
+			t.Errorf("%s: expected zeroed summary, got %+v", pendingID, s)
+		}
+	}
+	active := byID["active-r"]
+	if active == nil {
+		t.Fatal("missing summary for active-r")
+	}
+	if active.ProtectedBytes != 8192 || active.BackupsSuccessLast_30Days != 1 {
+		t.Errorf("active-r: expected ProtectedBytes=8192 BackupsSuccess=1, got %+v", active)
+	}
+}
+
+func TestSummaryAccMidnightDSTAndNextBackupMin(t *testing.T) {
+	t.Parallel()
+	for _, z := range []struct {
+		tz   string
+		y, d int
+		m    time.Month
+	}{
+		{"Africa/Cairo", 2026, 28, time.April},
+		{"America/Havana", 2026, 12, time.March},
+	} {
+		loc, err := time.LoadLocation(z.tz)
+		if err != nil {
+			t.Skipf("timezone %s unavailable: %v", z.tz, err)
+		}
+		now := time.Date(z.y, z.m, z.d, 15, 0, 0, 0, loc)
+		cutoffDay := calendarDay(now).AddDate(0, 0, -(summaryHistoryDays - 1))
+		acc := newSummaryAcc(localStartOfDay(cutoffDay, loc))
+		acc.reachedCutoff = true
+		for d := cutoffDay; !d.After(calendarDay(now)); d = d.AddDate(0, 0, 1) {
+			noon := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, loc)
+			acc.observeBackup(&v1.Operation{FlowId: noon.Unix(), Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: noon.UnixMilli(), UnixTimeEndMs: noon.Add(time.Minute).UnixMilli()}, &v1.OperationBackup{LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 100, DataAdded: 10}}}})
+		}
+		acc.resolve(nil)
+		s := acc.finalize("plan-dst", now, 30*time.Hour)
+		if len(s.HistoryLast_30Days) != summaryHistoryDays {
+			t.Fatalf("%s: got %d buckets, want %d", z.tz, len(s.HistoryLast_30Days), summaryHistoryDays)
+		}
+		seen := make(map[int64]bool, summaryHistoryDays)
+		for i, b := range s.HistoryLast_30Days {
+			if seen[b.TimestampMs] || b.Overdue || len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+				t.Fatalf("%s day %d: ts=%d overdue=%v counts=%+v", z.tz, i, b.TimestampMs, b.Overdue, b.StatusCounts)
+			}
+			seen[b.TimestampMs] = true
+		}
+	}
+	now := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
+	acc := newSummaryAcc(calendarDay(now).AddDate(0, 0, -(summaryHistoryDays - 1)))
+	earlier, later := now.Add(time.Hour).UnixMilli(), now.Add(3*time.Hour).UnixMilli()
+	acc.observeBackup(&v1.Operation{Status: v1.OperationStatus_STATUS_PENDING, UnixTimeStartMs: earlier}, &v1.OperationBackup{})
+	acc.observeBackup(&v1.Operation{Status: v1.OperationStatus_STATUS_PENDING, UnixTimeStartMs: later}, &v1.OperationBackup{})
+	if got := acc.finalize("plan", now, 0).NextBackupTimeMs; got != earlier {
+		t.Fatalf("NextBackupTimeMs=%d, want %d", got, earlier)
 	}
 }

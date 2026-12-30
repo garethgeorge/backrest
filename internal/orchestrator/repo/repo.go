@@ -76,10 +76,34 @@ func ValidateRepoPassword(repoConfig *v1.Repo) error {
 		return fmt.Errorf("expand secrets for repo %q: %w", repoConfig.GetId(), err)
 	}
 
-	if EngineFromProto(expanded) == EngineRustic {
-		return validateRusticRepoPassword(expanded)
+	return validateRepoPasswordFields(expanded)
+}
+
+// ValidateRepoPasswordSyntax checks that repoConfig structurally specifies a
+// repository password source for its engine without requiring secret references
+// (${VAR}, ${file:...}) to be resolvable yet. If secrets expand cleanly, the
+// expanded values are validated (rejecting empty resolved secrets); otherwise
+// secret expression syntax is verified and the unexpanded fields are checked.
+func ValidateRepoPasswordSyntax(repoConfig *v1.Repo) error {
+	if repoConfig == nil {
+		return errors.New("repo is required")
 	}
-	return validateResticRepoPassword(expanded)
+
+	if expanded, err := config.ExpandSecrets(repoConfig); err == nil {
+		return validateRepoPasswordFields(expanded)
+	}
+
+	if err := config.ValidateSecretExpressions(&v1.Config{Repos: []*v1.Repo{repoConfig}}, false); err != nil {
+		return fmt.Errorf("invalid secret syntax for repo %q: %w", repoConfig.GetId(), err)
+	}
+	return validateRepoPasswordFields(repoConfig)
+}
+
+func validateRepoPasswordFields(repoConfig *v1.Repo) error {
+	if EngineFromProto(repoConfig) == EngineRustic {
+		return validateRusticRepoPassword(repoConfig)
+	}
+	return validateResticRepoPassword(repoConfig)
 }
 
 func resolveCredentialEnv(repoConfig *v1.Repo, envKeys []string, inlineKey string) map[string]string {

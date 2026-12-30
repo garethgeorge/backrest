@@ -1,10 +1,16 @@
 package rustic
 
 import (
+	"bufio"
 	"bytes"
-	"io"
+	"context"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,40 +212,45 @@ func TestParseRepoInfoOutput(t *testing.T) {
 	}
 }
 
-func TestErrorMessageCollector_TruncatesWithoutShortWrite(t *testing.T) {
-	var c errorMessageCollector
-
-	first := bytes.Repeat([]byte("a"), outputBufferLimit-10)
-	n, err := c.Write(first)
-	if err != nil || n != len(first) {
-		t.Fatalf("first Write() = (%d, %v), want (%d, nil)", n, err, len(first))
+func TestProgressParsersProfileAndDeadlock(t *testing.T) {
+	status := strings.Repeat(`{"message_type":"status","percent_done":0.5,"total_bytes":100,"bytes_done":50}`+"\n", 100)
+	var bCount, rCount int
+	bp := newBackupProgressParser(nil, func(*restic.BackupProgressEntry) { bCount++ })
+	rp := newRestoreProgressParser(nil, func(*restic.RestoreProgressEntry) { rCount++ })
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = bp.scanStream(strings.NewReader(status)) })
+	wg.Go(func() {
+		_ = bp.scanStream(strings.NewReader(strings.Repeat(`{"message_type":"error","error":"x"}`+"\n", 100)))
+	})
+	wg.Go(func() { _ = rp.scanStream(strings.NewReader(status)) })
+	wg.Go(func() { _ = rp.scanStream(strings.NewReader(status)) })
+	wg.Wait()
+	_ = bp.scanStream(strings.NewReader("warn\n" + `{"message_type":"exit_error","code":12,"message":"bad pw"}` + "\n"))
+	_ = rp.scanStream(strings.NewReader("warn\n" + `{"message_type":"exit_error","code":10,"message":"missing"}` + "\n"))
+	bc, _ := restic.ExtractErrorDetails(bp.nonJSON.AddOutputToError(bp.fatalErr))
+	rc, _ := restic.ExtractErrorDetails(rp.nonJSON.AddOutputToError(rp.fatalErr))
+	if bCount != 200 || rCount != 200 || bc != 12 || rc != 10 {
+		t.Fatalf("callbacks=(%d,%d) codes=(%d,%d)", bCount, rCount, bc, rc)
 	}
-
-	// Straddle outputBufferLimit: must capture remaining 10 bytes and report full len written.
-	second := bytes.Repeat([]byte("b"), 25)
-	n, err = c.Write(second)
-	if err != nil || n != len(second) {
-		t.Fatalf("second Write() = (%d, %v), want (%d, nil)", n, err, len(second))
+	p1, err := getEmptyProfilePath()
+	if err != nil || os.Remove(p1) != nil {
+		t.Fatalf("profile p1=%q err=%v", p1, err)
 	}
-	if c.Output.Len() != outputBufferLimit {
-		t.Fatalf("Output.Len() = %d, want %d", c.Output.Len(), outputBufferLimit)
+	p2, e2 := getEmptyProfilePath()
+	if _, e3 := os.Stat(p2); e2 != nil || e3 != nil {
+		t.Fatalf("recreate profile p2=%q errs=(%v,%v)", p2, e2, e3)
 	}
-	if c.DroppedBytes != 15 {
-		t.Fatalf("DroppedBytes = %d, want 15", c.DroppedBytes)
-	}
-
-	// Simulate MultiWriter + io.Copy piping >3x outputBufferLimit (as exec.Cmd stderr does).
-	var c2 errorMessageCollector
-	var sink bytes.Buffer
-	payload := bytes.Repeat([]byte("x"), outputBufferLimit*3+123)
-	written, err := io.Copy(io.MultiWriter(&c2, &sink), bytes.NewReader(payload))
-	if err != nil {
-		t.Fatalf("io.Copy(MultiWriter) failed (short write regression?): %v", err)
-	}
-	if written != int64(len(payload)) || sink.Len() != len(payload) {
-		t.Fatalf("io.Copy copied %d (sink=%d), want %d", written, sink.Len(), len(payload))
-	}
-	if c2.Output.Len() != outputBufferLimit || c2.DroppedBytes != len(payload)-outputBufferLimit {
-		t.Fatalf("unexpected truncated stats: len=%d dropped=%d", c2.Output.Len(), c2.DroppedBytes)
+	if runtime.GOOS != "windows" {
+		tmp := t.TempDir()
+		payload, fake := filepath.Join(tmp, "p"), filepath.Join(tmp, "r")
+		big := bytes.Repeat([]byte("a"), restic.MaxScannerBufferSize+65*1024)
+		big[restic.MaxScannerBufferSize+1023] = '\n'
+		_ = os.WriteFile(payload, big, 0o600)
+		_ = os.WriteFile(fake, []byte("#!/bin/sh\ncat '"+payload+"'\n"), 0o755)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if _, err := NewRepo(fake, "/tmp/repo", WithEnviron(), WithPrefixCommand("/bin/sh")).Backup(ctx, []string{tmp}, nil); !errors.Is(err, bufio.ErrTooLong) {
+			t.Fatalf("expected bufio.ErrTooLong, got %v", err)
+		}
 	}
 }

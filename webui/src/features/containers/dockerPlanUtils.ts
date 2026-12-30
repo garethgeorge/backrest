@@ -2,7 +2,7 @@ import {
   DockerMount_AccessMode,
   type DockerContainer,
   type DockerMount,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import type { HookFields } from "../../components/common/HooksFormList";
 
 export interface DockerContainerTargetJson {
@@ -301,6 +301,18 @@ export const setAutoSyncInTarget = (
     return { ...target, autoSyncMounts: enabled };
   }
 
+  const directDestinations = new Set(
+    container.mounts
+      .filter((mt) => mt.accessMode === DockerMount_AccessMode.ACCESS_DIRECT)
+      .map((mt) => mt.destination),
+  );
+  const preservedIncludes = (target.mountDestinations ?? []).filter(
+    (dest) => !directDestinations.has(dest),
+  );
+  const preservedExcludes = (target.excludedMountDestinations ?? []).filter(
+    (dest) => !directDestinations.has(dest),
+  );
+
   const currentlySelected = new Set(
     container.mounts
       .filter((mt) => isMountSelected(target, mt))
@@ -308,25 +320,25 @@ export const setAutoSyncInTarget = (
   );
 
   if (enabled) {
-    const mountDestinations: string[] = [];
-    const excludedMountDestinations: string[] = [];
+    const mountDestinations = new Set(preservedIncludes);
+    const excludedMountDestinations = new Set(preservedExcludes);
     for (const mt of container.mounts) {
       if (mt.accessMode !== DockerMount_AccessMode.ACCESS_DIRECT) {
         continue;
       }
       const isSelected = currentlySelected.has(mt.destination);
       if (mt.recommended && !isSelected) {
-        excludedMountDestinations.push(mt.destination);
+        excludedMountDestinations.add(mt.destination);
       } else if (!mt.recommended && isSelected) {
-        mountDestinations.push(mt.destination);
+        mountDestinations.add(mt.destination);
       }
     }
     return recomputeTargetDirectPaths(
       {
         ...target,
         autoSyncMounts: true,
-        mountDestinations: mountDestinations.sort(),
-        excludedMountDestinations: excludedMountDestinations.sort(),
+        mountDestinations: Array.from(mountDestinations).sort(),
+        excludedMountDestinations: Array.from(excludedMountDestinations).sort(),
       },
       container,
     );
@@ -336,8 +348,10 @@ export const setAutoSyncInTarget = (
     {
       ...target,
       autoSyncMounts: false,
-      mountDestinations: Array.from(currentlySelected).sort(),
-      excludedMountDestinations: [],
+      mountDestinations: Array.from(
+        new Set([...preservedIncludes, ...currentlySelected]),
+      ).sort(),
+      excludedMountDestinations: Array.from(new Set(preservedExcludes)).sort(),
     },
     container,
   );

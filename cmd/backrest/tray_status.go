@@ -43,8 +43,12 @@ func newTrayStatus() *trayStatus {
 // subscribes for changes and requests an initial refresh.
 func (t *trayStatus) attach(log *oplog.OpLog) {
 	t.log.Store(log)
-	sub := oplog.Subscription(func(_ []*v1.Operation, _ oplog.OperationEvent) { t.poke() })
-	log.Subscribe(oplog.Query{}, &sub)
+	sub := log.Subscribe()
+	go func() {
+		for range sub.Events() {
+			t.poke()
+		}
+	}()
 	t.poke()
 }
 

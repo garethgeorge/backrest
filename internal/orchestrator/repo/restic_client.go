@@ -175,20 +175,27 @@ func (c *resticClient) Check(ctx context.Context, output io.Writer, opts ...Opti
 	return c.repo.Check(ctx, output, resticOpts...)
 }
 
+func resticRestoreSpec(snapshotID, snapshotPath string) (string, string) {
+	normalized := strings.TrimRight(strings.ReplaceAll(snapshotPath, "\\", "/"), "/")
+	if normalized == "" {
+		return snapshotID, ""
+	}
+	spec := snapshotID
+	if dir := path.Dir(normalized); dir != "" {
+		spec += ":" + dir
+	}
+	if base := path.Base(normalized); base != "" {
+		return spec, "/" + escapeGlob(base)
+	}
+	return spec, ""
+}
+
 func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, progressCallback func(*restic.RestoreProgressEntry), opts ...Option) (*restic.RestoreProgressEntry, error) {
 	o := ResolveOptions(opts...)
 	resticOpts := []restic.GenericOption{restic.WithFlags("--target", target)}
-	snapshotSpec := snapshotID
-	if o.SnapshotPath != "" {
-		normalizedPath := strings.ReplaceAll(o.SnapshotPath, "\\", "/")
-		dir := path.Dir(normalizedPath)
-		base := path.Base(normalizedPath)
-		if dir != "" {
-			snapshotSpec = snapshotSpec + ":" + dir
-		}
-		if base != "" {
-			resticOpts = append(resticOpts, restic.WithFlags("--include", "/"+escapeGlob(base)))
-		}
+	snapshotSpec, include := resticRestoreSpec(snapshotID, o.SnapshotPath)
+	if include != "" {
+		resticOpts = append(resticOpts, restic.WithFlags("--include", include))
 	}
 	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Restore(ctx, snapshotSpec, progressCallback, resticOpts...)
@@ -196,7 +203,11 @@ func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, p
 
 func (c *resticClient) Dump(ctx context.Context, snapshotID, filePath string, output io.Writer, opts ...Option) error {
 	o := ResolveOptions(opts...)
-	return c.repo.Dump(ctx, snapshotID, filePath, output, passthroughGenericOpts(o)...)
+	// Always pass --no-lock so cancelled downloads cannot leave orphaned
+	// repository locks and downloads work during repository maintenance.
+	resticOpts := []restic.GenericOption{restic.WithFlags("--no-lock")}
+	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
+	return c.repo.Dump(ctx, snapshotID, filePath, output, resticOpts...)
 }
 
 func (c *resticClient) Stats(ctx context.Context, opts ...Option) (*restic.RepoStats, error) {

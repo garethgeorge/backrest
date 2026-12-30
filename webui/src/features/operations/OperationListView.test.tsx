@@ -229,4 +229,16 @@ describe("OperationListView", () => {
 
     stream.end();
   });
+
+  it("renders orphaned operationRunHook rows inline while nesting attached hooks", () => {
+    const hook = (id: bigint, parentOp: bigint, displayMessage: string) =>
+      create(OperationSchema, { id, status: OperationStatus.STATUS_SUCCESS, displayMessage, op: { case: "operationRunHook", value: { parentOp } } });
+    const { container } = renderWithProviders(
+      <OperationListView useOperations={[makeBackupOp(10n, 10n, "snap-parent"), hook(11n, 10n, "attached hook"), hook(12n, 999n, "orphaned hook")]} />,
+      { config },
+    );
+    expect(screen.getByText("orphaned hook")).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-testid="operation-row"][data-op-type="Run Hook"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="operation-row"][data-op-type="Backup"]')).toHaveLength(1);
+  });
 });

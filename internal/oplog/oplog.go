@@ -2,10 +2,10 @@ package oplog
 
 import (
 	"errors"
-	"slices"
 	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/eventemitter"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -24,54 +24,35 @@ var (
 	ErrNoResults     = errors.New("no results found")
 )
 
-type Subscription = func(ops []*v1.Operation, event OperationEvent)
-
-type subAndQuery struct {
-	f *Subscription
-	q Query
+// OpEvent is emitted to subscribers when operations are added, updated, or
+// deleted in the OpLog.
+type OpEvent struct {
+	Ops   []*v1.Operation
+	Event OperationEvent
 }
 
-type OpLog struct {
-	store OpStore
+// OpSubscription receives OpEvents buffered in FIFO order.
+type OpSubscription = eventemitter.BufferedSubscription[OpEvent]
 
-	subscribersMu sync.Mutex
-	subscribers   []subAndQuery
+type OpLog struct {
+	store   OpStore
+	writeMu sync.Mutex
+	events  eventemitter.BufferedEventEmitter[OpEvent]
 }
 
 func NewOpLog(store OpStore) (*OpLog, error) {
-	o := &OpLog{
-		store: store,
-	}
-
-	return o, nil
-}
-
-func (o *OpLog) curSubscribers() []subAndQuery {
-	o.subscribersMu.Lock()
-	defer o.subscribersMu.Unlock()
-	return slices.Clone(o.subscribers)
+	return &OpLog{store: store}, nil
 }
 
 func (o *OpLog) notify(ops []*v1.Operation, event OperationEvent) {
-	subs := o.curSubscribers()
-	if len(subs) == 0 {
+	if len(ops) == 0 || !o.events.HasSubscribers() {
 		return
 	}
 	cloned := make([]*v1.Operation, len(ops))
 	for i, op := range ops {
 		cloned[i] = proto.Clone(op).(*v1.Operation)
 	}
-	for _, sub := range subs {
-		notifyOps := make([]*v1.Operation, 0, len(cloned))
-		for _, op := range cloned {
-			if sub.q.Match(op) {
-				notifyOps = append(notifyOps, op)
-			}
-		}
-		if len(notifyOps) > 0 {
-			(*sub.f)(notifyOps, event)
-		}
-	}
+	o.events.Emit(OpEvent{Ops: cloned, Event: event})
 }
 
 func (o *OpLog) Query(q Query, f func(*v1.Operation) error) error {
@@ -100,22 +81,20 @@ func (o *OpLog) FindOneMetadata(q Query) (OpMetadata, error) {
 	return found, nil
 }
 
-func (o *OpLog) Subscribe(q Query, f *Subscription) {
-	o.subscribersMu.Lock()
-	defer o.subscribersMu.Unlock()
-	o.subscribers = append(o.subscribers, subAndQuery{f: f, q: q})
+// Subscribe returns an unbounded FIFO subscription for operation events.
+func (o *OpLog) Subscribe() *OpSubscription {
+	return o.events.Subscribe()
 }
 
-func (o *OpLog) Unsubscribe(f *Subscription) error {
-	o.subscribersMu.Lock()
-	defer o.subscribersMu.Unlock()
-	for i, sub := range o.subscribers {
-		if sub.f == f {
-			o.subscribers = append(o.subscribers[:i], o.subscribers[i+1:]...)
-			return nil
-		}
-	}
-	return errors.New("subscription not found")
+// SubscribeWithLimit returns a FIFO subscription that evicts and closes itself
+// if its unread buffer reaches maxLen (0 = unbounded).
+func (o *OpLog) SubscribeWithLimit(maxLen int) *OpSubscription {
+	return o.events.SubscribeWithLimit(maxLen)
+}
+
+// Unsubscribe removes sub and closes its Ready() channel.
+func (o *OpLog) Unsubscribe(sub *OpSubscription) {
+	o.events.Unsubscribe(sub)
 }
 
 func (o *OpLog) Get(opID int64) (*v1.Operation, error) {
@@ -128,6 +107,10 @@ func (o *OpLog) Add(ops ...*v1.Operation) error {
 			return errors.New("operation already has an ID or Modno, OpLog.Add is expected to set the ID/Modno")
 		}
 	}
+
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	if err := o.store.Add(ops...); err != nil {
 		return err
 	}
@@ -143,6 +126,9 @@ func (o *OpLog) Update(ops ...*v1.Operation) error {
 		}
 	}
 
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	if err := o.store.Update(ops...); err != nil {
 		return err
 	}
@@ -152,6 +138,9 @@ func (o *OpLog) Update(ops ...*v1.Operation) error {
 }
 
 func (o *OpLog) Set(ops ...*v1.Operation) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	isNew := make([]bool, len(ops))
 	for i, op := range ops {
 		isNew[i] = op.Id == 0
@@ -159,17 +148,27 @@ func (o *OpLog) Set(ops ...*v1.Operation) error {
 	if err := o.store.Set(ops...); err != nil {
 		return err
 	}
+	var added, updated []*v1.Operation
 	for i, op := range ops {
 		if isNew[i] {
-			o.notify([]*v1.Operation{op}, OPERATION_ADDED)
+			added = append(added, op)
 		} else {
-			o.notify([]*v1.Operation{op}, OPERATION_UPDATED)
+			updated = append(updated, op)
 		}
+	}
+	if len(added) > 0 {
+		o.notify(added, OPERATION_ADDED)
+	}
+	if len(updated) > 0 {
+		o.notify(updated, OPERATION_UPDATED)
 	}
 	return nil
 }
 
 func (o *OpLog) Delete(opID ...int64) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	removedOps, err := o.store.Delete(opID...)
 	if err != nil {
 		return err
@@ -180,7 +179,25 @@ func (o *OpLog) Delete(opID ...int64) error {
 }
 
 func (o *OpLog) Transform(q Query, f func(*v1.Operation) (*v1.Operation, error)) error {
-	return o.store.Transform(q, f)
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
+	var updated []*v1.Operation
+	if err := o.store.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
+		newOp, err := f(op)
+		if err != nil || newOp == nil {
+			return newOp, err
+		}
+		updated = append(updated, newOp)
+		return newOp, nil
+	}); err != nil {
+		return err
+	}
+
+	if len(updated) > 0 {
+		o.notify(updated, OPERATION_UPDATED)
+	}
+	return nil
 }
 
 type OpStore interface {

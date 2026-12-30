@@ -66,6 +66,19 @@ const primaryOpRank = (op: Operation): number => {
   }
 };
 
+const statusPrecedence = (status: OperationStatus): number => {
+  switch (status) {
+    case OperationStatus.STATUS_INPROGRESS:
+      return 3;
+    case OperationStatus.STATUS_ERROR:
+      return 2;
+    case OperationStatus.STATUS_WARNING:
+      return 1;
+    default:
+      return 0;
+  }
+};
+
 export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
   const sortedOps = [...ops].sort((a, b) => Number(a.id - b.id));
   const firstOp = [...sortedOps].sort((a, b) => {
@@ -233,11 +246,7 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       if (info.status === OperationStatus.STATUS_SUCCESS) {
         info.status = OperationStatus.STATUS_WARNING;
       }
-    } else if (
-      op.status === OperationStatus.STATUS_INPROGRESS ||
-      op.status === OperationStatus.STATUS_ERROR ||
-      op.status === OperationStatus.STATUS_WARNING
-    ) {
+    } else if (statusPrecedence(op.status) > statusPrecedence(info.status)) {
       info.status = op.status;
     }
   }

@@ -2,9 +2,15 @@
 
 package main
 
-import "flag"
+import (
+	"context"
+	"flag"
+	"os"
+)
 
 func main() {
 	flag.Parse()
-	runApp()
+	if err := runApp(context.Background()); err != nil {
+		os.Exit(1)
+	}
 }

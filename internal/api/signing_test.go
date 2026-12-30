@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -26,5 +29,20 @@ func TestDownloadToken(t *testing.T) {
 
 func TestVerifyInvalidToken(t *testing.T) {
 	_, err := verifyDownloadToken("invalid.token.here")
+	assert.Error(t, err)
+}
+
+func TestVerifyDownloadTokenRejectsUnexpectedAlg(t *testing.T) {
+	raw, err := json.Marshal(DownloadTokenPayload{OpID: 1, Type: "snapshot", FilePath: "/a"})
+	assert.NoError(t, err)
+
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.RegisteredClaims{
+		Subject:   string(raw),
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	})
+	signed, err := tok.SignedString(secret)
+	assert.NoError(t, err)
+
+	_, err = verifyDownloadToken(signed)
 	assert.Error(t, err)
 }

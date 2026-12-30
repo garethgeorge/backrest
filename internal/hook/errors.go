@@ -42,3 +42,7 @@ type HookErrorRetry struct {
 func (e HookErrorRetry) Error() string {
 	return fmt.Sprintf("retry: %v", e.Err.Error())
 }
+
+func (e HookErrorRetry) Unwrap() error {
+	return e.Err
+}

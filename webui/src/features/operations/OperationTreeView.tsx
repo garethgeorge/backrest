@@ -18,7 +18,6 @@ import {
   TreeViewBranchControl,
   TreeViewBranchText,
   TreeViewItemText,
-  TreeViewBranchContent,
   TreeViewBranchTrigger,
 } from "../../components/ui/tree-view";
 import {
@@ -42,7 +41,6 @@ import {
 } from "../../lib/formatting";
 import { FiAlertCircle } from "react-icons/fi";
 import {
-  LuFileQuestion,
   LuInfo,
   LuFolder,
   LuFile,
@@ -372,7 +370,7 @@ const DisplayOperationTree = React.memo(
       const leafGroupFn = (op: FlowDisplayInfo) => op.flowID.toString(16);
       const leafFn = (groupKey: string, ops: FlowDisplayInfo[]) => {
         const b = ops[0];
-        let icon: React.ReactNode | null = <LuFileQuestion />;
+        let icon: React.ReactNode;
         if (
           b.status === OperationStatus.STATUS_ERROR ||
           b.status === OperationStatus.STATUS_WARNING
@@ -554,34 +552,32 @@ const DisplayOperationTree = React.memo(
     const [expandedValue, setExpandedValue] = useState<string[]>(
       initialExpanded,
     );
-    // When operations change, merge the fresh initial expansion into the
-    // current expanded keys (mirrors the previous effect's union behavior),
-    // adjusting state during render so the tree shows the right expansion
-    // without an extra commit.
+    const [seenAutoExpanded, setSeenAutoExpanded] = useState<Set<string>>(
+      () => new Set(initialExpanded),
+    );
+    // When operations change, only auto-expand newly seen initial branches so
+    // branches explicitly collapsed by the user stay collapsed across updates.
     const [prevOperations, setPrevOperations] = useState(operations);
     const [prevIsPlanView, setPrevIsPlanView] = useState(isPlanView);
     if (prevOperations !== operations || prevIsPlanView !== isPlanView) {
       setPrevOperations(operations);
       setPrevIsPlanView(isPlanView);
-      setExpandedValue((prev) =>
-        Array.from(new Set([...prev, ...initialExpanded])),
+      const newlyExpanded = initialExpanded.filter(
+        (id) => !seenAutoExpanded.has(id),
       );
+      if (newlyExpanded.length > 0) {
+        setSeenAutoExpanded((prev) => new Set([...prev, ...newlyExpanded]));
+        setExpandedValue((prev) =>
+          Array.from(new Set([...prev, ...newlyExpanded])),
+        );
+      }
     }
     const [selectedValue, setSelectedValue] = useState<string[]>([]);
 
     const renderNode = useCallback(
       ({ node, nodeState }: { node: OpTreeNode; nodeState: any }) =>
         nodeState.isBranch ? (
-          <TreeViewBranchControl
-            cursor="pointer"
-            onClick={() => {
-              setExpandedValue((prev) =>
-                prev.includes(node.id)
-                  ? prev.filter((id) => id !== node.id)
-                  : [...prev, node.id],
-              );
-            }}
-          >
+          <TreeViewBranchControl cursor="pointer">
             <Box
               transform={nodeState.expanded ? "rotate(90deg)" : undefined}
               transition="transform 0.2s"
@@ -605,7 +601,6 @@ const DisplayOperationTree = React.memo(
               </Box>
             </TreeViewBranchTrigger>
             <TreeViewBranchText>{node.label}</TreeViewBranchText>
-            <TreeViewBranchContent />
           </TreeViewBranchControl>
         ) : (
           <TreeViewItem data-testid="tree-node">
@@ -647,15 +642,17 @@ const DisplayOperationTree = React.memo(
       <TreeViewRoot
         collection={collection}
         expandedValue={expandedValue}
+        onExpandedChange={(details) => setExpandedValue(details.expandedValue)}
         selectedValue={selectedValue}
         onSelectionChange={(details: any) => {
           const values = details?.selectedValue ?? [];
           setSelectedValue(values);
-          setExpandedValue((prev) => Array.from(new Set([...prev, ...values])));
 
           if (!details.selectedNodes || details.selectedNodes.length === 0)
             return;
-          onSelect && onSelect(details.selectedNodes[0].backup);
+          if (details.selectedNodes[0].backup) {
+            onSelect && onSelect(details.selectedNodes[0].backup);
+          }
         }}
       >
         <TreeViewTree>

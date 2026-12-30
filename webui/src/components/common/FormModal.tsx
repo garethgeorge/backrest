@@ -65,6 +65,16 @@ export const FormModal: React.FC<FormModalProps> = ({
       open={isOpen}
       onOpenChange={(e: { open: boolean }) => closable && !e.open && onClose()}
       closeOnInteractOutside={closable && closeOnInteractOutside}
+      onInteractOutside={(e) => {
+        const target = e.detail.target;
+        const el =
+          target instanceof Element
+            ? target
+            : (target as Node | null)?.parentElement;
+        if (el?.closest('[data-scope="toast"]')) {
+          e.preventDefault();
+        }
+      }}
       closeOnEscape={closable}
       size={rootSize}
       scrollBehavior="inside"

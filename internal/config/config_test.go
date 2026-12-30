@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -164,5 +167,43 @@ func TestConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJsonFileStorePermissionsAndBackups(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath, manualBak := filepath.Join(dir, "config[1].json"), filepath.Join(dir, "config[1].json.bak.0-keep")
+	_ = os.WriteFile(cfgPath, []byte(`{"instance":"seed"}`), 0o644)
+	_ = os.WriteFile(manualBak, []byte(`manual`), 0o600)
+	store := &JsonFileStore{Path: cfgPath}
+	for i := 1; i <= configKeepVersions+3; i++ {
+		cfg := NewDefaultConfig()
+		cfg.Modno = int32(i)
+		if err := store.Update(cfg); err != nil {
+			t.Fatalf("Update %d: %v", i, err)
+		}
+	}
+	if _, err := os.Stat(manualBak); err != nil {
+		t.Fatalf("manual backup removed: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, bakCount := filepath.Base(cfgPath)+".bak.", 0
+	for _, e := range entries {
+		isBak := strings.HasPrefix(e.Name(), prefix) && isBackupTimestamp(strings.TrimPrefix(e.Name(), prefix))
+		if isBak {
+			bakCount++
+		}
+		if runtime.GOOS != "windows" && (e.Name() == filepath.Base(cfgPath) || isBak) {
+			if info, err := e.Info(); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s mode=%o err=%v, want 0600", e.Name(), info.Mode().Perm(), err)
+			}
+		}
+	}
+	if bakCount != configKeepVersions {
+		t.Errorf("retained backups=%d, want %d", bakCount, configKeepVersions)
 	}
 }

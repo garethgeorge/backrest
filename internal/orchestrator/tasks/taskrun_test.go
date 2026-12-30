@@ -250,64 +250,104 @@ func TestInitializeTaskRun(t *testing.T) {
 	const staleGUID = "1111111111111111111111111111111111111111111111111111111111111111"
 
 	tests := []struct {
-		name        string
-		initialGUID string
-		fake        *fakeRepoOrchestrator
-		wantErr     bool
-		wantGUID    string
-		wantLogref  string
-		wantHooks   []v1.Hook_Condition
+		name             string
+		initialGUID      string
+		fake             *fakeRepoOrchestrator
+		wantErr          bool
+		wantGUID         string
+		wantAction       v1.OperationInitialize_Action
+		wantLogref       string
+		wantErrCode      int32
+		wantErrMsgSubstr string
+		wantInitCalls    int
+		wantHooks        []v1.Hook_Condition
 	}{
 		{
-			name:        "success populates empty guid",
-			initialGUID: "",
-			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID, initOutput: "initialized\n"},
-			wantGUID:    discoveredGUID,
-			wantLogref:  "test-logref",
+			name:          "initializes new repo and populates empty guid",
+			initialGUID:   "",
+			fake:          &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, repoGUID: discoveredGUID, initOutput: "initialized\n"},
+			wantGUID:      discoveredGUID,
+			wantAction:    v1.OperationInitialize_ACTION_INITIALIZED,
+			wantLogref:    "test-logref",
+			wantInitCalls: 1,
 		},
 		{
-			name:        "success overwrites stale guid",
-			initialGUID: staleGUID,
-			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID, initOutput: "initialized\n"},
-			wantGUID:    discoveredGUID,
-			wantLogref:  "test-logref",
+			name:          "initializes new repo and overwrites stale guid",
+			initialGUID:   staleGUID,
+			fake:          &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, repoGUID: discoveredGUID, initOutput: "initialized\n"},
+			wantGUID:      discoveredGUID,
+			wantAction:    v1.OperationInitialize_ACTION_INITIALIZED,
+			wantLogref:    "test-logref",
+			wantInitCalls: 1,
 		},
 		{
-			name:        "success without output omits logref",
-			initialGUID: "",
-			fake:        &fakeRepoOrchestrator{repoGUID: discoveredGUID},
-			wantGUID:    discoveredGUID,
-			wantLogref:  "",
+			name:          "initializes new repo without output omits logref",
+			initialGUID:   "",
+			fake:          &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, repoGUID: discoveredGUID},
+			wantGUID:      discoveredGUID,
+			wantAction:    v1.OperationInitialize_ACTION_INITIALIZED,
+			wantLogref:    "",
+			wantInitCalls: 1,
 		},
 		{
-			name:        "init error triggers any error hook",
-			initialGUID: "",
-			fake:        &fakeRepoOrchestrator{initErr: fmt.Errorf("init failed")},
-			wantErr:     true,
-			wantGUID:    "",
-			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+			name:          "connects to existing repo without running Init",
+			initialGUID:   "",
+			fake:          &fakeRepoOrchestrator{repoGUID: discoveredGUID},
+			wantGUID:      discoveredGUID,
+			wantAction:    v1.OperationInitialize_ACTION_CONNECTED_EXISTING,
+			wantLogref:    "",
+			wantInitCalls: 0,
 		},
 		{
-			name:        "guid error fails task and triggers any error hook",
-			initialGUID: "",
-			fake:        &fakeRepoOrchestrator{guidErr: fmt.Errorf("config missing")},
-			wantErr:     true,
-			wantGUID:    "",
-			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+			name:             "non-not-found Exists error fails without running Init",
+			initialGUID:      "",
+			fake:             &fakeRepoOrchestrator{existsErr: &restic.ErrorWithOutput{Err: fmt.Errorf("exit status 12"), Output: "Fatal: wrong password or no key found\n", Code: 12}},
+			wantErr:          true,
+			wantAction:       v1.OperationInitialize_ACTION_UNKNOWN,
+			wantErrCode:      12,
+			wantErrMsgSubstr: "wrong password or no key found",
+			wantInitCalls:    0,
+			wantHooks:        []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
 		},
 		{
-			name:        "empty guid fails task and triggers any error hook",
-			initialGUID: "",
-			fake:        &fakeRepoOrchestrator{repoGUID: ""},
-			wantErr:     true,
-			wantGUID:    "",
-			wantHooks:   []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+			name:             "init error triggers any error hook and records structured error",
+			initialGUID:      "",
+			fake:             &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, initErr: &restic.ErrorWithOutput{Err: fmt.Errorf("exit status 1"), Output: `{"message_type":"exit_error","code":1,"message":"Fatal: Fatal: init failed"}`}},
+			wantErr:          true,
+			wantGUID:         "",
+			wantAction:       v1.OperationInitialize_ACTION_UNKNOWN,
+			wantErrCode:      1,
+			wantErrMsgSubstr: "init failed",
+			wantInitCalls:    1,
+			wantHooks:        []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+		{
+			name:             "guid error fails task and triggers any error hook",
+			initialGUID:      "",
+			fake:             &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, guidErr: fmt.Errorf("config missing")},
+			wantErr:          true,
+			wantGUID:         "",
+			wantAction:       v1.OperationInitialize_ACTION_UNKNOWN,
+			wantErrMsgSubstr: "config missing",
+			wantInitCalls:    1,
+			wantHooks:        []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
+		},
+		{
+			name:             "empty guid fails task and triggers any error hook",
+			initialGUID:      "",
+			fake:             &fakeRepoOrchestrator{existsErr: restic.ErrRepoNotFound, repoGUID: ""},
+			wantErr:          true,
+			wantGUID:         "",
+			wantAction:       v1.OperationInitialize_ACTION_UNKNOWN,
+			wantErrMsgSubstr: "empty guid",
+			wantInitCalls:    1,
+			wantHooks:        []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &v1.Repo{Id: "repo1", Guid: tc.initialGUID}
+			repo := &v1.Repo{Id: "repo1", Guid: tc.initialGUID, Uri: "/srv/repo1"}
 			cfg := newTestConfig(repo)
 			runner := setupTestRunner(t, cfg, tc.fake)
 
@@ -315,14 +355,25 @@ func TestInitializeTaskRun(t *testing.T) {
 			st := nextAndCreate(t, task, runner)
 
 			err := task.Run(context.Background(), st, runner)
+			initOp := st.Op.GetOperationInitialize()
+			require.NotNil(t, initOp)
+			assert.Equal(t, tc.wantInitCalls, tc.fake.initCalls)
+			assert.Equal(t, tc.wantAction, initOp.GetAction())
+			assert.Equal(t, "/srv/repo1", initOp.GetRepositoryUri())
+
 			if tc.wantErr {
 				require.Error(t, err)
+				assert.Equal(t, tc.wantErrCode, initOp.GetErrorCode())
+				assert.Contains(t, initOp.GetErrorMessage(), tc.wantErrMsgSubstr)
+				assert.Equal(t, "", initOp.GetRepositoryId())
 			} else {
 				require.NoError(t, err)
-				initOp := st.Op.GetOperationInitialize()
-				require.NotNil(t, initOp)
-				assert.Equal(t, tc.wantLogref, initOp.OutputLogref)
+				assert.Equal(t, tc.wantLogref, initOp.GetOutputLogref())
+				assert.Equal(t, tc.wantGUID, initOp.GetRepositoryId())
 				assert.Equal(t, tc.wantGUID, st.Op.RepoGuid)
+				assert.Equal(t, "", st.Op.DisplayMessage)
+				assert.Equal(t, int32(0), initOp.GetErrorCode())
+				assert.Equal(t, "", initOp.GetErrorMessage())
 			}
 
 			for _, cond := range tc.wantHooks {
@@ -1350,4 +1401,44 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_END)
 		assert.NotContains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 	})
+}
+
+func TestBackupTaskPartialBackupEdgeCases(t *testing.T) {
+	t.Parallel()
+	progress := make([]*restic.BackupProgressEntry, 25)
+	for i := range progress {
+		progress[i] = &restic.BackupProgressEntry{MessageType: "error", Item: fmt.Sprintf("/data/file-%d", i), Error: map[string]any{"message": "denied"}}
+	}
+	for _, tc := range []struct{ dryRun bool; snapID, wantSub string }{{true, testSnapshotID, "Dry run backup"}, {false, "", "No snapshot added"}} {
+		repo, plan := &v1.Repo{Id: "repo1", Guid: "guid1"}, &v1.Plan{Id: "plan1", Repo: "repo1"}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), &fakeRepoOrchestrator{backupProgress: progress, backupResult: &restic.BackupProgressEntry{MessageType: "summary", SnapshotId: tc.snapID}, backupErr: restic.ErrPartialBackup})
+		var seenErr string
+		runner.onExecuteHooks = func(_ context.Context, _ []v1.Hook_Condition, v HookVars) error {
+			if v.Error != "" { seenErr = v.Error }
+			return nil
+		}
+		task := NewOneoffBackupTask(repo, plan, time.Now(), tc.dryRun)
+		st := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Len(t, st.Op.GetOperationBackup().GetErrors(), maxBackupErrorHistoryLength)
+		assert.Contains(t, seenErr, "25 files")
+		assert.Contains(t, st.Op.DisplayMessage, "Partial backup")
+		assert.Contains(t, st.Op.DisplayMessage, tc.wantSub)
+	}
+}
+
+func TestUseLegacyCompatMode(t *testing.T) {
+	t.Parallel()
+	r := &v1.Repo{Id: "repo1", Guid: "guid1"}
+	runner := setupTestRunner(t, newTestConfig(r), &fakeRepoOrchestrator{})
+	for i, tags := range [][]string{{"plan:plan1"}, {"plan:plan1", "created-by:instA"}} {
+		id := makeSnapshotID(i + 1)
+		require.NoError(t, runner.CreateOperation(&v1.Operation{RepoId: r.Id, RepoGuid: r.Guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: 1000, SnapshotId: id, Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{Snapshot: &v1.ResticSnapshot{Id: id, Tags: tags}}}}))
+	}
+	l := runner.Logger(context.Background())
+	for inst, want := range map[string]bool{"instB": false, "instA": true} {
+		ok, err := UseLegacyCompatMode(l, runner, r.Guid, "plan1", inst)
+		require.NoError(t, err)
+		assert.Equal(t, want, ok)
+	}
 }

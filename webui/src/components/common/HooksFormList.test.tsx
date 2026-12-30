@@ -292,4 +292,14 @@ describe("HooksFormList", () => {
       screen.queryByRole("button", { name: m.hooks_form_list_test_hook() }),
     ).not.toBeInTheDocument();
   });
+
+  it("preserves DockerHookBuilder draft mid-typing", async () => {
+    const initial: HookFields[] = [{ conditions: [], actionDocker: { action: "ACTION_STOP", containers: ["app1"] } }];
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(<HooksFormList defaultValue={initial} onChange={onChange} />);
+    const input = screen.getByTestId("hook-docker-containers");
+    await user.type(input, ",app2");
+    expect(input).toHaveValue("app1,app2");
+    expect(onChange).toHaveBeenLastCalledWith([{ conditions: [], actionDocker: { action: "ACTION_STOP", containers: ["app1", "app2"] } }]);
+  });
 });

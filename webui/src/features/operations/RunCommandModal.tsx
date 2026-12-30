@@ -13,7 +13,7 @@ import { create } from "@bufbuild/protobuf";
 import { useConfig } from "../../app/provider";
 import { FormModal } from "../../components/common/FormModal";
 import { Button } from "../../components/ui/button";
-import { Input, Group, Stack, Text, Box } from "@chakra-ui/react";
+import { Input, Group, Stack, Box } from "@chakra-ui/react";
 import * as m from "../../paraglide/messages";
 
 export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
@@ -27,11 +27,9 @@ export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
   };
 
   const doExecute = async () => {
-    if (!command) return;
-    setRunning(true);
-
     const toRun = command.trim();
-    setCommand("");
+    if (!toRun || running) return;
+    setRunning(true);
 
     try {
       await backrestService.runCommand(
@@ -40,6 +38,7 @@ export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
           command: toRun,
         }),
       );
+      setCommand("");
     } catch (e: any) {
       alerts.error(m.run_command_modal_command_failed_message({ message: e.message }));
     } finally {
@@ -62,6 +61,7 @@ export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
       <Stack gap={4}>
         <Group attached>
           <Input
+            disabled={running}
             placeholder={
               repo.engine === Repo_Engine.RUSTIC
                 ? m.repo_command_tooltip_rustic()
@@ -79,12 +79,6 @@ export const RunCommandModal = ({ repo }: { repo: RepoProps }) => {
             {m.repo_command_button_execute()}
           </Button>
         </Group>
-
-        {running && command && (
-          <Text color="gray.500" fontStyle="italic">
-            {m.run_command_modal_warning_another_command_is_already_running_wait_for_it_to_fi()}
-          </Text>
-        )}
 
         <Box>
           <OperationListView

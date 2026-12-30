@@ -1,11 +1,18 @@
 import React from "react";
 import { Box, Flex, IconButton, Text, chakra } from "@chakra-ui/react";
 import { keyframes } from "@emotion/react";
-import { FiAlertTriangle, FiCheckCircle, FiEdit2, FiLoader } from "react-icons/fi";
+import {
+  FiAlertTriangle,
+  FiCheckCircle,
+  FiClock,
+  FiEdit2,
+  FiLoader,
+} from "react-icons/fi";
 import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import type { OpSelector } from "../../../gen/ts/v1/service_pb";
 import { colorForStatus } from "../../api/flowDisplayAggregator";
 import { useResourceStatus } from "../../api/resourceStatus";
+import * as m from "../../paraglide/messages";
 import { Tooltip } from "../ui/tooltip";
 
 const spin = keyframes`
@@ -144,6 +151,20 @@ export const SidebarNavRow = ({
     </Flex>
   );
 };
+
+export const PendingResourceIcon = () => (
+  <Box
+    as="span"
+    display="inline-flex"
+    alignItems="center"
+    color="orange.fg"
+    title={m.repo_badge_pending_initialization()}
+    aria-label={m.repo_badge_pending_initialization()}
+    data-testid="resource-status-pending"
+  >
+    <FiClock />
+  </Box>
+);
 
 export const IconForResource = React.memo(
   ({ selector }: { selector: OpSelector }) => {

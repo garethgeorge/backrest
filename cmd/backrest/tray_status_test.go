@@ -96,3 +96,25 @@ func TestComputeStatusInProgressOverridesOlderResult(t *testing.T) {
 		t.Errorf("in-progress over older error: got %v, want stateRunning", state)
 	}
 }
+
+func TestWebUIURL(t *testing.T) {
+	tests := []struct {
+		bind string
+		want string
+	}{
+		{"", "http://localhost:9898"},
+		{":9898", "http://localhost:9898"},
+		{"0.0.0.0:9898", "http://localhost:9898"},
+		{"[::]:9898", "http://localhost:9898"},
+		{"127.0.0.1:9898", "http://127.0.0.1:9898"},
+		{"127.0.0.2:8080", "http://127.0.0.2:8080"},
+		{"192.168.1.50:9898", "http://192.168.1.50:9898"},
+		{"[::1]:9898", "http://[::1]:9898"},
+		{"localhost:9898", "http://localhost:9898"},
+	}
+	for _, tt := range tests {
+		if got := webUIURL(tt.bind); got != tt.want {
+			t.Errorf("webUIURL(%q) = %q, want %q", tt.bind, got, tt.want)
+		}
+	}
+}

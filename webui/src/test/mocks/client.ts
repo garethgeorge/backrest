@@ -5,11 +5,12 @@ import {
   OperationListSchema,
   type OperationEvent,
 } from "../../../gen/ts/v1/operations_pb";
+import { RuntimeStateSchema } from "../../../gen/ts/v1/service_pb";
 import {
   CapabilitiesResponseSchema,
   ListDockerContainersResponseSchema,
-  RuntimeStateSchema,
-} from "../../../gen/ts/v1/service_pb";
+  PreviewScheduleResponseSchema,
+} from "../../../gen/ts/v1/uiservice_pb";
 
 // Mock stand-in for src/api/client.ts, installed globally by src/test/setup.tsx
 // via vi.mock("@/api/client", ...). It must mirror the real module's exports.
@@ -64,7 +65,6 @@ const defaultCapabilities = () =>
 
 export const backrestService = {
   getConfig: vi.fn(),
-  getCapabilities: vi.fn(async () => defaultCapabilities()),
   pausePlan: vi.fn(async () => create(RuntimeStateSchema, {})),
   getRuntimeState: vi.fn(async () => create(RuntimeStateSchema, {})),
   testHook: vi.fn(),
@@ -85,14 +85,26 @@ export const backrestService = {
   cancel: vi.fn(),
   getLogs: vi.fn(neverStream),
   runCommand: vi.fn(),
-  getDownloadURL: vi.fn(),
   clearHistory: vi.fn(),
+  generatePairingToken: vi.fn(),
+};
+
+const defaultPreviewSchedule = () =>
+  create(PreviewScheduleResponseSchema, {
+    valid: true,
+    error: "",
+    nextRunTimesMs: [],
+  });
+
+export const backrestUIService = {
   pathAutocomplete: vi.fn(),
   getSummaryDashboard: vi.fn(),
-  generatePairingToken: vi.fn(),
+  previewSchedule: vi.fn(async () => defaultPreviewSchedule()),
   listDockerContainers: vi.fn(async () =>
     create(ListDockerContainersResponseSchema, { available: false }),
   ),
+  getDownloadURL: vi.fn(),
+  getCapabilities: vi.fn(async () => defaultCapabilities()),
 };
 
 export const authenticationService = {
@@ -122,6 +134,7 @@ export const setAuthToken = (token: string) => {
 export const resetClientMocks = () => {
   for (const service of [
     backrestService,
+    backrestUIService,
     authenticationService,
     syncStateService,
   ]) {
@@ -132,9 +145,6 @@ export const resetClientMocks = () => {
   backrestService.getOperationEvents.mockImplementation(neverStream);
   backrestService.getStateEvents.mockImplementation(neverStream);
   backrestService.getLogs.mockImplementation(neverStream);
-  backrestService.getCapabilities.mockImplementation(async () =>
-    defaultCapabilities(),
-  );
   backrestService.pausePlan.mockImplementation(async () =>
     create(RuntimeStateSchema, {}),
   );
@@ -144,8 +154,14 @@ export const resetClientMocks = () => {
   backrestService.getOperations.mockImplementation(async () =>
     create(OperationListSchema, {}),
   );
-  backrestService.listDockerContainers.mockImplementation(async () =>
+  backrestUIService.previewSchedule.mockImplementation(async () =>
+    defaultPreviewSchedule(),
+  );
+  backrestUIService.listDockerContainers.mockImplementation(async () =>
     create(ListDockerContainersResponseSchema, { available: false }),
+  );
+  backrestUIService.getCapabilities.mockImplementation(async () =>
+    defaultCapabilities(),
   );
   syncStateService.getPeerSyncStatesStream.mockImplementation(
     defaultPeerSyncStatesStream,

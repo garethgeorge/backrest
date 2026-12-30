@@ -4,17 +4,20 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
 	"go.uber.org/zap"
@@ -79,39 +82,54 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 		return
 	}
 
-	dumpErrCh := make(chan error, 1)
+	streamSnapshotDownload(w, r, filePath, func(ctx context.Context, out io.Writer) error {
+		return repo.Dump(ctx, indexOp.OperationIndexSnapshot.Snapshot.GetId(), filePath, out)
+	})
+}
+
+func downloadBaseName(filePath string) string {
+	normalized := strings.ReplaceAll(filePath, "\\", "/")
+	trimmed := strings.TrimRight(normalized, "/")
+	if trimmed == "" {
+		return "snapshot"
+	}
+	base := path.Base(trimmed)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return "snapshot"
+	}
+	return base
+}
+
+func streamSnapshotDownload(w http.ResponseWriter, r *http.Request, filePath string, dump func(ctx context.Context, output io.Writer) error) {
 	piper, pipew := io.Pipe()
+	defer piper.Close()
 
 	go func() {
-		dumpErrCh <- repo.Dump(r.Context(), indexOp.OperationIndexSnapshot.Snapshot.GetId(), filePath, pipew)
+		if err := dump(r.Context(), pipew); err != nil {
+			pipew.CloseWithError(fmt.Errorf("dump snapshot: %w", err))
+			return
+		}
 		pipew.Close()
 	}()
 
 	firstBytesBuffer := bytes.NewBuffer(nil)
-	_, err = io.CopyN(firstBytesBuffer, piper, 32*1024)
-	if err != nil && !errors.Is(err, io.EOF) {
-		zap.S().Errorf("error copying snapshot: %v", err)
-		http.Error(w, fmt.Sprintf("error copying snapshot: %v", err), http.StatusInternalServerError)
+	_, err := io.CopyN(firstBytesBuffer, piper, 32*1024)
+	if err != nil && err != io.EOF {
+		zap.S().Errorf("error dumping snapshot: %v", err)
+		http.Error(w, fmt.Sprintf("error dumping snapshot: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	select {
-	case dumpErr := <-dumpErrCh:
-		if dumpErr != nil {
-			zap.S().Errorf("error dumping snapshot: %v", dumpErr)
-			http.Error(w, fmt.Sprintf("error dumping snapshot: %v", dumpErr), http.StatusInternalServerError)
-			return
-		}
-	default:
-	}
-
-	if IsTarArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".tar" {
-		setContentDisposition(w, filePath+".tar")
-	} else if IsZipArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && filepath.Ext(filePath) != ".zip" {
-		setContentDisposition(w, filePath+".zip")
+	baseName := downloadBaseName(filePath)
+	if IsTarArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && !strings.EqualFold(path.Ext(baseName), ".tar") {
+		setContentDisposition(w, baseName+".tar")
+	} else if IsZipArchive(bytes.NewReader(firstBytesBuffer.Bytes())) && !strings.EqualFold(path.Ext(baseName), ".zip") {
+		setContentDisposition(w, baseName+".zip")
 	} else {
-		setContentDisposition(w, filePath)
+		setContentDisposition(w, baseName)
 	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Transfer-Encoding", "binary")
 	w.WriteHeader(http.StatusOK)
 
@@ -121,6 +139,9 @@ func handleIndexSnapshotDownload(w http.ResponseWriter, r *http.Request, orchest
 	}
 	if _, err := io.Copy(w, piper); err != nil {
 		zap.S().Errorf("error copying snapshot: %v", err)
+		if r.Context().Err() == nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
 }
 
@@ -130,22 +151,61 @@ func handleRestoreDownload(w http.ResponseWriter, r *http.Request, op *v1.Operat
 		http.Error(w, "restore target not found", http.StatusNotFound)
 		return
 	}
-	fullPath := filepath.Join(targetPath, filePath)
+	cleanTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		http.Error(w, "invalid restore target", http.StatusInternalServerError)
+		return
+	}
+	fullPath := cleanTarget
+	if filePath != "" {
+		if !filepath.IsLocal(filePath) {
+			http.Error(w, "invalid restore path", http.StatusBadRequest)
+			return
+		}
+		candidate := filepath.Join(cleanTarget, filePath)
+		if candidate != cleanTarget {
+			if !strings.HasPrefix(candidate, strings.TrimRight(cleanTarget, string(filepath.Separator))+string(filepath.Separator)) {
+				http.Error(w, "invalid restore path", http.StatusBadRequest)
+				return
+			}
+			fullPath = candidate
+		}
+	}
+	if _, err := os.Lstat(fullPath); errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "restore path not found", http.StatusNotFound)
+		return
+	} else if err != nil {
+		zap.S().Errorf("error accessing restore path %q: %v", fullPath, err)
+		http.Error(w, "error accessing restore path", http.StatusInternalServerError)
+		return
+	}
 
-	setContentDisposition(w, fmt.Sprintf("archive-%v.tar.gz", time.Now().Format("2006-01-02-15-04-05")))
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Transfer-Encoding", "binary")
-
-	gzw, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	tw := &ioutil.SizeTrackingWriter{Writer: w}
+	gzw, err := gzip.NewWriterLevel(tw, gzip.BestSpeed)
 	if err != nil {
 		zap.S().Errorf("error creating gzip writer: %v", err)
 		http.Error(w, "error creating gzip writer", http.StatusInternalServerError)
 		return
 	}
-	defer gzw.Close()
 
-	if err := tarDirectory(gzw, fullPath); err != nil {
+	setContentDisposition(w, fmt.Sprintf("archive-%v.tar.gz", time.Now().Format("2006-01-02-15-04-05")))
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Transfer-Encoding", "binary")
+
+	if err = tarDirectory(gzw, fullPath); err == nil {
+		err = gzw.Close()
+	}
+	if err != nil {
 		zap.S().Errorf("error creating tar archive: %v", err)
+		if tw.Size() > 0 {
+			if r.Context().Err() == nil {
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
+		w.Header().Del("Content-Disposition")
+		w.Header().Del("Content-Transfer-Encoding")
 		http.Error(w, "error creating tar archive", http.StatusInternalServerError)
 	}
 }
@@ -157,18 +217,22 @@ func setContentDisposition(w http.ResponseWriter, filename string) {
 
 func tarDirectory(w io.Writer, dirpath string) error {
 	tw := tar.NewWriter(w)
-	defer tw.Close()
 
-	return filepath.Walk(dirpath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
+	err := filepath.Walk(dirpath, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
 			return err
 		}
-		if info.IsDir() {
-			return nil
+		mode, linkTarget := info.Mode(), ""
+		if mode&os.ModeSymlink != 0 {
+			if linkTarget, err = os.Readlink(path); err != nil {
+				return fmt.Errorf("reading symlink %s: %w", path, err)
+			}
+		} else if !mode.IsRegular() {
+			return nil // Skip FIFOs, sockets, and device nodes.
 		}
 
 		// Create a new tar header
-		header, err := tar.FileInfoHeader(info, info.Name())
+		header, err := tar.FileInfoHeader(info, linkTarget)
 		if err != nil {
 			return fmt.Errorf("creating tar header for %s: %w", path, err)
 		}
@@ -178,27 +242,37 @@ func tarDirectory(w io.Writer, dirpath string) error {
 		if err != nil {
 			return fmt.Errorf("getting relative path for %s: %w", path, err)
 		}
-		header.Name = relPath
+		if relPath == "." {
+			relPath = info.Name()
+		}
+		header.Name = filepath.ToSlash(relPath)
+
+		var file *os.File
+		if mode.IsRegular() {
+			if file, err = os.Open(path); err != nil {
+				return fmt.Errorf("opening file %s: %w", path, err)
+			}
+			defer file.Close()
+		}
 
 		// Write the header
 		if err := tw.WriteHeader(header); err != nil {
 			return fmt.Errorf("writing tar header for %s: %w", path, err)
 		}
 
-		// Open the file
-		file, err := os.Open(path)
-		if err != nil {
-			return fmt.Errorf("opening file %s: %w", path, err)
-		}
-		defer file.Close()
-
 		// Copy the file contents
-		if _, err := io.Copy(tw, file); err != nil {
-			return fmt.Errorf("copying file %s to tar archive: %w", path, err)
+		if file != nil {
+			if _, err := io.Copy(tw, file); err != nil {
+				return fmt.Errorf("copying file %s to tar archive: %w", path, err)
+			}
 		}
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return tw.Close()
 }
 
 func IsTarArchive(r io.Reader) bool {
@@ -212,10 +286,12 @@ func IsTarArchive(r io.Reader) bool {
 }
 
 func IsZipArchive(r io.Reader) bool {
+	if r == nil {
+		return false
+	}
 	// Use magic number
 	var b [4]byte
-	_, err := r.Read(b[:])
-	if err != nil {
+	if _, err := io.ReadFull(r, b[:]); err != nil {
 		return false
 	}
 	return bytes.Equal([]byte{0x50, 0x4B, 0x03, 0x04}, b[:])

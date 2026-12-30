@@ -34,7 +34,6 @@ export default defineConfig({
             'react-icons/fi',
             'react-icons/hi',
             'react-icons/lu',
-            'react-js-cron',
             'react-router',
             'recharts',
             'cronstrue',
