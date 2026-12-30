@@ -61,6 +61,21 @@ func TestGenerateKey_ReuseAndSanitization(t *testing.T) {
 	if path1 != path2 {
 		t.Errorf("GenerateKey returned different paths: %s vs %s", path1, path2)
 	}
+
+	// Removing .pub must not break reuse: GenerateKey should derive and rewrite .pub.
+	if err := os.Remove(path1 + ".pub"); err != nil {
+		t.Fatalf("remove .pub: %v", err)
+	}
+	priv3, pub3, path3, err := GenerateKey(host, tempDir)
+	if err != nil {
+		t.Fatalf("GenerateKey (missing .pub) failed: %v", err)
+	}
+	if !bytes.Equal(priv1, priv3) || !bytes.Equal(pub1, pub3) || path1 != path3 {
+		t.Errorf("GenerateKey did not derive matching keypair from existing private key")
+	}
+	if _, err := os.Stat(path1 + ".pub"); err != nil {
+		t.Errorf("expected derived .pub file to be recreated: %v", err)
+	}
 }
 
 func TestGenerateKey_Sanitization(t *testing.T) {

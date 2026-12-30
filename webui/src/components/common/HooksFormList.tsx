@@ -180,9 +180,13 @@ const DockerContainerListInput = ({
 }) => {
   const joined = (containers ?? []).join(", ");
   const [draft, setDraft] = useState(joined);
+  const lastEmittedRef = useRef(joined);
 
   useEffect(() => {
-    setDraft(joined);
+    if (joined !== lastEmittedRef.current) {
+      lastEmittedRef.current = joined;
+      setDraft(joined);
+    }
   }, [joined]);
 
   return (
@@ -193,12 +197,12 @@ const DockerContainerListInput = ({
         onChange={(e) => {
           const raw = e.target.value;
           setDraft(raw);
-          onChange(
-            raw
-              .split(/[,\n]/)
-              .map((s) => s.trim())
-              .filter(Boolean),
-          );
+          const parsed = raw
+            .split(/[,\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          lastEmittedRef.current = parsed.join(", ");
+          onChange(parsed);
         }}
         size="sm"
         data-testid={testId}

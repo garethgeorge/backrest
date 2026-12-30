@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ncruces/go-sqlite3/vfs"
 )
 
 func TestReadWrite(t *testing.T) {
@@ -396,4 +400,106 @@ func getInprogressEntries(t *testing.T, ls *LogStore) []os.DirEntry {
 
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.IsDir() })
 	return entries
+}
+
+func TestConcurrentWriterAndCloseEdgeCases(t *testing.T) {
+	t.Parallel()
+	ls, err := NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 15 {
+				id := fmt.Sprintf("g%d-%d", g, i)
+				w, err := ls.Create(id, int64(g+1), 0)
+				if err != nil {
+					t.Errorf("Create: %v", err)
+					return
+				}
+				r, err := ls.Open(id)
+				if err != nil {
+					t.Errorf("Open: %v", err)
+					return
+				}
+				_, _ = w.Write([]byte("payload"))
+				if err := w.Close(); err != nil {
+					t.Errorf("w.Close: %v", err)
+				}
+				_, _ = io.ReadAll(r)
+				_ = r.Close()
+			}
+		})
+	}
+	wg.Wait()
+	w, err := ls.Create("dup", 42, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.Create("dup", 42, 0); err == nil || len(getInprogressEntries(t, ls)) != 1 {
+		t.Fatalf("dup Create leaked temp file: err=%v", err)
+	}
+	r, err := ls.Open("dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Close() != nil || r.Close() != nil {
+		t.Fatal("reader Close not idempotent")
+	}
+	if n, err := r.Read(make([]byte, 8)); n != 0 || err != io.EOF {
+		t.Fatalf("Read after Close = (%d, %v)", n, err)
+	}
+	if err := ls.DeleteWithParent(42); err != nil || w.Close() == nil || w.Close() != nil {
+		t.Fatal("expected delete, finalize error, then idempotent Close")
+	}
+	if len(ls.refcount) != 0 || len(ls.subscribers) != 0 || len(getInprogressEntries(t, ls)) != 0 {
+		t.Fatalf("leaked: ref=%d sub=%d files=%d", len(ls.refcount), len(ls.subscribers), len(getInprogressEntries(t, ls)))
+	}
+	fw, _ := ls.Create("fin", 0, 0)
+	_, _ = fw.Write([]byte("hello"))
+	_ = fw.Close()
+	fr, _ := ls.Open("fin")
+	wg.Go(func() { _ = fr.Close() })
+	_, _ = io.ReadAll(fr)
+	wg.Wait()
+}
+
+func TestLogStorePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "tasklogs")
+	ls, err := NewLogStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	w, err := ls.Create("perm-log", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	wantModes := map[string]os.FileMode{
+		dir:                              0o700,
+		ls.inprogressDir:                 0o700,
+		filepath.Join(dir, "logs.sqlite"): 0o600,
+	}
+	if vfs.SupportsSharedMemory {
+		wantModes[filepath.Join(dir, "logs.sqlite-wal")] = 0o600
+		wantModes[filepath.Join(dir, "logs.sqlite-shm")] = 0o600
+	}
+	for p, want := range wantModes {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, err=%v, want %o", p, info, err, want)
+		}
+	}
+	entries := getInprogressEntries(t, ls)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 inprogress file, got %d", len(entries))
+	}
+	if info, err := entries[0].Info(); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("inprogress log mode = %v, err=%v, want 600", info, err)
+	}
 }

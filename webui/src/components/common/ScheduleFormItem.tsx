@@ -34,6 +34,15 @@ export const ScheduleDefaultsDaily: ScheduleDefaults = {
   clock: Schedule_Clock.LOCAL,
 };
 
+export const isScheduleEnabled = (sched: any): boolean =>
+  Boolean(
+    sched &&
+      !sched.disabled &&
+      (sched.cron != null ||
+        sched.maxFrequencyHours > 0 ||
+        sched.maxFrequencyDays > 0),
+  );
+
 type SchedulingMode =
   "" | "disabled" | "maxFrequencyDays" | "maxFrequencyHours" | "cron";
 
@@ -64,9 +73,9 @@ export const ScheduleFormItem = ({
   const determineMode = (): SchedulingMode => {
     if (!schedule) return "";
     if (schedule.disabled) return "disabled";
-    if (schedule.maxFrequencyDays) return "maxFrequencyDays";
-    if (schedule.maxFrequencyHours) return "maxFrequencyHours";
-    if (schedule.cron !== undefined) return "cron";
+    if (schedule.maxFrequencyDays != null) return "maxFrequencyDays";
+    if (schedule.maxFrequencyHours != null) return "maxFrequencyHours";
+    if (schedule.cron != null) return "cron";
     return ""; // Default or nothing
   };
 
@@ -138,10 +147,12 @@ export const ScheduleFormItem = ({
         {mode === "maxFrequencyDays" && (
           <NumberInputField
             label={m.add_plan_modal_schedule_interval_in_days()}
-            value={schedule.maxFrequencyDays || 0}
-            onValueChange={(e: any) =>
-              onChange({ ...schedule, maxFrequencyDays: e.valueAsNumber })
-            }
+            value={schedule.maxFrequencyDays ?? 0}
+            onValueChange={(e: any) => {
+              if (!Number.isNaN(e.valueAsNumber)) {
+                onChange({ ...schedule, maxFrequencyDays: e.valueAsNumber });
+              }
+            }}
             min={1}
             maxW="sm"
           />
@@ -150,10 +161,12 @@ export const ScheduleFormItem = ({
         {mode === "maxFrequencyHours" && (
           <NumberInputField
             label={m.add_plan_modal_schedule_interval_in_hours()}
-            value={schedule.maxFrequencyHours || 0}
-            onValueChange={(e: any) =>
-              onChange({ ...schedule, maxFrequencyHours: e.valueAsNumber })
-            }
+            value={schedule.maxFrequencyHours ?? 0}
+            onValueChange={(e: any) => {
+              if (!Number.isNaN(e.valueAsNumber)) {
+                onChange({ ...schedule, maxFrequencyHours: e.valueAsNumber });
+              }
+            }}
             min={1}
             maxW="sm"
           />

@@ -53,7 +53,7 @@ type initializeAttemptOpts struct {
 }
 
 func initializeHelper(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	return runInitializeAttempt(ctx, ctx, st, runner, initializeAttemptOpts{
+	return runInitializeAttempt(ctx, 0, st, runner, initializeAttemptOpts{
 		repoCfg:   st.Task.Repo(),
 		allowInit: true,
 	})
@@ -77,7 +77,7 @@ func recordInitializeFailure(runner TaskRunner, op *v1.Operation, repoURI string
 
 func runInitializeAttempt(
 	parentCtx context.Context,
-	attemptCtx context.Context,
+	stepTimeout time.Duration,
 	st ScheduledTask,
 	runner TaskRunner,
 	opts initializeAttemptOpts,
@@ -105,8 +105,17 @@ func runInitializeAttempt(
 		return fail(fmt.Errorf("couldn't get repo %q: %w", repoID, err))
 	}
 
+	withStepTimeout := func() (context.Context, context.CancelFunc) {
+		if stepTimeout > 0 {
+			return context.WithTimeout(parentCtx, stepTimeout)
+		}
+		return parentCtx, func() {}
+	}
+
 	var action v1.OperationInitialize_Action
-	existsErr := rorch.Exists(attemptCtx)
+	existsCtx, cancelExists := withStepTimeout()
+	existsErr := rorch.Exists(existsCtx)
+	cancelExists()
 	switch {
 	case existsErr == nil:
 		action = v1.OperationInitialize_ACTION_CONNECTED_EXISTING
@@ -114,19 +123,21 @@ func runInitializeAttempt(
 		if !opts.allowInit {
 			return fail(fmt.Errorf("repository not found at %q (auto-initialize disabled)", repoURI))
 		}
+		initCtx, cancelInit := withStepTimeout()
+		defer cancelInit()
 		if st.Op != nil {
 			opInit := ensureOperationInitialize(st.Op)
 			if err := runWithOutputLogref(runner, st.Op, func(id string) {
 				opInit.OutputLogref = id
 			}, func(writer io.Writer) error {
-				if err := rorch.Init(attemptCtx, writer); err != nil {
+				if err := rorch.Init(initCtx, writer); err != nil {
 					return fmt.Errorf("initialize repo %q: %w", repoID, err)
 				}
 				return nil
 			}); err != nil {
 				return fail(err)
 			}
-		} else if err := rorch.Init(attemptCtx, io.Discard); err != nil {
+		} else if err := rorch.Init(initCtx, io.Discard); err != nil {
 			return fail(fmt.Errorf("initialize repo %q: %w", repoID, err))
 		}
 		action = v1.OperationInitialize_ACTION_INITIALIZED
@@ -305,10 +316,7 @@ func (t *pendingInitializeTask) runPendingInitialize(ctx context.Context, st Sch
 	}
 
 	backoff := exponentialBackoff(t.initialBackoff, t.maxBackoff)
-	attemptCtx, cancel := context.WithTimeout(ctx, initializeTimeout)
-	defer cancel()
-
-	err := runInitializeAttempt(ctx, attemptCtx, st, runner, initializeAttemptOpts{
+	err := runInitializeAttempt(ctx, initializeTimeout, st, runner, initializeAttemptOpts{
 		repoCfg:    repoCfg,
 		allowInit:  t.allowInit,
 		onResolved: t.onResolved,

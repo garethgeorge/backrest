@@ -7,15 +7,9 @@ import {
   // @ts-ignore
 } from "../paraglide/runtime";
 
-const STORAGE_KEY = "PARAGLIDE_LOCALE";
-
 interface UserPreferences {
   language: string;
 }
-
-const defaultPreferences: UserPreferences = {
-  language: getLocale(),
-};
 
 export const useUserPreferences = () => {
   const [preferences, setPreferences] = useState<UserPreferences>(() => ({
@@ -32,7 +26,7 @@ export const useUserPreferences = () => {
     });
 
     if (key === "language" && isLocale(value)) {
-      setLocale(value, { reload: false });
+      setLocale(value);
     }
   };
 

@@ -408,4 +408,32 @@ describe("HooksFormList", () => {
       screen.getByText("File: /run/secrets/gotify-token"),
     ).toBeInTheDocument();
   });
+
+  it("preserves DockerContainerListInput draft mid-typing", async () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: ["app1"],
+        },
+      },
+    ];
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={onChange} />,
+    );
+    const input = screen.getByTestId("hook-docker-lifecycle-containers");
+    await user.type(input, ",app2");
+    expect(input).toHaveValue("app1,app2");
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: ["app1", "app2"],
+        },
+      },
+    ]);
+  });
 });

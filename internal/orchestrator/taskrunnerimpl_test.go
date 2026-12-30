@@ -286,9 +286,9 @@ type testHookHandler struct {
 	fn func(ctx context.Context, h *v1.Hook) error
 }
 
-func (h *testHookHandler) Name() string                         { return "test" }
-func (h *testHookHandler) ActionType() reflect.Type             { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
-func (h *testHookHandler) Descriptor() *v1.HookTypeDescriptor   { return nil }
+func (h *testHookHandler) Name() string                       { return "test" }
+func (h *testHookHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
+func (h *testHookHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
 func (h *testHookHandler) Execute(ctx context.Context, _ types.EdgeEvent, hk *v1.Hook) error {
 	return h.fn(ctx, hk)
 }

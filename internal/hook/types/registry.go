@@ -285,6 +285,12 @@ func (r *HandlerRegistry) Descriptors() []*v1.HookTypeDescriptor {
 	return out
 }
 
+// FlowRollbackHandler is an optional interface implemented by handlers with flow-scoped
+// side effects that must be rolled back if a start-hook phase aborts before end hooks run.
+type FlowRollbackHandler interface {
+	RollbackFlow(ctx context.Context, planID string, flowID int64) error
+}
+
 func hookLogger(logger *zap.Logger) *zap.Logger {
 	if logger == nil {
 		return zap.NewNop()

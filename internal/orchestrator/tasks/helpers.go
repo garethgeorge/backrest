@@ -72,7 +72,7 @@ func resolveRepoTaskSchedule(sctx ScheduleContext, spec repoTaskScheduleSpec, no
 			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
 			return oplog.ErrStopIteration
 		}
-		if _, ok := op.Op.(*v1.Operation_OperationBackup); ok {
+		if b, ok := op.Op.(*v1.Operation_OperationBackup); ok && !b.OperationBackup.GetDryRun() {
 			foundBackup = true
 		}
 		return nil
@@ -80,6 +80,9 @@ func resolveRepoTaskSchedule(sctx ScheduleContext, spec repoTaskScheduleSpec, no
 		return time.Time{}, fmt.Errorf("finding last %s run time: %w", spec.taskLabel, err)
 	} else if !foundBackup {
 		lastRan = now
+	}
+	if rescheduleAfter := sctx.RescheduleAfter(); !rescheduleAfter.IsZero() && rescheduleAfter.After(lastRan) {
+		lastRan = rescheduleAfter
 	}
 
 	runAt, err := protoutil.ResolveSchedule(sched, lastRan, now)

@@ -108,6 +108,7 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 	}
 
 	oldOpsFilePath := ""
+	dumpedCount := 0
 	if hasOperationsTable {
 		tempFile, err := os.CreateTemp("", "operations")
 		if err != nil {
@@ -120,7 +121,8 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 			}
 		}()
 		defer tempFile.Close()
-		if err := dumpOperations(tx, tempFile); err != nil {
+		dumpedCount, err = dumpOperations(tx, tempFile)
+		if err != nil {
 			return fmt.Errorf("dumping operations: %w", err)
 		}
 		if err := tempFile.Close(); err != nil {
@@ -152,6 +154,7 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 	}
 
 	// Copy data from old table if it exists
+	var pendingGroups map[opGroupInfo]int64
 	if hasOperationsTable {
 		oldOpsFile, err := os.Open(oldOpsFilePath)
 		if err != nil {
@@ -160,8 +163,9 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 		defer oldOpsFile.Close()
 
 		var ops []*v1.Operation
+		loadedCount := 0
 		batchInsert := func() error {
-			if err := store.addInternal(tx, ops...); err != nil {
+			if err := store.addInternal(tx, &pendingGroups, ops...); err != nil {
 				return err
 			}
 			ops = nil
@@ -169,6 +173,7 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 		}
 
 		if err := loadOperations(oldOpsFile, func(op *v1.Operation) error {
+			loadedCount++
 			ops = append(ops, op)
 			if len(ops) >= 512 {
 				if err := batchInsert(); err != nil {
@@ -186,6 +191,10 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 			}
 		}
 
+		if loadedCount != dumpedCount {
+			return fmt.Errorf("migrating operations: loaded %d operations, expected %d", loadedCount, dumpedCount)
+		}
+
 		if err := oldOpsFile.Close(); err != nil {
 			return fmt.Errorf("closing old operations file: %w", err)
 		}
@@ -197,44 +206,49 @@ func applySqliteMigrations(store *SqliteStore, db *sql.DB) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("migrate sqlite schema: commit: %w", err)
 	}
+	store.commitGroupCache(pendingGroups)
 	return nil
 }
 
-func dumpOperations(tx *sql.Tx, w io.Writer) error {
+func dumpOperations(tx *sql.Tx, w io.Writer) (int, error) {
 	writer := bufio.NewWriter(w)
-	defer writer.Flush()
 
 	rows, err := tx.QueryContext(context.Background(), "SELECT operation FROM operations")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rows.Close()
+	var count int
 	for rows.Next() {
 		// Pre-allocate a buffer with 4 bytes for the length
 		var b []byte
 		if err := rows.Scan(&b); err != nil {
-			return err
+			return 0, err
 		}
 
 		// Try deserializing to verify integrity
 		var op v1.Operation
 		if err := proto.Unmarshal(b, &op); err != nil {
-			return fmt.Errorf("deserializing operation: %w", err)
+			return 0, fmt.Errorf("deserializing operation: %w", err)
 		}
 
 		var sizeBytesBuf [4]byte
 		binary.LittleEndian.PutUint32(sizeBytesBuf[:], uint32(len(b)))
 		if _, err := writer.Write(sizeBytesBuf[:]); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := writer.Write(b); err != nil {
-			return err
+			return 0, err
 		}
+		count++
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	if err := writer.Flush(); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func loadOperations(r io.Reader, forEach func(op *v1.Operation) error) error {

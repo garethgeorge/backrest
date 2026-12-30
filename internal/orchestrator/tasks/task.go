@@ -50,6 +50,9 @@ type ScheduleContext interface {
 	GetRepo(repoID string) (*v1.Repo, error)
 	GetPlan(planID string) (*v1.Plan, error)
 	PlanPausedUntil(planID string) time.Time
+	// RescheduleAfter returns a non-zero lower bound for lastRan when rescheduling
+	// after a cancelled run; otherwise it returns the zero time.
+	RescheduleAfter() time.Time
 	QueryOperations(oplog.Query, func(*v1.Operation) error) error
 }
 

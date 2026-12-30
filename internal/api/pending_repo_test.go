@@ -278,6 +278,39 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("TOCTOU race inside Transform rejects concurrent removal of same repo", func(t *testing.T) {
+		t.Parallel()
+		repoDir := filepath.Join(t.TempDir(), "race-dir")
+		cfgMgr := createConfigManager(&v1.Config{
+			Modno:    1,
+			Instance: "race-inst",
+			Repos:    []*v1.Repo{{Id: "race-repo", Uri: repoDir, Password: "secret", Flags: []string{"--no-cache"}}},
+		})
+		sut := createSystemUnderTest(t, cfgMgr)
+		sut.handler.config = &interceptTransformStore{
+			ConfigStore: cfgMgr,
+			beforeTransform: func() {
+				if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+					c.Repos = nil
+					c.Modno++
+					return c, nil
+				}); err != nil {
+					t.Errorf("concurrent transform failed: %v", err)
+				}
+			},
+		}
+		_, err := sut.handler.AddRepo(context.Background(), connect.NewRequest(&v1.AddRepoRequest{
+			Repo:     &v1.Repo{Id: "race-repo", Uri: repoDir, Password: "secret", Flags: []string{"--no-cache", "--verbose"}},
+			SkipInit: true,
+		}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("code = %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if persisted, err := cfgMgr.Get(); err != nil || len(persisted.Repos) != 0 {
+			t.Fatalf("expected removed repo not resurrected: repos=%d err=%v", len(persisted.GetRepos()), err)
+		}
+	})
+
 	t.Run("allows editing password while pending (both sealed preservation and replacement)", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()

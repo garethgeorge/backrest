@@ -7,14 +7,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/gofrs/flock"
 	"go.uber.org/zap"
 )
 
-func verify(sha256 string) error {
+func verify(sha256 string, expectedFilename string) error {
 	sha256sums, err := getURL(hashDownloadURL(RequiredResticVersion))
 	if err != nil {
 		return fmt.Errorf("get sha256sums: %w", err)
@@ -29,30 +28,37 @@ func verify(sha256 string) error {
 		return fmt.Errorf("gpg verification failed: ok=%v err=%v", ok, err)
 	}
 
-	if !strings.Contains(string(sha256sums), sha256) {
-		fmt.Fprintf(os.Stderr, "sha256sums:\n%v\n", string(sha256sums))
-		return fmt.Errorf("sha256sums do not contain %v", sha256)
+	if err := verifySHA256Sum(sha256sums, expectedFilename, sha256); err != nil {
+		return err
 	}
 
 	return nil
 }
 
 func installRestic(targetPath string) error {
-	sha256sum, err := downloadFile(resticDownloadURL(RequiredResticVersion), targetPath+".tmp")
+	downloadURL := resticDownloadURL(RequiredResticVersion)
+	tmpPath := targetPath + ".tmp"
+	defer os.Remove(tmpPath)
+
+	sha256sum, err := downloadFile(downloadURL, tmpPath)
 	if err != nil {
 		return fmt.Errorf("downloading: %w", err)
 	}
 
-	if err := verify(sha256sum); err != nil {
+	if err := verify(sha256sum, path.Base(downloadURL)); err != nil {
 		return fmt.Errorf("verifying: %w", err)
 	}
 
-	if err := os.Rename(targetPath+".tmp", targetPath); err != nil {
-		return fmt.Errorf("renaming %v: %w", targetPath, err)
+	if err := os.Chmod(tmpPath, 0755); err != nil {
+		return fmt.Errorf("chmod executable %v: %w", tmpPath, err)
 	}
 
-	if err := os.Chmod(targetPath, 0755); err != nil {
-		return fmt.Errorf("chmod executable %v: %w", targetPath, err)
+	if err := assertResticVersion(tmpPath, true /* strict */); err != nil {
+		return fmt.Errorf("verifying installed binary version: %w", err)
+	}
+
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("renaming %v: %w", targetPath, err)
 	}
 
 	return nil

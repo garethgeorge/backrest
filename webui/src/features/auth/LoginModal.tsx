@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { authenticationService, setAuthToken } from "../../api/client";
 import { LoginRequestSchema } from "../../../gen/ts/v1/authentication_pb";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
@@ -21,8 +22,6 @@ export const LoginModal = () => {
     if (e) e.preventDefault();
 
     if (!username || !password) {
-      // basic validation visual feedback handled by 'required' on fields usually,
-      // but we can rely on disable logic or just let the user try.
       if (!username) {
         alerts.error(
           formatErrorAlert(m.login_username_required(), m.login_error()),
@@ -49,10 +48,9 @@ export const LoginModal = () => {
       setTimeout(() => {
         window.location.reload();
       }, 500);
-    } catch (_) {
-      alerts.error(
-        formatErrorAlert(m.login_password_invalid(), m.login_error()),
-      );
+    } catch (e: any) {
+      const isInvalidCreds = e instanceof ConnectError && e.code === Code.Unauthenticated;
+      alerts.error(formatErrorAlert(isInvalidCreds ? m.login_password_invalid() : e, m.login_error()));
       setLoading(false);
     }
   };

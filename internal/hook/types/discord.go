@@ -13,6 +13,29 @@ import (
 	"go.uber.org/zap"
 )
 
+const discordMaxRunes = 2000
+const messageTruncateSuffix = "\n... (truncated)"
+
+func truncateByWeight(s string, maxWeight int, suffix string, weight func(rune) int) string {
+	sw := 0
+	for _, r := range suffix {
+		sw += weight(r)
+	}
+	if sw >= maxWeight {
+		suffix, sw = "", 0
+	}
+	limit, used, cut := maxWeight-sw, 0, -1
+	for i, r := range s {
+		if used += weight(r); used > limit && cut < 0 {
+			cut = i
+		}
+		if used > maxWeight {
+			return s[:cut] + suffix
+		}
+	}
+	return s
+}
+
 type discordHandler struct{}
 
 func (discordHandler) Name() string {
@@ -28,6 +51,7 @@ func (discordHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) err
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
+	payload = truncateByWeight(payload, discordMaxRunes, messageTruncateSuffix, func(rune) int { return 1 })
 
 	rawURL := h.GetActionDiscord().GetWebhookUrl()
 	webhookURL, err := secret.Expand(rawURL)
@@ -45,7 +69,7 @@ func (discordHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) err
 	}
 
 	request := Message{
-		Content: payload, // leading newline looks better in discord.
+		Content: payload,
 	}
 
 	requestBytes, _ := json.Marshal(request)

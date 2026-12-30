@@ -50,6 +50,7 @@ import { useShowModal } from "../../components/common/ModalManager";
 import { NumberInputField } from "../../components/common/NumberInput";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
+  isScheduleEnabled,
   ScheduleDefaultsDaily,
   ScheduleDefaultsInfrequent,
   ScheduleFormItem,
@@ -85,14 +86,17 @@ import {
 } from "../../components/ui/dialog";
 import { Field } from "../../components/ui/field";
 import { PasswordInput } from "../../components/ui/password-input";
-import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { clampPercent } from "../../lib/formatting";
+import { flagPattern, getAtPath, namePattern, setAtPath } from "../../lib/util";
 import * as m from "../../paraglide/messages";
 import { isWindows } from "../../state/buildcfg";
 import {
   applySftpConfigToFlags,
   extractSftpFieldsFromFlags,
   hasCustomSftpFlags,
+  hasUnsupportedSftpQuotes,
   isHostKeyError,
+  isValidSftpPort,
   splitShellTokens,
   type SftpFieldsState,
 } from "./sftpFlags";
@@ -171,7 +175,7 @@ const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
   ConnectCode.Canceled,
 ]);
 
-const isPendingSaveEligibleError = (err: unknown): boolean =>
+export const isPendingSaveEligibleError = (err: unknown): boolean =>
   err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
 
 export const AddRepoModal = ({
@@ -258,6 +262,7 @@ export const AddRepoModal = ({
       let next = setAtPath(prev, ["engine"], val);
       if (val === "ENGINE_RUSTIC") {
         next = setAtPath(next, ["autoUnlock"], false);
+        next = setAtPath(next, ["flags"], applySftpConfigToFlags(next.flags || [], { identityFile: "", port: null, knownHostsPath: "" }));
       }
       return next;
     });
@@ -270,25 +275,19 @@ export const AddRepoModal = ({
 
   const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
     setInitError(null);
-    const nextFields: SftpFieldsState = {
-      identityFile: updates.identityFile ?? sftpIdentityFile,
-      port: updates.port !== undefined ? updates.port : sftpPort,
-      knownHostsPath: updates.knownHostsPath ?? sftpKnownHostsPath,
-    };
-    if (updates.identityFile !== undefined) {
-      setSftpIdentityFile(updates.identityFile);
-    }
-    if (updates.port !== undefined) {
-      setSftpPort(updates.port);
-    }
-    if (updates.knownHostsPath !== undefined) {
-      setSftpKnownHostsPath(updates.knownHostsPath);
-    }
-
+    if (updates.identityFile !== undefined) setSftpIdentityFile(updates.identityFile);
+    if (updates.port !== undefined) setSftpPort(updates.port);
+    if (updates.knownHostsPath !== undefined) setSftpKnownHostsPath(updates.knownHostsPath);
     setFormData((prev: any) => {
-      if (!prev?.uri?.startsWith("sftp:")) return prev;
-      const nextFlags = applySftpConfigToFlags(prev.flags || [], nextFields);
-      return setAtPath(prev, ["flags"], nextFlags);
+      if (isRusticForm(prev) || !prev?.uri?.startsWith("sftp:")) return prev;
+      const flags = prev.flags || [];
+      const base = extractSftpFieldsFromFlags(flags);
+      const merged: SftpFieldsState = {
+        identityFile: updates.identityFile ?? base.identityFile,
+        port: updates.port !== undefined ? updates.port : base.port,
+        knownHostsPath: updates.knownHostsPath ?? base.knownHostsPath,
+      };
+      return setAtPath(prev, ["flags"], applySftpConfigToFlags(flags, merged));
     });
   };
 
@@ -336,13 +335,22 @@ export const AddRepoModal = ({
     }
 
     const env = getField(["env"]);
-    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e.trim()))) {
+    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e))) {
       throw new Error(m.add_repo_modal_error_env_format());
     }
 
     const flags = getField(["flags"]);
-    if (flags && flags.some((f: string) => !/^\-\-?.*$/.test(f.trim()))) {
+    if (flags && flags.some((f: string) => !flagPattern.test(f.trim()))) {
       throw new Error(m.add_repo_modal_error_flag_format());
+    }
+
+    if (isSftpUri && !hasCustomSftp) {
+      if (sftpPort != null && !isValidSftpPort(sftpPort)) {
+        throw new Error(m.add_repo_modal_error_sftp_port_invalid());
+      }
+      if (hasUnsupportedSftpQuotes(sftpIdentityFile) || hasUnsupportedSftpQuotes(sftpKnownHostsPath)) {
+        throw new Error(m.add_repo_modal_error_sftp_path_quotes());
+      }
     }
   };
 
@@ -742,7 +750,7 @@ export const AddRepoModal = ({
                   checked={getField(["shared"]) || false}
                   onChange={(v) => updateField(["shared"], v)}
                   label={m.add_repo_modal_shared()}
-                  hint="If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
+                  hint={m.add_repo_modal_shared_hint()}
                   disabled={isReadOnly}
                 />
                 {getField(["shared"]) && (
@@ -974,13 +982,15 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_max_unused()}
                   helperText={m.add_repo_modal_field_max_unused_tooltip()}
                   value={getField(["prunePolicy", "maxUnusedPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
                   }) =>
                     updateField(
                       ["prunePolicy", "maxUnusedPercent"],
-                      e.valueAsNumber,
+                      clampPercent(e.valueAsNumber),
                     )
                   }
                 />
@@ -1004,13 +1014,15 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_read_data()}
                   helperText={m.add_repo_modal_field_read_data_tooltip()}
                   value={getField(["checkPolicy", "readDataSubsetPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
                   }) =>
                     updateField(
                       ["checkPolicy", "readDataSubsetPercent"],
-                      e.valueAsNumber,
+                      clampPercent(e.valueAsNumber),
                     )
                   }
                 />
@@ -1032,14 +1044,15 @@ export const AddRepoModal = ({
               <Stack gap={4}>
                 <ScheduleFormItem
                   value={getField(["forgetPolicy", "schedule"])}
-                  onChange={(val: any) =>
-                    updateField(["forgetPolicy", "schedule"], val)
-                  }
+                  onChange={(val: any) => {
+                    if (!getField(["forgetPolicy"]) && val && !val.disabled && !isScheduleEnabled(val)) return;
+                    updateField(["forgetPolicy", "schedule"], val);
+                  }}
                   defaults={forgetScheduleDefaults}
                 />
                 {(() => {
                   const sched = getField(["forgetPolicy", "schedule"]);
-                  return sched && !sched.disabled ? (
+                  return isScheduleEnabled(sched) ? (
                     <Field
                       label={m.add_repo_modal_retention_policy_label()}
                       helperText={m.add_repo_modal_retention_policy_help()}
@@ -1357,7 +1370,7 @@ export const getMissingSchemeEnvVarsHint = (formData: any): string | null => {
     if (!entry) continue;
     const idx = entry.indexOf("=");
     if (idx <= 0) continue;
-    const name = entry.substring(0, idx).trim();
+    const name = entry.substring(0, idx);
     const val = entry.substring(idx + 1);
     if (name.length > 0 && val.length > 0) {
       envVarNames.add(name);

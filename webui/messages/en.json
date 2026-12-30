@@ -829,6 +829,7 @@
   "containers_mount_rule_exclude": "Exclude",
   "containers_mount_rule_auto_included_tooltip": "Included automatically by Auto-sync (recommended persistent mount).",
   "containers_mount_rule_auto_skipped_tooltip": "Skipped automatically by Auto-sync ({reason}).",
+  "containers_mount_rule_auto_skipped_not_recommended": "not recommended",
   "containers_mount_rule_auto_needs_mount_tooltip": "Selected by Auto-sync if readable, but currently needs mount access (will warn on backup unless excluded).",
   "containers_mount_rule_include_tooltip": "Always include this mount in backups.",
   "containers_mount_rule_exclude_tooltip": "Always exclude this mount from backups and suppress skipped-mount warnings.",
@@ -1010,5 +1011,12 @@
   "hooks_docker_mode_start_stop": "Start on enter, stop on exit (sidecar)",
   "hooks_docker_lifecycle_only_restore_label": "Only restore containers affected by this scope",
   "hooks_docker_lifecycle_only_restore_hint": "Skips containers that were already stopped, paused, or running before the scope began.",
-  "op_row_hook_scope_edge": "{scope} · {edge}"
+  "op_row_hook_scope_edge": "{scope} · {edge}",
+  "repo_forget_confirm_title": "Confirm Forget",
+  "repo_forget_confirm_message": "This will run a repository-wide forget on {repo} using the active retention policy. Matching snapshots will be permanently removed.",
+  "add_repo_modal_error_sftp_port_invalid": "SFTP port must be an integer between 1 and 65535",
+  "add_repo_modal_error_sftp_path_quotes": "Paths containing quotes are not supported here. Configure sftp.args manually in Advanced Flags.",
+  "add_repo_modal_clipboard_failed": "Failed to copy to clipboard",
+  "add_repo_modal_copied": "Copied!",
+  "add_repo_modal_shared_hint": "If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
 }

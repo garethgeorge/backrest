@@ -762,3 +762,86 @@ func TestManagerPrepareBackupErrorsHandled(t *testing.T) {
 		t.Fatalf("expected 500 inspect error, got %v", err)
 	}
 }
+
+func TestManagerResolveBackupPathsDetectsSelfAfterInitialUnavailable(t *testing.T) {
+	dir, state := t.TempDir(), &fakeDockerState{containers: map[string]ContainerInspect{
+		"app": {ID: "cid-app", Name: "/app", State: ContainerState{Status: "running", Running: true}, Config: ContainerConfig{Image: "nginx:1"},
+			Mounts: []MountPoint{{Type: "bind", Source: "/host/app-data", Destination: "/data", RW: true}}},
+	}}
+	srv := newFakeDockerServer(state)
+	defer srv.Close()
+	mgr, calls := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil), atomic.Int32{}
+	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) {
+		calls.Add(1)
+		return true, []PathMapping{{HostSource: "/host/app-data", ContainerDest: dir}}
+	}
+	if err := mgr.PollAndSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state.available = true
+	plan := &v1.Plan{Id: "docker-app", Repo: "r1", Docker: &v1.DockerPlanConfig{Containers: []*v1.DockerContainerTarget{{ContainerName: "app", AutoSyncMounts: true}}}}
+	if paths, _, err := mgr.ResolveBackupPaths(context.Background(), plan); err != nil || calls.Load() == 0 || !slices.Equal(paths, []string{dir}) {
+		t.Fatalf("got (%v,%v) calls=%d, want [%s]", paths, err, calls.Load(), dir)
+	}
+}
+
+func TestManagerDiscoverFailsWhenAllInspectsFailOrCancelled(t *testing.T) {
+	state := &fakeDockerState{available: true, failInspectID: "cid-only", containers: map[string]ContainerInspect{
+		"only": {ID: "cid-only", Name: "/only", State: ContainerState{Status: "running", Running: true}, Config: ContainerConfig{Image: "nginx:1"}},
+	}}
+	srv := newFakeDockerServer(state)
+	defer srv.Close()
+	mgr := NewManager(NewClientWithHTTP(srv.Client(), srv.URL), nil)
+	mgr.selfDetect = func([]ContainerInspect) (bool, []PathMapping) { return false, nil }
+	if err := mgr.PollAndSync(context.Background()); err == nil || mgr.ListContainers(context.Background(), false).Available {
+		t.Fatal("expected PollAndSync error and Available=false when every inspect fails")
+	}
+	state.failInspectID = ""
+	if err := mgr.PollAndSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mgr.PollAndSync(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if after := mgr.ListContainers(context.Background(), false); !after.Available || len(after.Containers) != 1 {
+		t.Fatalf("cancelled PollAndSync must preserve cached discovery, got %+v", after)
+	}
+}
+
+type failingUpdateStore struct {
+	config.MemoryStore
+	updateErr error
+}
+
+func (s *failingUpdateStore) Update(cfg *v1.Config) error {
+	if s.updateErr != nil {
+		return s.updateErr
+	}
+	return s.MemoryStore.Update(cfg)
+}
+
+func TestManagerSyncConfiguredPlansRestoresDigestOnTransformError(t *testing.T) {
+	store := &failingUpdateStore{MemoryStore: config.MemoryStore{Config: &v1.Config{
+		Version: migrations.CurrentVersion, Modno: 1, Instance: "i",
+		Repos: []*v1.Repo{{Id: "r1", Uri: "file:///tmp/repo", Guid: strings.Repeat("a", 64)}},
+		Plans: []*v1.Plan{{Id: "docker-app", Repo: "r1", Docker: &v1.DockerPlanConfig{Containers: []*v1.DockerContainerTarget{{ContainerName: "app", AutoSyncMounts: true}}}}},
+	}}}
+	cfgMgr := &config.ConfigManager{Store: store}
+	_, _ = cfgMgr.Get()
+	store.updateErr = errors.New("write rejected")
+	mgr := NewManager(nil, cfgMgr)
+	if err := mgr.syncConfiguredPlans([]*v1.DockerContainer{{Name: "app", ComposeProject: "proj", ComposeService: "svc"}}); err == nil {
+		t.Fatal("expected syncConfiguredPlans error")
+	}
+	store.updateErr = nil
+	_ = cfgMgr.Transform(func(cfg *v1.Config) (*v1.Config, error) {
+		cfg.Plans[0].Docker.Containers[0].ComposeProject, cfg.Plans[0].Docker.Containers[0].ComposeService = "proj", "svc"
+		cfg.Modno++
+		return cfg, nil
+	})
+	if mgr.shouldSkipConfigEvent() {
+		t.Fatal("expected shouldSkipConfigEvent()=false after failed Transform")
+	}
+}

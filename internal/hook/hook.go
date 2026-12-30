@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -101,11 +100,8 @@ func ApplyHookErrorPolicy(onError v1.Hook_OnError, err error) error {
 		}}
 	case v1.Hook_ON_ERROR_RETRY_EXPONENTIAL_BACKOFF:
 		return &HookErrorRetry{Err: err, Backoff: func(attempt int) time.Duration {
-			d := time.Duration(math.Pow(2, float64(attempt-1))) * 10 * time.Second
-			if attempt > 32 || d > 1*time.Hour {
-				return 1 * time.Hour
-			}
-			return d
+			attempt = min(max(attempt, 1), 10)
+			return min(time.Duration(1<<(attempt-1))*10*time.Second, time.Hour)
 		}}
 	case v1.Hook_ON_ERROR_IGNORE:
 		return err

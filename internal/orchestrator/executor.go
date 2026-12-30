@@ -27,20 +27,20 @@ func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, curTime time.Time) (t
 func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.createScheduledTaskLocked(t, curTime, 0, false)
+	return o.createScheduledTaskLocked(t, curTime, 0, false, time.Time{})
 }
 
 func (o *Orchestrator) createScheduledTaskForFollowup(t tasks.Task, curTime time.Time, defaultFlowID int64) (tasks.ScheduledTask, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.createScheduledTaskLocked(t, curTime, defaultFlowID, true)
+	return o.createScheduledTaskLocked(t, curTime, defaultFlowID, true, time.Time{})
 }
 
 // createScheduledTaskLocked computes t's next run and persists its pending
 // operation. Caller must hold o.mu; t.Next reads o.config and o.pausedPlans
 // directly via lockedScheduleContext without cloning o.config or re-acquiring o.mu.
-func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time, defaultFlowID int64, registerActive bool) (tasks.ScheduledTask, error) {
-	nextRun, err := t.Next(curTime, lockedScheduleContext{o: o, t: t})
+func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time, defaultFlowID int64, registerActive bool, rescheduleAfter time.Time) (tasks.ScheduledTask, error) {
+	nextRun, err := t.Next(curTime, lockedScheduleContext{o: o, t: t, rescheduleAfter: rescheduleAfter})
 	if err != nil {
 		return tasks.NeverScheduledTask, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
 	}
@@ -386,7 +386,12 @@ func (o *Orchestrator) finalizeOp(ctx context.Context, op *v1.Operation, err err
 		case cancelRequested:
 			op.Status = cancelStatus
 		case errors.Is(err, tasks.TaskCancelledError{}):
-			op.Status = v1.OperationStatus_STATUS_USER_CANCELLED
+			var cancelled tasks.TaskCancelledError
+			if errors.As(err, &cancelled) && cancelled.System {
+				op.Status = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+			} else {
+				op.Status = v1.OperationStatus_STATUS_USER_CANCELLED
+			}
 		case errors.As(err, &taskRetryError):
 			op.Status = v1.OperationStatus_STATUS_PENDING
 		default:

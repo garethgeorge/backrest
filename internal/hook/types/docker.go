@@ -142,19 +142,22 @@ func (h *dockerLifecycleHandler) applyBatch(
 	}
 
 	var affected []string
-	rollback := func() {
+	rollback := func(primaryErr error) error {
 		baseCtx := ctx
 		if baseCtx == nil {
 			baseCtx = context.Background()
 		}
+		multiErr := primaryErr
 		for i := len(affected) - 1; i >= 0; i-- {
 			logf("rolling back %s for container %q", actionLabel, affected[i])
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(baseCtx), undoTimeout)
 			if err := undo(rbCtx, client, affected[i]); err != nil {
 				logf("warning: rollback %s for container %q failed: %v", actionLabel, affected[i], err)
+				multiErr = multierror.Append(multiErr, fmt.Errorf("rollback %s container %q: %w", actionLabel, affected[i], err))
 			}
 			rbCancel()
 		}
+		return multiErr
 	}
 
 	for _, target := range targets {
@@ -164,8 +167,7 @@ func (h *dockerLifecycleHandler) applyBatch(
 				logf("skipping %s for %q: container not found", actionLabel, target)
 				continue
 			}
-			rollback()
-			return nil, fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err)
+			return nil, rollback(fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err))
 		}
 		if skipSelf && h.checkSelf(*insp) {
 			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", actionLabel, target, strings.ToLower(actionLabel))
@@ -177,8 +179,7 @@ func (h *dockerLifecycleHandler) applyBatch(
 		}
 		logf("%s container %q", actionLabel, target)
 		if err := apply(ctx, client, insp); err != nil {
-			rollback()
-			return nil, fmt.Errorf("%s container %q: %w", actionLabel, target, err)
+			return nil, rollback(fmt.Errorf("%s container %q: %w", actionLabel, target, err))
 		}
 		affected = append(affected, containerRef(insp))
 	}
@@ -190,8 +191,8 @@ func (h *dockerLifecycleHandler) stopContainers(ctx context.Context, client *doc
 	return h.applyBatch(
 		ctx, client, "STOP", targets, true, perContainerRollbackTimeout(timeout), logf,
 		func(insp *docker.ContainerInspect) (bool, string) {
-			if !insp.State.Running {
-				return false, fmt.Sprintf("already stopped (state=%s)", insp.State.Status)
+			if !insp.State.Running || insp.State.Paused {
+				return false, fmt.Sprintf("state=%s, running=%v, paused=%v", insp.State.Status, insp.State.Running, insp.State.Paused)
 			}
 			return true, ""
 		},
@@ -309,8 +310,8 @@ func (h *dockerLifecycleHandler) stopTargetsBestEffort(ctx context.Context, clie
 	return h.applyInspectedBestEffort(
 		ctx, client, "STOP", targets, true, logf,
 		func(insp *docker.ContainerInspect) (bool, string) {
-			if !insp.State.Running {
-				return false, fmt.Sprintf("already stopped (state=%s)", insp.State.Status)
+			if !insp.State.Running || insp.State.Paused {
+				return false, fmt.Sprintf("state=%s, running=%v, paused=%v", insp.State.Status, insp.State.Running, insp.State.Paused)
 			}
 			return true, ""
 		},
@@ -372,6 +373,9 @@ func (h *dockerLifecycleHandler) Validate(hook *v1.Hook) error {
 	d := hook.GetActionDockerLifecycle()
 	if d == nil || d.Mode == v1.Hook_DockerLifecycle_MODE_UNSPECIFIED {
 		return errors.New("action_docker_lifecycle.mode is required")
+	}
+	if _, ok := v1.Hook_DockerLifecycle_Mode_name[int32(d.Mode)]; !ok {
+		return fmt.Errorf("action_docker_lifecycle.mode: unknown mode %v", d.Mode)
 	}
 	if d.StopTimeoutSeconds < 0 {
 		return errors.New("action_docker_lifecycle.stop_timeout_seconds must be >= 0")

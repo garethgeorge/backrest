@@ -883,6 +883,12 @@ func TestDelete(t *testing.T) {
 				t.Fatalf("error deleting operation: %s", err)
 			}
 
+			dup := proto.Clone(op).(*v1.Operation)
+			dup.Id, dup.Modno, dup.FlowId = 0, 0, 0
+			if err := log.Add(dup); err != nil || log.Delete(dup.Id, dup.Id) != nil {
+				t.Fatalf("Add/Delete duplicate IDs failed: %v", err)
+			}
+
 			var ops []*v1.Operation
 			if err := log.Query(oplog.Query{}, func(op *v1.Operation) error {
 				ops = append(ops, op)
@@ -1004,6 +1010,55 @@ func TestQueryMetadata(t *testing.T) {
 				InstanceID:     "instance1",
 			}); diff != "" {
 				t.Errorf("unexpected diff: %v", diff)
+			}
+		})
+	}
+}
+
+func TestQueryPaginationOrderingAndParity(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		t.Run(name, func(t *testing.T) {
+			log, _ := oplog.NewOpLog(store)
+			for i, ms := range []int64{3000, 1000, 2000, 2000} {
+				if err := log.Add(&v1.Operation{UnixTimeStartMs: ms, PlanId: "p", RepoId: "r", RepoGuid: "r", InstanceId: "i", DisplayMessage: []string{"t3", "t1", "t2a", "t2b"}[i], Op: &v1.Operation_OperationBackup{}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			qMsgs := func(q oplog.Query) (out []string, ids []int64) {
+				_ = log.Query(q, func(op *v1.Operation) error {
+					out, ids = append(out, op.DisplayMessage), append(ids, op.Id)
+					return nil
+				})
+				return out, ids
+			}
+			if got, _ := qMsgs(oplog.SelectAll); !slices.Equal(got, []string{"t1", "t2a", "t2b", "t3"}) {
+				t.Errorf("ASC = %v", got)
+			}
+			rev := oplog.Query{}.SetReversed(true).SetOffset(1).SetLimit(2)
+			got, wantIDs := qMsgs(rev)
+			var metaIDs []int64
+			if err := log.QueryMetadata(rev, func(m oplog.OpMetadata) error { metaIDs = append(metaIDs, m.ID); return nil }); !slices.Equal(got, []string{"t2b", "t2a"}) || err != nil || !slices.Equal(metaIDs, wantIDs) {
+				t.Errorf("DESC page = %v meta=%v err=%v", got, metaIDs, err)
+			}
+			if got, _ := qMsgs(oplog.Query{OpIDs: []int64{}}); len(got) != 4 {
+				t.Errorf("empty OpIDs len = %d, want 4", len(got))
+			}
+			n := 0
+			if err := log.QueryMetadata(oplog.SelectAll, func(oplog.OpMetadata) error { n++; return oplog.ErrStopIteration }); err != nil || n != 1 {
+				t.Errorf("QueryMetadata stop = (%d, %v)", n, err)
+			}
+			for _, want := range []int{2, 4} {
+				n = 0
+				if err := log.Transform(oplog.SelectAll, func(op *v1.Operation) (*v1.Operation, error) {
+					if n++; want == 2 && n == 2 {
+						return nil, oplog.ErrStopIteration
+					}
+					op.UnixTimeStartMs += 50000
+					return op, nil
+				}); err != nil || n != want {
+					t.Fatalf("Transform(%d) = (%d, %v)", want, n, err)
+				}
 			}
 		})
 	}

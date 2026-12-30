@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -32,7 +33,9 @@ type fakeHookDockerServer struct {
 	containers   map[string]*hookTestContainer
 	calls        []string
 	failStopFor  string
+	failStartFor string
 	failPauseFor string
+	onStop       func(name string, ctx context.Context)
 	forbidAll    bool
 }
 
@@ -88,6 +91,15 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 				},
 			})
 		case "stop":
+			if s.onStop != nil {
+				onStop, name := s.onStop, target.name
+				s.mu.Unlock()
+				onStop(name, r.Context())
+				s.mu.Lock()
+				if r.Context().Err() != nil {
+					return
+				}
+			}
 			if s.failStopFor == target.name {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"message":"stop failed"}`))
@@ -97,6 +109,11 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 			target.paused = false
 			w.WriteHeader(http.StatusNoContent)
 		case "start":
+			if s.failStartFor == target.name {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"start failed"}`))
+				return
+			}
 			target.running = true
 			target.paused = false
 			w.WriteHeader(http.StatusNoContent)
@@ -427,6 +444,102 @@ func TestDockerLifecycleHandlerModes(t *testing.T) {
 		}
 		if err := lh.Exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, pauseHook, pst); err != nil {
 			t.Fatalf("PAUSE Exit: %v", err)
+		}
+	})
+}
+
+func TestDockerLifecycleRollbackWithCancelledCtxAndPausedSkip(t *testing.T) {
+	t.Run("cancelled ctx mid-batch rolls back already stopped container", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"first":  {id: "id-1", name: "first", running: true},
+				"second": {id: "id-2", name: "second", running: true},
+			},
+			onStop: func(name string, rctx context.Context) {
+				if name == "second" {
+					cancel()
+					<-rctx.Done()
+				}
+			},
+		}
+		h := setupDockerHookTest(t, s)
+		hk := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers:          []string{"first", "second"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		if _, err := h.Enter(ctx, EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-c"}}}, hk); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want context.Canceled", err)
+		}
+		if !s.containers["first"].running {
+			t.Fatal("expected rollback to restart 'first' despite cancelled ctx")
+		}
+	})
+
+	t.Run("failed rollback error is returned alongside primary error", func(t *testing.T) {
+		s := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"first":  {id: "id-1", name: "first", running: true},
+				"second": {id: "id-2", name: "second", running: true},
+			},
+			failStopFor:  "second",
+			failStartFor: "first",
+		}
+		h := setupDockerHookTest(t, s)
+		hk := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers:          []string{"first", "second"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		_, err := h.Enter(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-rb"}}}, hk)
+		if err == nil || !strings.Contains(err.Error(), "rollback STOP") || s.containers["first"].running {
+			t.Fatalf("err=%v running=%v, want rollback STOP with first stopped", err, s.containers["first"].running)
+		}
+	})
+
+	t.Run("MODE_STOP_AND_RESTART skips paused containers and Validate rejects unknown mode", func(t *testing.T) {
+		s := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"paused-app": {id: "id-p", name: "paused-app", running: true, paused: true},
+				"live-app":   {id: "id-l", name: "live-app", running: true},
+			},
+		}
+		h := setupDockerHookTest(t, s)
+		hk := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers:          []string{"paused-app", "live-app"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		st, err := h.Enter(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-skip"}}}, hk)
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		if !s.containers["paused-app"].running || !s.containers["paused-app"].paused || s.containers["live-app"].running {
+			t.Fatalf("unexpected paused/live states: %+v %+v", s.containers["paused-app"], s.containers["live-app"])
+		}
+		if !slices.Equal(st.Affected, []string{"live-app"}) {
+			t.Fatalf("affected = %v, want [live-app]", st.Affected)
+		}
+		badMode := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_Mode(99)},
+			},
+		}
+		if err := h.Validate(badMode); err == nil {
+			t.Fatal("expected Validate to reject unknown mode 99")
 		}
 	})
 }

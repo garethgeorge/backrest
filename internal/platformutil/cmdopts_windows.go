@@ -52,6 +52,13 @@ func SetPlatformOptions(cmd *exec.Cmd) {
 	}
 }
 
+// SetPlatformOptionsKillGroup configures cmd so context cancellation signals
+// the subprocess's process group. On Windows, SetPlatformOptions already runs
+// the subprocess in a new process group and sends CTRL_BREAK_EVENT to it.
+func SetPlatformOptionsKillGroup(cmd *exec.Cmd) {
+	SetPlatformOptions(cmd)
+}
+
 // sendCtrlBreak sends a CTRL_BREAK_EVENT to the process group led by pid. The
 // event only reaches processes that share a console with the caller. Release
 // builds of backrest are GUI programs without a console, in which case the

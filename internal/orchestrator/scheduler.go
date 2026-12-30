@@ -80,7 +80,7 @@ func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origUR
 		return nil, nil
 	}); err != nil {
 		if errors.Is(err, config.ErrConfigReadOnly) {
-			return fmt.Errorf("%w: %v", tasks.TaskCancelledError{}, err)
+			return fmt.Errorf("%w: %v", tasks.TaskCancelledError{System: true}, err)
 		}
 		return fmt.Errorf("commit guid for repo %q: %w", repoID, err)
 	}
@@ -89,7 +89,7 @@ func (o *Orchestrator) onPendingRepoResolved(ctx context.Context, repoID, origUR
 		if alreadyMatched {
 			return nil
 		}
-		return fmt.Errorf("%w: pending repo %q changed or was removed during initialization", tasks.TaskCancelledError{}, repoID)
+		return fmt.Errorf("%w: pending repo %q changed or was removed during initialization", tasks.TaskCancelledError{System: true}, repoID)
 	}
 
 	zap.L().Info("reconciled repo guid", zap.String("repo", repoID))
@@ -225,10 +225,14 @@ func (o *Orchestrator) ScheduleTask(t tasks.Task, priority int, callbacks ...fun
 // key tracks the entry as a singleton managed task in o.managed.
 // Caller must hold o.mu.
 func (o *Orchestrator) enqueueLocked(t tasks.Task, priority int, key managedTaskKey, curTime time.Time, callbacks []func(error)) (int64, bool, error) {
+	return o.enqueueWithRescheduleAfterLocked(t, priority, key, curTime, time.Time{}, callbacks)
+}
+
+func (o *Orchestrator) enqueueWithRescheduleAfterLocked(t tasks.Task, priority int, key managedTaskKey, curTime, rescheduleAfter time.Time, callbacks []func(error)) (int64, bool, error) {
 	if o.stopped {
 		return 0, false, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
 	}
-	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, false)
+	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, false, rescheduleAfter)
 	if err != nil {
 		return 0, false, err
 	}
@@ -439,14 +443,18 @@ func (o *Orchestrator) CancelOperation(opID int64, status v1.OperationStatus) er
 
 	var rescheduleErr error
 	if !o.stopped {
+		rescheduleAt := entry.RunAt
+		if now := o.curTime(); now.After(rescheduleAt) {
+			rescheduleAt = now
+		}
 		if entry.isManaged() {
 			if m := o.managed[entry.managedKey]; m != nil && m.spec.Task != nil && m.runID == 0 {
-				if _, _, err := o.enqueueLocked(m.spec.Task, m.spec.Priority, entry.managedKey, entry.RunAt, nil); err != nil {
+				if _, _, err := o.enqueueWithRescheduleAfterLocked(m.spec.Task, m.spec.Priority, entry.managedKey, rescheduleAt, rescheduleAt, nil); err != nil {
 					rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 				}
 			}
 		} else if opUpdateErr == nil {
-			if _, _, err := o.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, entry.RunAt, nil); err != nil {
+			if _, _, err := o.enqueueWithRescheduleAfterLocked(entry.Task, entry.priority, managedTaskKey{}, rescheduleAt, rescheduleAt, nil); err != nil {
 				rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 			}
 		}

@@ -503,7 +503,7 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, path stri
 			if bHas == aHas && (!bHas || fieldValuesEqual(fd, before.Get(fd), after.Get(fd))) {
 				continue
 			}
-			if fd.FullName() == "v1.Config.external_config_state" {
+			if fd.FullName() == "v1.Config.external_config_state" || fd.FullName() == "v1.Config.version" {
 				return fmt.Errorf("%w: field %q cannot be modified directly", ErrConfigReadOnly, fieldPath)
 			}
 			if fd.FullName() == "v1.Config.modno" {
@@ -553,6 +553,14 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, path stri
 				extByKey = indexListByIdentityKey(extList, idField)
 			}
 
+			var aByKey map[string]protoreflect.Message
+			if idField != nil {
+				var bad string
+				if aByKey, bad = indexListByIdentityKeyStrict(aList, idField, true); bad != "" {
+					return fmt.Errorf("%w: field %q cannot be modified in external config mode", ErrConfigReadOnly, fmt.Sprintf("%s[%s]", fieldPath, bad))
+				}
+			}
+
 			for j := 0; j < bList.Len(); j++ {
 				bElem := bList.Get(j).Message()
 				aElem := aList.Get(j).Message()
@@ -561,8 +569,8 @@ func checkMessageWriteAllowed(before, after, ext protoreflect.Message, path stri
 				var extElem protoreflect.Message
 				if idField != nil {
 					bKey := bElem.Get(idField).String()
-					aKey := aElem.Get(idField).String()
-					if bKey != aKey {
+					var ok bool
+					if aElem, ok = aByKey[bKey]; !ok {
 						return fmt.Errorf("%w: field %q cannot be modified in external config mode", ErrConfigReadOnly, elemPath)
 					}
 					if extByKey != nil && bKey != "" {

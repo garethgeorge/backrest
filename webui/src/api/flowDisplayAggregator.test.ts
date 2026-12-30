@@ -190,4 +190,12 @@ describe("displayInfoForFlow", () => {
     expect(displayTypeToString(DisplayType.INITIALIZE)).toBe("Initialize");
     expect(displayInfoForFlow([initOp]).type).toBe(DisplayType.INITIALIZE);
   });
+
+  it("enforces status precedence (INPROGRESS > ERROR > WARNING)", () => {
+    const err = create(OperationSchema, { ...makeForgotBackupOp(false), id: 1n, status: OperationStatus.STATUS_ERROR });
+    const warn = create(OperationSchema, { ...makeForgotIndexOp(false), id: 2n, status: OperationStatus.STATUS_WARNING });
+    const prog = create(OperationSchema, { ...makeForgotIndexOp(false), id: 3n, status: OperationStatus.STATUS_INPROGRESS });
+    expect(displayInfoForFlow([err, warn]).status).toBe(OperationStatus.STATUS_ERROR);
+    expect(displayInfoForFlow([prog, err, warn]).status).toBe(OperationStatus.STATUS_INPROGRESS);
+  });
 });

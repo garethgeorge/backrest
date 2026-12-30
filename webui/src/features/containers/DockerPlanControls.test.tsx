@@ -7,7 +7,10 @@ import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
 import {
   DockerContainerBanner,
+  DockerHookPresets,
+  DockerMountScopeSection,
   hasDockerLifecycleMode,
+  setAutoSyncInTarget,
 } from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
@@ -937,5 +940,32 @@ describe("AddPlanModal multi-container Docker integration", () => {
         "stop-start",
       ),
     ).toBe(false);
+  });
+
+  it("preserves non-ACCESS_DIRECT rules, omits /etc/localtime hints, and disables duplicate lifecycle preset", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const mounts = [
+      { type: "bind", source: "/srv/data", destination: "/data", rw: true, accessMode: DockerMount_AccessMode.ACCESS_DIRECT, resolvedPath: "/srv/data", recommended: true },
+      { type: "volume", name: "scratch", source: "/var/lib/docker/volumes/scratch/_data", destination: "/scratch", rw: true, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /scratch" },
+      { type: "bind", source: "/etc/localtime", destination: "/etc/localtime", rw: false, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /etc/localtime" },
+    ];
+    const container = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts });
+    const manual = setAutoSyncInTarget({ containerName: "app-r", autoSyncMounts: true, mountDestinations: ["/pinned-offline"], excludedMountDestinations: ["/scratch"] }, container, false);
+    expect(manual.mountDestinations).toEqual(["/data", "/pinned-offline"]);
+    expect(manual.excludedMountDestinations).toEqual(["/scratch"]);
+    const reEnabled = setAutoSyncInTarget(manual, container, true);
+    expect(reEnabled.mountDestinations).toEqual(["/pinned-offline"]);
+    expect(reEnabled.excludedMountDestinations).toEqual(["/scratch"]);
+
+    const noDirect = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts: mounts.slice(1) });
+    const onHooksChange = vi.fn();
+    renderWithProviders(<>
+      <DockerMountScopeSection dockerCfg={{ containers: [{ containerName: "app-r", autoSyncMounts: true }] }} availableContainers={[noDirect]} containersByName={{ "app-r": noDirect }} onChange={vi.fn()} />
+      <DockerHookPresets containerNames={["app-r"]} hooks={[]} onChange={onHooksChange} />
+    </>);
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).toHaveTextContent("Mount /scratch");
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).not.toHaveTextContent("Mount /etc/localtime");
+    await user.click(screen.getByTestId("docker-add-stop-start-hooks"));
+    expect(onHooksChange.mock.calls[0][0].map((h: any) => h.actionDockerLifecycle?.mode)).toEqual(["MODE_STOP_AND_RESTART"]);
   });
 });

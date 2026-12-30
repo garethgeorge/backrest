@@ -1268,3 +1268,39 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		assert.Contains(t, res.Warning, "Skipped vol-only:/data")
 	})
 }
+
+func TestBackupTaskPartialBackupEdgeCases(t *testing.T) {
+	t.Parallel()
+	progress := make([]*restic.BackupProgressEntry, 25)
+	for i := range progress {
+		progress[i] = &restic.BackupProgressEntry{MessageType: "error", Item: fmt.Sprintf("/data/file-%d", i), Error: map[string]any{"message": "denied"}}
+	}
+	for _, tc := range []struct{ dryRun bool; snapID, wantSub string }{{true, testSnapshotID, "Dry run backup"}, {false, "", "No snapshot added"}} {
+		repo, plan := &v1.Repo{Id: "repo1", Guid: "guid1"}, &v1.Plan{Id: "plan1", Repo: "repo1"}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), &fakeRepoOrchestrator{backupProgress: progress, backupResult: &restic.BackupProgressEntry{MessageType: "summary", SnapshotId: tc.snapID}, backupErr: restic.ErrPartialBackup})
+		task := NewOneoffBackupTask(repo, plan, time.Now(), tc.dryRun)
+		st := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Len(t, st.Op.GetOperationBackup().GetErrors(), maxBackupErrorHistoryLength)
+		res, _ := runner.mergedOutcome()
+		assert.Contains(t, res.Warning, "25 files")
+		assert.Contains(t, st.Op.DisplayMessage, "Partial backup")
+		assert.Contains(t, st.Op.DisplayMessage, tc.wantSub)
+	}
+}
+
+func TestUseLegacyCompatMode(t *testing.T) {
+	t.Parallel()
+	r := &v1.Repo{Id: "repo1", Guid: "guid1"}
+	runner := setupTestRunner(t, newTestConfig(r), &fakeRepoOrchestrator{})
+	for i, tags := range [][]string{{"plan:plan1"}, {"plan:plan1", "created-by:instA"}} {
+		id := makeSnapshotID(i + 1)
+		require.NoError(t, runner.CreateOperation(&v1.Operation{RepoId: r.Id, RepoGuid: r.Guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: 1000, SnapshotId: id, Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{Snapshot: &v1.ResticSnapshot{Id: id, Tags: tags}}}}))
+	}
+	l := runner.Logger(context.Background())
+	for inst, want := range map[string]bool{"instB": false, "instA": true} {
+		ok, err := UseLegacyCompatMode(l, runner, r.Guid, "plan1", inst)
+		require.NoError(t, err)
+		assert.Equal(t, want, ok)
+	}
+}

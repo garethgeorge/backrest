@@ -372,6 +372,7 @@ const HookRunItem = ({ op }: { op: Operation }) => {
           open={outputOpen}
           onOpenChange={(e) => setOutputOpen(e.open)}
           lazyMount
+          unmountOnExit
         >
           <Collapsible.Content>
             <Box mt={2}>

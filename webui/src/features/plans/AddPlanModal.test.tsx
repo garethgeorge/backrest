@@ -369,9 +369,8 @@ describe("AddPlanModal", () => {
     );
     const excludesInput = within(excludesGroup).getByRole("combobox");
     excludesInput.focus();
-    await user.paste("/var");
-    await waitFor(() => expect(excludesInput).toHaveValue("/var"));
-    await user.paste("/");
+    await user.paste("/var/");
+    await waitFor(() => expect(excludesInput).toHaveValue("/var/"));
     await waitFor(() =>
       expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/var/",
@@ -390,9 +389,8 @@ describe("AddPlanModal", () => {
     );
     const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
     iexcludesInput.focus();
-    await user.paste("/tmp");
-    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp"));
-    await user.paste("/");
+    await user.paste("/tmp/");
+    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp/"));
     await waitFor(() =>
       expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/tmp/",
@@ -491,5 +489,41 @@ describe("AddPlanModal", () => {
     expect(hint).toHaveTextContent(
       m.plan_repo_pending_banner({ repo: "pending-repo" }),
     );
+  });
+
+  it("allows sub-hourly plan when repo forget is scheduled, flags empty repo, and rejects bare --", async () => {
+    const repo = makeRepo({ id: "r-forget", guid: "g1", forgetPolicy: { schedule: { schedule: { case: "cron", value: "0 2 * * *" } }, retention: { policy: { case: "policyKeepLastN", value: 10 } } } });
+    const plan = makePlan({ id: "sub", repo: "r-forget", paths: ["/data"], schedule: { schedule: { case: "cron", value: "*/15 * * * *" } }, retention: { policy: { case: "policyTimeBucketed", value: { hourly: 24, daily: 30, monthly: 12, keepLastN: 0 } } } });
+    vi.mocked(backrestService.setConfig).mockImplementation(async (c: any) => c);
+    const { unmount } = renderModal({ config: makeConfig({ repos: [repo], plans: [plan] }), template: plan });
+    const user = newUser();
+    expect(await screen.findByText(m.add_plan_modal_retention_managed_by_repo())).toBeInTheDocument();
+    await submit(user);
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalledTimes(1));
+    unmount();
+
+    vi.mocked(backrestService.setConfig).mockClear();
+    const errorSpy = vi.spyOn(alerts, "error");
+    const cfg = configWithRepo();
+    renderModal({ config: cfg });
+    await screen.findByText(m.app_menu_add_plan());
+    await typeName(user, cfg, "flag-plan");
+    await submit(user);
+    expect(await screen.findByText(m.add_plan_modal_validation_repository_required())).toBeInTheDocument();
+    await selectRepo(user, "r1");
+    await addPath(user, "/data");
+    const flagsGroup = screen.getByRole("group", { name: m.add_plan_modal_field_backup_flags() });
+    await user.click(within(flagsGroup).getByRole("button", { name: m.add_plan_modal_field_add() }));
+    const flagInput = within(flagsGroup).getByRole("combobox");
+    flagInput.focus();
+    await user.paste("--");
+    await submit(user);
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(backrestService.setConfig).not.toHaveBeenCalled();
+    await user.clear(flagInput);
+    flagInput.focus();
+    await user.paste("  --one-file-system  ");
+    await submit(user);
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalledTimes(1));
   });
 });

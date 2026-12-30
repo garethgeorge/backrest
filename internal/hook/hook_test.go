@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
@@ -153,5 +154,18 @@ func TestNewRunHookTaskNilHookAndScopeEdgeLabel(t *testing.T) {
 	}
 	if got := task.Run(context.Background(), st, hookTestRunner{}); got == nil || got.Error() != "boom" {
 		t.Fatalf("Run with nil hook = %v, want boom", got)
+	}
+}
+
+func TestHookErrorHelpersAndPolicy(t *testing.T) {
+	sentinel := errors.New("boom")
+	fatal, cancel, retry := &HookErrorFatal{Err: sentinel}, &HookErrorRequestCancel{Err: sentinel}, &HookErrorRetry{Err: sentinel}
+	if !errors.Is(retry, sentinel) || ApplyHookErrorPolicy(v1.Hook_ON_ERROR_CANCEL, fatal) != fatal || ApplyHookErrorPolicy(v1.Hook_ON_ERROR_FATAL, cancel) != cancel || ApplyHookErrorPolicy(v1.Hook_ON_ERROR_FATAL, retry) != retry {
+		t.Fatal("unexpected HookErrorRetry unwrap or halting error policy behavior")
+	}
+	var retryErr *HookErrorRetry
+	if !errors.As(ApplyHookErrorPolicy(v1.Hook_ON_ERROR_RETRY_EXPONENTIAL_BACKOFF, sentinel), &retryErr) ||
+		retryErr.Backoff(0) != 10*time.Second || retryErr.Backoff(1) != 10*time.Second || retryErr.Backoff(31) != time.Hour || retryErr.Backoff(100) != time.Hour {
+		t.Fatal("unexpected exponential backoff behavior")
 	}
 }

@@ -178,6 +178,10 @@ func TestSummaryAccPreWindowBackups(t *testing.T) {
 		if s.ProtectedBytes != 4200 {
 			t.Errorf("expected ProtectedBytes=4200, got %d", s.ProtectedBytes)
 		}
+		if s.BackupsSuccessLast_30Days != 0 || s.BytesScannedLast_30Days != 0 || s.BytesAddedLast_30Days != 0 {
+			t.Errorf("expected dry-run excluded from 30d totals, got success=%d scanned=%d added=%d",
+				s.BackupsSuccessLast_30Days, s.BytesScannedLast_30Days, s.BytesAddedLast_30Days)
+		}
 		if len(s.RecentBackups.FlowId) != 2 || s.RecentBackups.FlowId[0] != 1 || s.RecentBackups.FlowId[1] != 3 {
 			t.Errorf("expected RecentBackups flow IDs [1, 3], got %v", s.RecentBackups.FlowId)
 		}
@@ -1510,5 +1514,50 @@ func TestGetSummaryDashboard_MultiplePendingReposIsolated(t *testing.T) {
 	}
 	if active.ProtectedBytes != 8192 || active.BackupsSuccessLast_30Days != 1 {
 		t.Errorf("active-r: expected ProtectedBytes=8192 BackupsSuccess=1, got %+v", active)
+	}
+}
+
+func TestSummaryAccMidnightDSTAndNextBackupMin(t *testing.T) {
+	t.Parallel()
+	for _, z := range []struct {
+		tz   string
+		y, d int
+		m    time.Month
+	}{
+		{"Africa/Cairo", 2026, 28, time.April},
+		{"America/Havana", 2026, 12, time.March},
+	} {
+		loc, err := time.LoadLocation(z.tz)
+		if err != nil {
+			t.Skipf("timezone %s unavailable: %v", z.tz, err)
+		}
+		now := time.Date(z.y, z.m, z.d, 15, 0, 0, 0, loc)
+		cutoffDay := calendarDay(now).AddDate(0, 0, -(summaryHistoryDays - 1))
+		acc := newSummaryAcc(localStartOfDay(cutoffDay, loc))
+		acc.reachedCutoff = true
+		for d := cutoffDay; !d.After(calendarDay(now)); d = d.AddDate(0, 0, 1) {
+			noon := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, loc)
+			acc.observeBackup(&v1.Operation{FlowId: noon.Unix(), Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: noon.UnixMilli(), UnixTimeEndMs: noon.Add(time.Minute).UnixMilli()}, &v1.OperationBackup{LastStatus: &v1.BackupProgressEntry{Entry: &v1.BackupProgressEntry_Summary{Summary: &v1.BackupProgressSummary{TotalBytesProcessed: 100, DataAdded: 10}}}})
+		}
+		acc.resolve(nil)
+		s := acc.finalize("plan-dst", now, 30*time.Hour)
+		if len(s.HistoryLast_30Days) != summaryHistoryDays {
+			t.Fatalf("%s: got %d buckets, want %d", z.tz, len(s.HistoryLast_30Days), summaryHistoryDays)
+		}
+		seen := make(map[int64]bool, summaryHistoryDays)
+		for i, b := range s.HistoryLast_30Days {
+			if seen[b.TimestampMs] || b.Overdue || len(b.StatusCounts) != 1 || b.StatusCounts[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+				t.Fatalf("%s day %d: ts=%d overdue=%v counts=%+v", z.tz, i, b.TimestampMs, b.Overdue, b.StatusCounts)
+			}
+			seen[b.TimestampMs] = true
+		}
+	}
+	now := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
+	acc := newSummaryAcc(calendarDay(now).AddDate(0, 0, -(summaryHistoryDays - 1)))
+	earlier, later := now.Add(time.Hour).UnixMilli(), now.Add(3*time.Hour).UnixMilli()
+	acc.observeBackup(&v1.Operation{Status: v1.OperationStatus_STATUS_PENDING, UnixTimeStartMs: earlier}, &v1.OperationBackup{})
+	acc.observeBackup(&v1.Operation{Status: v1.OperationStatus_STATUS_PENDING, UnixTimeStartMs: later}, &v1.OperationBackup{})
+	if got := acc.finalize("plan", now, 0).NextBackupTimeMs; got != earlier {
+		t.Fatalf("NextBackupTimeMs=%d, want %d", got, earlier)
 	}
 }

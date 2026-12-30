@@ -100,6 +100,9 @@ func (t *BackupTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, e
 	if lastRan.IsZero() {
 		lastRan = now
 	}
+	if rescheduleAfter := sctx.RescheduleAfter(); !rescheduleAfter.IsZero() && rescheduleAfter.After(lastRan) {
+		lastRan = rescheduleAfter
+	}
 
 	nextRun, err := protoutil.ResolveSchedule(plan.Schedule, lastRan, now)
 	if errors.Is(err, protoutil.ErrScheduleDisabled) {
@@ -201,7 +204,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 					l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
 					return false
 				}
-				if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
+				if len(backupOp.OperationBackup.Errors) >= maxBackupErrorHistoryLength ||
 					slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
 						return i.Item == backupError.Item
 					}) {
@@ -233,7 +236,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		if !errors.Is(err, restic.ErrPartialBackup) {
 			return err
 		}
-		warningMsg = fmt.Sprintf("partial backup, %d files may not have been read completely.", len(backupOp.OperationBackup.Errors))
+		warningMsg = fmt.Sprintf("partial backup, %d files may not have been read completely.", fileErrorCount)
 		op.Status = v1.OperationStatus_STATUS_WARNING
 		op.DisplayMessage = "Partial backup, some files may not have been read completely."
 	}
@@ -246,9 +249,17 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 
 	l.Info("backup complete", zap.String("plan", plan.Id), zap.Duration("duration", time.Since(startTime)), zap.Any("summary", backupOp.OperationBackup.LastStatus))
 
+	appendDisplayMessage := func(msg string) {
+		if op.DisplayMessage != "" {
+			op.DisplayMessage += "\n" + msg
+		} else {
+			op.DisplayMessage = msg
+		}
+	}
+
 	// Handle dry run - set display message and clear snapshot ID to prevent GC
 	if t.dryRun {
-		op.DisplayMessage = "Dry run backup, not saved in repo"
+		appendDisplayMessage("Dry run backup, not saved in repo")
 		op.SnapshotId = ""
 	}
 
@@ -262,7 +273,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 
 	if summary.SnapshotId == "" && !t.dryRun {
 		// --skip-if-unchanged case: no changes in source data
-		op.DisplayMessage = "No snapshot added, possibly due to no changes in the source data."
+		appendDisplayMessage("No snapshot added, possibly due to no changes in the source data.")
 	}
 
 	if !skipFollowUpTasks {
@@ -288,11 +299,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	if len(resolveWarnings) > 0 {
 		warnMsg := strings.Join(resolveWarnings, "\n")
 		op.Status = v1.OperationStatus_STATUS_WARNING
-		if op.DisplayMessage != "" {
-			op.DisplayMessage += "\n" + warnMsg
-		} else {
-			op.DisplayMessage = warnMsg
-		}
+		appendDisplayMessage(warnMsg)
 		if warningMsg != "" {
 			warningMsg += "; " + warnMsg
 		} else {

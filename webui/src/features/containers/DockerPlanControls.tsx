@@ -29,6 +29,7 @@ import {
   hasDockerLifecycleMode,
   isMountSelected,
   isSkippedNeedsMount,
+  isSystemMountPath,
   normalizeContainerName,
   setAutoSyncInTarget,
   setMountRuleModeInTarget,
@@ -544,6 +545,7 @@ export const DockerMountScopeSection: React.FC<{
         for (const mt of container.mounts) {
           if (
             mt.accessMode === DockerMount_AccessMode.ACCESS_NEEDS_MOUNT &&
+            !isSystemMountPath(mt.destination, mt.source) &&
             !(target.excludedMountDestinations ?? []).includes(
               mt.destination,
             ) &&
@@ -840,7 +842,7 @@ export const DockerMountScopeSection: React.FC<{
                                           {
                                             reason:
                                               mount.skipReason ||
-                                              "not recommended",
+                                              m.containers_mount_rule_auto_skipped_not_recommended(),
                                           },
                                         );
                                 return (

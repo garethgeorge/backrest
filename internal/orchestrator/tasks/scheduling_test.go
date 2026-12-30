@@ -1114,3 +1114,22 @@ func TestStatsTaskNextTransientErrorDoesNotPoisonDidRun(t *testing.T) {
 		t.Fatalf("expected NeverScheduledTask on repeat call, got %+v", st2)
 	}
 }
+
+func TestScheduledForgetIgnoresPlanAndRemoteForgets(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	repo := &v1.Repo{Id: "repo1", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits), ForgetPolicy: &v1.ForgetPolicy{Schedule: &v1.Schedule{Clock: v1.Schedule_CLOCK_LAST_RUN_TIME, Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 4}}}}
+	runner := setupTestRunner(t, &v1.Config{Instance: "inst1", Repos: []*v1.Repo{repo}}, &fakeRepoOrchestrator{})
+	add := func(inst, plan string, at time.Time, op *v1.Operation) {
+		op.InstanceId, op.RepoId, op.RepoGuid, op.PlanId, op.Status, op.UnixTimeStartMs, op.UnixTimeEndMs = inst, repo.Id, repo.Guid, plan, v1.OperationStatus_STATUS_SUCCESS, at.Add(-time.Minute).UnixMilli(), at.UnixMilli()
+		_ = runner.CreateOperation(op)
+	}
+	oldForget := now.Add(-3 * time.Hour)
+	add("inst1", PlanForSystemTasks, oldForget, &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}})
+	add("inst1", "plan1", now.Add(-2*time.Hour), &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}})
+	add("inst1", "plan1", now.Add(-30*time.Minute), &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}})
+	add("other-inst", PlanForSystemTasks, now.Add(-15*time.Minute), &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}})
+	if st, err := NewScheduledForgetTask(repo, PlanForSystemTasks, false).Next(now, runner); err != nil || !st.RunAt.Equal(oldForget.Add(4*time.Hour)) {
+		t.Fatalf("Next = (%v, %v), want %v", st.RunAt, err, oldForget.Add(4*time.Hour))
+	}
+}

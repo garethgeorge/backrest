@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -137,6 +138,7 @@ func (m *SqliteStore) backup(to string, keepCount int, force bool) error {
 		_ = os.Remove(backupPath)
 		return fmt.Errorf("backup sqlite db: %w", err)
 	}
+	kvstore.ChmodSqliteFiles(backupPath)
 
 	if keepCount > 0 && len(matches) > keepCount-1 {
 		for _, oldBackup := range matches[:len(matches)-keepCount+1] {
@@ -227,7 +229,7 @@ func (m *SqliteStore) buildQueryWhereClause(q oplog.Query, includeSelectClauses 
 		query = append(query, " AND operations.modno >= ?")
 		args = append(args, *q.ModnoGte)
 	}
-	if q.OpIDs != nil {
+	if len(q.OpIDs) > 0 {
 		query = append(query, " AND operations.id IN (")
 		for i, id := range q.OpIDs {
 			if i > 0 {
@@ -292,7 +294,7 @@ func (m *SqliteStore) Query(q oplog.Query, f func(*v1.Operation) error) error {
 }
 
 func (m *SqliteStore) QueryMetadata(q oplog.Query, f func(oplog.OpMetadata) error) error {
-	where, args := m.buildQueryWhereClause(q, false)
+	where, args := m.buildQueryWhereClause(q, true)
 	rows, err := m.dbpool.QueryContext(context.Background(), "SELECT operations.id, operations.modno, operations.original_id, operations.flow_id, operations.original_flow_id, operations.status, operations.ogid, operation_groups.repo_id, operation_groups.repo_guid, operation_groups.plan_id, operation_groups.instance_id FROM operations JOIN operation_groups ON operations.ogid = operation_groups.ogid WHERE "+where, args...)
 	if err != nil {
 		return fmt.Errorf("query metadata: %w", err)
@@ -325,8 +327,13 @@ func (m *SqliteStore) tidyGroups(conn *sql.DB, eligibleIDsBelow int64) {
 	}
 }
 
-func (m *SqliteStore) findOrCreateGroup(tx *sql.Tx, op *v1.Operation) (ogid int64, err error) {
+func (m *SqliteStore) findOrCreateGroup(tx *sql.Tx, pending *map[opGroupInfo]int64, op *v1.Operation) (ogid int64, err error) {
 	ogidKey := groupInfoForOp(op)
+	if pending != nil {
+		if cachedOGID, ok := (*pending)[ogidKey]; ok {
+			return cachedOGID, nil
+		}
+	}
 	if cachedOGID, ok := m.ogidCache.Get(ogidKey); ok {
 		return cachedOGID, nil
 	}
@@ -343,8 +350,19 @@ func (m *SqliteStore) findOrCreateGroup(tx *sql.Tx, op *v1.Operation) (ogid int6
 		}
 	}
 
-	m.ogidCache.Add(ogidKey, ogid)
+	if pending != nil {
+		if *pending == nil {
+			*pending = make(map[opGroupInfo]int64)
+		}
+		(*pending)[ogidKey] = ogid
+	}
 	return ogid, nil
+}
+
+func (m *SqliteStore) commitGroupCache(pending map[opGroupInfo]int64) {
+	for k, v := range pending {
+		m.ogidCache.Add(k, v)
+	}
 }
 
 func (m *SqliteStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operation, error)) error {
@@ -361,6 +379,7 @@ func (m *SqliteStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operat
 	}
 	defer rows.Close()
 
+	var toUpdate []*v1.Operation
 	for rows.Next() {
 		var opBytes []byte
 		if err := rows.Scan(&opBytes); err != nil {
@@ -374,25 +393,40 @@ func (m *SqliteStore) Transform(q oplog.Query, f func(*v1.Operation) (*v1.Operat
 
 		newOp, err := f(&op)
 		if err != nil {
+			if errors.Is(err, oplog.ErrStopIteration) {
+				break
+			}
 			return err
 		} else if newOp == nil {
 			continue
 		}
 
-		if err := m.updateInternal(tx, false, newOp); err != nil {
-			return err
-		}
+		toUpdate = append(toUpdate, newOp)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("transform: rows err: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("transform: close rows: %w", err)
+	}
 
-	return tx.Commit()
+	var pendingGroups map[opGroupInfo]int64
+	if len(toUpdate) > 0 {
+		if err := m.updateInternal(tx, &pendingGroups, false, toUpdate...); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	m.commitGroupCache(pendingGroups)
+	return nil
 }
 
-func (m *SqliteStore) addInternal(tx *sql.Tx, op ...*v1.Operation) error {
+func (m *SqliteStore) addInternal(tx *sql.Tx, pending *map[opGroupInfo]int64, op ...*v1.Operation) error {
 	for _, o := range op {
-		ogid, err := m.findOrCreateGroup(tx, o)
+		ogid, err := m.findOrCreateGroup(tx, pending, o)
 		if err != nil {
 			return fmt.Errorf("find ogid: %w", err)
 		}
@@ -435,11 +469,16 @@ func (m *SqliteStore) Add(op ...*v1.Operation) error {
 		}
 	}
 
-	if err := m.addInternal(tx, op...); err != nil {
+	var pendingGroups map[opGroupInfo]int64
+	if err := m.addInternal(tx, &pendingGroups, op...); err != nil {
 		return err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	m.commitGroupCache(pendingGroups)
+	return nil
 }
 
 func (m *SqliteStore) Set(op ...*v1.Operation) error {
@@ -449,6 +488,7 @@ func (m *SqliteStore) Set(op ...*v1.Operation) error {
 	}
 	defer tx.Rollback()
 
+	var pendingGroups map[opGroupInfo]int64
 	for _, o := range op {
 		if o.Id == 0 {
 			// Insert path: allocate Id
@@ -464,7 +504,7 @@ func (m *SqliteStore) Set(op ...*v1.Operation) error {
 			if err := protoutil.ValidateOperation(o); err != nil {
 				return err
 			}
-			if err := m.addInternal(tx, o); err != nil {
+			if err := m.addInternal(tx, &pendingGroups, o); err != nil {
 				return err
 			}
 		} else {
@@ -477,13 +517,17 @@ func (m *SqliteStore) Set(op ...*v1.Operation) error {
 			if err := protoutil.ValidateOperation(o); err != nil {
 				return err
 			}
-			if err := m.updateInternal(tx, true, o); err != nil {
+			if err := m.updateInternal(tx, &pendingGroups, true, o); err != nil {
 				return err
 			}
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	m.commitGroupCache(pendingGroups)
+	return nil
 }
 
 func (m *SqliteStore) Update(op ...*v1.Operation) error {
@@ -493,14 +537,19 @@ func (m *SqliteStore) Update(op ...*v1.Operation) error {
 	}
 	defer tx.Rollback()
 
-	if err := m.updateInternal(tx, false, op...); err != nil {
+	var pendingGroups map[opGroupInfo]int64
+	if err := m.updateInternal(tx, &pendingGroups, false, op...); err != nil {
 		return err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	m.commitGroupCache(pendingGroups)
+	return nil
 }
 
-func (m *SqliteStore) updateInternal(tx *sql.Tx, preserveModno bool, op ...*v1.Operation) error {
+func (m *SqliteStore) updateInternal(tx *sql.Tx, pending *map[opGroupInfo]int64, preserveModno bool, op ...*v1.Operation) error {
 	for _, o := range op {
 		if !preserveModno {
 			o.Modno = m.highestModno.Add(1)
@@ -513,7 +562,7 @@ func (m *SqliteStore) updateInternal(tx *sql.Tx, preserveModno bool, op ...*v1.O
 			return fmt.Errorf("marshal operation: %w", err)
 		}
 
-		ogid, err := m.findOrCreateGroup(tx, o)
+		ogid, err := m.findOrCreateGroup(tx, pending, o)
 		if err != nil {
 			return fmt.Errorf("find ogid: %w", err)
 		}
@@ -552,14 +601,20 @@ func (m *SqliteStore) Get(opID int64) (*v1.Operation, error) {
 }
 
 func (m *SqliteStore) Delete(opID ...int64) ([]*v1.Operation, error) {
+	if len(opID) == 0 {
+		return nil, nil
+	}
+
+	uniqueIDs := slices.Compact(slices.Sorted(slices.Values(opID)))
+
 	tx, err := m.dbpool.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return nil, fmt.Errorf("delete operation: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
-	ops := make([]*v1.Operation, 0, len(opID))
-	for batch := range ioutil.Batchify(opID, ioutil.DefaultBatchSize) {
+	ops := make([]*v1.Operation, 0, len(uniqueIDs))
+	for batch := range ioutil.Batchify(uniqueIDs, ioutil.DefaultBatchSize) {
 		batchOps, err := m.deleteHelper(tx, batch...)
 		if err != nil {
 			return nil, err

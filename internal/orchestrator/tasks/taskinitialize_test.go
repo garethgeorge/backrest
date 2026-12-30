@@ -511,3 +511,31 @@ func TestPendingInitializeTaskSkipsNotifyErrorOnRetryWithNonEmptyGUID(t *testing
 	assert.Equal(t, []v1.Hook_Scope{v1.Hook_SCOPE_TASK}, runner.assertedScopes)
 	assert.Equal(t, ScopeStatusRetrying, ClassifyScopeError(context.Background(), err))
 }
+
+func TestPendingInitializeTaskSeparateExistsAndInitTimeouts(t *testing.T) {
+	t.Parallel()
+	wait := func(ctx context.Context, d time.Duration, res error) error {
+		select {
+		case <-time.After(d):
+			return res
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	repo := &v1.Repo{Id: "repo1", Uri: "sftp:slow:/backups"}
+	for i, delay := range []time.Duration{20 * time.Second, 2 * initializeTimeout} {
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{repoGUID: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", onExists: func(ctx context.Context) error { return wait(ctx, 25*time.Second, restic.ErrRepoNotFound) }, onInit: func(ctx context.Context, _ io.Writer) error { return wait(ctx, delay, nil) }})
+		synctest.Test(t, func(t *testing.T) {
+			start, task := time.Now(), NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute, nil)
+			err := task.Run(t.Context(), nextAndCreate(t, task, runner), runner)
+			if i == 1 {
+				assert.IsType(t, &TaskRetryError{}, err)
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Equal(t, 25*time.Second+initializeTimeout, time.Since(start))
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 45*time.Second, time.Since(start))
+			}
+		})
+	}
+}

@@ -171,6 +171,8 @@ func TestResolveSchedule(t *testing.T) {
 			curTime:     now,
 			expectError: true,
 		},
+		{name: "MaxFrequencyDays overflow", schedule: &v1.Schedule{Clock: v1.Schedule_CLOCK_LOCAL, Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 106752}}, lastRan: now, curTime: now, expectError: true},
+		{name: "MaxFrequencyHours overflow", schedule: &v1.Schedule{Clock: v1.Schedule_CLOCK_LOCAL, Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2562048}}, lastRan: now, curTime: now, expectError: true},
 	}
 
 	for _, tt := range tests {
@@ -276,6 +278,10 @@ func TestValidateSchedule(t *testing.T) {
 			expectError:   true,
 			errorContains: "empty cron expression",
 		},
+		{name: "MaxFrequencyDays max ok", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 106751}}},
+		{name: "MaxFrequencyDays overflow", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 106752}}, expectError: true, errorContains: "invalid max frequency days"},
+		{name: "MaxFrequencyHours max ok", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2562047}}},
+		{name: "MaxFrequencyHours overflow", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2562048}}, expectError: true, errorContains: "invalid max frequency hours"},
 	}
 
 	for _, tt := range tests {
@@ -385,6 +391,8 @@ func TestNominalPeriod(t *testing.T) {
 			schedule:    &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "not a cron"}},
 			expectError: true,
 		},
+		{name: "MaxFrequencyDays overflow", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyDays{MaxFrequencyDays: 106752}}, expectError: true},
+		{name: "MaxFrequencyHours overflow", schedule: &v1.Schedule{Schedule: &v1.Schedule_MaxFrequencyHours{MaxFrequencyHours: 2562048}}, expectError: true},
 	}
 
 	for _, tt := range tests {

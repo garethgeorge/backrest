@@ -27,7 +27,14 @@ export const URIAutocomplete = (props: any) => {
 
   // value is string
   const [items, setItems] = useState<{ label: string; value: string }[]>([]);
-  const lastQueryRef = useRef<string>("");
+  const requestSeqRef = useRef(0);
+  // Zag.js fires onOpenChange in the same turn as onInputValueChange before
+  // React commits the updated `value` prop; track the latest value in a ref so
+  // onOpenChange doesn't re-fetch with a stale value and supersede the in-flight request.
+  const latestValueRef = useRef<string>(value || "");
+  useEffect(() => {
+    latestValueRef.current = value || "";
+  }, [value]);
 
   // Create collection for Combobox
   const collection = useMemo(
@@ -39,28 +46,25 @@ export const URIAutocomplete = (props: any) => {
   );
 
   const doFetch = useCallback((inputVal: string) => {
+    const seq = ++requestSeqRef.current;
     const lastSlash = inputVal.lastIndexOf(sep);
-    let searchVal = inputVal;
-    if (lastSlash !== -1) {
-      searchVal = inputVal.substring(0, lastSlash);
-    } else if (searchVal === "") {
-      // preserve behavior for relative/empty inputs if needed
-      if (inputVal !== "") return;
+    // Skip non-empty slash-less relative inputs and non-filesystem URI schemes
+    // (e.g. s3:, sftp:, b2:, rclone:); allow single-letter Windows drive prefixes.
+    if (
+      (lastSlash === -1 && inputVal !== "") ||
+      /^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(inputVal)
+    ) {
+      setItems([]);
+      return;
     }
 
-    // Special handling for root on unix
-    if (searchVal === "" && inputVal.startsWith("/")) {
-      searchVal = "";
-    }
-
+    const searchVal = lastSlash !== -1 ? inputVal.substring(0, lastSlash) : "";
     const query = searchVal + sep;
-    lastQueryRef.current = query;
 
     backrestUIService
       .pathAutocomplete({ value: query })
       .then((res: StringList) => {
-        // Prevent race conditions: ignore if query has changed since this request
-        if (lastQueryRef.current !== query) return;
+        if (requestSeqRef.current !== seq) return;
 
         if (!res.values) {
           setItems([]);
@@ -72,15 +76,22 @@ export const URIAutocomplete = (props: any) => {
         }));
         setItems(newItems);
       })
-      .catch((e) => console.error("Path autocomplete error:", e));
+      .catch((e) => {
+        if (requestSeqRef.current !== seq) return;
+        console.error("Path autocomplete error:", e);
+      });
   }, [sep]);
 
   // Debounced fetch
   const debouncedFetch = useMemo(() => debounce(doFetch, 300), [doFetch]);
-  useEffect(() => () => debouncedFetch.cancel(), [debouncedFetch]);
+  useEffect(() => () => {
+    debouncedFetch.cancel();
+    requestSeqRef.current++;
+  }, [debouncedFetch]);
 
   const handleInputValueChange = (e: any) => {
     const val = e.inputValue;
+    latestValueRef.current = val;
     if (onChange) onChange(val);
 
     // If typing a separator, fetch immediately. Otherwise debounce.
@@ -95,7 +106,7 @@ export const URIAutocomplete = (props: any) => {
   const handleOpenChange = (e: any) => {
     if (e.open) {
       debouncedFetch.cancel();
-      doFetch(value || "");
+      doFetch(latestValueRef.current);
     }
   };
 

@@ -10,6 +10,7 @@ import (
 
 // TaskCancelledError is returned when a task is cancelled.
 type TaskCancelledError struct {
+	System bool
 }
 
 func (e TaskCancelledError) Error() string {
