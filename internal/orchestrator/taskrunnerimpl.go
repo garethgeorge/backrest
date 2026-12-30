@@ -135,6 +135,7 @@ func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Cond
 	if err != nil {
 		return fmt.Errorf("get config for hooks: %w", err)
 	}
+	vars.Instance = tasks.InstanceVars{Id: cfg.GetInstance()}
 
 	repoID := t.t.RepoID()
 	planID := t.t.PlanID()
