@@ -1069,6 +1069,7 @@ export const AddRepoModal = ({
                 {hooksListTooltipText}
               </CText>
               <HooksFormList
+                context="repo"
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />

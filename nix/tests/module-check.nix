@@ -241,6 +241,16 @@ let
                   autoSyncMounts = true;
                 }
               ];
+              hooks = [
+                {
+                  triggers = [ { scope = "SCOPE_TASK_BACKUP"; } ];
+                  onError = "ON_ERROR_FATAL";
+                  actionDockerLifecycle = {
+                    mode = "MODE_STOP_AND_RESTART";
+                    onlyRestoreAffected = true;
+                  };
+                }
+              ];
             };
           };
 
@@ -436,7 +446,9 @@ assert builtins.length fullServiceCreds >= 11;
           ) and
           (.plans[] | select(.id == "docker-plan") |
             .docker.containers[0].containerName == "postgres" and
-            .docker.containers[0].autoSyncMounts == true
+            .docker.containers[0].autoSyncMounts == true and
+            .hooks[0].triggers[0].scope == "SCOPE_TASK_BACKUP" and
+            .hooks[0].actionDockerLifecycle.mode == "MODE_STOP_AND_RESTART"
           ) and
           (.sync.identity.ed25519priv | startswith("''${file:''${CREDENTIALS_DIRECTORY}/")) and
           .sync.knownHosts[0].instanceId == "hub" and

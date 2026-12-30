@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../../lib/hookSpec";
 import {
   OperationListSchema,
   type OperationEvent,
@@ -61,6 +62,7 @@ const defaultCapabilities = () =>
       { engine: Repo_Engine.RESTIC, available: true, version: "" },
       { engine: Repo_Engine.RUSTIC, available: false, version: "" },
     ],
+    hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS,
   });
 
 export const backrestService = {

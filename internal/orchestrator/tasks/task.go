@@ -110,8 +110,12 @@ type TaskRunner interface {
 	DeleteOperation(...int64) error
 	// QueryOperations queries the operation log.
 	QueryOperations(oplog.Query, func(*v1.Operation) error) error
-	// ExecuteHooks
-	ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
+	// AssertInScope verifies that scope is currently active on the enclosing ScopeStack.
+	AssertInScope(scope v1.Hook_Scope) error
+	// AddFlowStep appends a follow-up task to execute sequentially within the active flow.
+	AddFlowStep(task Task) error
+	// ReportOutcome records task-level status, warnings, and scope-local hook variables.
+	ReportOutcome(result ScopeResult)
 	// GetRepo returns the repo with the given ID.
 	GetRepo(repoID string) (*v1.Repo, error)
 	// GetPlan returns the plan with the given ID.
@@ -205,7 +209,12 @@ type GenericOneoffTask struct {
 	FlowID      int64 // the ID of the flow this task is associated with.
 	DidSchedule bool
 	ProtoOp     *v1.Operation // the prototype operation for this class of task.
+	SkipScope   func(cfg *v1.Config) bool
 	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
+}
+
+func (g *GenericOneoffTask) ShouldSkipTaskScope(cfg *v1.Config) bool {
+	return g.SkipScope != nil && g.SkipScope(cfg)
 }
 
 func (o *GenericOneoffTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {

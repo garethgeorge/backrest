@@ -20,19 +20,17 @@ type testTaskRunner struct {
 	// Configurable for Run() testing
 	orchestrator       RepoOrchestrator
 	backupPathResolver BackupPathResolver
-	hookCalls       []hookCall
-	scheduledTasks  []scheduledTaskCall
-	onExecuteHooks  func(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
-	queryOpsErr     error
-	updateOpErr     error
-	scheduleTaskErr error
-	logrefWriterErr error
-	writerCloseErr  error
-}
-
-type hookCall struct {
-	Events []v1.Hook_Condition
-	Vars   HookVars
+	assertedScopes     []v1.Hook_Scope
+	assertInScopeErr   error
+	flowSteps          []Task
+	addFlowStepErr     error
+	reportedOutcomes   []ScopeResult
+	scheduledTasks     []scheduledTaskCall
+	queryOpsErr        error
+	updateOpErr        error
+	scheduleTaskErr    error
+	logrefWriterErr    error
+	writerCloseErr     error
 }
 
 type scheduledTaskCall struct {
@@ -91,12 +89,33 @@ func (t *testTaskRunner) DeleteOperation(id ...int64) error {
 	return t.oplog.Delete(id...)
 }
 
-func (t *testTaskRunner) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error {
-	t.hookCalls = append(t.hookCalls, hookCall{Events: events, Vars: vars})
-	if t.onExecuteHooks != nil {
-		return t.onExecuteHooks(ctx, events, vars)
+func (t *testTaskRunner) AssertInScope(scope v1.Hook_Scope) error {
+	t.assertedScopes = append(t.assertedScopes, scope)
+	return t.assertInScopeErr
+}
+
+func (t *testTaskRunner) AddFlowStep(task Task) error {
+	if t.addFlowStepErr != nil {
+		return t.addFlowStepErr
 	}
+	t.flowSteps = append(t.flowSteps, task)
 	return nil
+}
+
+func (t *testTaskRunner) ReportOutcome(result ScopeResult) {
+	t.reportedOutcomes = append(t.reportedOutcomes, result)
+}
+
+func (t *testTaskRunner) mergedOutcome() (ScopeResult, HookVars) {
+	var merged ScopeResult
+	var hv HookVars
+	for _, r := range t.reportedOutcomes {
+		merged.Merge(r)
+		if r.ExtraVars != nil {
+			r.ExtraVars(&hv)
+		}
+	}
+	return merged, hv
 }
 
 func (t *testTaskRunner) QueryOperations(q oplog.Query, fn func(*v1.Operation) error) error {

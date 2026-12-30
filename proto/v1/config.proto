@@ -279,8 +279,39 @@ message Hook {
     ON_ERROR_RETRY_EXPONENTIAL_BACKOFF = 103; // retry the operation with exponential backoff up to 1h max.
   }
 
-  repeated Condition conditions = 1 [json_name="conditions"];
+  enum Scope {
+    SCOPE_UNSPECIFIED = 0;
+    SCOPE_FLOW = 1;
+    SCOPE_TASK = 2; // wildcard matching any bottom-level task
+    SCOPE_TASK_BACKUP = 10;
+    SCOPE_TASK_FORGET = 11;
+    SCOPE_TASK_PRUNE = 12;
+    SCOPE_TASK_CHECK = 13;
+    SCOPE_TASK_RESTORE = 14;
+  }
+
+  enum Edge {
+    EDGE_UNSPECIFIED = 0;
+    EDGE_ENTER = 1;
+    EDGE_EXIT = 2; // unconditional exit (includes cancel)
+    EDGE_EXIT_SUCCESS = 3;
+    EDGE_EXIT_WARNING = 4;
+    EDGE_EXIT_ERROR = 5;
+    EDGE_EXIT_SKIPPED = 6;
+  }
+
+  message ScopeTrigger {
+    Scope scope = 1 [json_name="scope"];
+    // Empty = implied bracketed lifecycle edges for BRACKET hooks & default-mode FLEXIBLE hooks.
+    // Non-empty = fire only on these explicit edges of `scope`.
+    repeated Edge edges = 2 [json_name="edges"];
+  }
+
+  // Legacy conditions field. Kept readable for external declarative configs and
+  // older multihost peers; normalized via ScopeTrigger at load/runtime and migrated in v8.
+  repeated Condition conditions = 1 [json_name="conditions", deprecated = true];
   OnError on_error = 2 [json_name="onError"];
+  repeated ScopeTrigger triggers = 3 [json_name="triggers"];
 
   oneof action {
     Command action_command = 100 [json_name="actionCommand"];
@@ -292,6 +323,8 @@ message Hook {
     Healthchecks action_healthchecks = 106 [json_name="actionHealthchecks"];
     Telegram action_telegram = 107 [json_name="actionTelegram"];
     Docker action_docker = 108 [json_name="actionDocker"];
+    DockerLifecycle action_docker_lifecycle = 109 [json_name="actionDockerLifecycle"];
+    ScopedCommand action_scoped_command = 110 [json_name="actionScopedCommand"];
   }
 
   message Command {
@@ -355,6 +388,24 @@ message Hook {
     repeated string containers = 2 [json_name="containers"]; // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
     int32 stop_timeout_seconds = 3 [json_name="stopTimeoutSeconds"]; // Graceful stop timeout for ACTION_STOP (default 10s).
     bool only_restore_affected = 4 [json_name="onlyRestoreAffected"]; // When true, START/UNPAUSE only restores containers stopped/paused earlier in the same backup flow.
+  }
+
+  message DockerLifecycle {
+    enum Mode {
+      MODE_UNSPECIFIED = 0;
+      MODE_STOP_AND_RESTART = 1;
+      MODE_PAUSE_AND_UNPAUSE = 2;
+      MODE_START_AND_STOP = 3; // e.g., repo sidecar/tunnel container on SCOPE_FLOW
+    }
+    Mode mode = 1 [json_name="mode"];
+    repeated string containers = 2 [json_name="containers"]; // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
+    int32 stop_timeout_seconds = 3 [json_name="stopTimeoutSeconds"]; // Graceful stop timeout for stop/exit-stop (default 10s).
+    bool only_restore_affected = 4 [json_name="onlyRestoreAffected"]; // When true, exit only restores containers actually affected on enter.
+  }
+
+  message ScopedCommand {
+    string enter_command = 1 [json_name="enterCommand"]; // Script executed on EDGE_ENTER.
+    string exit_command = 2 [json_name="exitCommand"]; // Script executed in LIFO order on EDGE_EXIT when enter succeeded.
   }
 }
 

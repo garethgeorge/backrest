@@ -92,36 +92,29 @@ func resolveRepoTaskSchedule(sctx ScheduleContext, spec repoTaskScheduleSpec, no
 }
 
 type repoLogrefTaskSpec struct {
-	task              Task
-	op                *v1.Operation
-	startHook         v1.Hook_Condition
-	errorHook         v1.Hook_Condition
-	successHook       v1.Hook_Condition
-	label             string
-	successHookErrMsg string
-	attachLogref      func(op *v1.Operation, liveID string)
-	exec              func(repo RepoOrchestrator, w io.Writer) error
-	postSuccess       func()
+	task         Task
+	op           *v1.Operation
+	scope        v1.Hook_Scope
+	label        string
+	attachLogref func(op *v1.Operation, liveID string)
+	exec         func(repo RepoOrchestrator, w io.Writer) error
+	postSuccess  func()
 }
 
 // runRepoLogrefTask executes a repo-level streaming log operation (such as check or prune),
-// handling error hooks, auto-unlock, logref creation, operation updates, and completion hooks.
+// handling auto-unlock, logref creation, and operation updates inside its active task scope.
 func runRepoLogrefTask(ctx context.Context, runner TaskRunner, spec repoLogrefTaskSpec) error {
-	notifyError := func(err error) error {
-		return NotifyError(ctx, runner, spec.task.Name(), err, spec.errorHook)
+	if err := runner.AssertInScope(spec.scope); err != nil {
+		return err
 	}
 
 	repo, err := runner.GetRepoOrchestrator(spec.task.RepoID())
 	if err != nil {
-		return notifyError(fmt.Errorf("couldn't get repo %q: %w", spec.task.RepoID(), err))
-	}
-
-	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{spec.startHook}, HookVars{}); err != nil {
-		return notifyError(fmt.Errorf("%s start hook: %w", spec.label, err))
+		return fmt.Errorf("couldn't get repo %q: %w", spec.task.RepoID(), err)
 	}
 
 	if err := repo.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", spec.task.RepoID(), err))
+		return fmt.Errorf("auto unlock repo %q: %w", spec.task.RepoID(), err)
 	}
 
 	if err := runWithOutputLogref(runner, spec.op, func(liveID string) {
@@ -132,15 +125,11 @@ func runRepoLogrefTask(ctx context.Context, runner TaskRunner, spec repoLogrefTa
 		}
 		return nil
 	}); err != nil {
-		return notifyError(err)
+		return err
 	}
 
 	if spec.postSuccess != nil {
 		spec.postSuccess()
-	}
-
-	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{spec.successHook}, HookVars{}); err != nil {
-		return PostCompletionHookError(runner.Logger(ctx), spec.successHookErrMsg, err)
 	}
 
 	return nil

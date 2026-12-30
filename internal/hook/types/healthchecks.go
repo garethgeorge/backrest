@@ -10,7 +10,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/protoutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -23,7 +23,11 @@ func (healthchecksHandler) Name() string {
 	return "healthchecks"
 }
 
-func buildHealthchecksPingURL(baseURL string, event v1.Hook_Condition) (string, error) {
+func (healthchecksHandler) Descriptor() *v1.HookTypeDescriptor {
+	return spec.DescriptorForAction("actionHealthchecks")
+}
+
+func buildHealthchecksPingURL(baseURL string, edge v1.Hook_Edge) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		return "", fmt.Errorf("parsing webhook URL: %w", err)
@@ -33,13 +37,15 @@ func buildHealthchecksPingURL(baseURL string, event v1.Hook_Condition) (string, 
 	}
 
 	var suffix string
-	switch {
-	case protoutil.IsStartCondition(event):
+	switch edge {
+	case v1.Hook_EDGE_ENTER:
 		suffix = "start"
-	case protoutil.IsErrorCondition(event):
-		suffix = "fail"
-	case protoutil.IsLogCondition(event):
+	case v1.Hook_EDGE_EXIT_SUCCESS, v1.Hook_EDGE_EXIT_WARNING, v1.Hook_EDGE_EXIT_SKIPPED:
+		suffix = ""
+	case v1.Hook_EDGE_EXIT:
 		suffix = "log"
+	default:
+		suffix = "fail"
 	}
 
 	if suffix != "" {
@@ -49,13 +55,13 @@ func buildHealthchecksPingURL(baseURL string, event v1.Hook_Condition) (string, 
 	return u.String(), nil
 }
 
-func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
-	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionHealthchecks().GetTemplate(), hookutil.DefaultTemplate, vars)
+func (h healthchecksHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.Hook) error {
+	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionHealthchecks().GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := hookLogger(logger)
+	l := hookLogger(ev.Logger)
 	rawURL := cmd.GetActionHealthchecks().GetWebhookUrl()
 	baseURL, err := secret.Expand(rawURL)
 	if err != nil {
@@ -65,7 +71,13 @@ func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars int
 	l.Sugar().Infof("Sending healthchecks message to %s", redactedURL)
 	l.Debug("Sending healthchecks message", zap.String("payload", payload))
 
-	pingUrl, err := buildHealthchecksPingURL(baseURL, event)
+	edge := ev.Edge
+	if edge == v1.Hook_EDGE_UNSPECIFIED && ev.Vars.Event != v1.Hook_CONDITION_UNKNOWN {
+		if _, mapped, ok := spec.ConditionToTrigger(ev.Vars.Event); ok {
+			edge = mapped
+		}
+	}
+	pingUrl, err := buildHealthchecksPingURL(baseURL, edge)
 	if err != nil {
 		return secret.SanitizeError(err, baseURL, redactedURL)
 	}

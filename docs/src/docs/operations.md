@@ -109,20 +109,21 @@ Expressions that are syntactically valid but can never match a real date, such a
 Creates snapshots of your data using `restic backup`.
 
 **Process Flow:**
-1. **Start**
-   - Triggers `CONDITION_SNAPSHOT_START` hooks
+1. **Flow Enter (`SCOPE_FLOW` / `EDGE_ENTER`)**
+   - Triggers flow-scoped hooks before the backup task begins (for example, keeping Docker containers stopped across the full flow)
    - Applies hook failure policies if needed
-2. **Execution**
-   - Runs `restic backup`
-   - Tags snapshot with `plan:{PLAN_ID}` and `created-by:{INSTANCE_ID}`
-3. **Completion**
+2. **Backup Task (`SCOPE_TASK_BACKUP`)**
+   - Triggers `EDGE_ENTER` hooks (matching `SCOPE_TASK_BACKUP` and wildcard `SCOPE_TASK`)
+   - Runs `restic backup`, tagging the snapshot with `plan:{PLAN_ID}` and `created-by:{INSTANCE_ID}`
    - Records operation metadata (files, bytes, snapshot ID)
-   - Triggers appropriate hooks:
-     - Error: `CONDITION_SNAPSHOT_ERROR`
-     - Success: `CONDITION_SNAPSHOT_SUCCESS`
-     - In both cases: `CONDITION_SNAPSHOT_END`
-4. **Post-processing**
-   - Runs forget operation if retention policy exists
+   - Triggers exit outcome edge (`EDGE_EXIT_ERROR`, `EDGE_EXIT_WARNING`, `EDGE_EXIT_SKIPPED`, or `EDGE_EXIT_SUCCESS`) plus `EDGE_EXIT` (mutually exclusive outcomes — skipped backups do not emit `EDGE_EXIT_SUCCESS`)
+3. **Follow-up Operations (inside `SCOPE_FLOW`)**
+   - Indexes the newly created snapshot (`IndexSnapshots`)
+   - Runs the follow-up forget operation (`OneoffForget`, scope `SCOPE_TASK_FORGET`) if a retention policy applies
+4. **Flow Exit (`SCOPE_FLOW` / `EDGE_EXIT_*` + `EDGE_EXIT`)**
+   - Triggers flow-scoped exit hooks (in reverse/LIFO order for paired lifecycle hooks) using the aggregated flow outcome
+
+Each `OperationRunHook` record stores its triggering `scope` and `edge` (plus the legacy `condition` field when a 1:1 equivalent exists).
 
 **Snapshot Tags:**
 - `plan:{PLAN_ID}`: Groups snapshots by backup plan
@@ -140,7 +141,7 @@ Manages snapshot retention using `restic forget --tag plan:{PLAN_ID}`.
 ### ✂️ Prune
 [Restic Documentation](https://restic.readthedocs.io/en/latest/060_forget.html#removing-unreferenced-data)
 
-Removes unreferenced data using `restic prune`. Like Backup, Prune operations trigger their respective lifecycle hooks (e.g., `CONDITION_PRUNE_START`).
+Removes unreferenced data using `restic prune`. Like Backup, Prune operations trigger their respective scope/edge lifecycle hooks (for example, `SCOPE_TASK_PRUNE` / `EDGE_ENTER`).
 
 **Configuration:**
 - Scheduled in repo settings

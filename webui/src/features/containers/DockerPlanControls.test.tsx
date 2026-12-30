@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
-import { DockerContainerBanner } from "./DockerPlanControls";
+import {
+  DockerContainerBanner,
+  hasDockerLifecycleMode,
+} from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -21,7 +24,9 @@ import {
   DockerPlanConfigSchema,
   Hook_Condition,
   Hook_Docker_Action,
+  Hook_DockerLifecycle_Mode,
   Hook_OnError,
+  Hook_Scope,
   type Config,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
@@ -278,11 +283,13 @@ describe("AddPlanModal multi-container Docker integration", () => {
     await user.click(extraExcludeBtn);
     expect(extraExcludeBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Add first-class stateful Stop / Start ActionDocker hooks; button disables to prevent duplicates.
+    // Add first-class paired DockerLifecycle hook; button disables to prevent duplicates.
     const stopStartBtn = screen.getByTestId("docker-add-stop-start-hooks");
     await user.click(stopStartBtn);
-    const dockerHookCards = await screen.findAllByTestId("hook-docker-fields");
-    expect(dockerHookCards).toHaveLength(2);
+    const dockerHookCards = await screen.findAllByTestId(
+      "hook-docker-lifecycle-fields",
+    );
+    expect(dockerHookCards).toHaveLength(1);
     expect(stopStartBtn).toBeDisabled();
 
     // Save the plan.
@@ -312,29 +319,18 @@ describe("AddPlanModal multi-container Docker integration", () => {
     );
     expect(savedWorker?.cachedDirectPaths).toEqual(["/userdata/worker/data"]);
 
-    expect(savedPlan!.hooks).toHaveLength(2);
-    expect(savedPlan!.hooks[0].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_START,
-    ]);
+    expect(savedPlan!.hooks).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers[0].scope).toBe(Hook_Scope.TASK_BACKUP);
+    expect(savedPlan!.hooks[0].triggers[0].edges).toEqual([]);
     expect(savedPlan!.hooks[0].onError).toBe(Hook_OnError.FATAL);
-    expect(savedPlan!.hooks[0].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[0].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[0].action.value.action).toBe(
-        Hook_Docker_Action.STOP,
+    expect(savedPlan!.hooks[0].action.case).toBe("actionDockerLifecycle");
+    if (savedPlan!.hooks[0].action.case === "actionDockerLifecycle") {
+      expect(savedPlan!.hooks[0].action.value.mode).toBe(
+        Hook_DockerLifecycle_Mode.STOP_AND_RESTART,
       );
       expect(savedPlan!.hooks[0].action.value.stopTimeoutSeconds).toBe(10);
-    }
-
-    expect(savedPlan!.hooks[1].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_END,
-    ]);
-    expect(savedPlan!.hooks[1].onError).toBe(Hook_OnError.IGNORE);
-    expect(savedPlan!.hooks[1].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[1].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[1].action.value.action).toBe(
-        Hook_Docker_Action.START,
-      );
-      expect(savedPlan!.hooks[1].action.value.onlyRestoreAffected).toBe(true);
+      expect(savedPlan!.hooks[0].action.value.onlyRestoreAffected).toBe(true);
     }
   });
 
@@ -917,5 +913,45 @@ describe("AddPlanModal multi-container Docker integration", () => {
       const matches = screen.getAllByText(longImage);
       expect(matches.length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it("deduplicates Docker lifecycle presets against both new and legacy pairs", () => {
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_STOP_AND_RESTART" },
+          },
+        ],
+        "stop-start",
+      ),
+    ).toBe(true);
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            conditions: ["CONDITION_SNAPSHOT_START"],
+            actionDocker: { action: "ACTION_PAUSE" },
+          },
+          {
+            conditions: ["CONDITION_SNAPSHOT_END"],
+            actionDocker: { action: "ACTION_UNPAUSE" },
+          },
+        ],
+        "pause-unpause",
+      ),
+    ).toBe(true);
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            conditions: ["CONDITION_SNAPSHOT_START"],
+            actionDocker: { action: "ACTION_STOP" },
+          },
+        ],
+        "stop-start",
+      ),
+    ).toBe(false);
   });
 });

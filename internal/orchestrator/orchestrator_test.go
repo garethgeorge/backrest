@@ -472,9 +472,9 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	orch, cfgMgr, _ := newTestOrchestratorWithOpLog(t, cfg)
 
 	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
-	runner := newTaskRunnerImpl(orch, task, nil)
+	stack := newScopeStack(orch)
 
-	// Update orchestrator config AFTER runner was created.
+	// Update orchestrator config AFTER stack creation; Push snapshots live config.
 	newCfg := proto.Clone(cfg).(*v1.Config)
 	newCfg.Repos[0].Hooks[0].GetActionHealthchecks().WebhookUrl = srv.URL + "/new"
 	newCfg.Modno++
@@ -485,8 +485,18 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 		t.Fatalf("RefreshConfig: %v", err)
 	}
 
-	if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START}, tasks.HookVars{}); err != nil {
-		t.Fatalf("ExecuteHooks: %v", err)
+	frame, err := stack.Push(context.Background(), scopeSpec{
+		Scope:        v1.Hook_SCOPE_TASK_CHECK,
+		TaskName:     task.Name(),
+		RepoID:       task.RepoID(),
+		FallbackRepo: task.Repo(),
+		PlanID:       task.PlanID(),
+	})
+	if err != nil {
+		t.Fatalf("stack.Push: %v", err)
+	}
+	if err := frame.Pop(context.Background(), tasks.ScopeResult{}); err != nil {
+		t.Fatalf("frame.Pop: %v", err)
 	}
 	if hitOld.Load() != 0 || hitNew.Load() != 1 {
 		t.Fatalf("expected live config hook (/new) to run once and /old 0 times; got old=%d new=%d", hitOld.Load(), hitNew.Load())
@@ -513,7 +523,7 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 	}
 
 	fakeRestic := filepath.Join(t.TempDir(), "restic")
-	script := "#!/bin/sh\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"snapshots\" ]; then echo '[]'; fi\nexit 0\n"
 	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

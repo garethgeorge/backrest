@@ -9,6 +9,7 @@ import {
   RepoSchema,
   Repo_Engine,
 } from "../../gen/ts/v1/config_pb";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../lib/hookSpec";
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
@@ -77,6 +78,7 @@ export const makeCapabilities = ({
       },
     ],
     configReadOnly,
+    hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS,
   });
 
 /**

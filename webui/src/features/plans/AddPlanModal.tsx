@@ -751,6 +751,7 @@ export const AddPlanModal = ({
                 {hooksListTooltipText}
               </CText>
               <HooksFormList
+                context="plan"
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />

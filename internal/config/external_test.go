@@ -99,6 +99,80 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts legacy conditions with actionDocker and new triggers with paired actions", func(t *testing.T) {
+		p := writeTempJSON(t, `{
+			"instance": "prod-host",
+			"repos": [
+				{
+					"id": "r1",
+					"uri": "/mnt/backup",
+					"password": "pw",
+					"hooks": [
+						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionScopedCommand": {"enterCommand": "mount /mnt", "exitCommand": "umount /mnt"}}
+					]
+				}
+			],
+			"plans": [
+				{
+					"id": "legacy-docker",
+					"repo": "r1",
+					"paths": ["/data"],
+					"hooks": [
+						{"conditions": ["CONDITION_SNAPSHOT_START"], "onError": "ON_ERROR_FATAL", "actionDocker": {"action": "ACTION_STOP", "containers": ["/pg"]}},
+						{"conditions": ["CONDITION_SNAPSHOT_END"], "actionDocker": {"action": "ACTION_START", "containers": ["pg"], "onlyRestoreAffected": true}},
+						{"triggers": [{"scope": "SCOPE_TASK_BACKUP"}], "onError": "ON_ERROR_FATAL", "actionDockerLifecycle": {"mode": "MODE_PAUSE_AND_UNPAUSE", "containers": ["/redis"]}}
+					]
+				}
+			]
+		}`)
+
+		cfg, err := LoadExternalConfig(p)
+		if err != nil {
+			t.Fatalf("LoadExternalConfig() unexpected error: %v", err)
+		}
+		reconciled, err := ReconcileExternalConfig(nil, cfg)
+		if err != nil {
+			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
+		}
+		if len(reconciled.Plans[0].Hooks) != 3 {
+			t.Fatalf("expected 3 hooks preserved without migration, got %d", len(reconciled.Plans[0].Hooks))
+		}
+		if got := reconciled.Plans[0].Hooks[0].GetActionDocker().GetContainers(); len(got) != 1 || got[0] != "pg" {
+			t.Fatalf("expected normalized legacy docker container [pg], got %v", got)
+		}
+		if got := reconciled.Plans[0].Hooks[2].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
+			t.Fatalf("expected normalized lifecycle docker container [redis], got %v", got)
+		}
+	})
+
+	t.Run("ExternalConfigStore over v7 sparse config keeps external legacy hooks unmigrated", func(t *testing.T) {
+		cfgPath := writeTempJSON(t, `{"version": 7, "modno": 1}`)
+		extPath := writeTempJSON(t, `{
+			"instance": "prod-host",
+			"repos": [{"id": "r1", "uri": "/mnt/backup", "guid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+			"plans": [{
+				"id": "p1",
+				"repo": "r1",
+				"paths": ["/data"],
+				"hooks": [
+					{"conditions": ["CONDITION_SNAPSHOT_START"], "onError": "ON_ERROR_FATAL", "actionDocker": {"action": "ACTION_STOP", "containers": ["/pg"]}},
+					{"conditions": ["CONDITION_SNAPSHOT_END"], "actionDocker": {"action": "ACTION_START", "containers": ["pg"], "onlyRestoreAffected": true}}
+				]
+			}]
+		}`)
+
+		mgr := &ConfigManager{
+			Store: NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath),
+		}
+		got, err := mgr.Get()
+		if err != nil {
+			t.Fatalf("mgr.Get() unexpected error: %v", err)
+		}
+		if len(got.Plans[0].Hooks) != 2 || len(got.Plans[0].Hooks[0].Conditions) != 1 || len(got.Plans[0].Hooks[0].Triggers) != 0 {
+			t.Fatalf("expected external legacy hooks to remain unmigrated, got %+v", got.Plans[0].Hooks)
+		}
+	})
+
 	tests := []struct {
 		name            string
 		json            string

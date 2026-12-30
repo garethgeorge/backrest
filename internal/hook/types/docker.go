@@ -5,64 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/docker"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 )
 
-type flowIDContextKey struct{}
-
-// ContextWithFlowID attaches an operation flow ID to ctx so paired start/end hooks share state safely.
-func ContextWithFlowID(ctx context.Context, flowID int64) context.Context {
-	return context.WithValue(ctx, flowIDContextKey{}, flowID)
-}
-
-// FlowIDFromContext returns the operation flow ID from ctx, or 0 if unset.
-func FlowIDFromContext(ctx context.Context) int64 {
-	if v, ok := ctx.Value(flowIDContextKey{}).(int64); ok {
-		return v
-	}
-	return 0
-}
-
-type dockerFlowKey struct {
-	planID string
-	flowID int64
-}
-
-type dockerFlowState struct {
-	stopped   []string
-	paused    []string
-	updatedAt time.Time
-}
-
-const dockerFlowStateTTL = 24 * time.Hour
-
-type dockerHandler struct {
+type dockerClientHolder struct {
 	clientMu sync.Mutex
 	client   *docker.Client
 	isSelf   func(docker.ContainerInspect) bool
-
-	flowMu sync.Mutex
-	flows  map[dockerFlowKey]*dockerFlowState
 }
 
-// NewDockerHandler creates an isolated Docker hook handler using the given client
-// (or a lazy env-configured client when client is nil).
-func NewDockerHandler(client *docker.Client) Handler {
-	return &dockerHandler{
-		client: client,
-		flows:  make(map[dockerFlowKey]*dockerFlowState),
-	}
-}
-
-func (h *dockerHandler) getClient() *docker.Client {
+func (h *dockerClientHolder) getClient() *docker.Client {
 	h.clientMu.Lock()
 	defer h.clientMu.Unlock()
 	if h.client == nil {
@@ -71,7 +33,7 @@ func (h *dockerHandler) getClient() *docker.Client {
 	return h.client
 }
 
-func (h *dockerHandler) checkSelf(insp docker.ContainerInspect) bool {
+func (h *dockerClientHolder) checkSelf(insp docker.ContainerInspect) bool {
 	h.clientMu.Lock()
 	fn := h.isSelf
 	h.clientMu.Unlock()
@@ -81,76 +43,36 @@ func (h *dockerHandler) checkSelf(insp docker.ContainerInspect) bool {
 	return docker.IsSelfContainer(insp)
 }
 
-func (h *dockerHandler) Name() string {
-	return "docker"
-}
-
-func (h *dockerHandler) ActionType() reflect.Type {
-	return reflect.TypeOf(&v1.Hook_ActionDocker{})
-}
-
-func (h *dockerHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
-	d := hook.GetActionDocker()
-	if d == nil {
-		return nil
-	}
-	if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
-		return errors.New("docker hook action is required")
-	}
-
-	plan := extractPlanFromVars(vars)
+func (h *dockerClientHolder) prepare(ctx context.Context, ev EdgeEvent, resolveTargets bool, explicit []string) (*docker.Client, []string, func(string, ...any)) {
+	plan := ev.Vars.Plan
 	planID := plan.GetId()
 	if planID == "" {
 		planID = "_unknown_"
 	}
-	key := dockerFlowKey{
-		planID: planID,
-		flowID: FlowIDFromContext(ctx),
+	logf := newDockerLogf(ctx, ev.Logger, planID)
+	var targets []string
+	if resolveTargets {
+		targets = resolveDockerTargets(explicit, plan)
 	}
+	return h.getClient(), targets, logf
+}
 
+func newDockerLogf(ctx context.Context, logger *zap.Logger, planID string) func(string, ...any) {
 	logWriter := logging.WriterFromContext(ctx)
-	logger = hookLogger(logger)
-	logf := func(format string, args ...any) {
+	l := hookLogger(logger)
+	return func(format string, args ...any) {
 		msg := fmt.Sprintf("[docker-hook] "+format, args...)
 		if logWriter != nil {
 			_, _ = fmt.Fprintln(logWriter, msg)
 		}
-		logger.Info(msg, zap.String("plan", planID), zap.Int64("flow_id", key.flowID))
-	}
-
-	client := h.getClient()
-	targets := resolveDockerHookTargets(d, plan)
-
-	switch d.Action {
-	case v1.Hook_Docker_ACTION_STOP:
-		return h.executeStop(ctx, client, d, key, targets, logf)
-	case v1.Hook_Docker_ACTION_START:
-		return h.executeStart(ctx, client, d, key, targets, logf)
-	case v1.Hook_Docker_ACTION_PAUSE:
-		return h.executePause(ctx, client, key, targets, logf)
-	case v1.Hook_Docker_ACTION_UNPAUSE:
-		return h.executeUnpause(ctx, client, d, key, targets, logf)
-	default:
-		return fmt.Errorf("unsupported docker hook action %v", d.Action)
+		l.Info(msg, zap.String("plan", planID))
 	}
 }
 
-func extractPlanFromVars(vars interface{}) *v1.Plan {
-	switch v := vars.(type) {
-	case tasks.HookVars:
-		return v.Plan
-	case *tasks.HookVars:
-		if v != nil {
-			return v.Plan
-		}
-	}
-	return nil
-}
-
-func resolveDockerHookTargets(d *v1.Hook_Docker, plan *v1.Plan) []string {
+func resolveDockerTargets(explicit []string, plan *v1.Plan) []string {
 	var raw []string
-	if len(d.GetContainers()) > 0 {
-		raw = d.GetContainers()
+	if len(explicit) > 0 {
+		raw = explicit
 	} else {
 		for _, target := range plan.GetDocker().GetContainers() {
 			if target != nil {
@@ -173,79 +95,65 @@ func resolveDockerHookTargets(d *v1.Hook_Docker, plan *v1.Plan) []string {
 	return out
 }
 
-func (h *dockerHandler) recordBatch(key dockerFlowKey, stopped bool, refs []string) {
-	if key.flowID == 0 || len(refs) == 0 {
-		return
+func containerRef(insp *docker.ContainerInspect) string {
+	if ref := docker.NormalizeContainerName(insp.Name); ref != "" {
+		return ref
 	}
-	now := time.Now()
-	h.flowMu.Lock()
-	defer h.flowMu.Unlock()
-
-	for k, st := range h.flows {
-		if now.Sub(st.updatedAt) > dockerFlowStateTTL {
-			delete(h.flows, k)
-		}
-	}
-	st, ok := h.flows[key]
-	if !ok {
-		st = &dockerFlowState{}
-		h.flows[key] = st
-	}
-	st.updatedAt = now
-	if stopped {
-		st.stopped = append(st.stopped, refs...)
-	} else {
-		st.paused = append(st.paused, refs...)
-	}
+	return insp.ID
 }
 
-func (h *dockerHandler) popBatch(key dockerFlowKey, stopped bool) []string {
-	if key.flowID == 0 {
-		return nil
+func effectiveStopTimeout(seconds int32) int {
+	if seconds <= 0 {
+		return 10
 	}
-	h.flowMu.Lock()
-	defer h.flowMu.Unlock()
+	return int(seconds)
+}
 
-	st, ok := h.flows[key]
-	if !ok {
-		return nil
+func perContainerRollbackTimeout(stopTimeoutSeconds int) time.Duration {
+	if d := time.Duration(stopTimeoutSeconds)*time.Second + 15*time.Second; d > 30*time.Second {
+		return d
 	}
-	var out []string
-	if stopped {
-		out = st.stopped
-		st.stopped = nil
-	} else {
-		out = st.paused
-		st.paused = nil
-	}
-	if len(st.stopped) == 0 && len(st.paused) == 0 {
-		delete(h.flows, key)
-	}
+	return 30 * time.Second
+}
+
+func reversed(in []string) []string {
+	out := slices.Clone(in)
+	slices.Reverse(out)
 	return out
 }
 
-func (h *dockerHandler) executeStop(
+// applyBatch applies fn to each running/eligible inspected container and rolls back
+// previously affected containers in reverse order if any step fails.
+func (h *dockerClientHolder) applyBatch(
 	ctx context.Context,
 	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
+	actionLabel string,
 	targets []string,
+	skipSelf bool,
+	undoTimeout time.Duration,
 	logf func(string, ...any),
-) error {
+	shouldApply func(*docker.ContainerInspect) (bool, string),
+	apply func(context.Context, *docker.Client, *docker.ContainerInspect) error,
+	undo func(context.Context, *docker.Client, string) error,
+) ([]string, error) {
 	if len(targets) == 0 {
-		logf("no target containers configured for ACTION_STOP")
-		return nil
-	}
-	timeout := int(d.StopTimeoutSeconds)
-	if timeout <= 0 {
-		timeout = 10
+		logf("no target containers configured for %s", actionLabel)
+		return nil, nil
 	}
 
-	var stopped []string
+	var affected []string
 	rollback := func() {
-		for i := len(stopped) - 1; i >= 0; i-- {
-			logf("rolling back STOP for container %q", stopped[i])
-			_ = client.StartContainer(ctx, stopped[i])
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		for i := len(affected) - 1; i >= 0; i-- {
+			logf("rolling back %s for container %q", actionLabel, affected[i])
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(baseCtx), undoTimeout)
+			if err := undo(rbCtx, client, affected[i]); err != nil {
+				logf("warning: rollback %s for container %q failed: %v", actionLabel, affected[i], err)
+			}
+			rbCancel()
 		}
 	}
 
@@ -253,174 +161,317 @@ func (h *dockerHandler) executeStop(
 		insp, err := client.InspectContainer(ctx, target)
 		if err != nil {
 			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping STOP for %q: container not found", target)
+				logf("skipping %s for %q: container not found", actionLabel, target)
 				continue
 			}
 			rollback()
-			return fmt.Errorf("inspect container %q before STOP: %w", target, err)
+			return nil, fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err)
 		}
-		if h.checkSelf(*insp) {
-			logf("warning: skipping STOP for %q: refusing to stop Backrest's own container", target)
+		if skipSelf && h.checkSelf(*insp) {
+			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", actionLabel, target, strings.ToLower(actionLabel))
 			continue
 		}
-		if !insp.State.Running {
-			logf("skipping STOP for %q: already stopped (state=%s)", target, insp.State.Status)
+		if ok, reason := shouldApply(insp); !ok {
+			logf("skipping %s for %q: %s", actionLabel, target, reason)
 			continue
 		}
-		logf("stopping container %q (timeout=%ds)", target, timeout)
-		if err := client.StopContainer(ctx, insp.ID, timeout); err != nil {
+		logf("%s container %q", actionLabel, target)
+		if err := apply(ctx, client, insp); err != nil {
 			rollback()
-			return fmt.Errorf("stop container %q: %w", target, err)
+			return nil, fmt.Errorf("%s container %q: %w", actionLabel, target, err)
 		}
-		ref := docker.NormalizeContainerName(insp.Name)
-		if ref == "" {
-			ref = insp.ID
-		}
-		stopped = append(stopped, ref)
+		affected = append(affected, containerRef(insp))
 	}
-
-	h.recordBatch(key, true, stopped)
-	return nil
+	return affected, nil
 }
 
-func (h *dockerHandler) executeStart(
+func (h *dockerClientHolder) stopContainers(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) ([]string, error) {
+	timeout := effectiveStopTimeout(timeoutSeconds)
+	return h.applyBatch(
+		ctx, client, "STOP", targets, true, perContainerRollbackTimeout(timeout), logf,
+		func(insp *docker.ContainerInspect) (bool, string) {
+			if !insp.State.Running {
+				return false, fmt.Sprintf("already stopped (state=%s)", insp.State.Status)
+			}
+			return true, ""
+		},
+		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
+			return cl.StopContainer(c, insp.ID, timeout)
+		},
+		func(c context.Context, cl *docker.Client, ref string) error {
+			return cl.StartContainer(c, ref)
+		},
+	)
+}
+
+func (h *dockerClientHolder) pauseContainers(ctx context.Context, client *docker.Client, targets []string, logf func(string, ...any)) ([]string, error) {
+	return h.applyBatch(
+		ctx, client, "PAUSE", targets, true, 30*time.Second, logf,
+		func(insp *docker.ContainerInspect) (bool, string) {
+			if !insp.State.Running || insp.State.Paused {
+				return false, fmt.Sprintf("running=%v, paused=%v", insp.State.Running, insp.State.Paused)
+			}
+			return true, ""
+		},
+		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
+			return cl.PauseContainer(c, insp.ID)
+		},
+		func(c context.Context, cl *docker.Client, ref string) error {
+			return cl.UnpauseContainer(c, ref)
+		},
+	)
+}
+
+func (h *dockerClientHolder) startStoppedContainers(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) ([]string, error) {
+	timeout := effectiveStopTimeout(timeoutSeconds)
+	return h.applyBatch(
+		ctx, client, "START", targets, false, perContainerRollbackTimeout(timeout), logf,
+		func(insp *docker.ContainerInspect) (bool, string) {
+			if insp.State.Running {
+				return false, "already running"
+			}
+			return true, ""
+		},
+		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
+			return cl.StartContainer(c, insp.ID)
+		},
+		func(c context.Context, cl *docker.Client, ref string) error {
+			return cl.StopContainer(c, ref, timeout)
+		},
+	)
+}
+
+func applyRefs(ctx context.Context, refs []string, verb string, logf func(string, ...any), fn func(context.Context, string) error) error {
+	var multiErr error
+	for _, target := range refs {
+		logf("%sing container %q", verb, target)
+		if err := fn(ctx, target); err != nil {
+			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", verb, target, err))
+		}
+	}
+	return multiErr
+}
+
+func (h *dockerClientHolder) applyInspectedBestEffort(
 	ctx context.Context,
 	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
+	actionLabel string,
 	targets []string,
+	skipSelf bool,
 	logf func(string, ...any),
+	shouldApply func(*docker.ContainerInspect) (bool, string),
+	apply func(context.Context, *docker.Client, *docker.ContainerInspect) error,
 ) error {
-	var toStart []string
-	if d.OnlyRestoreAffected && key.flowID != 0 {
-		popped := h.popBatch(key, true)
-		if len(popped) == 0 {
-			logf("no containers were stopped by this flow; nothing to START")
+	var multiErr error
+	for _, target := range targets {
+		insp, err := client.InspectContainer(ctx, target)
+		if err != nil {
+			if errors.Is(err, docker.ErrContainerNotFound) {
+				logf("skipping %s for %q: container not found", actionLabel, target)
+				continue
+			}
+			multiErr = multierror.Append(multiErr, fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err))
+			continue
+		}
+		if skipSelf && h.checkSelf(*insp) {
+			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", actionLabel, target, strings.ToLower(actionLabel))
+			continue
+		}
+		if ok, reason := shouldApply(insp); !ok {
+			logf("skipping %s for %q: %s", actionLabel, target, reason)
+			continue
+		}
+		logf("%s container %q", actionLabel, target)
+		if err := apply(ctx, client, insp); err != nil {
+			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", strings.ToLower(actionLabel), target, err))
+		}
+	}
+	return multiErr
+}
+
+func unpausePausedTargets(ctx context.Context, holder *dockerClientHolder, client *docker.Client, targets []string, logf func(string, ...any)) error {
+	return holder.applyInspectedBestEffort(
+		ctx, client, "UNPAUSE", targets, false, logf,
+		func(insp *docker.ContainerInspect) (bool, string) {
+			if !insp.State.Paused {
+				return false, "not paused"
+			}
+			return true, ""
+		},
+		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
+			return cl.UnpauseContainer(c, insp.ID)
+		},
+	)
+}
+
+func (h *dockerClientHolder) stopTargetsBestEffort(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) error {
+	timeout := effectiveStopTimeout(timeoutSeconds)
+	return h.applyInspectedBestEffort(
+		ctx, client, "STOP", targets, true, logf,
+		func(insp *docker.ContainerInspect) (bool, string) {
+			if !insp.State.Running {
+				return false, fmt.Sprintf("already stopped (state=%s)", insp.State.Status)
+			}
+			return true, ""
+		},
+		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
+			return cl.StopContainer(c, insp.ID, timeout)
+		},
+	)
+}
+
+// dockerHandler handles legacy unpaired Hook.ActionDocker hooks using ephemeral ev.LegacyDockerState.
+type dockerHandler struct {
+	dockerClientHolder
+}
+
+// NewDockerHandler creates a legacy unpaired Docker hook handler using the given client
+// (or a lazy env-configured client when client is nil).
+func NewDockerHandler(client *docker.Client) Handler {
+	return &dockerHandler{dockerClientHolder: dockerClientHolder{client: client}}
+}
+
+func (h *dockerHandler) Name() string                       { return "docker" }
+func (h *dockerHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionDocker{}) }
+func (h *dockerHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
+
+func restoreLegacyAffected(ctx context.Context, state *LegacyDockerFlowState, stopped bool, pastVerb, actionLabel, verb string, logf func(string, ...any), fn func(context.Context, string) error) error {
+	popped := state.pop(stopped)
+	if len(popped) == 0 {
+		logf("no containers were %s by this flow; nothing to %s", pastVerb, actionLabel)
+		return nil
+	}
+	return applyRefs(ctx, reversed(popped), verb, logf, fn)
+}
+
+func (h *dockerHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error {
+	d := hook.GetActionDocker()
+	if d == nil {
+		return nil
+	}
+	if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
+		return errors.New("docker hook action is required")
+	}
+
+	client, targets, logf := h.prepare(ctx, ev, true, d.GetContainers())
+
+	switch d.Action {
+	case v1.Hook_Docker_ACTION_STOP:
+		stopped, err := h.stopContainers(ctx, client, targets, d.StopTimeoutSeconds, logf)
+		if err != nil {
+			return err
+		}
+		ev.LegacyDockerState.record(true, stopped)
+		return nil
+	case v1.Hook_Docker_ACTION_START:
+		if d.OnlyRestoreAffected {
+			return restoreLegacyAffected(ctx, ev.LegacyDockerState, true, "stopped", "START", "start", logf, client.StartContainer)
+		}
+		return applyRefs(ctx, targets, "start", logf, client.StartContainer)
+	case v1.Hook_Docker_ACTION_PAUSE:
+		paused, err := h.pauseContainers(ctx, client, targets, logf)
+		if err != nil {
+			return err
+		}
+		ev.LegacyDockerState.record(false, paused)
+		return nil
+	case v1.Hook_Docker_ACTION_UNPAUSE:
+		if d.OnlyRestoreAffected {
+			return restoreLegacyAffected(ctx, ev.LegacyDockerState, false, "paused", "UNPAUSE", "unpause", logf, client.UnpauseContainer)
+		}
+		return unpausePausedTargets(ctx, &h.dockerClientHolder, client, targets, logf)
+	default:
+		return fmt.Errorf("unsupported docker hook action %v", d.Action)
+	}
+}
+
+type dockerLifecycleState struct {
+	Affected []string
+}
+
+// dockerLifecycleHandler handles paired Hook.ActionDockerLifecycle hooks with type-safe per-scope state.
+type dockerLifecycleHandler struct {
+	dockerClientHolder
+}
+
+// NewDockerLifecycleHandler creates a paired Docker lifecycle hook handler using the given client.
+func NewDockerLifecycleHandler(client *docker.Client) StatefulHandler[dockerLifecycleState] {
+	return &dockerLifecycleHandler{dockerClientHolder: dockerClientHolder{client: client}}
+}
+
+func (h *dockerLifecycleHandler) Name() string             { return "docker_lifecycle" }
+func (h *dockerLifecycleHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionDockerLifecycle{}) }
+func (h *dockerLifecycleHandler) Descriptor() *v1.HookTypeDescriptor {
+	return spec.DescriptorForAction("actionDockerLifecycle")
+}
+
+func (h *dockerLifecycleHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (dockerLifecycleState, error) {
+	d := hook.GetActionDockerLifecycle()
+	if d == nil {
+		return dockerLifecycleState{}, nil
+	}
+	client, targets, logf := h.prepare(ctx, ev, true, d.GetContainers())
+
+	var (
+		affected []string
+		err      error
+	)
+	switch d.Mode {
+	case v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART:
+		affected, err = h.stopContainers(ctx, client, targets, d.StopTimeoutSeconds, logf)
+	case v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE:
+		affected, err = h.pauseContainers(ctx, client, targets, logf)
+	case v1.Hook_DockerLifecycle_MODE_START_AND_STOP:
+		affected, err = h.startStoppedContainers(ctx, client, targets, d.StopTimeoutSeconds, logf)
+	default:
+		return dockerLifecycleState{}, fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
+	}
+	if err != nil {
+		return dockerLifecycleState{}, err
+	}
+	return dockerLifecycleState{Affected: affected}, nil
+}
+
+func (h *dockerLifecycleHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, st dockerLifecycleState) error {
+	d := hook.GetActionDockerLifecycle()
+	if d == nil {
+		return nil
+	}
+	client, _, logf := h.prepare(ctx, ev, false, nil)
+
+	var toRestore []string
+	if d.OnlyRestoreAffected {
+		if len(st.Affected) == 0 {
+			logf("no containers were affected by this scope; nothing to restore")
 			return nil
 		}
-		for i := len(popped) - 1; i >= 0; i-- {
-			toStart = append(toStart, popped[i])
-		}
+		toRestore = reversed(st.Affected)
 	} else {
-		toStart = targets
+		toRestore = reversed(resolveDockerTargets(d.GetContainers(), ev.Vars.Plan))
 	}
 
-	if len(toStart) == 0 {
-		return nil
-	}
-
-	var multiErr error
-	for _, target := range toStart {
-		logf("starting container %q", target)
-		if err := client.StartContainer(ctx, target); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("start container %q: %w", target, err))
+	switch d.Mode {
+	case v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART:
+		return applyRefs(ctx, toRestore, "start", logf, client.StartContainer)
+	case v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE:
+		if d.OnlyRestoreAffected {
+			return applyRefs(ctx, toRestore, "unpause", logf, client.UnpauseContainer)
 		}
+		return unpausePausedTargets(ctx, &h.dockerClientHolder, client, toRestore, logf)
+	case v1.Hook_DockerLifecycle_MODE_START_AND_STOP:
+		return h.stopTargetsBestEffort(ctx, client, toRestore, d.StopTimeoutSeconds, logf)
+	default:
+		return fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
 	}
-	return multiErr
 }
 
-func (h *dockerHandler) executePause(
-	ctx context.Context,
-	client *docker.Client,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
-	if len(targets) == 0 {
-		logf("no target containers configured for ACTION_PAUSE")
-		return nil
-	}
-
-	var paused []string
-	rollback := func() {
-		for i := len(paused) - 1; i >= 0; i-- {
-			logf("rolling back PAUSE for container %q", paused[i])
-			_ = client.UnpauseContainer(ctx, paused[i])
-		}
-	}
-
-	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping PAUSE for %q: container not found", target)
-				continue
-			}
-			rollback()
-			return fmt.Errorf("inspect container %q before PAUSE: %w", target, err)
-		}
-		if h.checkSelf(*insp) {
-			logf("warning: skipping PAUSE for %q: refusing to pause Backrest's own container", target)
-			continue
-		}
-		if !insp.State.Running || insp.State.Paused {
-			logf("skipping PAUSE for %q (running=%v, paused=%v)", target, insp.State.Running, insp.State.Paused)
-			continue
-		}
-		logf("pausing container %q", target)
-		if err := client.PauseContainer(ctx, insp.ID); err != nil {
-			rollback()
-			return fmt.Errorf("pause container %q: %w", target, err)
-		}
-		ref := docker.NormalizeContainerName(insp.Name)
-		if ref == "" {
-			ref = insp.ID
-		}
-		paused = append(paused, ref)
-	}
-
-	h.recordBatch(key, false, paused)
-	return nil
-}
-
-func (h *dockerHandler) executeUnpause(
-	ctx context.Context,
-	client *docker.Client,
-	d *v1.Hook_Docker,
-	key dockerFlowKey,
-	targets []string,
-	logf func(string, ...any),
-) error {
-	if d.OnlyRestoreAffected && key.flowID != 0 {
-		popped := h.popBatch(key, false)
-		if len(popped) == 0 {
-			logf("no containers were paused by this flow; nothing to UNPAUSE")
-			return nil
-		}
-		var multiErr error
-		for i := len(popped) - 1; i >= 0; i-- {
-			target := popped[i]
-			logf("unpausing container %q", target)
-			if err := client.UnpauseContainer(ctx, target); err != nil {
-				multiErr = multierror.Append(multiErr, fmt.Errorf("unpause container %q: %w", target, err))
-			}
-		}
-		return multiErr
-	}
-
-	var multiErr error
-	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping UNPAUSE for %q: container not found", target)
-				continue
-			}
-			multiErr = multierror.Append(multiErr, fmt.Errorf("inspect container %q before UNPAUSE: %w", target, err))
-			continue
-		}
-		if !insp.State.Paused {
-			logf("skipping UNPAUSE for %q: not paused", target)
-			continue
-		}
-		logf("unpausing container %q", target)
-		if err := client.UnpauseContainer(ctx, insp.ID); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("unpause container %q: %w", target, err))
-		}
-	}
-	return multiErr
+// RegisterDockerHandlers registers both legacy action_docker and paired action_docker_lifecycle
+// handlers sharing client on r.
+func RegisterDockerHandlers(r *HandlerRegistry, client *docker.Client) {
+	r.RegisterHandler(NewDockerHandler(client))
+	RegisterStateful(r, NewDockerLifecycleHandler(client))
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(NewDockerHandler(nil))
+	RegisterDockerHandlers(DefaultRegistry(), nil)
 }

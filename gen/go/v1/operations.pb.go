@@ -1302,7 +1302,9 @@ type OperationRunHook struct {
 	ParentOp      int64                  `protobuf:"varint,4,opt,name=parent_op,json=parentOp,proto3" json:"parent_op,omitempty"`            // ID of the operation that ran the hook.
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                     // description of the hook that was run. typically repo/hook_idx or plan/hook_idx.
 	OutputLogref  string                 `protobuf:"bytes,2,opt,name=output_logref,json=outputLogref,proto3" json:"output_logref,omitempty"` // logref of the hook's output. DEPRECATED.
-	Condition     Hook_Condition         `protobuf:"varint,3,opt,name=condition,proto3,enum=v1.Hook_Condition" json:"condition,omitempty"`   // triggering condition of the hook.
+	Condition     Hook_Condition         `protobuf:"varint,3,opt,name=condition,proto3,enum=v1.Hook_Condition" json:"condition,omitempty"`   // triggering condition of the hook (populated when a legacy equivalent exists).
+	Scope         Hook_Scope             `protobuf:"varint,5,opt,name=scope,proto3,enum=v1.Hook_Scope" json:"scope,omitempty"`               // triggering scope of the hook.
+	Edge          Hook_Edge              `protobuf:"varint,6,opt,name=edge,proto3,enum=v1.Hook_Edge" json:"edge,omitempty"`                  // triggering edge of the hook.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1363,6 +1365,20 @@ func (x *OperationRunHook) GetCondition() Hook_Condition {
 		return x.Condition
 	}
 	return Hook_CONDITION_UNKNOWN
+}
+
+func (x *OperationRunHook) GetScope() Hook_Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return Hook_SCOPE_UNSPECIFIED
+}
+
+func (x *OperationRunHook) GetEdge() Hook_Edge {
+	if x != nil {
+		return x.Edge
+	}
+	return Hook_EDGE_UNSPECIFIED
 }
 
 var File_v1_operations_proto protoreflect.FileDescriptor
@@ -1457,12 +1473,14 @@ const file_v1_operations_proto_rawDesc = "" +
 	"\vlast_status\x18\x03 \x01(\v2\x18.v1.RestoreProgressEntryR\n" +
 	"lastStatus\"5\n" +
 	"\x0eOperationStats\x12#\n" +
-	"\x05stats\x18\x01 \x01(\v2\r.v1.RepoStatsR\x05stats\"\x9a\x01\n" +
+	"\x05stats\x18\x01 \x01(\v2\r.v1.RepoStatsR\x05stats\"\xe3\x01\n" +
 	"\x10OperationRunHook\x12\x1b\n" +
 	"\tparent_op\x18\x04 \x01(\x03R\bparentOp\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12#\n" +
 	"\routput_logref\x18\x02 \x01(\tR\foutputLogref\x120\n" +
-	"\tcondition\x18\x03 \x01(\x0e2\x12.v1.Hook.ConditionR\tcondition*`\n" +
+	"\tcondition\x18\x03 \x01(\x0e2\x12.v1.Hook.ConditionR\tcondition\x12$\n" +
+	"\x05scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x05scope\x12!\n" +
+	"\x04edge\x18\x06 \x01(\x0e2\r.v1.Hook.EdgeR\x04edge*`\n" +
 	"\x12OperationEventType\x12\x11\n" +
 	"\rEVENT_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rEVENT_CREATED\x10\x01\x12\x11\n" +
@@ -1519,6 +1537,8 @@ var file_v1_operations_proto_goTypes = []any{
 	(*RestoreProgressEntry)(nil),    // 23: v1.RestoreProgressEntry
 	(*RepoStats)(nil),               // 24: v1.RepoStats
 	(Hook_Condition)(0),             // 25: v1.Hook.Condition
+	(Hook_Scope)(0),                 // 26: v1.Hook.Scope
+	(Hook_Edge)(0),                  // 27: v1.Hook.Edge
 }
 var file_v1_operations_proto_depIdxs = []int32{
 	4,  // 0: v1.OperationList.operations:type_name -> v1.Operation
@@ -1547,11 +1567,13 @@ var file_v1_operations_proto_depIdxs = []int32{
 	23, // 23: v1.OperationRestore.last_status:type_name -> v1.RestoreProgressEntry
 	24, // 24: v1.OperationStats.stats:type_name -> v1.RepoStats
 	25, // 25: v1.OperationRunHook.condition:type_name -> v1.Hook.Condition
-	26, // [26:26] is the sub-list for method output_type
-	26, // [26:26] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	26, // 26: v1.OperationRunHook.scope:type_name -> v1.Hook.Scope
+	27, // 27: v1.OperationRunHook.edge:type_name -> v1.Hook.Edge
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_v1_operations_proto_init() }

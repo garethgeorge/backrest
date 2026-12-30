@@ -24,9 +24,9 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Tooltip } from "../../components/ui/tooltip";
 import * as m from "../../paraglide/messages";
 import {
-  buildDockerLifecycleHookPair,
+  buildDockerLifecycleHook,
   getMountRuleMode,
-  hasDockerHookAction,
+  hasDockerLifecycleMode,
   isMountSelected,
   isSkippedNeedsMount,
   normalizeContainerName,
@@ -1138,19 +1138,14 @@ export const DockerHookPresets: React.FC<{
   hooks: HookFields[];
   onChange: (hooks: HookFields[]) => void;
 }> = ({ containerNames, hooks, onChange }) => {
-  const hasStopStart =
-    hasDockerHookAction(hooks, "ACTION_STOP") &&
-    hasDockerHookAction(hooks, "ACTION_START");
-  const hasPauseUnpause =
-    hasDockerHookAction(hooks, "ACTION_PAUSE") &&
-    hasDockerHookAction(hooks, "ACTION_UNPAUSE");
+  const hasStopStart = hasDockerLifecycleMode(hooks, "stop-start");
+  const hasPauseUnpause = hasDockerLifecycleMode(hooks, "pause-unpause");
 
-  const appendPair = (mode: "stop-start" | "pause-unpause") => {
+  const appendHook = (mode: "stop-start" | "pause-unpause") => {
     if (containerNames.length === 0) return;
     if (mode === "stop-start" && hasStopStart) return;
     if (mode === "pause-unpause" && hasPauseUnpause) return;
-    const [startHook, endHook] = buildDockerLifecycleHookPair(mode);
-    onChange([...(hooks || []), startHook, endHook]);
+    onChange([...(hooks || []), buildDockerLifecycleHook(mode)]);
   };
 
   return (
@@ -1168,7 +1163,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasStopStart}
-          onClick={() => appendPair("stop-start")}
+          onClick={() => appendHook("stop-start")}
           data-testid="docker-add-stop-start-hooks"
         >
           <FiTerminal />
@@ -1178,7 +1173,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasPauseUnpause}
-          onClick={() => appendPair("pause-unpause")}
+          onClick={() => appendHook("pause-unpause")}
           data-testid="docker-add-pause-unpause-hooks"
         >
           <FiTerminal />

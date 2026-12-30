@@ -48,7 +48,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (discordHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
 			t.Fatalf("discord Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -61,7 +61,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 		}
 
 		fail = true
-		err := (discordHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := (discordHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook)
 		if err == nil || strings.Contains(err.Error(), "secret-discord-token") {
 			t.Fatalf("expected non-leaking error, got: %v", err)
 		}
@@ -85,7 +85,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (slackHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (slackHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
 			t.Fatalf("slack Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -115,7 +115,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 				},
 			},
 		}
-		if err := (gotifyHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (gotifyHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook); err != nil {
 			t.Fatalf("gotify Execute: %v", err)
 		}
 		if gotToken != "gotify-secret-tok" {
@@ -141,7 +141,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (healthchecksHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), logger, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		if err := (healthchecksHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER, Logger: logger}, hook); err != nil {
 			t.Fatalf("healthchecks Execute: %v", err)
 		}
 		if gotPath != secretPath+"/start" {
@@ -175,7 +175,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 			},
 		}
 
-		if err := (shoutrrrHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), logger, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err != nil {
+		if err := (shoutrrrHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: logger}, hook); err != nil {
 			t.Fatalf("shoutrrr Execute: %v", err)
 		}
 		if gotPath != secretPath {
@@ -197,7 +197,7 @@ func TestHookSecretExpansionAndLogRedaction(t *testing.T) {
 				},
 			},
 		}
-		if err := (telegramHandler{}).Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS); err == nil {
+		if err := (telegramHandler{}).Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS}, hook); err == nil {
 			t.Fatal("expected error for missing telegram bot token secret file")
 		}
 	})

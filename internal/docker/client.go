@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	apicon "github.com/moby/moby/api/types/container"
 	moby "github.com/moby/moby/client"
 )
@@ -138,12 +139,12 @@ func (c *Client) checkReady() error {
 
 // NormalizeContainerName strips any leading '/' characters from a Docker container name.
 func NormalizeContainerName(name string) string {
-	return strings.TrimLeft(strings.TrimSpace(name), "/")
+	return validationutil.NormalizeContainerName(name)
 }
 
 func validateContainerRef(idOrName string) (string, error) {
-	ref := NormalizeContainerName(idOrName)
-	if ref == "" || ref == "." || ref == ".." || strings.ContainsAny(ref, "/\\ \t\r\n") {
+	ref, err := validationutil.ValidateContainerName(idOrName)
+	if err != nil {
 		return "", fmt.Errorf("invalid docker container reference %q", idOrName)
 	}
 	return ref, nil

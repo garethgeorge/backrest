@@ -228,7 +228,7 @@ func (o *Orchestrator) enqueueLocked(t tasks.Task, priority int, key managedTask
 	if o.stopped {
 		return 0, false, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
 	}
-	nextRun, err := o.createScheduledTaskLocked(t, curTime)
+	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, false)
 	if err != nil {
 		return 0, false, err
 	}

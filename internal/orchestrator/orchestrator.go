@@ -220,7 +220,13 @@ func (o *Orchestrator) Engines() *repo.EngineRegistry {
 
 // Capabilities reports the backup engines currently available to this orchestrator.
 func (o *Orchestrator) Capabilities() *v1.CapabilitiesResponse {
-	return o.engines.Capabilities()
+	resp := o.engines.Capabilities()
+	if o.hookRegistry != nil {
+		resp.HookTypes = o.hookRegistry.Descriptors()
+	} else {
+		resp.HookTypes = types.DefaultRegistry().Descriptors()
+	}
+	return resp
 }
 
 // NewRepoOrchestrator constructs a RepoOrchestrator for repoProto using the

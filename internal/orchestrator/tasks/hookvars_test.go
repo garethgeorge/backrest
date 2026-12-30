@@ -69,3 +69,83 @@ func TestSummaryFormatsTotalDuration(t *testing.T) {
 	assert.Contains(t, got, "- Total duration: 3m21s\n")
 	assert.NotContains(t, got, "200.71928629")
 }
+
+func TestHookVarsScopeEdgeAndSummary(t *testing.T) {
+	t.Run("all scopes and edges named", func(t *testing.T) {
+		vars := HookVars{}
+		for _, sc := range []v1.Hook_Scope{
+			v1.Hook_SCOPE_FLOW,
+			v1.Hook_SCOPE_TASK,
+			v1.Hook_SCOPE_TASK_BACKUP,
+			v1.Hook_SCOPE_TASK_FORGET,
+			v1.Hook_SCOPE_TASK_PRUNE,
+			v1.Hook_SCOPE_TASK_CHECK,
+			v1.Hook_SCOPE_TASK_RESTORE,
+		} {
+			assert.NotEqual(t, "unknown", vars.ScopeName(sc), sc.String())
+		}
+		for _, e := range []v1.Hook_Edge{
+			v1.Hook_EDGE_ENTER,
+			v1.Hook_EDGE_EXIT,
+			v1.Hook_EDGE_EXIT_SUCCESS,
+			v1.Hook_EDGE_EXIT_WARNING,
+			v1.Hook_EDGE_EXIT_ERROR,
+			v1.Hook_EDGE_EXIT_SKIPPED,
+		} {
+			assert.NotEqual(t, "unknown", vars.EdgeName(e), e.String())
+		}
+		assert.True(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT_ERROR))
+		assert.False(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT))
+	})
+
+	t.Run("prune start does not render snapshot start template", func(t *testing.T) {
+		vars := HookVars{
+			Task:  "prune repo",
+			Scope: v1.Hook_SCOPE_TASK_PRUNE,
+			Edge:  v1.Hook_EDGE_ENTER,
+			Event: v1.Hook_CONDITION_PRUNE_START,
+			Repo:  &v1.Repo{Id: "r1"},
+			Plan:  &v1.Plan{Id: "_system_"},
+		}
+		got, err := vars.Summary()
+		require.NoError(t, err)
+		assert.NotContains(t, got, "Snapshot Start")
+		assert.Contains(t, got, "Event: prune start")
+	})
+
+	t.Run("backup scope switches strictly on edge", func(t *testing.T) {
+		startVars := HookVars{
+			Task:  "backup",
+			Scope: v1.Hook_SCOPE_TASK_BACKUP,
+			Edge:  v1.Hook_EDGE_ENTER,
+			Repo:  &v1.Repo{Id: "r1"},
+			Plan:  &v1.Plan{Id: "p1", Paths: []string{"/data"}},
+		}
+		got, err := startVars.Summary()
+		require.NoError(t, err)
+		assert.Contains(t, got, "Snapshot Start")
+		assert.Contains(t, got, "Event: backup enter")
+
+		endVars := HookVars{
+			Task:       "backup",
+			Scope:      v1.Hook_SCOPE_TASK_BACKUP,
+			Edge:       v1.Hook_EDGE_EXIT_SUCCESS,
+			SnapshotId: "abc123",
+		}
+		got, err = endVars.Summary()
+		require.NoError(t, err)
+		assert.Contains(t, got, "Snapshot Notification")
+		assert.Contains(t, got, "Event: backup success")
+
+		errVars := HookVars{
+			Task:  "backup",
+			Scope: v1.Hook_SCOPE_TASK_BACKUP,
+			Edge:  v1.Hook_EDGE_EXIT_ERROR,
+			Repo:  &v1.Repo{Id: "r1"},
+			Error: "boom",
+		}
+		got, err = errVars.Summary()
+		require.NoError(t, err)
+		assert.Contains(t, got, "Backrest Error")
+	})
+}

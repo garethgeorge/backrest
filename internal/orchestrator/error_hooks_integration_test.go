@@ -495,8 +495,8 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	got := snapshotPings(pings, mu)
 	assert.Equal(t, 1, countByPath(got, "/repo-err/fail"))
 	assert.Equal(t, 1, countByPath(got, "/plan-snap-err/fail"))
-	// SNAPSHOT_START did not run because GetRepoOrchestrator failed first, so SNAPSHOT_END does not fire.
-	assert.Equal(t, 0, countByPath(got, "/plan-snap-end/log"))
+	// SCOPE_TASK_BACKUP enters before GetRepoOrchestrator, so EDGE_EXIT pairs cleanly with EDGE_ENTER on failure.
+	assert.Equal(t, 1, countByPath(got, "/plan-snap-end/log"))
 }
 
 func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {

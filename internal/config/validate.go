@@ -10,6 +10,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/hashicorp/go-multierror"
@@ -147,14 +148,7 @@ func validateRepo(repo *v1.Repo) error {
 }
 
 func normalizeDockerContainerName(raw string) (string, error) {
-	name := strings.TrimLeft(strings.TrimSpace(raw), "/")
-	if name == "" {
-		return "", errors.New("container_name is required")
-	}
-	if name == "." || name == ".." || strings.ContainsAny(name, "/\\ \t\r\n") {
-		return "", fmt.Errorf("invalid docker container name %q", raw)
-	}
-	return name, nil
+	return validationutil.ValidateContainerName(raw)
 }
 
 func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) {
@@ -177,34 +171,58 @@ func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) 
 	return out, nil
 }
 
+func normalizeDockerContainerList(containers []string, field string) ([]string, error) {
+	if len(containers) == 0 {
+		return containers, nil
+	}
+	var err error
+	seen := make(map[string]struct{}, len(containers))
+	normalized := make([]string, 0, len(containers))
+	for j, raw := range containers {
+		name, nameErr := normalizeDockerContainerName(raw)
+		if nameErr != nil {
+			err = multierror.Append(err, fmt.Errorf("%s[%d]: %w", field, j, nameErr))
+			continue
+		}
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			normalized = append(normalized, name)
+		}
+	}
+	return normalized, err
+}
+
 func validateHooks(hooks []*v1.Hook) error {
 	var err error
 	for i, h := range hooks {
-		d := h.GetActionDocker()
-		if d == nil {
+		if h == nil {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d]: hook must not be null", i))
 			continue
 		}
-		if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action is required", i))
+		if e := spec.ValidateHook(h); e != nil {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
 		}
-		if d.StopTimeoutSeconds < 0 {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.stop_timeout_seconds must be >= 0", i))
-		}
-		if len(d.Containers) > 0 {
-			seen := make(map[string]struct{}, len(d.Containers))
-			normalized := make([]string, 0, len(d.Containers))
-			for j, raw := range d.Containers {
-				name, nameErr := normalizeDockerContainerName(raw)
-				if nameErr != nil {
-					err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.containers[%d]: %w", i, j, nameErr))
-					continue
-				}
-				if _, dup := seen[name]; !dup {
-					seen[name] = struct{}{}
-					normalized = append(normalized, name)
-				}
+		var containers *[]string
+		var field string
+		switch a := h.Action.(type) {
+		case *v1.Hook_ActionDocker:
+			if a.ActionDocker != nil {
+				containers = &a.ActionDocker.Containers
+				field = fmt.Sprintf("hooks[%d].action_docker.containers", i)
 			}
-			d.Containers = normalized
+		case *v1.Hook_ActionDockerLifecycle:
+			if a.ActionDockerLifecycle != nil {
+				containers = &a.ActionDockerLifecycle.Containers
+				field = fmt.Sprintf("hooks[%d].action_docker_lifecycle.containers", i)
+			}
+		}
+		if containers != nil {
+			normalized, listErr := normalizeDockerContainerList(*containers, field)
+			if listErr != nil {
+				err = multierror.Append(err, listErr)
+			} else {
+				*containers = normalized
+			}
 		}
 	}
 	return err

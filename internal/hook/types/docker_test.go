@@ -117,11 +117,12 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 	}
 }
 
-func setupDockerHookTest(t *testing.T, state *fakeHookDockerServer) *dockerHandler {
+func setupDockerHookTest(t *testing.T, state *fakeHookDockerServer) (*dockerHandler, *dockerLifecycleHandler) {
 	t.Helper()
 	srv := httptest.NewServer(state.handler())
 	t.Cleanup(srv.Close)
-	return NewDockerHandler(docker.NewClientWithHTTP(srv.Client(), srv.URL)).(*dockerHandler)
+	client := docker.NewClientWithHTTP(srv.Client(), srv.URL)
+	return NewDockerHandler(client).(*dockerHandler), NewDockerLifecycleHandler(client).(*dockerLifecycleHandler)
 }
 
 func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
@@ -132,7 +133,7 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 			"worker": {id: "id-worker", name: "worker", running: false},
 		},
 	}
-	handler := setupDockerHookTest(t, state)
+	handler, _ := setupDockerHookTest(t, state)
 
 	plan := &v1.Plan{
 		Id:   "docker-hourly",
@@ -165,10 +166,16 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 		},
 	}
 
-	ctx := ContextWithFlowID(context.Background(), 42)
+	dockerState := &LegacyDockerFlowState{}
+	ctx := context.Background()
 	vars := tasks.HookVars{Plan: plan}
 
-	if err := handler.Execute(ctx, stopHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+	if err := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, stopHook); err != nil {
 		t.Fatalf("STOP Execute error = %v", err)
 	}
 	if state.containers["pg"].running || state.containers["redis"].running {
@@ -176,7 +183,12 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 	}
 
 	// START with OnlyRestoreAffected restarts pg and redis (in reverse order), leaving worker stopped!
-	if err := handler.Execute(ctx, startHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+	if err := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_EXIT,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, startHook); err != nil {
 		t.Fatalf("START Execute error = %v", err)
 	}
 	if !state.containers["pg"].running || !state.containers["redis"].running {
@@ -200,7 +212,12 @@ func TestDockerHookStopStartPreservesStoppedContainers(t *testing.T) {
 
 	// Flow state is cleared after pop; a second START is a no-op.
 	beforeLen := len(calls)
-	if err := handler.Execute(ctx, startHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+	if err := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_EXIT,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, startHook); err != nil {
 		t.Fatalf("second START Execute error = %v", err)
 	}
 	state.mu.Lock()
@@ -218,7 +235,7 @@ func TestDockerHookPauseUnpauseFlowMemory(t *testing.T) {
 			"off": {id: "id-off", name: "off", running: false, paused: false},
 		},
 	}
-	handler := setupDockerHookTest(t, state)
+	handler, _ := setupDockerHookTest(t, state)
 
 	pauseHook := &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
@@ -239,17 +256,28 @@ func TestDockerHookPauseUnpauseFlowMemory(t *testing.T) {
 		},
 	}
 
-	ctx := ContextWithFlowID(context.Background(), 99)
+	dockerState := &LegacyDockerFlowState{}
+	ctx := context.Background()
 	vars := tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}
 
-	if err := handler.Execute(ctx, pauseHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+	if err := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, pauseHook); err != nil {
 		t.Fatalf("PAUSE error = %v (should skip stopped container)", err)
 	}
 	if !state.containers["db"].paused || state.containers["off"].paused {
 		t.Fatalf("unexpected pause state: db=%+v off=%+v", state.containers["db"], state.containers["off"])
 	}
 
-	if err := handler.Execute(ctx, unpauseHook, vars, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+	if err := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_EXIT,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, unpauseHook); err != nil {
 		t.Fatalf("UNPAUSE error = %v", err)
 	}
 	if state.containers["db"].paused {
@@ -266,9 +294,10 @@ func TestDockerHookRollbackOnMidBatchFailure(t *testing.T) {
 		failStopFor:  "second",
 		failPauseFor: "second",
 	}
-	handler := setupDockerHookTest(t, state)
+	handler, _ := setupDockerHookTest(t, state)
 
-	ctx := ContextWithFlowID(context.Background(), 7)
+	dockerState := &LegacyDockerFlowState{}
+	ctx := context.Background()
 	vars := tasks.HookVars{
 		Plan: &v1.Plan{
 			Id: "p-rb",
@@ -281,9 +310,14 @@ func TestDockerHookRollbackOnMidBatchFailure(t *testing.T) {
 		},
 	}
 
-	stopErr := handler.Execute(ctx, &v1.Hook{
+	stopErr := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, &v1.Hook{
 		Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-	}, vars, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	})
 	if stopErr == nil {
 		t.Fatal("expected STOP error for failing second container")
 	}
@@ -291,9 +325,14 @@ func TestDockerHookRollbackOnMidBatchFailure(t *testing.T) {
 		t.Fatal("expected rollback to restart 'first' after 'second' failed to stop")
 	}
 
-	pauseErr := handler.Execute(ctx, &v1.Hook{
+	pauseErr := handler.Execute(ctx, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              vars,
+		LegacyDockerState: dockerState,
+	}, &v1.Hook{
 		Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_PAUSE}},
-	}, vars, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	})
 	if pauseErr == nil {
 		t.Fatal("expected PAUSE error for failing second container")
 	}
@@ -309,16 +348,21 @@ func TestDockerHookReadOnlySocketError(t *testing.T) {
 		},
 		forbidAll: true,
 	}
-	handler := setupDockerHookTest(t, state)
+	handler, _ := setupDockerHookTest(t, state)
 
-	err := handler.Execute(ContextWithFlowID(context.Background(), 11), &v1.Hook{
+	err := handler.Execute(context.Background(), EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              tasks.HookVars{Plan: &v1.Plan{Id: "p-ro"}},
+		LegacyDockerState: &LegacyDockerFlowState{},
+	}, &v1.Hook{
 		Action: &v1.Hook_ActionDocker{
 			ActionDocker: &v1.Hook_Docker{
 				Action:     v1.Hook_Docker_ACTION_STOP,
 				Containers: []string{"pg"},
 			},
 		},
-	}, tasks.HookVars{Plan: &v1.Plan{Id: "p-ro"}}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+	})
 	if err == nil || !strings.Contains(err.Error(), "read-write Docker socket") {
 		t.Fatalf("expected actionable read-write socket error, got %v", err)
 	}
@@ -331,7 +375,7 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 			"pg":       {id: "id-pg", name: "pg", running: true},
 		},
 	}
-	handler := setupDockerHookTest(t, state)
+	handler, _ := setupDockerHookTest(t, state)
 	handler.isSelf = func(insp docker.ContainerInspect) bool {
 		return insp.ID == "id-backrest"
 	}
@@ -348,11 +392,17 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 	}
 
 	var stopLogs bytes.Buffer
-	ctxStop := logging.ContextWithWriter(ContextWithFlowID(context.Background(), 101), &stopLogs)
-	if err := handler.Execute(ctxStop, &v1.Hook{
+	stopState := &LegacyDockerFlowState{}
+	ctxStop := logging.ContextWithWriter(context.Background(), &stopLogs)
+	if err := handler.Execute(ctxStop, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              tasks.HookVars{Plan: plan},
+		LegacyDockerState: stopState,
+	}, &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 		Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-	}, tasks.HookVars{Plan: plan}, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+	}); err != nil {
 		t.Fatalf("STOP error = %v", err)
 	}
 
@@ -366,10 +416,15 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 		t.Fatalf("expected self-stop warning log, got %q", stopLogs.String())
 	}
 
-	if err := handler.Execute(ContextWithFlowID(context.Background(), 101), &v1.Hook{
+	if err := handler.Execute(context.Background(), EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_EXIT,
+		Vars:              tasks.HookVars{Plan: plan},
+		LegacyDockerState: stopState,
+	}, &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 		Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_START, OnlyRestoreAffected: true}},
-	}, tasks.HookVars{Plan: plan}, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+	}); err != nil {
 		t.Fatalf("START error = %v", err)
 	}
 	if !state.containers["pg"].running {
@@ -377,11 +432,17 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 	}
 
 	var pauseLogs bytes.Buffer
-	ctxPause := logging.ContextWithWriter(ContextWithFlowID(context.Background(), 102), &pauseLogs)
-	if err := handler.Execute(ctxPause, &v1.Hook{
+	pauseState := &LegacyDockerFlowState{}
+	ctxPause := logging.ContextWithWriter(context.Background(), &pauseLogs)
+	if err := handler.Execute(ctxPause, EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_ENTER,
+		Vars:              tasks.HookVars{Plan: plan},
+		LegacyDockerState: pauseState,
+	}, &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 		Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_PAUSE}},
-	}, tasks.HookVars{Plan: plan}, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+	}); err != nil {
 		t.Fatalf("PAUSE error = %v", err)
 	}
 
@@ -395,10 +456,15 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 		t.Fatalf("expected self-pause warning log, got %q", pauseLogs.String())
 	}
 
-	if err := handler.Execute(ContextWithFlowID(context.Background(), 102), &v1.Hook{
+	if err := handler.Execute(context.Background(), EdgeEvent{
+		Scope:             v1.Hook_SCOPE_TASK_BACKUP,
+		Edge:              v1.Hook_EDGE_EXIT,
+		Vars:              tasks.HookVars{Plan: plan},
+		LegacyDockerState: pauseState,
+	}, &v1.Hook{
 		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 		Action:     &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_UNPAUSE, OnlyRestoreAffected: true}},
-	}, tasks.HookVars{Plan: plan}, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+	}); err != nil {
 		t.Fatalf("UNPAUSE error = %v", err)
 	}
 	if state.containers["pg"].paused {
@@ -417,5 +483,327 @@ func TestDockerHookRefusesToStopOrPauseSelfContainer(t *testing.T) {
 		if slices.Contains(calls, forbidden) {
 			t.Fatalf("unexpected call %q on self container: %v", forbidden, calls)
 		}
+	}
+}
+
+func TestDockerLifecycleHandlerModes(t *testing.T) {
+	t.Run("stop and restart only affected vs all", func(t *testing.T) {
+		state := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"pg":     {id: "id-pg", name: "pg", running: true},
+				"redis":  {id: "id-redis", name: "redis", running: true},
+				"worker": {id: "id-worker", name: "worker", running: false},
+			},
+		}
+		_, lh := setupDockerHookTest(t, state)
+		plan := &v1.Plan{
+			Id: "p1",
+			Docker: &v1.DockerPlanConfig{
+				Containers: []*v1.DockerContainerTarget{
+					{ContainerName: "pg"},
+					{ContainerName: "redis"},
+					{ContainerName: "worker"},
+				},
+			},
+		}
+		hookAffected := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		ev := EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_ENTER, Vars: tasks.HookVars{Plan: plan}}
+		st, err := lh.Enter(context.Background(), ev, hookAffected)
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		if state.containers["pg"].running || state.containers["redis"].running {
+			t.Fatal("expected pg and redis stopped")
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_EXIT, Vars: tasks.HookVars{Plan: plan}}, hookAffected, st); err != nil {
+			t.Fatalf("Exit: %v", err)
+		}
+		if !state.containers["pg"].running || !state.containers["redis"].running || state.containers["worker"].running {
+			t.Fatalf("unexpected container states: pg=%v redis=%v worker=%v",
+				state.containers["pg"].running, state.containers["redis"].running, state.containers["worker"].running)
+		}
+		state.mu.Lock()
+		calls := slices.Clone(state.calls)
+		state.mu.Unlock()
+		if slices.Index(calls, "POST /containers/redis/start") > slices.Index(calls, "POST /containers/pg/start") {
+			t.Fatalf("expected reverse restart order (redis before pg), calls=%v", calls)
+		}
+
+		// OnlyRestoreAffected=false restarts all targets including previously stopped worker.
+		hookAll := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					OnlyRestoreAffected: false,
+				},
+			},
+		}
+		stAll, err := lh.Enter(context.Background(), ev, hookAll)
+		if err != nil {
+			t.Fatalf("Enter(all): %v", err)
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_EXIT, Vars: tasks.HookVars{Plan: plan}}, hookAll, stAll); err != nil {
+			t.Fatalf("Exit(all): %v", err)
+		}
+		if !state.containers["worker"].running {
+			t.Fatal("expected worker started when OnlyRestoreAffected=false")
+		}
+	})
+
+	t.Run("pause and unpause only affected vs all", func(t *testing.T) {
+		state := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"db":  {id: "id-db", name: "db", running: true, paused: false},
+				"off": {id: "id-off", name: "off", running: false, paused: false},
+			},
+		}
+		_, lh := setupDockerHookTest(t, state)
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE,
+					Containers:          []string{"db", "off"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		ev := EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER, Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}
+		st, err := lh.Enter(context.Background(), ev, hook)
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		if !state.containers["db"].paused || state.containers["off"].paused {
+			t.Fatalf("unexpected pause state: db=%+v off=%+v", state.containers["db"], state.containers["off"])
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hook, st); err != nil {
+			t.Fatalf("Exit: %v", err)
+		}
+		if state.containers["db"].paused {
+			t.Fatal("expected db unpaused")
+		}
+
+		// OnlyRestoreAffected=false unpauses paused targets without affecting non-paused ones.
+		state.containers["db"].paused = true
+		hookAll := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE,
+					Containers:          []string{"db", "off"},
+					OnlyRestoreAffected: false,
+				},
+			},
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, dockerLifecycleState{}); err != nil {
+			t.Fatalf("Exit(all): %v", err)
+		}
+		if state.containers["db"].paused {
+			t.Fatal("expected db unpaused when OnlyRestoreAffected=false")
+		}
+	})
+
+	t.Run("start and stop enforces self-container guard on exit", func(t *testing.T) {
+		state := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"sidecar":  {id: "id-sidecar", name: "sidecar", running: false},
+				"already":  {id: "id-already", name: "already", running: true},
+				"backrest": {id: "id-backrest", name: "backrest", running: true},
+			},
+		}
+		_, lh := setupDockerHookTest(t, state)
+		lh.isSelf = func(insp docker.ContainerInspect) bool {
+			return insp.ID == "id-backrest"
+		}
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_START_AND_STOP,
+					Containers:          []string{"sidecar", "already", "backrest"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		ev := EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER, Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}
+		st, err := lh.Enter(context.Background(), ev, hook)
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		if !state.containers["sidecar"].running {
+			t.Fatal("expected sidecar started")
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hook, st); err != nil {
+			t.Fatalf("Exit: %v", err)
+		}
+		if state.containers["sidecar"].running {
+			t.Fatal("expected sidecar stopped on exit")
+		}
+		if !state.containers["already"].running {
+			t.Fatal("expected already-running container untouched when OnlyRestoreAffected=true")
+		}
+
+		// Even with OnlyRestoreAffected=false, backrest self container must NOT be stopped on Exit.
+		var logs bytes.Buffer
+		hookAll := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_START_AND_STOP,
+					Containers:          []string{"backrest"},
+					OnlyRestoreAffected: false,
+				},
+			},
+		}
+		if err := lh.Exit(logging.ContextWithWriter(context.Background(), &logs), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, dockerLifecycleState{}); err != nil {
+			t.Fatalf("Exit(self): %v", err)
+		}
+		if !state.containers["backrest"].running {
+			t.Fatal("backrest self container must remain running on MODE_START_AND_STOP exit")
+		}
+		if !strings.Contains(logs.String(), "refusing to stop Backrest's own container") {
+			t.Fatalf("expected self-stop warning log, got %q", logs.String())
+		}
+	})
+
+	t.Run("mid-batch enter failure rolls back even when context is cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		state := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"first":  {id: "id-1", name: "first", running: true},
+				"second": {id: "id-2", name: "second", running: true},
+			},
+			failStopFor: "second",
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/id-2/stop") {
+				cancel()
+			}
+			state.handler()(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		lh := NewDockerLifecycleHandler(docker.NewClientWithHTTP(srv.Client(), srv.URL)).(*dockerLifecycleHandler)
+
+		hook := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:       v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers: []string{"first", "second"},
+				},
+			},
+		}
+		_, err := lh.Enter(ctx, EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER, Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, hook)
+		if err == nil {
+			t.Fatal("expected Enter error")
+		}
+		if !state.containers["first"].running {
+			t.Fatal("expected rollback to restart 'first' despite cancelled ctx")
+		}
+	})
+
+	t.Run("self-container guard on stop and pause enter", func(t *testing.T) {
+		state := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"backrest": {id: "id-backrest", name: "backrest", running: true},
+				"pg":       {id: "id-pg", name: "pg", running: true},
+			},
+		}
+		_, lh := setupDockerHookTest(t, state)
+		lh.isSelf = func(insp docker.ContainerInspect) bool {
+			return insp.ID == "id-backrest"
+		}
+		var stopLogs bytes.Buffer
+		stopHook := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers:          []string{"backrest", "pg"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		st, err := lh.Enter(logging.ContextWithWriter(context.Background(), &stopLogs), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, stopHook)
+		if err != nil {
+			t.Fatalf("STOP Enter: %v", err)
+		}
+		if !state.containers["backrest"].running || state.containers["pg"].running {
+			t.Fatal("expected backrest running and pg stopped")
+		}
+		if !strings.Contains(stopLogs.String(), "refusing to stop Backrest's own container") {
+			t.Fatalf("expected self-stop warning log, got %q", stopLogs.String())
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, stopHook, st); err != nil {
+			t.Fatalf("STOP Exit: %v", err)
+		}
+
+		var pauseLogs bytes.Buffer
+		pauseHook := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE,
+					Containers:          []string{"backrest", "pg"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		pst, err := lh.Enter(logging.ContextWithWriter(context.Background(), &pauseLogs), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, pauseHook)
+		if err != nil {
+			t.Fatalf("PAUSE Enter: %v", err)
+		}
+		if state.containers["backrest"].paused || !state.containers["pg"].paused {
+			t.Fatal("expected backrest unpaused and pg paused")
+		}
+		if !strings.Contains(pauseLogs.String(), "refusing to pause Backrest's own container") {
+			t.Fatalf("expected self-pause warning log, got %q", pauseLogs.String())
+		}
+		if err := lh.Exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, pauseHook, pst); err != nil {
+			t.Fatalf("PAUSE Exit: %v", err)
+		}
+	})
+}
+
+func TestLegacyDockerOnlyRestoreAffectedWithNilStateIsNoop(t *testing.T) {
+	state := &fakeHookDockerServer{
+		containers: map[string]*hookTestContainer{
+			"pg": {id: "id-pg", name: "pg", running: false},
+			"db": {id: "id-db", name: "db", running: true, paused: true},
+		},
+	}
+	handler, _ := setupDockerHookTest(t, state)
+
+	startHook := &v1.Hook{
+		Action: &v1.Hook_ActionDocker{
+			ActionDocker: &v1.Hook_Docker{
+				Action:              v1.Hook_Docker_ACTION_START,
+				Containers:          []string{"pg"},
+				OnlyRestoreAffected: true,
+			},
+		},
+	}
+	if err := handler.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, startHook); err != nil {
+		t.Fatalf("START with nil LegacyDockerState: %v", err)
+	}
+	if state.containers["pg"].running {
+		t.Fatal("pg must not be started when OnlyRestoreAffected=true and LegacyDockerState is nil")
+	}
+
+	unpauseHook := &v1.Hook{
+		Action: &v1.Hook_ActionDocker{
+			ActionDocker: &v1.Hook_Docker{
+				Action:              v1.Hook_Docker_ACTION_UNPAUSE,
+				Containers:          []string{"db"},
+				OnlyRestoreAffected: true,
+			},
+		},
+	}
+	if err := handler.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, unpauseHook); err != nil {
+		t.Fatalf("UNPAUSE with nil LegacyDockerState: %v", err)
+	}
+	if !state.containers["db"].paused {
+		t.Fatal("db must not be unpaused when OnlyRestoreAffected=true and LegacyDockerState is nil")
 	}
 }

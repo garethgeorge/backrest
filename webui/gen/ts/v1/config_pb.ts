@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file v1/config.proto.
  */
 export const file_v1_config: GenFile = /*@__PURE__*/
-  fileDesc("Cg92MS9jb25maWcucHJvdG8SAnYxIv4BCgZDb25maWcSFQoFbW9kbm8YASABKAVCBoq1GAIIARIXCgd2ZXJzaW9uGAYgASgFQgaKtRgCCAESEAoIaW5zdGFuY2UYAiABKAkSFwoFcmVwb3MYAyADKAsyCC52MS5SZXBvEhcKBXBsYW5zGAQgAygLMggudjEuUGxhbhIWCgRhdXRoGAUgASgLMggudjEuQXV0aBImCgltdWx0aWhvc3QYByABKAsyDS52MS5NdWx0aWhvc3RSBHN5bmMSQAoVZXh0ZXJuYWxfY29uZmlnX3N0YXRlGAggASgLMhcudjEuRXh0ZXJuYWxDb25maWdTdGF0ZUIIirUYBAgBEAEikAEKE0V4dGVybmFsQ29uZmlnU3RhdGUSQwoPcmVwb191cmlfaGFzaGVzGAEgAygLMioudjEuRXh0ZXJuYWxDb25maWdTdGF0ZS5SZXBvVXJpSGFzaGVzRW50cnkaNAoSUmVwb1VyaUhhc2hlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEimgYKCU11bHRpaG9zdBIoCghpZGVudGl0eRgBIAEoCzIOLnYxLlByaXZhdGVLZXlCBoq1GAIIAhInCgtrbm93bl9ob3N0cxgCIAMoCzISLnYxLk11bHRpaG9zdC5QZWVyEi4KEmF1dGhvcml6ZWRfY2xpZW50cxgDIAMoCzISLnYxLk11bHRpaG9zdC5QZWVyEjoKDnBhaXJpbmdfdG9rZW5zGAQgAygLMhoudjEuTXVsdGlob3N0LlBhaXJpbmdUb2tlbkIGirUYAggDGqwBCgRQZWVyEhMKC2luc3RhbmNlX2lkGAEgASgJEhwKBWtleWlkGAIgASgJQgaKtRgCGAFSBWtleUlkEi0KC3Blcm1pc3Npb25zGAUgAygLMhgudjEuTXVsdGlob3N0LlBlcm1pc3Npb24SFAoMaW5zdGFuY2VfdXJsGAQgASgJEiYKFmluaXRpYWxfcGFpcmluZ19zZWNyZXQYBiABKAlCBoq1GAIIA0oECAMQBBquAQoMUGFpcmluZ1Rva2VuEg4KBnNlY3JldBgBIAEoCRINCgVsYWJlbBgCIAEoCRIXCg9jcmVhdGVkX2F0X3VuaXgYAyABKAMSFwoPZXhwaXJlc19hdF91bml4GAQgASgDEhAKCG1heF91c2VzGAUgASgFEgwKBHVzZXMYBiABKAUSLQoLcGVybWlzc2lvbnMYByADKAsyGC52MS5NdWx0aWhvc3QuUGVybWlzc2lvbhrtAQoKUGVybWlzc2lvbhIrCgR0eXBlGAEgASgOMh0udjEuTXVsdGlob3N0LlBlcm1pc3Npb24uVHlwZRIOCgZzY29wZXMYAiADKAkioQEKBFR5cGUSFgoSUEVSTUlTU0lPTl9VTktOT1dOEAASHgoaUEVSTUlTU0lPTl9SRUFEX09QRVJBVElPTlMQARIaChZQRVJNSVNTSU9OX1JFQURfQ09ORklHEAISIAocUEVSTUlTU0lPTl9SRUFEX1dSSVRFX0NPTkZJRxADEiMKH1BFUk1JU1NJT05fUkVDRUlWRV9TSEFSRURfUkVQT1MQBCKRBAoEUmVwbxISCgJpZBgBIAEoCUIGirUYAhgBEhMKA3VyaRgCIAEoCUIGirUYAiABEhQKBGd1aWQYCyABKAlCBoq1GAIIAhIYCghwYXNzd29yZBgDIAEoCUIGirUYAiABEhMKA2VudhgEIAMoCUIGirUYAiABEhUKBWZsYWdzGAUgAygJQgaKtRgCIAESJQoMcHJ1bmVfcG9saWN5GAYgASgLMg8udjEuUHJ1bmVQb2xpY3kSJQoMY2hlY2tfcG9saWN5GAkgASgLMg8udjEuQ2hlY2tQb2xpY3kSFwoFaG9va3MYByADKAsyCC52MS5Ib29rEhMKC2F1dG9fdW5sb2NrGAggASgIEhcKD2F1dG9faW5pdGlhbGl6ZRgMIAEoCBIpCg5jb21tYW5kX3ByZWZpeBgKIAEoCzIRLnYxLkNvbW1hbmRQcmVmaXgSDgoGc2hhcmVkGA0gASgIEiIKEm9yaWdpbl9pbnN0YW5jZV9pZBgOIAEoCUIGirUYAggDEicKDWZvcmdldF9wb2xpY3kYDyABKAsyEC52MS5Gb3JnZXRQb2xpY3kSHwoGZW5naW5lGBAgASgOMg8udjEuUmVwby5FbmdpbmUiRgoGRW5naW5lEhYKEkVOR0lORV9VTlNQRUNJRklFRBAAEhEKDUVOR0lORV9SRVNUSUMQARIRCg1FTkdJTkVfUlVTVElDEAIitAIKBFBsYW4SEgoCaWQYASABKAlCBoq1GAIYARIMCgRyZXBvGAIgASgJEg0KBXBhdGhzGAQgAygJEhAKCGV4Y2x1ZGVzGAUgAygJEhEKCWlleGNsdWRlcxgJIAMoCRIeCghzY2hlZHVsZRgMIAEoCzIMLnYxLlNjaGVkdWxlEiYKCXJldGVudGlvbhgHIAEoCzITLnYxLlJldGVudGlvblBvbGljeRIXCgVob29rcxgIIAMoCzIILnYxLkhvb2sSIgoMYmFja3VwX2ZsYWdzGAogAygJUgxiYWNrdXBfZmxhZ3MSGQoRc2tpcF9pZl91bmNoYW5nZWQYDSABKAgSJAoGZG9ja2VyGA4gASgLMhQudjEuRG9ja2VyUGxhbkNvbmZpZ0oECAMQBEoECAYQB0oECAsQDCJBChBEb2NrZXJQbGFuQ29uZmlnEi0KCmNvbnRhaW5lcnMYASADKAsyGS52MS5Eb2NrZXJDb250YWluZXJUYXJnZXQi+QEKFURvY2tlckNvbnRhaW5lclRhcmdldBIeCg5jb250YWluZXJfbmFtZRgBIAEoCUIGirUYAhgBEh8KD2NvbXBvc2VfcHJvamVjdBgCIAEoCUIGirUYAggCEh8KD2NvbXBvc2Vfc2VydmljZRgDIAEoCUIGirUYAggCEhoKEm1vdW50X2Rlc3RpbmF0aW9ucxgEIAMoCRIjChtleGNsdWRlZF9tb3VudF9kZXN0aW5hdGlvbnMYBSADKAkSGAoQYXV0b19zeW5jX21vdW50cxgGIAEoCBIjChNjYWNoZWRfZGlyZWN0X3BhdGhzGAcgAygJQgaKtRgCCAIiigIKDUNvbW1hbmRQcmVmaXgSLgoHaW9fbmljZRgBIAEoDjIdLnYxLkNvbW1hbmRQcmVmaXguSU9OaWNlTGV2ZWwSMAoIY3B1X25pY2UYAiABKA4yHi52MS5Db21tYW5kUHJlZml4LkNQVU5pY2VMZXZlbCJbCgtJT05pY2VMZXZlbBIOCgpJT19ERUZBVUxUEAASFgoSSU9fQkVTVF9FRkZPUlRfTE9XEAESFwoTSU9fQkVTVF9FRkZPUlRfSElHSBACEgsKB0lPX0lETEUQAyI6CgxDUFVOaWNlTGV2ZWwSDwoLQ1BVX0RFRkFVTFQQABIMCghDUFVfSElHSBABEgsKB0NQVV9MT1cQAiKXAgoPUmV0ZW50aW9uUG9saWN5EhwKEnBvbGljeV9rZWVwX2xhc3RfbhgKIAEoBUgAEkYKFHBvbGljeV90aW1lX2J1Y2tldGVkGAsgASgLMiYudjEuUmV0ZW50aW9uUG9saWN5LlRpbWVCdWNrZXRlZENvdW50c0gAEhkKD3BvbGljeV9rZWVwX2FsbBgMIAEoCEgAGnkKElRpbWVCdWNrZXRlZENvdW50cxIOCgZob3VybHkYASABKAUSDQoFZGFpbHkYAiABKAUSDgoGd2Vla2x5GAMgASgFEg8KB21vbnRobHkYBCABKAUSDgoGeWVhcmx5GAUgASgFEhMKC2tlZXBfbGFzdF9uGAYgASgFQggKBnBvbGljeSJWCgxGb3JnZXRQb2xpY3kSHgoIc2NoZWR1bGUYASABKAsyDC52MS5TY2hlZHVsZRImCglyZXRlbnRpb24YAiABKAsyEy52MS5SZXRlbnRpb25Qb2xpY3kiYwoLUHJ1bmVQb2xpY3kSHgoIc2NoZWR1bGUYAiABKAsyDC52MS5TY2hlZHVsZRIYChBtYXhfdW51c2VkX2J5dGVzGAMgASgDEhoKEm1heF91bnVzZWRfcGVyY2VudBgEIAEoASJzCgtDaGVja1BvbGljeRIeCghzY2hlZHVsZRgBIAEoCzIMLnYxLlNjaGVkdWxlEhgKDnN0cnVjdHVyZV9vbmx5GGQgASgISAASIgoYcmVhZF9kYXRhX3N1YnNldF9wZXJjZW50GGUgASgBSABCBgoEbW9kZSLrAQoIU2NoZWR1bGUSEgoIZGlzYWJsZWQYASABKAhIABIOCgRjcm9uGAIgASgJSAASGgoQbWF4RnJlcXVlbmN5RGF5cxgDIAEoBUgAEhsKEW1heEZyZXF1ZW5jeUhvdXJzGAQgASgFSAASIQoFY2xvY2sYBSABKA4yEi52MS5TY2hlZHVsZS5DbG9jayJTCgVDbG9jaxIRCg1DTE9DS19ERUZBVUxUEAASDwoLQ0xPQ0tfTE9DQUwQARINCglDTE9DS19VVEMQAhIXChNDTE9DS19MQVNUX1JVTl9USU1FEANCCgoIc2NoZWR1bGUizQ8KBEhvb2sSJgoKY29uZGl0aW9ucxgBIAMoDjISLnYxLkhvb2suQ29uZGl0aW9uEiIKCG9uX2Vycm9yGAIgASgOMhAudjEuSG9vay5PbkVycm9yEioKDmFjdGlvbl9jb21tYW5kGGQgASgLMhAudjEuSG9vay5Db21tYW5kSAASKgoOYWN0aW9uX3dlYmhvb2sYZSABKAsyEC52MS5Ib29rLldlYmhvb2tIABIqCg5hY3Rpb25fZGlzY29yZBhmIAEoCzIQLnYxLkhvb2suRGlzY29yZEgAEigKDWFjdGlvbl9nb3RpZnkYZyABKAsyDy52MS5Ib29rLkdvdGlmeUgAEiYKDGFjdGlvbl9zbGFjaxhoIAEoCzIOLnYxLkhvb2suU2xhY2tIABIsCg9hY3Rpb25fc2hvdXRycnIYaSABKAsyES52MS5Ib29rLlNob3V0cnJySAASNAoTYWN0aW9uX2hlYWx0aGNoZWNrcxhqIAEoCzIVLnYxLkhvb2suSGVhbHRoY2hlY2tzSAASLAoPYWN0aW9uX3RlbGVncmFtGGsgASgLMhEudjEuSG9vay5UZWxlZ3JhbUgAEigKDWFjdGlvbl9kb2NrZXIYbCABKAsyDy52MS5Ib29rLkRvY2tlckgAGhoKB0NvbW1hbmQSDwoHY29tbWFuZBgBIAEoCRqLAQoHV2ViaG9vaxIbCgt3ZWJob29rX3VybBgBIAEoCUIGirUYAiABEicKBm1ldGhvZBgCIAEoDjIXLnYxLkhvb2suV2ViaG9vay5NZXRob2QSEAoIdGVtcGxhdGUYZCABKAkiKAoGTWV0aG9kEgsKB1VOS05PV04QABIHCgNHRVQQARIICgRQT1NUEAIaOAoHRGlzY29yZBIbCgt3ZWJob29rX3VybBgBIAEoCUIGirUYAiABEhAKCHRlbXBsYXRlGAIgASgJGm0KBkdvdGlmeRIQCghiYXNlX3VybBgBIAEoCRIVCgV0b2tlbhgDIAEoCUIGirUYAiABEhAKCHRlbXBsYXRlGGQgASgJEhYKDnRpdGxlX3RlbXBsYXRlGGUgASgJEhAKCHByaW9yaXR5GGYgASgFGjYKBVNsYWNrEhsKC3dlYmhvb2tfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaOgoIU2hvdXRycnISHAoMc2hvdXRycnJfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaPQoMSGVhbHRoY2hlY2tzEhsKC3dlYmhvb2tfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaSAoIVGVsZWdyYW0SGQoJYm90X3Rva2VuGAEgASgJQgaKtRgCIAESDwoHY2hhdF9pZBgCIAEoCRIQCgh0ZW1wbGF0ZRgDIAEoCRroAQoGRG9ja2VyEiYKBmFjdGlvbhgBIAEoDjIWLnYxLkhvb2suRG9ja2VyLkFjdGlvbhISCgpjb250YWluZXJzGAIgAygJEhwKFHN0b3BfdGltZW91dF9zZWNvbmRzGAMgASgFEh0KFW9ubHlfcmVzdG9yZV9hZmZlY3RlZBgEIAEoCCJlCgZBY3Rpb24SEgoOQUNUSU9OX1VOS05PV04QABIPCgtBQ1RJT05fU1RPUBABEhAKDEFDVElPTl9TVEFSVBACEhAKDEFDVElPTl9QQVVTRRADEhIKDkFDVElPTl9VTlBBVVNFEAQi9QMKCUNvbmRpdGlvbhIVChFDT05ESVRJT05fVU5LTk9XThAAEhcKE0NPTkRJVElPTl9BTllfRVJST1IQARIcChhDT05ESVRJT05fU05BUFNIT1RfU1RBUlQQAhIaChZDT05ESVRJT05fU05BUFNIT1RfRU5EEAMSHAoYQ09ORElUSU9OX1NOQVBTSE9UX0VSUk9SEAQSHgoaQ09ORElUSU9OX1NOQVBTSE9UX1dBUk5JTkcQBRIeChpDT05ESVRJT05fU05BUFNIT1RfU1VDQ0VTUxAGEh4KGkNPTkRJVElPTl9TTkFQU0hPVF9TS0lQUEVEEAcSGQoVQ09ORElUSU9OX1BSVU5FX1NUQVJUEGQSGQoVQ09ORElUSU9OX1BSVU5FX0VSUk9SEGUSGwoXQ09ORElUSU9OX1BSVU5FX1NVQ0NFU1MQZhIaChVDT05ESVRJT05fQ0hFQ0tfU1RBUlQQyAESGgoVQ09ORElUSU9OX0NIRUNLX0VSUk9SEMkBEhwKF0NPTkRJVElPTl9DSEVDS19TVUNDRVNTEMoBEhsKFkNPTkRJVElPTl9GT1JHRVRfU1RBUlQQrAISGwoWQ09ORElUSU9OX0ZPUkdFVF9FUlJPUhCtAhIdChhDT05ESVRJT05fRk9SR0VUX1NVQ0NFU1MQrgIiqQEKB09uRXJyb3ISEwoPT05fRVJST1JfSUdOT1JFEAASEwoPT05fRVJST1JfQ0FOQ0VMEAESEgoOT05fRVJST1JfRkFUQUwQAhIaChZPTl9FUlJPUl9SRVRSWV8xTUlOVVRFEGQSHAoYT05fRVJST1JfUkVUUllfMTBNSU5VVEVTEGUSJgoiT05fRVJST1JfUkVUUllfRVhQT05FTlRJQUxfQkFDS09GRhBnQggKBmFjdGlvbiIxCgRBdXRoEhAKCGRpc2FibGVkGAEgASgIEhcKBXVzZXJzGAIgAygLMggudjEuVXNlciJNCgRVc2VyEhQKBG5hbWUYASABKAlCBoq1GAIYARIjCg9wYXNzd29yZF9iY3J5cHQYAiABKAlCCIq1GAQQAiABSABCCgoIcGFzc3dvcmRCLFoqZ2l0aHViLmNvbS9nYXJldGhnZW9yZ2UvYmFja3Jlc3QvZ2VuL2dvL3YxYgZwcm90bzM", [file_google_protobuf_empty, file_v1_annotations, file_v1_crypto]);
+  fileDesc("Cg92MS9jb25maWcucHJvdG8SAnYxIv4BCgZDb25maWcSFQoFbW9kbm8YASABKAVCBoq1GAIIARIXCgd2ZXJzaW9uGAYgASgFQgaKtRgCCAESEAoIaW5zdGFuY2UYAiABKAkSFwoFcmVwb3MYAyADKAsyCC52MS5SZXBvEhcKBXBsYW5zGAQgAygLMggudjEuUGxhbhIWCgRhdXRoGAUgASgLMggudjEuQXV0aBImCgltdWx0aWhvc3QYByABKAsyDS52MS5NdWx0aWhvc3RSBHN5bmMSQAoVZXh0ZXJuYWxfY29uZmlnX3N0YXRlGAggASgLMhcudjEuRXh0ZXJuYWxDb25maWdTdGF0ZUIIirUYBAgBEAEikAEKE0V4dGVybmFsQ29uZmlnU3RhdGUSQwoPcmVwb191cmlfaGFzaGVzGAEgAygLMioudjEuRXh0ZXJuYWxDb25maWdTdGF0ZS5SZXBvVXJpSGFzaGVzRW50cnkaNAoSUmVwb1VyaUhhc2hlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEimgYKCU11bHRpaG9zdBIoCghpZGVudGl0eRgBIAEoCzIOLnYxLlByaXZhdGVLZXlCBoq1GAIIAhInCgtrbm93bl9ob3N0cxgCIAMoCzISLnYxLk11bHRpaG9zdC5QZWVyEi4KEmF1dGhvcml6ZWRfY2xpZW50cxgDIAMoCzISLnYxLk11bHRpaG9zdC5QZWVyEjoKDnBhaXJpbmdfdG9rZW5zGAQgAygLMhoudjEuTXVsdGlob3N0LlBhaXJpbmdUb2tlbkIGirUYAggDGqwBCgRQZWVyEhMKC2luc3RhbmNlX2lkGAEgASgJEhwKBWtleWlkGAIgASgJQgaKtRgCGAFSBWtleUlkEi0KC3Blcm1pc3Npb25zGAUgAygLMhgudjEuTXVsdGlob3N0LlBlcm1pc3Npb24SFAoMaW5zdGFuY2VfdXJsGAQgASgJEiYKFmluaXRpYWxfcGFpcmluZ19zZWNyZXQYBiABKAlCBoq1GAIIA0oECAMQBBquAQoMUGFpcmluZ1Rva2VuEg4KBnNlY3JldBgBIAEoCRINCgVsYWJlbBgCIAEoCRIXCg9jcmVhdGVkX2F0X3VuaXgYAyABKAMSFwoPZXhwaXJlc19hdF91bml4GAQgASgDEhAKCG1heF91c2VzGAUgASgFEgwKBHVzZXMYBiABKAUSLQoLcGVybWlzc2lvbnMYByADKAsyGC52MS5NdWx0aWhvc3QuUGVybWlzc2lvbhrtAQoKUGVybWlzc2lvbhIrCgR0eXBlGAEgASgOMh0udjEuTXVsdGlob3N0LlBlcm1pc3Npb24uVHlwZRIOCgZzY29wZXMYAiADKAkioQEKBFR5cGUSFgoSUEVSTUlTU0lPTl9VTktOT1dOEAASHgoaUEVSTUlTU0lPTl9SRUFEX09QRVJBVElPTlMQARIaChZQRVJNSVNTSU9OX1JFQURfQ09ORklHEAISIAocUEVSTUlTU0lPTl9SRUFEX1dSSVRFX0NPTkZJRxADEiMKH1BFUk1JU1NJT05fUkVDRUlWRV9TSEFSRURfUkVQT1MQBCKRBAoEUmVwbxISCgJpZBgBIAEoCUIGirUYAhgBEhMKA3VyaRgCIAEoCUIGirUYAiABEhQKBGd1aWQYCyABKAlCBoq1GAIIAhIYCghwYXNzd29yZBgDIAEoCUIGirUYAiABEhMKA2VudhgEIAMoCUIGirUYAiABEhUKBWZsYWdzGAUgAygJQgaKtRgCIAESJQoMcHJ1bmVfcG9saWN5GAYgASgLMg8udjEuUHJ1bmVQb2xpY3kSJQoMY2hlY2tfcG9saWN5GAkgASgLMg8udjEuQ2hlY2tQb2xpY3kSFwoFaG9va3MYByADKAsyCC52MS5Ib29rEhMKC2F1dG9fdW5sb2NrGAggASgIEhcKD2F1dG9faW5pdGlhbGl6ZRgMIAEoCBIpCg5jb21tYW5kX3ByZWZpeBgKIAEoCzIRLnYxLkNvbW1hbmRQcmVmaXgSDgoGc2hhcmVkGA0gASgIEiIKEm9yaWdpbl9pbnN0YW5jZV9pZBgOIAEoCUIGirUYAggDEicKDWZvcmdldF9wb2xpY3kYDyABKAsyEC52MS5Gb3JnZXRQb2xpY3kSHwoGZW5naW5lGBAgASgOMg8udjEuUmVwby5FbmdpbmUiRgoGRW5naW5lEhYKEkVOR0lORV9VTlNQRUNJRklFRBAAEhEKDUVOR0lORV9SRVNUSUMQARIRCg1FTkdJTkVfUlVTVElDEAIitAIKBFBsYW4SEgoCaWQYASABKAlCBoq1GAIYARIMCgRyZXBvGAIgASgJEg0KBXBhdGhzGAQgAygJEhAKCGV4Y2x1ZGVzGAUgAygJEhEKCWlleGNsdWRlcxgJIAMoCRIeCghzY2hlZHVsZRgMIAEoCzIMLnYxLlNjaGVkdWxlEiYKCXJldGVudGlvbhgHIAEoCzITLnYxLlJldGVudGlvblBvbGljeRIXCgVob29rcxgIIAMoCzIILnYxLkhvb2sSIgoMYmFja3VwX2ZsYWdzGAogAygJUgxiYWNrdXBfZmxhZ3MSGQoRc2tpcF9pZl91bmNoYW5nZWQYDSABKAgSJAoGZG9ja2VyGA4gASgLMhQudjEuRG9ja2VyUGxhbkNvbmZpZ0oECAMQBEoECAYQB0oECAsQDCJBChBEb2NrZXJQbGFuQ29uZmlnEi0KCmNvbnRhaW5lcnMYASADKAsyGS52MS5Eb2NrZXJDb250YWluZXJUYXJnZXQi+QEKFURvY2tlckNvbnRhaW5lclRhcmdldBIeCg5jb250YWluZXJfbmFtZRgBIAEoCUIGirUYAhgBEh8KD2NvbXBvc2VfcHJvamVjdBgCIAEoCUIGirUYAggCEh8KD2NvbXBvc2Vfc2VydmljZRgDIAEoCUIGirUYAggCEhoKEm1vdW50X2Rlc3RpbmF0aW9ucxgEIAMoCRIjChtleGNsdWRlZF9tb3VudF9kZXN0aW5hdGlvbnMYBSADKAkSGAoQYXV0b19zeW5jX21vdW50cxgGIAEoCBIjChNjYWNoZWRfZGlyZWN0X3BhdGhzGAcgAygJQgaKtRgCCAIiigIKDUNvbW1hbmRQcmVmaXgSLgoHaW9fbmljZRgBIAEoDjIdLnYxLkNvbW1hbmRQcmVmaXguSU9OaWNlTGV2ZWwSMAoIY3B1X25pY2UYAiABKA4yHi52MS5Db21tYW5kUHJlZml4LkNQVU5pY2VMZXZlbCJbCgtJT05pY2VMZXZlbBIOCgpJT19ERUZBVUxUEAASFgoSSU9fQkVTVF9FRkZPUlRfTE9XEAESFwoTSU9fQkVTVF9FRkZPUlRfSElHSBACEgsKB0lPX0lETEUQAyI6CgxDUFVOaWNlTGV2ZWwSDwoLQ1BVX0RFRkFVTFQQABIMCghDUFVfSElHSBABEgsKB0NQVV9MT1cQAiKXAgoPUmV0ZW50aW9uUG9saWN5EhwKEnBvbGljeV9rZWVwX2xhc3RfbhgKIAEoBUgAEkYKFHBvbGljeV90aW1lX2J1Y2tldGVkGAsgASgLMiYudjEuUmV0ZW50aW9uUG9saWN5LlRpbWVCdWNrZXRlZENvdW50c0gAEhkKD3BvbGljeV9rZWVwX2FsbBgMIAEoCEgAGnkKElRpbWVCdWNrZXRlZENvdW50cxIOCgZob3VybHkYASABKAUSDQoFZGFpbHkYAiABKAUSDgoGd2Vla2x5GAMgASgFEg8KB21vbnRobHkYBCABKAUSDgoGeWVhcmx5GAUgASgFEhMKC2tlZXBfbGFzdF9uGAYgASgFQggKBnBvbGljeSJWCgxGb3JnZXRQb2xpY3kSHgoIc2NoZWR1bGUYASABKAsyDC52MS5TY2hlZHVsZRImCglyZXRlbnRpb24YAiABKAsyEy52MS5SZXRlbnRpb25Qb2xpY3kiYwoLUHJ1bmVQb2xpY3kSHgoIc2NoZWR1bGUYAiABKAsyDC52MS5TY2hlZHVsZRIYChBtYXhfdW51c2VkX2J5dGVzGAMgASgDEhoKEm1heF91bnVzZWRfcGVyY2VudBgEIAEoASJzCgtDaGVja1BvbGljeRIeCghzY2hlZHVsZRgBIAEoCzIMLnYxLlNjaGVkdWxlEhgKDnN0cnVjdHVyZV9vbmx5GGQgASgISAASIgoYcmVhZF9kYXRhX3N1YnNldF9wZXJjZW50GGUgASgBSABCBgoEbW9kZSLrAQoIU2NoZWR1bGUSEgoIZGlzYWJsZWQYASABKAhIABIOCgRjcm9uGAIgASgJSAASGgoQbWF4RnJlcXVlbmN5RGF5cxgDIAEoBUgAEhsKEW1heEZyZXF1ZW5jeUhvdXJzGAQgASgFSAASIQoFY2xvY2sYBSABKA4yEi52MS5TY2hlZHVsZS5DbG9jayJTCgVDbG9jaxIRCg1DTE9DS19ERUZBVUxUEAASDwoLQ0xPQ0tfTE9DQUwQARINCglDTE9DS19VVEMQAhIXChNDTE9DS19MQVNUX1JVTl9USU1FEANCCgoIc2NoZWR1bGUixhYKBEhvb2sSKgoKY29uZGl0aW9ucxgBIAMoDjISLnYxLkhvb2suQ29uZGl0aW9uQgIYARIiCghvbl9lcnJvchgCIAEoDjIQLnYxLkhvb2suT25FcnJvchInCgh0cmlnZ2VycxgDIAMoCzIVLnYxLkhvb2suU2NvcGVUcmlnZ2VyEioKDmFjdGlvbl9jb21tYW5kGGQgASgLMhAudjEuSG9vay5Db21tYW5kSAASKgoOYWN0aW9uX3dlYmhvb2sYZSABKAsyEC52MS5Ib29rLldlYmhvb2tIABIqCg5hY3Rpb25fZGlzY29yZBhmIAEoCzIQLnYxLkhvb2suRGlzY29yZEgAEigKDWFjdGlvbl9nb3RpZnkYZyABKAsyDy52MS5Ib29rLkdvdGlmeUgAEiYKDGFjdGlvbl9zbGFjaxhoIAEoCzIOLnYxLkhvb2suU2xhY2tIABIsCg9hY3Rpb25fc2hvdXRycnIYaSABKAsyES52MS5Ib29rLlNob3V0cnJySAASNAoTYWN0aW9uX2hlYWx0aGNoZWNrcxhqIAEoCzIVLnYxLkhvb2suSGVhbHRoY2hlY2tzSAASLAoPYWN0aW9uX3RlbGVncmFtGGsgASgLMhEudjEuSG9vay5UZWxlZ3JhbUgAEigKDWFjdGlvbl9kb2NrZXIYbCABKAsyDy52MS5Ib29rLkRvY2tlckgAEjsKF2FjdGlvbl9kb2NrZXJfbGlmZWN5Y2xlGG0gASgLMhgudjEuSG9vay5Eb2NrZXJMaWZlY3ljbGVIABI3ChVhY3Rpb25fc2NvcGVkX2NvbW1hbmQYbiABKAsyFi52MS5Ib29rLlNjb3BlZENvbW1hbmRIABpLCgxTY29wZVRyaWdnZXISHQoFc2NvcGUYASABKA4yDi52MS5Ib29rLlNjb3BlEhwKBWVkZ2VzGAIgAygOMg0udjEuSG9vay5FZGdlGhoKB0NvbW1hbmQSDwoHY29tbWFuZBgBIAEoCRqLAQoHV2ViaG9vaxIbCgt3ZWJob29rX3VybBgBIAEoCUIGirUYAiABEicKBm1ldGhvZBgCIAEoDjIXLnYxLkhvb2suV2ViaG9vay5NZXRob2QSEAoIdGVtcGxhdGUYZCABKAkiKAoGTWV0aG9kEgsKB1VOS05PV04QABIHCgNHRVQQARIICgRQT1NUEAIaOAoHRGlzY29yZBIbCgt3ZWJob29rX3VybBgBIAEoCUIGirUYAiABEhAKCHRlbXBsYXRlGAIgASgJGm0KBkdvdGlmeRIQCghiYXNlX3VybBgBIAEoCRIVCgV0b2tlbhgDIAEoCUIGirUYAiABEhAKCHRlbXBsYXRlGGQgASgJEhYKDnRpdGxlX3RlbXBsYXRlGGUgASgJEhAKCHByaW9yaXR5GGYgASgFGjYKBVNsYWNrEhsKC3dlYmhvb2tfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaOgoIU2hvdXRycnISHAoMc2hvdXRycnJfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaPQoMSGVhbHRoY2hlY2tzEhsKC3dlYmhvb2tfdXJsGAEgASgJQgaKtRgCIAESEAoIdGVtcGxhdGUYAiABKAkaSAoIVGVsZWdyYW0SGQoJYm90X3Rva2VuGAEgASgJQgaKtRgCIAESDwoHY2hhdF9pZBgCIAEoCRIQCgh0ZW1wbGF0ZRgDIAEoCRroAQoGRG9ja2VyEiYKBmFjdGlvbhgBIAEoDjIWLnYxLkhvb2suRG9ja2VyLkFjdGlvbhISCgpjb250YWluZXJzGAIgAygJEhwKFHN0b3BfdGltZW91dF9zZWNvbmRzGAMgASgFEh0KFW9ubHlfcmVzdG9yZV9hZmZlY3RlZBgEIAEoCCJlCgZBY3Rpb24SEgoOQUNUSU9OX1VOS05PV04QABIPCgtBQ1RJT05fU1RPUBABEhAKDEFDVElPTl9TVEFSVBACEhAKDEFDVElPTl9QQVVTRRADEhIKDkFDVElPTl9VTlBBVVNFEAQa/QEKD0RvY2tlckxpZmVjeWNsZRIrCgRtb2RlGAEgASgOMh0udjEuSG9vay5Eb2NrZXJMaWZlY3ljbGUuTW9kZRISCgpjb250YWluZXJzGAIgAygJEhwKFHN0b3BfdGltZW91dF9zZWNvbmRzGAMgASgFEh0KFW9ubHlfcmVzdG9yZV9hZmZlY3RlZBgEIAEoCCJsCgRNb2RlEhQKEE1PREVfVU5TUEVDSUZJRUQQABIZChVNT0RFX1NUT1BfQU5EX1JFU1RBUlQQARIaChZNT0RFX1BBVVNFX0FORF9VTlBBVVNFEAISFwoTTU9ERV9TVEFSVF9BTkRfU1RPUBADGjwKDVNjb3BlZENvbW1hbmQSFQoNZW50ZXJfY29tbWFuZBgBIAEoCRIUCgxleGl0X2NvbW1hbmQYAiABKAki9QMKCUNvbmRpdGlvbhIVChFDT05ESVRJT05fVU5LTk9XThAAEhcKE0NPTkRJVElPTl9BTllfRVJST1IQARIcChhDT05ESVRJT05fU05BUFNIT1RfU1RBUlQQAhIaChZDT05ESVRJT05fU05BUFNIT1RfRU5EEAMSHAoYQ09ORElUSU9OX1NOQVBTSE9UX0VSUk9SEAQSHgoaQ09ORElUSU9OX1NOQVBTSE9UX1dBUk5JTkcQBRIeChpDT05ESVRJT05fU05BUFNIT1RfU1VDQ0VTUxAGEh4KGkNPTkRJVElPTl9TTkFQU0hPVF9TS0lQUEVEEAcSGQoVQ09ORElUSU9OX1BSVU5FX1NUQVJUEGQSGQoVQ09ORElUSU9OX1BSVU5FX0VSUk9SEGUSGwoXQ09ORElUSU9OX1BSVU5FX1NVQ0NFU1MQZhIaChVDT05ESVRJT05fQ0hFQ0tfU1RBUlQQyAESGgoVQ09ORElUSU9OX0NIRUNLX0VSUk9SEMkBEhwKF0NPTkRJVElPTl9DSEVDS19TVUNDRVNTEMoBEhsKFkNPTkRJVElPTl9GT1JHRVRfU1RBUlQQrAISGwoWQ09ORElUSU9OX0ZPUkdFVF9FUlJPUhCtAhIdChhDT05ESVRJT05fRk9SR0VUX1NVQ0NFU1MQrgIiqQEKB09uRXJyb3ISEwoPT05fRVJST1JfSUdOT1JFEAASEwoPT05fRVJST1JfQ0FOQ0VMEAESEgoOT05fRVJST1JfRkFUQUwQAhIaChZPTl9FUlJPUl9SRVRSWV8xTUlOVVRFEGQSHAoYT05fRVJST1JfUkVUUllfMTBNSU5VVEVTEGUSJgoiT05fRVJST1JfUkVUUllfRVhQT05FTlRJQUxfQkFDS09GRhBnIrABCgVTY29wZRIVChFTQ09QRV9VTlNQRUNJRklFRBAAEg4KClNDT1BFX0ZMT1cQARIOCgpTQ09QRV9UQVNLEAISFQoRU0NPUEVfVEFTS19CQUNLVVAQChIVChFTQ09QRV9UQVNLX0ZPUkdFVBALEhQKEFNDT1BFX1RBU0tfUFJVTkUQDBIUChBTQ09QRV9UQVNLX0NIRUNLEA0SFgoSU0NPUEVfVEFTS19SRVNUT1JFEA4ilQEKBEVkZ2USFAoQRURHRV9VTlNQRUNJRklFRBAAEg4KCkVER0VfRU5URVIQARINCglFREdFX0VYSVQQAhIVChFFREdFX0VYSVRfU1VDQ0VTUxADEhUKEUVER0VfRVhJVF9XQVJOSU5HEAQSEwoPRURHRV9FWElUX0VSUk9SEAUSFQoRRURHRV9FWElUX1NLSVBQRUQQBkIICgZhY3Rpb24iMQoEQXV0aBIQCghkaXNhYmxlZBgBIAEoCBIXCgV1c2VycxgCIAMoCzIILnYxLlVzZXIiTQoEVXNlchIUCgRuYW1lGAEgASgJQgaKtRgCGAESIwoPcGFzc3dvcmRfYmNyeXB0GAIgASgJQgiKtRgEEAIgAUgAQgoKCHBhc3N3b3JkQixaKmdpdGh1Yi5jb20vZ2FyZXRoZ2VvcmdlL2JhY2tyZXN0L2dlbi9nby92MWIGcHJvdG8z", [file_google_protobuf_empty, file_v1_annotations, file_v1_crypto]);
 
 /**
  * Config is the top level config object for restic UI.
@@ -1020,7 +1020,11 @@ export const Schedule_ClockSchema: GenEnum<Schedule_Clock> = /*@__PURE__*/
  */
 export type Hook = Message<"v1.Hook"> & {
   /**
-   * @generated from field: repeated v1.Hook.Condition conditions = 1;
+   * Legacy conditions field. Kept readable for external declarative configs and
+   * older multihost peers; normalized via ScopeTrigger at load/runtime and migrated in v8.
+   *
+   * @generated from field: repeated v1.Hook.Condition conditions = 1 [deprecated = true];
+   * @deprecated
    */
   conditions: Hook_Condition[];
 
@@ -1028,6 +1032,11 @@ export type Hook = Message<"v1.Hook"> & {
    * @generated from field: v1.Hook.OnError on_error = 2;
    */
   onError: Hook_OnError;
+
+  /**
+   * @generated from field: repeated v1.Hook.ScopeTrigger triggers = 3;
+   */
+  triggers: Hook_ScopeTrigger[];
 
   /**
    * @generated from oneof v1.Hook.action
@@ -1086,6 +1095,18 @@ export type Hook = Message<"v1.Hook"> & {
      */
     value: Hook_Docker;
     case: "actionDocker";
+  } | {
+    /**
+     * @generated from field: v1.Hook.DockerLifecycle action_docker_lifecycle = 109;
+     */
+    value: Hook_DockerLifecycle;
+    case: "actionDockerLifecycle";
+  } | {
+    /**
+     * @generated from field: v1.Hook.ScopedCommand action_scoped_command = 110;
+     */
+    value: Hook_ScopedCommand;
+    case: "actionScopedCommand";
   } | { case: undefined; value?: undefined };
 };
 
@@ -1095,6 +1116,31 @@ export type Hook = Message<"v1.Hook"> & {
  */
 export const HookSchema: GenMessage<Hook> = /*@__PURE__*/
   messageDesc(file_v1_config, 13);
+
+/**
+ * @generated from message v1.Hook.ScopeTrigger
+ */
+export type Hook_ScopeTrigger = Message<"v1.Hook.ScopeTrigger"> & {
+  /**
+   * @generated from field: v1.Hook.Scope scope = 1;
+   */
+  scope: Hook_Scope;
+
+  /**
+   * Empty = implied bracketed lifecycle edges for BRACKET hooks & default-mode FLEXIBLE hooks.
+   * Non-empty = fire only on these explicit edges of `scope`.
+   *
+   * @generated from field: repeated v1.Hook.Edge edges = 2;
+   */
+  edges: Hook_Edge[];
+};
+
+/**
+ * Describes the message v1.Hook.ScopeTrigger.
+ * Use `create(Hook_ScopeTriggerSchema)` to create a new message.
+ */
+export const Hook_ScopeTriggerSchema: GenMessage<Hook_ScopeTrigger> = /*@__PURE__*/
+  messageDesc(file_v1_config, 13, 0);
 
 /**
  * @generated from message v1.Hook.Command
@@ -1111,7 +1157,7 @@ export type Hook_Command = Message<"v1.Hook.Command"> & {
  * Use `create(Hook_CommandSchema)` to create a new message.
  */
 export const Hook_CommandSchema: GenMessage<Hook_Command> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 0);
+  messageDesc(file_v1_config, 13, 1);
 
 /**
  * @generated from message v1.Hook.Webhook
@@ -1138,7 +1184,7 @@ export type Hook_Webhook = Message<"v1.Hook.Webhook"> & {
  * Use `create(Hook_WebhookSchema)` to create a new message.
  */
 export const Hook_WebhookSchema: GenMessage<Hook_Webhook> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 1);
+  messageDesc(file_v1_config, 13, 2);
 
 /**
  * @generated from enum v1.Hook.Webhook.Method
@@ -1164,7 +1210,7 @@ export enum Hook_Webhook_Method {
  * Describes the enum v1.Hook.Webhook.Method.
  */
 export const Hook_Webhook_MethodSchema: GenEnum<Hook_Webhook_Method> = /*@__PURE__*/
-  enumDesc(file_v1_config, 13, 1, 0);
+  enumDesc(file_v1_config, 13, 2, 0);
 
 /**
  * @generated from message v1.Hook.Discord
@@ -1188,7 +1234,7 @@ export type Hook_Discord = Message<"v1.Hook.Discord"> & {
  * Use `create(Hook_DiscordSchema)` to create a new message.
  */
 export const Hook_DiscordSchema: GenMessage<Hook_Discord> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 2);
+  messageDesc(file_v1_config, 13, 3);
 
 /**
  * @generated from message v1.Hook.Gotify
@@ -1231,7 +1277,7 @@ export type Hook_Gotify = Message<"v1.Hook.Gotify"> & {
  * Use `create(Hook_GotifySchema)` to create a new message.
  */
 export const Hook_GotifySchema: GenMessage<Hook_Gotify> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 3);
+  messageDesc(file_v1_config, 13, 4);
 
 /**
  * @generated from message v1.Hook.Slack
@@ -1255,7 +1301,7 @@ export type Hook_Slack = Message<"v1.Hook.Slack"> & {
  * Use `create(Hook_SlackSchema)` to create a new message.
  */
 export const Hook_SlackSchema: GenMessage<Hook_Slack> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 4);
+  messageDesc(file_v1_config, 13, 5);
 
 /**
  * @generated from message v1.Hook.Shoutrrr
@@ -1277,7 +1323,7 @@ export type Hook_Shoutrrr = Message<"v1.Hook.Shoutrrr"> & {
  * Use `create(Hook_ShoutrrrSchema)` to create a new message.
  */
 export const Hook_ShoutrrrSchema: GenMessage<Hook_Shoutrrr> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 5);
+  messageDesc(file_v1_config, 13, 6);
 
 /**
  * @generated from message v1.Hook.Healthchecks
@@ -1299,7 +1345,7 @@ export type Hook_Healthchecks = Message<"v1.Hook.Healthchecks"> & {
  * Use `create(Hook_HealthchecksSchema)` to create a new message.
  */
 export const Hook_HealthchecksSchema: GenMessage<Hook_Healthchecks> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 6);
+  messageDesc(file_v1_config, 13, 7);
 
 /**
  * @generated from message v1.Hook.Telegram
@@ -1328,7 +1374,7 @@ export type Hook_Telegram = Message<"v1.Hook.Telegram"> & {
  * Use `create(Hook_TelegramSchema)` to create a new message.
  */
 export const Hook_TelegramSchema: GenMessage<Hook_Telegram> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 7);
+  messageDesc(file_v1_config, 13, 8);
 
 /**
  * @generated from message v1.Hook.Docker
@@ -1366,7 +1412,7 @@ export type Hook_Docker = Message<"v1.Hook.Docker"> & {
  * Use `create(Hook_DockerSchema)` to create a new message.
  */
 export const Hook_DockerSchema: GenMessage<Hook_Docker> = /*@__PURE__*/
-  messageDesc(file_v1_config, 13, 8);
+  messageDesc(file_v1_config, 13, 9);
 
 /**
  * @generated from enum v1.Hook.Docker.Action
@@ -1402,7 +1448,104 @@ export enum Hook_Docker_Action {
  * Describes the enum v1.Hook.Docker.Action.
  */
 export const Hook_Docker_ActionSchema: GenEnum<Hook_Docker_Action> = /*@__PURE__*/
-  enumDesc(file_v1_config, 13, 8, 0);
+  enumDesc(file_v1_config, 13, 9, 0);
+
+/**
+ * @generated from message v1.Hook.DockerLifecycle
+ */
+export type Hook_DockerLifecycle = Message<"v1.Hook.DockerLifecycle"> & {
+  /**
+   * @generated from field: v1.Hook.DockerLifecycle.Mode mode = 1;
+   */
+  mode: Hook_DockerLifecycle_Mode;
+
+  /**
+   * Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
+   *
+   * @generated from field: repeated string containers = 2;
+   */
+  containers: string[];
+
+  /**
+   * Graceful stop timeout for stop/exit-stop (default 10s).
+   *
+   * @generated from field: int32 stop_timeout_seconds = 3;
+   */
+  stopTimeoutSeconds: number;
+
+  /**
+   * When true, exit only restores containers actually affected on enter.
+   *
+   * @generated from field: bool only_restore_affected = 4;
+   */
+  onlyRestoreAffected: boolean;
+};
+
+/**
+ * Describes the message v1.Hook.DockerLifecycle.
+ * Use `create(Hook_DockerLifecycleSchema)` to create a new message.
+ */
+export const Hook_DockerLifecycleSchema: GenMessage<Hook_DockerLifecycle> = /*@__PURE__*/
+  messageDesc(file_v1_config, 13, 10);
+
+/**
+ * @generated from enum v1.Hook.DockerLifecycle.Mode
+ */
+export enum Hook_DockerLifecycle_Mode {
+  /**
+   * @generated from enum value: MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: MODE_STOP_AND_RESTART = 1;
+   */
+  STOP_AND_RESTART = 1,
+
+  /**
+   * @generated from enum value: MODE_PAUSE_AND_UNPAUSE = 2;
+   */
+  PAUSE_AND_UNPAUSE = 2,
+
+  /**
+   * e.g., repo sidecar/tunnel container on SCOPE_FLOW
+   *
+   * @generated from enum value: MODE_START_AND_STOP = 3;
+   */
+  START_AND_STOP = 3,
+}
+
+/**
+ * Describes the enum v1.Hook.DockerLifecycle.Mode.
+ */
+export const Hook_DockerLifecycle_ModeSchema: GenEnum<Hook_DockerLifecycle_Mode> = /*@__PURE__*/
+  enumDesc(file_v1_config, 13, 10, 0);
+
+/**
+ * @generated from message v1.Hook.ScopedCommand
+ */
+export type Hook_ScopedCommand = Message<"v1.Hook.ScopedCommand"> & {
+  /**
+   * Script executed on EDGE_ENTER.
+   *
+   * @generated from field: string enter_command = 1;
+   */
+  enterCommand: string;
+
+  /**
+   * Script executed in LIFO order on EDGE_EXIT when enter succeeded.
+   *
+   * @generated from field: string exit_command = 2;
+   */
+  exitCommand: string;
+};
+
+/**
+ * Describes the message v1.Hook.ScopedCommand.
+ * Use `create(Hook_ScopedCommandSchema)` to create a new message.
+ */
+export const Hook_ScopedCommandSchema: GenMessage<Hook_ScopedCommand> = /*@__PURE__*/
+  messageDesc(file_v1_config, 13, 11);
 
 /**
  * @generated from enum v1.Hook.Condition
@@ -1588,6 +1731,107 @@ export enum Hook_OnError {
  */
 export const Hook_OnErrorSchema: GenEnum<Hook_OnError> = /*@__PURE__*/
   enumDesc(file_v1_config, 13, 1);
+
+/**
+ * @generated from enum v1.Hook.Scope
+ */
+export enum Hook_Scope {
+  /**
+   * @generated from enum value: SCOPE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: SCOPE_FLOW = 1;
+   */
+  FLOW = 1,
+
+  /**
+   * wildcard matching any bottom-level task
+   *
+   * @generated from enum value: SCOPE_TASK = 2;
+   */
+  TASK = 2,
+
+  /**
+   * @generated from enum value: SCOPE_TASK_BACKUP = 10;
+   */
+  TASK_BACKUP = 10,
+
+  /**
+   * @generated from enum value: SCOPE_TASK_FORGET = 11;
+   */
+  TASK_FORGET = 11,
+
+  /**
+   * @generated from enum value: SCOPE_TASK_PRUNE = 12;
+   */
+  TASK_PRUNE = 12,
+
+  /**
+   * @generated from enum value: SCOPE_TASK_CHECK = 13;
+   */
+  TASK_CHECK = 13,
+
+  /**
+   * @generated from enum value: SCOPE_TASK_RESTORE = 14;
+   */
+  TASK_RESTORE = 14,
+}
+
+/**
+ * Describes the enum v1.Hook.Scope.
+ */
+export const Hook_ScopeSchema: GenEnum<Hook_Scope> = /*@__PURE__*/
+  enumDesc(file_v1_config, 13, 2);
+
+/**
+ * @generated from enum v1.Hook.Edge
+ */
+export enum Hook_Edge {
+  /**
+   * @generated from enum value: EDGE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: EDGE_ENTER = 1;
+   */
+  ENTER = 1,
+
+  /**
+   * unconditional exit (includes cancel)
+   *
+   * @generated from enum value: EDGE_EXIT = 2;
+   */
+  EXIT = 2,
+
+  /**
+   * @generated from enum value: EDGE_EXIT_SUCCESS = 3;
+   */
+  EXIT_SUCCESS = 3,
+
+  /**
+   * @generated from enum value: EDGE_EXIT_WARNING = 4;
+   */
+  EXIT_WARNING = 4,
+
+  /**
+   * @generated from enum value: EDGE_EXIT_ERROR = 5;
+   */
+  EXIT_ERROR = 5,
+
+  /**
+   * @generated from enum value: EDGE_EXIT_SKIPPED = 6;
+   */
+  EXIT_SKIPPED = 6,
+}
+
+/**
+ * Describes the enum v1.Hook.Edge.
+ */
+export const Hook_EdgeSchema: GenEnum<Hook_Edge> = /*@__PURE__*/
+  enumDesc(file_v1_config, 13, 3);
 
 /**
  * @generated from message v1.Auth

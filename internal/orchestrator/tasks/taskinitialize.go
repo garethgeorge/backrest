@@ -38,7 +38,10 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-			return NotifyError(ctx, runner, st.Task.Name(), initializeHelper(ctx, st, runner))
+			if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
+				return err
+			}
+			return initializeHelper(ctx, st, runner)
 		},
 	}
 }
@@ -285,12 +288,10 @@ func (t *pendingInitializeTask) Next(now time.Time, _ ScheduleContext) (Schedule
 }
 
 func (t *pendingInitializeTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	err := t.runPendingInitialize(ctx, st, runner)
-	var retryErr *TaskRetryError
-	if err != nil && !errors.As(err, &retryErr) && st.Op != nil && st.Op.GetRepoGuid() != "" {
-		return NotifyError(ctx, runner, t.Name(), err)
+	if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
+		return err
 	}
-	return err
+	return t.runPendingInitialize(ctx, st, runner)
 }
 
 func (t *pendingInitializeTask) runPendingInitialize(ctx context.Context, st ScheduledTask, runner TaskRunner) error {

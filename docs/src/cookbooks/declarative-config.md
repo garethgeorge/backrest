@@ -128,10 +128,16 @@ Backrest provides a declarative NixOS module in its flake (`nixosModules.default
             secretAccessKeyFile = "/run/secrets/s3-secret-key";
           };
           passwordFile = "/run/secrets/backrest-repo-password";
-          # Any other config.proto Repo fields (e.g. hooks, flags, forgetPolicy) pass through directly:
+          # Any other config.proto Repo fields (e.g. hooks, flags, forgetPolicy) pass through directly.
+          # Deprecated `conditions` also remain supported in external configs since migrations do not run on them.
           hooks = [
             {
-              conditions = [ "CONDITION_ANY_ERROR" ];
+              triggers = [
+                {
+                  scope = "SCOPE_TASK";
+                  edges = [ "EDGE_EXIT_ERROR" ];
+                }
+              ];
               actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
             }
           ];

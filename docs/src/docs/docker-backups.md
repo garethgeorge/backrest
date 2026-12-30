@@ -59,12 +59,15 @@ In the plan editor, Backrest classifies each container mount into one of three a
 
 ## Container Lifecycle Hooks
 
-If you need application-consistent cold backups (for example stopping or pausing a service during snapshot creation), Backrest provides a built-in **`Docker` hook action** (`Hook.ActionDocker`) that talks directly to the Docker Engine HTTP API — no shell wrapper or `docker` CLI binary is required inside the Backrest container.
+If you need application-consistent cold backups (for example stopping or pausing a service during snapshot creation), Backrest provides a built-in **`Docker Lifecycle` hook action** (`actionDockerLifecycle`) that talks directly to the Docker Engine HTTP API — no shell wrapper or `docker` CLI binary is required inside the Backrest container.
 
-Supported actions:
+Each paired lifecycle hook runs on `EDGE_ENTER` and restores on `EDGE_EXIT` for a single concrete scope (`SCOPE_TASK_BACKUP`, `SCOPE_FLOW`, or `SCOPE_TASK_RESTORE`). Choosing `SCOPE_FLOW` keeps containers stopped, paused, or started across the entire flow (including follow-up indexing and forget operations), whereas `SCOPE_TASK_BACKUP` brackets only the backup task itself.
 
-- `ACTION_STOP` / `ACTION_START` (with configurable `stop_timeout_seconds`, defaulting to 10s)
-- `ACTION_PAUSE` / `ACTION_UNPAUSE`
+Supported modes:
+
+- `MODE_STOP_AND_RESTART` (with configurable `stop_timeout_seconds`, defaulting to 10s)
+- `MODE_PAUSE_AND_UNPAUSE`
+- `MODE_START_AND_STOP` (starts stopped containers on enter and stops them on exit)
 
 ::: warning Read-Write Socket Required for Lifecycle Hooks
 Built-in Docker lifecycle hooks send `POST` requests to stop, start, pause, or unpause containers. Make sure `/var/run/docker.sock` is mounted without `:ro` (read-write) if you add these hooks; discovery-only plans can keep `:ro`.
@@ -72,12 +75,13 @@ Built-in Docker lifecycle hooks send `POST` requests to stop, start, pause, or u
 
 Key safety and behavior details:
 
-- **Stateful per-run restore (`only_restore_affected`):** When enabled (default for the modal presets), `ACTION_START` and `ACTION_UNPAUSE` only restart or unpause containers that were actually stopped or paused by Backrest earlier in the same backup flow. Containers that were already stopped remain stopped, and affected containers are restored in reverse order. Mid-batch stop/pause failures automatically roll back already-affected containers.
-- **Dynamic plan targeting:** Leave **Target Containers** empty on a Docker hook to automatically follow the plan's configured container list as containers are added or removed, or specify an explicit list of container names.
-- **Self-container protection:** Backrest detects its own container ID and refuses to stop or pause itself, logging a warning and skipping its own container instead of interrupting the backup mid-flight.
+- **Stateful per-scope restore (`only_restore_affected`):** Tracks in memory which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left untouched on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
+- **Dynamic plan targeting:** Leave **Target Containers** empty on a Docker lifecycle hook to automatically follow the plan's configured container list as containers are added or removed, or specify an explicit list of container names.
+- **Self-container protection:** Backrest detects its own container ID and refuses to stop or pause itself (including on `MODE_START_AND_STOP` exit), logging a warning and skipping its own container instead of interrupting the backup mid-flight.
+- **Legacy compatibility:** Existing unpaired `actionDocker` hooks remain readable and executable (with ephemeral per-flow state), and config migration v8 automatically collapses strictly matched `ACTION_STOP`+`ACTION_START` and `ACTION_PAUSE`+`ACTION_UNPAUSE` pairs on `CONDITION_SNAPSHOT_START`/`CONDITION_SNAPSHOT_END` into a single `actionDockerLifecycle` hook on `SCOPE_TASK_BACKUP`.
 
 ::: tip Databases
-For databases such as PostgreSQL, MySQL/MariaDB, or Redis, `Stop / Start` hooks provide crash-consistent cold file backups with brief downtime. If you need zero-downtime hot backups, keep the container running and use a [Command hook](./hooks) (`pg_dump`, `mysqldump`, etc.) instead.
+For databases such as PostgreSQL, MySQL/MariaDB, or Redis, `Stop / Restart` hooks provide crash-consistent cold file backups with brief downtime. If you need zero-downtime hot backups, keep the container running and use a [Command hook](./hooks) (`pg_dump`, `mysqldump`, etc.) instead.
 :::
 
 ## Platform Notes

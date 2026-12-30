@@ -343,55 +343,48 @@ export const setAutoSyncInTarget = (
   );
 };
 
-export const buildDockerLifecycleHookPair = (
+export const buildDockerLifecycleHook = (
   mode: "stop-start" | "pause-unpause",
-): [HookFields, HookFields] => {
-  if (mode === "stop-start") {
-    return [
-      {
-        conditions: ["CONDITION_SNAPSHOT_START"],
-        onError: "ON_ERROR_FATAL",
-        actionDocker: {
-          action: "ACTION_STOP",
-          containers: [],
-          stopTimeoutSeconds: 10,
-        },
-      },
-      {
-        conditions: ["CONDITION_SNAPSHOT_END"],
-        onError: "ON_ERROR_IGNORE",
-        actionDocker: {
-          action: "ACTION_START",
-          containers: [],
-          onlyRestoreAffected: true,
-        },
-      },
-    ];
-  }
+): HookFields => ({
+  triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+  onError: "ON_ERROR_FATAL",
+  actionDockerLifecycle: {
+    mode:
+      mode === "stop-start"
+        ? "MODE_STOP_AND_RESTART"
+        : "MODE_PAUSE_AND_UNPAUSE",
+    containers: [],
+    stopTimeoutSeconds: 10,
+    onlyRestoreAffected: true,
+  },
+});
 
-  return [
-    {
-      conditions: ["CONDITION_SNAPSHOT_START"],
-      onError: "ON_ERROR_FATAL",
-      actionDocker: {
-        action: "ACTION_PAUSE",
-        containers: [],
-      },
-    },
-    {
-      conditions: ["CONDITION_SNAPSHOT_END"],
-      onError: "ON_ERROR_IGNORE",
-      actionDocker: {
-        action: "ACTION_UNPAUSE",
-        containers: [],
-        onlyRestoreAffected: true,
-      },
-    },
-  ];
-};
-
-export const hasDockerHookAction = (
+const hasDockerHookAction = (
   hooks: HookFields[] | undefined,
   action: string,
-): boolean =>
-  (hooks ?? []).some((h) => h.actionDocker?.action === action);
+): boolean => (hooks ?? []).some((h) => h.actionDocker?.action === action);
+
+export const hasDockerLifecycleMode = (
+  hooks: HookFields[] | undefined,
+  mode: "stop-start" | "pause-unpause",
+): boolean => {
+  const lifecycleMode =
+    mode === "stop-start"
+      ? "MODE_STOP_AND_RESTART"
+      : "MODE_PAUSE_AND_UNPAUSE";
+  if (
+    (hooks ?? []).some((h) => h.actionDockerLifecycle?.mode === lifecycleMode)
+  ) {
+    return true;
+  }
+  if (mode === "stop-start") {
+    return (
+      hasDockerHookAction(hooks, "ACTION_STOP") &&
+      hasDockerHookAction(hooks, "ACTION_START")
+    );
+  }
+  return (
+    hasDockerHookAction(hooks, "ACTION_PAUSE") &&
+    hasDockerHookAction(hooks, "ACTION_UNPAUSE")
+  );
+};

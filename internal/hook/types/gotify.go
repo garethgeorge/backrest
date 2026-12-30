@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -21,22 +22,26 @@ func (gotifyHandler) Name() string {
 	return "gotify"
 }
 
-func (gotifyHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
+func (gotifyHandler) Descriptor() *v1.HookTypeDescriptor {
+	return spec.DescriptorForAction("actionGotify")
+}
+
+func (gotifyHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	g := h.GetActionGotify()
 
-	payload, err := hookutil.RenderTemplateOrDefault(g.GetTemplate(), hookutil.DefaultTemplate, vars)
+	payload, err := hookutil.RenderTemplateOrDefault(g.GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	title, err := hookutil.RenderTemplateOrDefault(g.GetTitleTemplate(), "Backrest Event", vars)
+	title, err := hookutil.RenderTemplateOrDefault(g.GetTitleTemplate(), "Backrest Event", ev.Vars)
 	if err != nil {
 		return fmt.Errorf("title template rendering: %w", err)
 	}
 
 	priority := int(g.Priority)
 
-	l := hookLogger(logger)
+	l := hookLogger(ev.Logger)
 
 	message := struct {
 		Message  string `json:"message"`

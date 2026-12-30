@@ -77,7 +77,7 @@ func TestHealthchecksHandlerStatusCodes(t *testing.T) {
 				},
 			}
 
-			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for status %d, got nil", tc.statusCode)
 			}
@@ -294,7 +294,7 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 				},
 			}
 
-			if err := h.Execute(context.Background(), hook, newTestHookVars(tc.event), zap.NewNop(), tc.event); err != nil {
+			if err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(tc.event), Edge: v1.Hook_EDGE_UNSPECIFIED, Logger: zap.NewNop()}, hook); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
@@ -323,135 +323,147 @@ func TestBuildHealthchecksPingURL(t *testing.T) {
 	tests := []struct {
 		name    string
 		baseURL string
-		event   v1.Hook_Condition
+		edge    v1.Hook_Edge
 		want    string
 		wantErr bool
 	}{
 		{
-			name:    "standard slug URL without query on start",
+			name:    "standard slug URL without query on enter",
 			baseURL: "https://hc-ping.com/project-key/backup-slug",
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "https://hc-ping.com/project-key/backup-slug/start",
 		},
 		{
 			name:    "standard slug URL without query on success",
 			baseURL: "https://hc-ping.com/project-key/backup-slug",
-			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			edge:    v1.Hook_EDGE_EXIT_SUCCESS,
 			want:    "https://hc-ping.com/project-key/backup-slug",
 		},
 		{
-			name:    "rid query parameter preserved on start",
+			name:    "rid query parameter preserved on enter",
 			baseURL: "https://hc-ping.com/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "https://hc-ping.com/slug/start?rid=" + rid,
 		},
 		{
 			name:    "rid query parameter preserved on error",
 			baseURL: "https://hc-ping.com/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			edge:    v1.Hook_EDGE_EXIT_ERROR,
 			want:    "https://hc-ping.com/slug/fail?rid=" + rid,
 		},
 		{
 			name:    "rid query parameter preserved on warning",
 			baseURL: "https://hc-ping.com/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_WARNING,
+			edge:    v1.Hook_EDGE_EXIT_WARNING,
 			want:    "https://hc-ping.com/slug?rid=" + rid,
 		},
 		{
-			name:    "rid query parameter preserved on end",
+			name:    "rid query parameter preserved on skipped",
 			baseURL: "https://hc-ping.com/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_END,
+			edge:    v1.Hook_EDGE_EXIT_SKIPPED,
+			want:    "https://hc-ping.com/slug?rid=" + rid,
+		},
+		{
+			name:    "rid query parameter preserved on exit",
+			baseURL: "https://hc-ping.com/slug?rid=" + rid,
+			edge:    v1.Hook_EDGE_EXIT,
 			want:    "https://hc-ping.com/slug/log?rid=" + rid,
 		},
 		{
 			name:    "rid query parameter preserved on success",
 			baseURL: "https://hc-ping.com/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			edge:    v1.Hook_EDGE_EXIT_SUCCESS,
 			want:    "https://hc-ping.com/slug?rid=" + rid,
 		},
 		{
-			name:    "trailing slash before rid on start",
+			name:    "trailing slash before rid on enter",
 			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "https://hc-ping.com/slug/start?rid=" + rid,
 		},
 		{
 			name:    "trailing slash before rid on error",
 			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
-			event:   v1.Hook_CONDITION_ANY_ERROR,
+			edge:    v1.Hook_EDGE_EXIT_ERROR,
 			want:    "https://hc-ping.com/slug/fail?rid=" + rid,
 		},
 		{
-			name:    "trailing slash before rid on end",
+			name:    "trailing slash before rid on unspecified defaults to fail",
 			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_END,
+			edge:    v1.Hook_EDGE_UNSPECIFIED,
+			want:    "https://hc-ping.com/slug/fail?rid=" + rid,
+		},
+		{
+			name:    "trailing slash before rid on exit",
+			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
+			edge:    v1.Hook_EDGE_EXIT,
 			want:    "https://hc-ping.com/slug/log?rid=" + rid,
 		},
 		{
 			name:    "trailing slash before rid on success",
 			baseURL: "https://hc-ping.com/slug/?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+			edge:    v1.Hook_EDGE_EXIT_SUCCESS,
 			want:    "https://hc-ping.com/slug/?rid=" + rid,
 		},
 		{
 			name:    "preserves scheme host query and fragment",
 			baseURL: "http://hc.internal:8000/ping/uuid?create=1&rid=" + rid + "#anchor",
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "http://hc.internal:8000/ping/uuid/start?create=1&rid=" + rid + "#anchor",
 		},
 		{
 			name:    "preserves percent-encoded path segment",
 			baseURL: "https://hc-ping.com/team%2Fproj/slug?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_ERROR,
+			edge:    v1.Hook_EDGE_EXIT_ERROR,
 			want:    "https://hc-ping.com/team%2Fproj/slug/fail?rid=" + rid,
 		},
 		{
 			name:    "empty path appends leading slash",
 			baseURL: "https://hc-ping.com?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "https://hc-ping.com/start?rid=" + rid,
 		},
 		{
 			name:    "existing /start segment keeps suffix append behavior",
 			baseURL: "https://hc-ping.com/slug/start?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			want:    "https://hc-ping.com/slug/start/start?rid=" + rid,
 		},
 		{
 			name:    "malformed missing protocol scheme",
 			baseURL: "://bad-url",
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			wantErr: true,
 		},
 		{
 			name:    "empty url",
 			baseURL: "",
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			wantErr: true,
 		},
 		{
 			name:    "missing scheme",
 			baseURL: "hc-ping.com/uuid?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			wantErr: true,
 		},
 		{
 			name:    "relative path only",
 			baseURL: "/uuid?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			wantErr: true,
 		},
 		{
 			name:    "opaque host:port without scheme",
 			baseURL: "hc-ping.com:8080/uuid?rid=" + rid,
-			event:   v1.Hook_CONDITION_SNAPSHOT_START,
+			edge:    v1.Hook_EDGE_ENTER,
 			wantErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := buildHealthchecksPingURL(tc.baseURL, tc.event)
+			got, err := buildHealthchecksPingURL(tc.baseURL, tc.edge)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for %q, got %q", tc.baseURL, got)
@@ -465,7 +477,7 @@ func TestBuildHealthchecksPingURL(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("buildHealthchecksPingURL(%q, %v) = %q, want %q", tc.baseURL, tc.event, got, tc.want)
+				t.Errorf("buildHealthchecksPingURL(%q, %v) = %q, want %q", tc.baseURL, tc.edge, got, tc.want)
 			}
 		})
 	}
@@ -483,7 +495,7 @@ func TestHealthchecksHandlerInvalidWebhookURL(t *testing.T) {
 					},
 				},
 			}
-			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_START)
+			err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_START), Edge: v1.Hook_EDGE_ENTER, Logger: zap.NewNop()}, hook)
 			if err == nil {
 				t.Fatalf("expected error for invalid webhook URL %q, got nil", rawURL)
 			}
@@ -518,7 +530,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -557,7 +569,7 @@ func TestHealthchecksHandlerTimeout(t *testing.T) {
 		defer cancel()
 
 		start := time.Now()
-		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, hook)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -620,7 +632,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 			}))
 
 			for _, tc := range makeHooks(srv.URL) {
-				err := tc.handler.Execute(context.Background(), tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+				err := tc.handler.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, tc.hook)
 				if status == http.StatusCreated && err != nil {
 					t.Errorf("%s: expected 201 to succeed, got %v", tc.name, err)
 				}
@@ -645,7 +657,7 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 
 		for _, tc := range makeHooks(srv.URL) {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			err := tc.handler.Execute(ctx, tc.hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), zap.NewNop(), v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			err := tc.handler.Execute(ctx, EdgeEvent{Vars: newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), Edge: v1.Hook_EDGE_EXIT_SUCCESS, Logger: zap.NewNop()}, tc.hook)
 			cancel()
 
 			if !errors.Is(err, context.DeadlineExceeded) {
@@ -653,4 +665,50 @@ func TestWebhookHandlersStatusAndContextTimeout(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestHealthchecksHandlerExplicitEdges(t *testing.T) {
+	tests := []struct {
+		edge     v1.Hook_Edge
+		wantPath string
+	}{
+		{v1.Hook_EDGE_ENTER, "/check/start"},
+		{v1.Hook_EDGE_EXIT_SUCCESS, "/check"},
+		{v1.Hook_EDGE_EXIT_WARNING, "/check"},
+		{v1.Hook_EDGE_EXIT_SKIPPED, "/check"},
+		{v1.Hook_EDGE_EXIT, "/check/log"},
+		{v1.Hook_EDGE_EXIT_ERROR, "/check/fail"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.edge.String(), func(t *testing.T) {
+			var gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			hook := &v1.Hook{
+				Action: &v1.Hook_ActionHealthchecks{
+					ActionHealthchecks: &v1.Hook_Healthchecks{
+						WebhookUrl: srv.URL + "/check",
+						Template:   "ok",
+					},
+				},
+			}
+			ev := EdgeEvent{
+				Scope:  v1.Hook_SCOPE_FLOW,
+				Edge:   tc.edge,
+				Vars:   tasks.HookVars{Scope: v1.Hook_SCOPE_FLOW, Edge: tc.edge},
+				Logger: zap.NewNop(),
+			}
+			if err := (healthchecksHandler{}).Execute(context.Background(), ev, hook); err != nil {
+				t.Fatalf("Execute(%v) error: %v", tc.edge, err)
+			}
+			if gotPath != tc.wantPath {
+				t.Fatalf("path = %q, want %q", gotPath, tc.wantPath)
+			}
+		})
+	}
 }

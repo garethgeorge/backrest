@@ -14,7 +14,11 @@ import {
   FiFileText,
   FiMoreVertical,
 } from "react-icons/fi";
-import { Hook_Condition } from "../../../gen/ts/v1/config_pb";
+import {
+  Hook_Condition,
+  Hook_Edge,
+  Hook_Scope,
+} from "../../../gen/ts/v1/config_pb";
 import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import { CancelOperationRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
@@ -23,6 +27,7 @@ import {
   getTypeForDisplay,
   nameForStatus,
 } from "../../api/flowDisplayAggregator";
+import { hookEdgeLabel, hookScopeLabel } from "../../lib/hookLabels";
 import { alerts } from "../../components/common/Alerts";
 import { FormModal } from "../../components/common/FormModal";
 import { LogView } from "../../components/common/LogView";
@@ -284,12 +289,24 @@ const HookRunItem = ({ op }: { op: Operation }) => {
             <StatusPill size="xs" tone={pillToneForOpStatus(op.status)}>
               {statusName}
             </StatusPill>
-            {hookOp && hookOp.condition !== Hook_Condition.UNKNOWN && (
+            {hookOp &&
+            hookOp.scope !== Hook_Scope.UNSPECIFIED &&
+            hookOp.edge !== Hook_Edge.UNSPECIFIED ? (
               <StatusPill size="xs" tone="neutral">
-                {m.op_row_hook_triggered_by({
-                  condition: hookConditionLabel(hookOp.condition),
+                {m.op_row_hook_scope_edge({
+                  scope: hookScopeLabel(hookOp.scope),
+                  edge: hookEdgeLabel(hookOp.edge),
                 })}
               </StatusPill>
+            ) : (
+              hookOp &&
+              hookOp.condition !== Hook_Condition.UNKNOWN && (
+                <StatusPill size="xs" tone="neutral">
+                  {m.op_row_hook_triggered_by({
+                    condition: hookConditionLabel(hookOp.condition),
+                  })}
+                </StatusPill>
+              )
             )}
             {durationMs > 100 && (
               <Text

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import {
-  Hook_ConditionSchema,
   Hook_Docker_ActionSchema,
+  Hook_DockerLifecycle_ModeSchema,
+  Hook_Edge,
   Hook_OnErrorSchema,
 } from "../../../gen/ts/v1/config_pb";
+import { HookTypeDescriptor_TriggerMode } from "../../../gen/ts/v1/uiservice_pb";
 import {
   Box,
   Button,
@@ -16,6 +18,7 @@ import {
   Flex,
   useControllableState,
   SimpleGrid,
+  HStack,
 } from "@chakra-ui/react";
 import {
   FiPlus,
@@ -29,6 +32,9 @@ import {
   FiHash,
   FiRadio,
   FiBox,
+  FiLayers,
+  FiChevronUp,
+  FiChevronDown,
 } from "react-icons/fi";
 import {
   MenuTrigger,
@@ -43,7 +49,22 @@ import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
 import { SecretRefHint } from "./SecretRefHint";
+import { useCapabilities } from "../../app/provider";
+import {
+  ALL_HOOK_EDGES,
+  ALL_HOOK_SCOPES,
+  convertConditionsToTriggers,
+  defaultTriggersForDescriptor,
+  filterScopeNamesForContext,
+  getHookTypeDescriptor,
+  hookEdgeName,
+  type HookEditorContext,
+  type ScopeTriggerFields,
+} from "../../lib/hookSpec";
+import { hookEdgeLabel, hookScopeLabel } from "../../lib/hookLabels";
 import * as m from "../../paraglide/messages";
+
+export type { ScopeTriggerFields, HookEditorContext };
 
 export interface DockerHookFields {
   action?: string;
@@ -52,10 +73,24 @@ export interface DockerHookFields {
   onlyRestoreAffected?: boolean;
 }
 
+export interface DockerLifecycleHookFields {
+  mode?: string;
+  containers?: string[];
+  stopTimeoutSeconds?: number;
+  onlyRestoreAffected?: boolean;
+}
+
+export interface ScopedCommandHookFields {
+  enterCommand?: string;
+  exitCommand?: string;
+}
+
 export interface HookFields {
-  conditions: string[];
+  conditions?: string[];
+  triggers?: ScopeTriggerFields[];
   onError?: string;
   actionCommand?: any;
+  actionScopedCommand?: ScopedCommandHookFields;
   actionGotify?: any;
   actionDiscord?: any;
   actionWebhook?: any;
@@ -64,6 +99,7 @@ export interface HookFields {
   actionHealthchecks?: any;
   actionTelegram?: any;
   actionDocker?: DockerHookFields;
+  actionDockerLifecycle?: DockerLifecycleHookFields;
 }
 
 export const hooksListTooltipText = (
@@ -88,91 +124,166 @@ export const hooksListTooltipText = (
   </Text>
 );
 
-const hookConditionDescriptions: Record<string, string> = {
-  CONDITION_SNAPSHOT_START:
-    m.repo_hooks_command_runs_condition_snapshot_start(),
-  CONDITION_SNAPSHOT_END: m.repo_hooks_command_runs_condition_snapshot_end(),
-  CONDITION_SNAPSHOT_SUCCESS:
-    m.repo_hooks_command_runs_condition_snapshot_success(),
-  CONDITION_SNAPSHOT_ERROR:
-    m.repo_hooks_command_runs_condition_snapshot_error(),
-  CONDITION_SNAPSHOT_WARNING:
-    m.repo_hooks_command_runs_condition_snapshot_warning(),
-  CONDITION_SNAPSHOT_SKIPPED:
-    m.repo_hooks_command_runs_condition_snapshot_skipped(),
-  CONDITION_PRUNE_START: m.repo_hooks_command_runs_condition_prune_start(),
-  CONDITION_PRUNE_SUCCESS: m.repo_hooks_command_runs_condition_prune_success(),
-  CONDITION_PRUNE_ERROR: m.repo_hooks_command_runs_condition_prune_error(),
-  CONDITION_CHECK_START: m.repo_hooks_command_runs_condition_check_start(),
-  CONDITION_CHECK_SUCCESS: m.repo_hooks_command_runs_condition_check_success(),
-  CONDITION_CHECK_ERROR: m.repo_hooks_command_runs_condition_check_error(),
-  CONDITION_FORGET_START: m.repo_hooks_command_runs_condition_forget_start(),
-  CONDITION_FORGET_SUCCESS:
-    m.repo_hooks_command_runs_condition_forget_success(),
-  CONDITION_FORGET_ERROR: m.repo_hooks_command_runs_condition_forget_error(),
-  CONDITION_ANY_ERROR: m.repo_hooks_command_runs_condition_any_error(),
-  CONDITION_UNKNOWN: m.repo_hooks_command_runs_condition_unknown(),
-};
-
-const hookConditionLabels: Record<string, string> = {
-  CONDITION_ANY_ERROR: m.hook_cond_any_error(),
-  CONDITION_SNAPSHOT_START: m.hook_cond_snapshot_start(),
-  CONDITION_SNAPSHOT_END: m.hook_cond_snapshot_end(),
-  CONDITION_SNAPSHOT_ERROR: m.hook_cond_snapshot_error(),
-  CONDITION_SNAPSHOT_WARNING: m.hook_cond_snapshot_warning(),
-  CONDITION_SNAPSHOT_SUCCESS: m.hook_cond_snapshot_success(),
-  CONDITION_SNAPSHOT_SKIPPED: m.hook_cond_snapshot_skipped(),
-  CONDITION_PRUNE_START: m.hook_cond_prune_start(),
-  CONDITION_PRUNE_ERROR: m.hook_cond_prune_error(),
-  CONDITION_PRUNE_SUCCESS: m.hook_cond_prune_success(),
-  CONDITION_CHECK_START: m.hook_cond_check_start(),
-  CONDITION_CHECK_ERROR: m.hook_cond_check_error(),
-  CONDITION_CHECK_SUCCESS: m.hook_cond_check_success(),
-  CONDITION_FORGET_START: m.hook_cond_forget_start(),
-  CONDITION_FORGET_ERROR: m.hook_cond_forget_error(),
-  CONDITION_FORGET_SUCCESS: m.hook_cond_forget_success(),
-};
-
-const hookOnErrorLabels: Record<string, string> = {
-  ON_ERROR_IGNORE: m.hooks_on_error_ignore(),
-  ON_ERROR_CANCEL: m.hooks_on_error_cancel(),
-  ON_ERROR_FATAL: m.hooks_on_error_fatal(),
-  ON_ERROR_RETRY_1MINUTE: m.hooks_on_error_retry_1m(),
-  ON_ERROR_RETRY_10MINUTES: m.hooks_on_error_retry_10m(),
-  ON_ERROR_RETRY_EXPONENTIAL_BACKOFF: m.hooks_on_error_retry_exp(),
-};
-
-const conditionOptions: EnumOption<string>[] = Hook_ConditionSchema.values
-  .filter((v) => v.name !== "CONDITION_UNKNOWN")
-  .map((v) => ({
-    label: hookConditionLabels[v.name] || v.name,
+const getOnErrorOptions = (): EnumOption<string>[] => {
+  const labels: Record<string, string> = {
+    ON_ERROR_IGNORE: m.hooks_on_error_ignore(),
+    ON_ERROR_CANCEL: m.hooks_on_error_cancel(),
+    ON_ERROR_FATAL: m.hooks_on_error_fatal(),
+    ON_ERROR_RETRY_1MINUTE: m.hooks_on_error_retry_1m(),
+    ON_ERROR_RETRY_10MINUTES: m.hooks_on_error_retry_10m(),
+    ON_ERROR_RETRY_EXPONENTIAL_BACKOFF: m.hooks_on_error_retry_exp(),
+  };
+  return Hook_OnErrorSchema.values.map((v) => ({
+    label: labels[v.name] || v.name,
     value: v.name,
-    description: hookConditionDescriptions[v.name]
-      ? `${v.name} · ${hookConditionDescriptions[v.name]}`
-      : v.name,
   }));
-
-const onErrorOptions: EnumOption<string>[] = Hook_OnErrorSchema.values.map(
-  (v) => ({
-    label: hookOnErrorLabels[v.name] || v.name,
-    value: v.name,
-  }),
-);
-
-const dockerActionDescriptions: Record<string, string> = {
-  ACTION_STOP: m.hooks_docker_action_stop(),
-  ACTION_START: m.hooks_docker_action_start(),
-  ACTION_PAUSE: m.hooks_docker_action_pause(),
-  ACTION_UNPAUSE: m.hooks_docker_action_unpause(),
 };
 
-const dockerActionOptions: EnumOption<string>[] =
-  Hook_Docker_ActionSchema.values
+const getDockerActionOptions = (): EnumOption<string>[] => {
+  const labels: Record<string, string> = {
+    ACTION_STOP: m.hooks_docker_action_stop(),
+    ACTION_START: m.hooks_docker_action_start(),
+    ACTION_PAUSE: m.hooks_docker_action_pause(),
+    ACTION_UNPAUSE: m.hooks_docker_action_unpause(),
+  };
+  return Hook_Docker_ActionSchema.values
     .filter((v) => v.name !== "ACTION_UNKNOWN")
     .map((v) => ({
-      label: dockerActionDescriptions[v.name] ?? v.name,
+      label: labels[v.name] ?? v.name,
       value: v.name,
     }));
+};
+
+const getDockerLifecycleModeOptions = (): EnumOption<string>[] => {
+  const labels: Record<string, string> = {
+    MODE_STOP_AND_RESTART: m.hooks_docker_mode_stop_restart(),
+    MODE_PAUSE_AND_UNPAUSE: m.hooks_docker_mode_pause_unpause(),
+    MODE_START_AND_STOP: m.hooks_docker_mode_start_stop(),
+  };
+  return Hook_DockerLifecycle_ModeSchema.values
+    .filter((v) => v.name !== "MODE_UNSPECIFIED")
+    .map((v) => ({
+      label: labels[v.name] ?? v.name,
+      value: v.name,
+    }));
+};
+
+const toScopeOptions = (names: string[]): EnumOption<string>[] =>
+  names.map((name) => ({
+    label: hookScopeLabel(name),
+    value: name,
+    description: name,
+  }));
+
+const toEdgeOptions = (names: string[]): EnumOption<string>[] =>
+  names.map((name) => ({
+    label: hookEdgeLabel(name),
+    value: name,
+    description: name,
+  }));
+
+const withCurrentScope = (scopes: string[], current?: string): string[] =>
+  current && !scopes.includes(current) ? [current, ...scopes] : scopes;
+
+const toEdgeNames = (edges: Hook_Edge[]): string[] =>
+  edges.map(hookEdgeName).filter((e) => e !== "EDGE_UNSPECIFIED");
+
+const effectiveTriggers = (hook: HookFields): ScopeTriggerFields[] => {
+  if (hook.triggers && hook.triggers.length > 0) {
+    return hook.triggers;
+  }
+  if (hook.conditions && hook.conditions.length > 0) {
+    return convertConditionsToTriggers(hook.conditions);
+  }
+  return [];
+};
+
+const withTriggers = (
+  hook: HookFields,
+  triggers: ScopeTriggerFields[],
+): HookFields => {
+  const next: HookFields = { ...hook, triggers };
+  delete next.conditions;
+  return next;
+};
+
+const updateHookAction = (
+  hook: HookFields,
+  patch: Partial<HookFields>,
+): HookFields => {
+  const next: HookFields = { ...hook, ...patch };
+  if (
+    (!hook.triggers || hook.triggers.length === 0) &&
+    hook.conditions &&
+    hook.conditions.length > 0
+  ) {
+    next.triggers = convertConditionsToTriggers(hook.conditions);
+    delete next.conditions;
+  }
+  return next;
+};
+
+const DockerContainerListInput = ({
+  containers,
+  onChange,
+  testId,
+}: {
+  containers?: string[];
+  onChange: (containers: string[]) => void;
+  testId: string;
+}) => {
+  const joined = (containers ?? []).join(", ");
+  const [draft, setDraft] = useState(joined);
+
+  useEffect(() => {
+    setDraft(joined);
+  }, [joined]);
+
+  return (
+    <Field label={m.hooks_docker_containers_label()}>
+      <Input
+        placeholder={m.hooks_docker_containers_placeholder()}
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          onChange(
+            raw
+              .split(/[,\n]/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+          );
+        }}
+        size="sm"
+        data-testid={testId}
+      />
+    </Field>
+  );
+};
+
+const DockerStopTimeoutInput = ({
+  value,
+  onChange,
+  testId,
+}: {
+  value?: number;
+  onChange: (stopTimeoutSeconds: number) => void;
+  testId: string;
+}) => (
+  <Field label={m.hooks_docker_stop_timeout_label()}>
+    <Input
+      type="number"
+      min={0}
+      value={value ?? 10}
+      onChange={(e) => {
+        const parsed = parseInt(e.target.value, 10);
+        onChange(Number.isNaN(parsed) ? 10 : Math.max(0, parsed));
+      }}
+      size="sm"
+      data-testid={testId}
+    />
+  </Field>
+);
 
 const DockerHookBuilder = ({
   hook,
@@ -182,28 +293,25 @@ const DockerHookBuilder = ({
   onChange: (h: HookFields) => void;
 }) => {
   const dockerHook = hook.actionDocker ?? {};
-  const joinedContainers = (dockerHook.containers ?? []).join(", ");
-  const [containersDraft, setContainersDraft] = useState(joinedContainers);
-
-  useEffect(() => {
-    setContainersDraft(joinedContainers);
-  }, [joinedContainers]);
-
   const updateDocker = (patch: Partial<DockerHookFields>) => {
-    onChange({
-      ...hook,
-      actionDocker: { ...dockerHook, ...patch },
-    });
+    onChange(
+      updateHookAction(hook, {
+        actionDocker: { ...dockerHook, ...patch },
+      }),
+    );
   };
 
   const action = dockerHook.action || "ACTION_STOP";
 
   return (
     <Stack gap={3} data-testid="hook-docker-fields">
+      <Text fontSize="xs" color="orange.fg">
+        {m.hooks_legacy_docker_notice()}
+      </Text>
       <Field label={m.hooks_docker_action_label()}>
         <Box width="full" data-testid="hook-docker-action">
           <EnumSelector
-            options={dockerActionOptions}
+            options={getDockerActionOptions()}
             value={action}
             onChange={(val) => {
               const nextAction = val as string;
@@ -222,42 +330,18 @@ const DockerHookBuilder = ({
         </Box>
       </Field>
 
-      <Field label={m.hooks_docker_containers_label()}>
-        <Input
-          placeholder={m.hooks_docker_containers_placeholder()}
-          value={containersDraft}
-          onChange={(e) => {
-            const raw = e.target.value;
-            setContainersDraft(raw);
-            const parsed = raw
-              .split(/[,\n]/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            updateDocker({ containers: parsed });
-          }}
-          size="sm"
-          data-testid="hook-docker-containers"
-        />
-      </Field>
+      <DockerContainerListInput
+        containers={dockerHook.containers}
+        onChange={(containers) => updateDocker({ containers })}
+        testId="hook-docker-containers"
+      />
 
       {action === "ACTION_STOP" && (
-        <Field label={m.hooks_docker_stop_timeout_label()}>
-          <Input
-            type="number"
-            min={0}
-            value={dockerHook.stopTimeoutSeconds ?? 10}
-            onChange={(e) => {
-              const parsed = parseInt(e.target.value, 10);
-              updateDocker({
-                stopTimeoutSeconds: Number.isNaN(parsed)
-                  ? 10
-                  : Math.max(0, parsed),
-              });
-            }}
-            size="sm"
-            data-testid="hook-docker-timeout"
-          />
-        </Field>
+        <DockerStopTimeoutInput
+          value={dockerHook.stopTimeoutSeconds}
+          onChange={(stopTimeoutSeconds) => updateDocker({ stopTimeoutSeconds })}
+          testId="hook-docker-timeout"
+        />
       )}
 
       {(action === "ACTION_START" || action === "ACTION_UNPAUSE") && (
@@ -284,10 +368,82 @@ const DockerHookBuilder = ({
   );
 };
 
+const DockerLifecycleHookBuilder = ({
+  hook,
+  onChange,
+}: {
+  hook: HookFields;
+  onChange: (h: HookFields) => void;
+}) => {
+  const lifecycle = hook.actionDockerLifecycle ?? {};
+  const updateLifecycle = (patch: Partial<DockerLifecycleHookFields>) => {
+    onChange(
+      updateHookAction(hook, {
+        actionDockerLifecycle: { ...lifecycle, ...patch },
+      }),
+    );
+  };
+
+  const mode = lifecycle.mode || "MODE_STOP_AND_RESTART";
+  const showsTimeout =
+    mode === "MODE_STOP_AND_RESTART" || mode === "MODE_START_AND_STOP";
+
+  return (
+    <Stack gap={3} data-testid="hook-docker-lifecycle-fields">
+      <Field label={m.hooks_docker_lifecycle_mode_label()}>
+        <Box width="full" data-testid="hook-docker-lifecycle-mode">
+          <EnumSelector
+            options={getDockerLifecycleModeOptions()}
+            value={mode}
+            onChange={(val) => updateLifecycle({ mode: val as string })}
+            size="sm"
+          />
+        </Box>
+      </Field>
+
+      <DockerContainerListInput
+        containers={lifecycle.containers}
+        onChange={(containers) => updateLifecycle({ containers })}
+        testId="hook-docker-lifecycle-containers"
+      />
+
+      {showsTimeout && (
+        <DockerStopTimeoutInput
+          value={lifecycle.stopTimeoutSeconds}
+          onChange={(stopTimeoutSeconds) =>
+            updateLifecycle({ stopTimeoutSeconds })
+          }
+          testId="hook-docker-lifecycle-timeout"
+        />
+      )}
+
+      <Checkbox
+        checked={!!lifecycle.onlyRestoreAffected}
+        onCheckedChange={(details) =>
+          updateLifecycle({ onlyRestoreAffected: details.checked === true })
+        }
+        data-testid="hook-docker-lifecycle-only-restore"
+      >
+        <Stack gap={0} ml={1}>
+          <Text fontSize="sm">
+            {m.hooks_docker_lifecycle_only_restore_label()}
+          </Text>
+          <Text fontSize="xs" color="fg.muted">
+            {m.hooks_docker_lifecycle_only_restore_hint()}
+          </Text>
+        </Stack>
+      </Checkbox>
+
+      <ItemOnErrorSelector hook={hook} onChange={onChange} />
+    </Stack>
+  );
+};
+
 interface HooksFormListProps {
   value?: HookFields[];
   defaultValue?: HookFields[];
   onChange?: (value: HookFields[]) => void;
+  context?: HookEditorContext;
 }
 
 /**
@@ -297,15 +453,21 @@ export const HooksFormList = ({
   value,
   defaultValue = [],
   onChange,
+  context,
 }: HooksFormListProps) => {
+  const caps = useCapabilities();
   const [hooks, setHooks] = useControllableState({
     value,
     defaultValue,
     onChange,
   });
 
-  const addHook = (template: HookFields) => {
-    setHooks([...(hooks || []), template]);
+  const addHook = (template: HookFields, oneofKey: string) => {
+    const desc = getHookTypeDescriptor(caps, oneofKey);
+    const cloned = JSON.parse(JSON.stringify(template)) as HookFields;
+    cloned.triggers = defaultTriggersForDescriptor(desc, context);
+    delete cloned.conditions;
+    setHooks([...(hooks || []), cloned]);
   };
 
   const removeHook = (index: number) => {
@@ -320,13 +482,27 @@ export const HooksFormList = ({
     setHooks(newHooks);
   };
 
+  const moveHook = (index: number, delta: number) => {
+    const list = [...(hooks || [])];
+    const target = index + delta;
+    if (target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target], list[index]];
+    setHooks(list);
+  };
+
+  const addMenuTypes = getHookTypes().filter((t) => !t.hiddenFromAddMenu);
+
   return (
     <Stack gap={4} width="full">
       {(hooks || []).map((hook, index) => (
         <HookItem
           key={index}
           index={index}
+          total={(hooks || []).length}
           hook={hook}
+          context={context}
+          onMoveUp={() => moveHook(index, -1)}
+          onMoveDown={() => moveHook(index, 1)}
           onRemove={() => removeHook(index)}
           onChange={(updated) => updateHook(index, updated)}
         />
@@ -347,16 +523,16 @@ export const HooksFormList = ({
           </Button>
         </MenuTrigger>
         {/* @ts-ignore */}
-        <MenuContent zIndex={2000} minW="300px">
+        <MenuContent zIndex={2000} minW="320px">
           <SimpleGrid columns={2} gap={1.5} p={2}>
-            {hookTypes.map((type) => (
+            {addMenuTypes.map((type) => (
               // @ts-ignore
               <MenuItem
                 key={type.name}
                 value={type.oneofKey}
                 onClick={(e) => {
                   e.stopPropagation();
-                  addHook(JSON.parse(JSON.stringify(type.template))); // Deep clone
+                  addHook(type.template, type.oneofKey);
                 }}
                 cursor="pointer"
                 justifyContent="flex-start"
@@ -383,73 +559,367 @@ export const HooksFormList = ({
   );
 };
 
+const SingleScopeTriggerEditor = ({
+  scopes,
+  value,
+  hint,
+  onSelect,
+  testId,
+}: {
+  scopes: string[];
+  value: string;
+  hint: string;
+  onSelect: (scope: string) => void;
+  testId?: string;
+}) => (
+  <Stack gap={1.5} width="full" data-testid={testId}>
+    <Field label={m.hooks_field_scope()}>
+      <Box width="full" data-testid="hook-trigger-scope">
+        <EnumSelector
+          options={toScopeOptions(withCurrentScope(scopes, value))}
+          value={value}
+          onChange={(val) => onSelect(Array.isArray(val) ? val[0] : val)}
+          placeholder={m.hooks_trigger_scope_placeholder()}
+          size="sm"
+        />
+      </Box>
+    </Field>
+    <Text fontSize="xs" color="fg.muted">
+      {hint}
+    </Text>
+  </Stack>
+);
+
+const EdgeTriggerRows = ({
+  triggers,
+  allowedScopes,
+  allowedEdges,
+  defaultEdges,
+  onChange,
+}: {
+  triggers: ScopeTriggerFields[];
+  allowedScopes: string[];
+  allowedEdges: string[];
+  defaultEdges: string[];
+  onChange: (next: ScopeTriggerFields[]) => void;
+}) => {
+  const fallbackEdges =
+    defaultEdges.length > 0 ? defaultEdges : allowedEdges.slice(0, 1);
+  const rows =
+    triggers.length > 0
+      ? triggers
+      : [{ scope: allowedScopes[0] ?? "SCOPE_TASK", edges: fallbackEdges }];
+  const usedScopes = new Set(rows.map((r) => r.scope));
+  const unusedScopes = allowedScopes.filter((s) => !usedScopes.has(s));
+  const edgeOptions = toEdgeOptions(allowedEdges);
+
+  const updateRow = (idx: number, patch: Partial<ScopeTriggerFields>) => {
+    const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    onChange(next);
+  };
+
+  const removeRow = (idx: number) => {
+    onChange(rows.filter((_, i) => i !== idx));
+  };
+
+  const addRow = () => {
+    if (unusedScopes.length === 0) return;
+    onChange([...rows, { scope: unusedScopes[0], edges: [...fallbackEdges] }]);
+  };
+
+  return (
+    <Stack gap={2} width="full">
+      {rows.map((row, idx) => {
+        const scopeOpts = toScopeOptions(
+          withCurrentScope(
+            allowedScopes.filter((s) => s === row.scope || !usedScopes.has(s)),
+            row.scope,
+          ),
+        );
+        return (
+          <Flex
+            key={idx}
+            gap={2}
+            align="end"
+            width="full"
+            wrap={{ base: "wrap", sm: "nowrap" }}
+            data-testid="hook-trigger-row"
+          >
+            <Box flex="1" minW="150px" data-testid="hook-trigger-scope">
+              <Field label={idx === 0 ? m.hooks_field_scope() : undefined}>
+                <EnumSelector
+                  options={scopeOpts}
+                  value={row.scope}
+                  onChange={(val) =>
+                    updateRow(idx, {
+                      scope: Array.isArray(val) ? val[0] : val,
+                    })
+                  }
+                  placeholder={m.hooks_trigger_scope_placeholder()}
+                  size="sm"
+                />
+              </Field>
+            </Box>
+            <Box flex="2" minW="200px" data-testid="hook-trigger-edges">
+              <Field label={idx === 0 ? m.hooks_field_edges() : undefined}>
+                <EnumSelector
+                  multiSelect
+                  options={edgeOptions}
+                  value={row.edges ?? []}
+                  onChange={(val) =>
+                    updateRow(idx, {
+                      edges: Array.isArray(val) ? val : [val],
+                    })
+                  }
+                  placeholder={m.hooks_trigger_edges_placeholder()}
+                  size="sm"
+                />
+              </Field>
+            </Box>
+            {rows.length > 1 && (
+              <IconButton
+                size="sm"
+                variant="ghost"
+                colorPalette="red"
+                onClick={() => removeRow(idx)}
+                aria-label={m.hooks_trigger_remove()}
+                data-testid="hook-trigger-remove"
+              >
+                <FiTrash2 />
+              </IconButton>
+            )}
+          </Flex>
+        );
+      })}
+      {unusedScopes.length > 0 && (
+        <Button
+          size="xs"
+          variant="ghost"
+          alignSelf="flex-start"
+          onClick={addRow}
+          data-testid="hook-trigger-add"
+        >
+          <FiPlus /> {m.hooks_trigger_add()}
+        </Button>
+      )}
+    </Stack>
+  );
+};
+
+const isExplicitTriggerSet = (triggers: ScopeTriggerFields[]): boolean =>
+  triggers.length > 1 ||
+  triggers.some(
+    (t) => (t.edges?.length ?? 0) > 0 || t.scope === "SCOPE_TASK",
+  );
+
+const HookTriggersEditor = ({
+  hook,
+  actionKey,
+  context,
+  onChange,
+}: {
+  hook: HookFields;
+  actionKey: string;
+  context?: HookEditorContext;
+  onChange: (h: HookFields) => void;
+}) => {
+  const caps = useCapabilities();
+  const desc = getHookTypeDescriptor(caps, actionKey);
+  const triggers = effectiveTriggers(hook);
+
+  const [customEdgesMode, setCustomEdgesMode] = useState(() =>
+    isExplicitTriggerSet(triggers),
+  );
+  useEffect(() => {
+    setCustomEdgesMode(isExplicitTriggerSet(triggers));
+    // Reset only when switching to a different hook action type so clearing
+    // the last edge mid-edit does not unmount the custom-edges editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionKey]);
+
+  const allowedScopes = filterScopeNamesForContext(
+    desc?.allowedScopes ?? ALL_HOOK_SCOPES,
+    context,
+  );
+  const allowedEdges = toEdgeNames(
+    desc && desc.allowedEdges.length > 0 ? desc.allowedEdges : ALL_HOOK_EDGES,
+  );
+  const defaultEdges = toEdgeNames(
+    desc && desc.defaultEdges.length > 0 ? desc.defaultEdges : ALL_HOOK_EDGES,
+  );
+
+  if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET) {
+    const scope = triggers[0]?.scope || allowedScopes[0] || "SCOPE_FLOW";
+    return (
+      <SingleScopeTriggerEditor
+        scopes={allowedScopes}
+        value={scope}
+        hint={m.hooks_trigger_bracket_hint()}
+        onSelect={(nextScope) =>
+          onChange(withTriggers(hook, [{ scope: nextScope }]))
+        }
+        testId="hook-triggers-bracket"
+      />
+    );
+  }
+
+  if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE) {
+    const isCustomEdges = customEdgesMode || isExplicitTriggerSet(triggers);
+    const bracketScopes = allowedScopes.filter((s) => s !== "SCOPE_TASK");
+    const firstBracketScope =
+      bracketScopes.includes(triggers[0]?.scope ?? "")
+        ? triggers[0].scope
+        : (bracketScopes[0] ?? "SCOPE_FLOW");
+
+    return (
+      <Stack gap={2} width="full" data-testid="hook-triggers-flexible">
+        <Flex align="center" justify="space-between" gap={2} wrap="wrap">
+          <Text fontSize="sm" fontWeight="medium">
+            {m.hooks_field_triggers()}
+          </Text>
+          <Checkbox
+            checked={isCustomEdges}
+            onCheckedChange={(details) => {
+              if (details.checked === true) {
+                setCustomEdgesMode(true);
+                onChange(
+                  withTriggers(hook, [
+                    { scope: firstBracketScope, edges: [...defaultEdges] },
+                  ]),
+                );
+              } else {
+                setCustomEdgesMode(false);
+                onChange(withTriggers(hook, [{ scope: firstBracketScope }]));
+              }
+            }}
+            data-testid="hook-custom-edges"
+          >
+            <Text fontSize="xs">{m.hooks_trigger_custom_edges()}</Text>
+          </Checkbox>
+        </Flex>
+
+        {isCustomEdges ? (
+          <EdgeTriggerRows
+            triggers={triggers}
+            allowedScopes={allowedScopes}
+            allowedEdges={allowedEdges}
+            defaultEdges={defaultEdges}
+            onChange={(next) => onChange(withTriggers(hook, next))}
+          />
+        ) : (
+          <SingleScopeTriggerEditor
+            scopes={bracketScopes}
+            value={triggers[0]?.scope || firstBracketScope}
+            hint={m.hooks_trigger_flexible_default_hint()}
+            onSelect={(nextScope) =>
+              onChange(withTriggers(hook, [{ scope: nextScope }]))
+            }
+          />
+        )}
+      </Stack>
+    );
+  }
+
+  return (
+    <Stack gap={1.5} width="full" data-testid="hook-triggers-edges">
+      <Text fontSize="sm" fontWeight="medium">
+        {m.hooks_field_triggers()}
+      </Text>
+      <EdgeTriggerRows
+        triggers={triggers}
+        allowedScopes={allowedScopes}
+        allowedEdges={allowedEdges}
+        defaultEdges={defaultEdges}
+        onChange={(next) => onChange(withTriggers(hook, next))}
+      />
+    </Stack>
+  );
+};
+
 const HookItem = ({
   index,
+  total,
   hook,
+  context,
+  onMoveUp,
+  onMoveDown,
   onRemove,
   onChange,
 }: {
   index: number;
+  total: number;
   hook: HookFields;
+  context?: HookEditorContext;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
   onRemove: () => void;
   onChange: (h: HookFields) => void;
 }) => {
-  const typeName = findHookTypeName(hook);
-
-  // @ts-ignore
-  const handleConditionChange = (value: string | string[]) => {
-    onChange({
-      ...hook,
-      conditions: Array.isArray(value) ? value : [value],
-    });
-  };
+  const hookType = findHookType(hook);
+  const actionKey = (hookType?.oneofKey as string) ?? "";
+  const typeName = hookType?.name ?? "Unknown";
 
   return (
     <Card.Root size="sm" variant="outline" width="full">
       <Card.Header pb={2}>
-        <Flex align="center" justify="space-between">
+        <Flex align="center" justify="space-between" gap={2}>
           <Text fontWeight="bold">
             {m.hooks_form_list_hook()} {index + 1}: {typeName}
           </Text>
-          <IconButton
-            size="xs"
-            variant="ghost"
-            colorPalette="red"
-            onClick={onRemove}
-            aria-label={m.hooks_form_list_remove_hook()}
-            data-testid="hook-remove"
-          >
-            <FiTrash2 />
-          </IconButton>
+          <HStack gap={0.5}>
+            <IconButton
+              size="xs"
+              variant="ghost"
+              disabled={index === 0}
+              onClick={onMoveUp}
+              aria-label={m.hooks_move_up()}
+              data-testid="hook-move-up"
+            >
+              <FiChevronUp />
+            </IconButton>
+            <IconButton
+              size="xs"
+              variant="ghost"
+              disabled={index === total - 1}
+              onClick={onMoveDown}
+              aria-label={m.hooks_move_down()}
+              data-testid="hook-move-down"
+            >
+              <FiChevronDown />
+            </IconButton>
+            <IconButton
+              size="xs"
+              variant="ghost"
+              colorPalette="red"
+              onClick={onRemove}
+              aria-label={m.hooks_form_list_remove_hook()}
+              data-testid="hook-remove"
+            >
+              <FiTrash2 />
+            </IconButton>
+          </HStack>
         </Flex>
       </Card.Header>
       <Card.Body gap={3}>
-        <Field label={m.hooks_field_conditions()}>
-          <HookConditionsTooltip>
-            <Box width="full" data-testid="hook-conditions">
-              <EnumSelector
-                multiSelect
-                options={conditionOptions}
-                value={hook.conditions}
-                onChange={handleConditionChange}
-                placeholder={m.repo_hooks_command_runs_when()}
-                size="sm"
-              />
-            </Box>
-          </HookConditionsTooltip>
-        </Field>
+        <HookTriggersEditor
+          hook={hook}
+          actionKey={actionKey}
+          context={context}
+          onChange={onChange}
+        />
 
-        <HookBuilder hook={hook} onChange={onChange} />
+        <HookBuilder hookType={hookType} hook={hook} onChange={onChange} />
       </Card.Body>
     </Card.Root>
   );
 };
 
-const hookTypes: {
+interface HookTypeDef {
   name: string;
   icon: React.ReactNode;
   template: HookFields;
-  oneofKey: string;
+  oneofKey: keyof HookFields;
+  hiddenFromAddMenu?: boolean;
   component: ({
     hook,
     onChange,
@@ -457,7 +927,9 @@ const hookTypes: {
     hook: HookFields;
     onChange: (h: HookFields) => void;
   }) => React.ReactNode;
-}[] = [
+}
+
+const getHookTypes = (): HookTypeDef[] => [
   {
     name: m.repo_hooks_command_label(),
     icon: <FiTerminal size={14} />,
@@ -465,15 +937,15 @@ const hookTypes: {
       actionCommand: {
         command: "echo {{ .ShellEscape .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionCommand",
     component: ({ hook, onChange }) => {
       const updateCommand = (val: string) => {
-        onChange({
-          ...hook,
-          actionCommand: { ...hook.actionCommand, command: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionCommand: { ...hook.actionCommand, command: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
@@ -492,27 +964,76 @@ const hookTypes: {
     },
   },
   {
+    name: m.hooks_scoped_command_label(),
+    icon: <FiLayers size={14} />,
+    template: {
+      actionScopedCommand: {
+        enterCommand: "",
+        exitCommand: "",
+      },
+    },
+    oneofKey: "actionScopedCommand",
+    component: ({ hook, onChange }) => {
+      const sc = hook.actionScopedCommand ?? {};
+      const updateScoped = (patch: Partial<ScopedCommandHookFields>) => {
+        onChange(
+          updateHookAction(hook, {
+            actionScopedCommand: { ...sc, ...patch },
+          }),
+        );
+      };
+      return (
+        <Stack gap={3} data-testid="hook-scoped-command-fields">
+          <Text fontSize="xs" color="fg.muted">
+            {m.hooks_scoped_command_tmpdir_hint()}
+          </Text>
+          <Field label={m.hooks_scoped_command_enter_label()}>
+            <Textarea
+              fontFamily="monospace"
+              value={sc.enterCommand || ""}
+              onChange={(e) => updateScoped({ enterCommand: e.target.value })}
+              size="sm"
+              data-testid="hook-scoped-enter-command"
+            />
+          </Field>
+          <Field label={m.hooks_scoped_command_exit_label()}>
+            <Textarea
+              fontFamily="monospace"
+              value={sc.exitCommand || ""}
+              onChange={(e) => updateScoped({ exitCommand: e.target.value })}
+              size="sm"
+              data-testid="hook-scoped-exit-command"
+            />
+          </Field>
+          <ItemOnErrorSelector hook={hook} onChange={onChange} />
+        </Stack>
+      );
+    },
+  },
+  {
     name: "Shoutrrr",
     icon: <FiRadio size={14} />,
     template: {
       actionShoutrrr: {
         template: "{{ .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionShoutrrr",
     component: ({ hook, onChange }) => {
       const updateShoutrrr = (field: string, val: string) => {
-        onChange({
-          ...hook,
-          actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionShoutrrr: { ...hook.actionShoutrrr, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_service_url()}>
             <Input
-              placeholder={m.hooks_form_list_service_url({ service: "Shoutrrr" })}
+              placeholder={m.hooks_form_list_service_url({
+                service: "Shoutrrr",
+              })}
               value={hook.actionShoutrrr?.shoutrrrUrl || ""}
               onChange={(e) => updateShoutrrr("shoutrrrUrl", e.target.value)}
               size="sm"
@@ -539,21 +1060,23 @@ const hookTypes: {
         webhookUrl: "",
         template: "{{ .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionDiscord",
     component: ({ hook, onChange }) => {
       const updateDiscord = (field: string, val: string) => {
-        onChange({
-          ...hook,
-          actionDiscord: { ...hook.actionDiscord, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionDiscord: { ...hook.actionDiscord, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_webhook_url()}>
             <Input
-              placeholder={m.hooks_form_list_webhook_url({ service: "Discord" })}
+              placeholder={m.hooks_form_list_webhook_url({
+                service: "Discord",
+              })}
               value={hook.actionDiscord?.webhookUrl || ""}
               onChange={(e) => updateDiscord("webhookUrl", e.target.value)}
               size="sm"
@@ -580,25 +1103,26 @@ const hookTypes: {
         baseUrl: "",
         token: "",
         template: "{{ .Summary }}",
-        titleTemplate:
-          "Backrest {{ .EventName .Event }} in plan {{ .Plan.Id }}",
+        titleTemplate: "Backrest {{ .EventLabel }} in plan {{ .Plan.Id }}",
         priority: 4,
       },
-      conditions: [],
     },
     oneofKey: "actionGotify",
     component: ({ hook, onChange }) => {
       const updateGotify = (field: string, val: any) => {
-        onChange({
-          ...hook,
-          actionGotify: { ...hook.actionGotify, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionGotify: { ...hook.actionGotify, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
           <Field label={m.hooks_field_base_url()}>
             <Input
-              placeholder={m.hooks_form_list_service_base_url({ service: "Gotify" })}
+              placeholder={m.hooks_form_list_service_base_url({
+                service: "Gotify",
+              })}
               value={hook.actionGotify?.baseUrl || ""}
               onChange={(e) => updateGotify("baseUrl", e.target.value)}
               size="sm"
@@ -606,7 +1130,9 @@ const hookTypes: {
           </Field>
           <Field label={m.hooks_field_token()}>
             <Input
-              placeholder={m.hooks_form_list_service_token({ service: "Gotify" })}
+              placeholder={m.hooks_form_list_service_token({
+                service: "Gotify",
+              })}
               value={hook.actionGotify?.token || ""}
               onChange={(e) => updateGotify("token", e.target.value)}
               size="sm"
@@ -632,11 +1158,25 @@ const hookTypes: {
           <Field label={m.hooks_field_priority()}>
             <EnumSelector
               options={[
-                { label: "0 - " + m.hooks_form_list_no_notification(), value: "0" },
-                { label: "1 - " + m.hooks_form_list_icon_in_notification_bar(), value: "1" },
-                { label: "4 - " + m.hooks_form_list_icon_in_notification_bar_sound(), value: "4" },
                 {
-                  label: "8 - " + m.hooks_form_list_icon_in_notification_bar_sound_vibration(),
+                  label: "0 - " + m.hooks_form_list_no_notification(),
+                  value: "0",
+                },
+                {
+                  label:
+                    "1 - " + m.hooks_form_list_icon_in_notification_bar(),
+                  value: "1",
+                },
+                {
+                  label:
+                    "4 - " +
+                    m.hooks_form_list_icon_in_notification_bar_sound(),
+                  value: "4",
+                },
+                {
+                  label:
+                    "8 - " +
+                    m.hooks_form_list_icon_in_notification_bar_sound_vibration(),
                   value: "8",
                 },
               ]}
@@ -660,15 +1200,15 @@ const hookTypes: {
         webhookUrl: "",
         template: "{{ .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionSlack",
     component: ({ hook, onChange }) => {
       const updateSlack = (field: string, val: string) => {
-        onChange({
-          ...hook,
-          actionSlack: { ...hook.actionSlack, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionSlack: { ...hook.actionSlack, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
@@ -701,15 +1241,15 @@ const hookTypes: {
         webhookUrl: "",
         template: "{{ .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionHealthchecks",
     component: ({ hook, onChange }) => {
       const updateHealthchecks = (field: string, val: string) => {
-        onChange({
-          ...hook,
-          actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionHealthchecks: { ...hook.actionHealthchecks, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
@@ -743,15 +1283,15 @@ const hookTypes: {
         chatId: "",
         template: "{{ .Summary }}",
       },
-      conditions: [],
     },
     oneofKey: "actionTelegram",
     component: ({ hook, onChange }) => {
       const updateTelegram = (field: string, val: string) => {
-        onChange({
-          ...hook,
-          actionTelegram: { ...hook.actionTelegram, [field]: val },
-        });
+        onChange(
+          updateHookAction(hook, {
+            actionTelegram: { ...hook.actionTelegram, [field]: val },
+          }),
+        );
       };
       return (
         <Stack gap={3}>
@@ -785,15 +1325,32 @@ const hookTypes: {
     },
   },
   {
+    name: m.hooks_docker_lifecycle_label(),
+    icon: <FiBox size={14} />,
+    template: {
+      actionDockerLifecycle: {
+        mode: "MODE_STOP_AND_RESTART",
+        containers: [],
+        stopTimeoutSeconds: 10,
+        onlyRestoreAffected: true,
+      },
+      onError: "ON_ERROR_FATAL",
+    },
+    oneofKey: "actionDockerLifecycle",
+    component: ({ hook, onChange }) => (
+      <DockerLifecycleHookBuilder hook={hook} onChange={onChange} />
+    ),
+  },
+  {
     name: m.hooks_docker_label(),
     icon: <FiBox size={14} />,
+    hiddenFromAddMenu: true,
     template: {
       actionDocker: {
         action: "ACTION_STOP",
         containers: [],
         stopTimeoutSeconds: 10,
       },
-      conditions: [],
     },
     oneofKey: "actionDocker",
     component: ({ hook, onChange }) => (
@@ -802,36 +1359,24 @@ const hookTypes: {
   },
 ];
 
-const findHookTypeName = (field: HookFields): string => {
-  if (!field) {
-    return "Unknown";
-  }
-  for (const hookType of hookTypes) {
-    if (hookType.oneofKey in field) {
-      return hookType.name;
-    }
-  }
-  return "Unknown";
+const findHookType = (field: HookFields): HookTypeDef | undefined => {
+  if (!field) return undefined;
+  return getHookTypes().find((hookType) => field[hookType.oneofKey] != null);
 };
 
 const HookBuilder = ({
+  hookType,
   hook,
   onChange,
 }: {
+  hookType: HookTypeDef | undefined;
   hook: HookFields;
   onChange: (h: HookFields) => void;
 }) => {
-  if (!hook) {
+  if (!hook || !hookType) {
     return <Text>{m.hooks_form_list_unknown_hook_type()}</Text>;
   }
-
-  for (const hookType of hookTypes) {
-    if (hookType.oneofKey in hook) {
-      return hookType.component({ hook, onChange });
-    }
-  }
-
-  return <Text>{m.hooks_form_list_unknown_hook_type()}</Text>;
+  return hookType.component({ hook, onChange });
 };
 
 const ItemOnErrorSelector = ({
@@ -846,9 +1391,11 @@ const ItemOnErrorSelector = ({
       <Box flex={1}>
         <Field label={m.hooks_field_on_error()}>
           <EnumSelector
-            options={onErrorOptions}
+            options={getOnErrorOptions()}
             value={hook.onError || ""}
-            onChange={(val) => onChange({ ...hook, onError: val as string })}
+            onChange={(val) =>
+              onChange(updateHookAction(hook, { onError: val as string }))
+            }
             placeholder={m.repo_hooks_command_error_tooltip()}
             size="sm"
           />
@@ -876,31 +1423,5 @@ const ItemOnErrorSelector = ({
         </IconButton>
       </Tooltip>
     </Flex>
-  );
-};
-
-const HookConditionsTooltip = ({ children }: { children: React.ReactNode }) => {
-  return (
-    <Tooltip
-      content={
-        <Box>
-          <Text fontWeight="bold">
-            {m.repo_hooks_command_runs_info_available()}
-          </Text>
-          <Stack gap={0} fontSize="xs">
-            <Text>• {m.repo_hooks_command_runs_info_any_error()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_start()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_end()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_success()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_error()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_warning()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_prune_start()}</Text>
-            <Text>• {m.repo_hooks_command_runs_info_docs()}</Text>
-          </Stack>
-        </Box>
-      }
-    >
-      {children}
-    </Tooltip>
   );
 };

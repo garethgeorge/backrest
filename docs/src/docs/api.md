@@ -17,11 +17,11 @@ The backup API can be used to trigger execution of a plan e.g.
 ```
 curl -X POST 'localhost:9898/v1.Backrest/Backup' --data '{"value": "YOUR_PLAN_ID"}' -H 'Content-Type: application/json' -u USERNAME:PASSWORD
 ```
-The request will block until the operation has completed. A 200 response means the backup completed successfully, if the request times out the operation will continue in the background.
+The request will block until the entire backup flow (backup, snapshot indexing, and any follow-up forget operation) has completed. A 200 response means the flow completed successfully; if the request times out the operation will continue in the background.
 
 The backup API can also be used to trigger backup plans sequentially. This hook will start the next backup plan immediately after this plan finishes (or fails):
 
-**Event:** `CONDITION_SNAPSHOT_END`
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT`
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```
@@ -29,6 +29,10 @@ curl -X POST 'localhost:9898/v1.Backrest/Backup' --data '{"value": "ID_OF_NEXT_P
 ```
 
 `-m 1 || exit 0` tells curl to _not_ wait for a 200 response, instead quickly exit with status 0, which allows the next plan to start running immediately.
+
+### UI Capabilities
+
+The internal `BackrestUI.GetCapabilities` endpoint also returns `hookTypes` (`HookTypeDescriptor` entries advertising each hook action's `triggerMode`, `allowedScopes`, default repo/plan scopes, `allowedEdges`, and `defaultEdges`).
 
 ### Operations API 
 
