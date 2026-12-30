@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"os"
 
 	"github.com/ncruces/zenity"
 )
@@ -13,9 +15,10 @@ var windowsTray = flag.Bool("windows-tray", true, "run the windows tray applicat
 func main() {
 	flag.Parse()
 	if *windowsTray {
-		startTray()
-	} else {
-		runApp()
+		os.Exit(startTray())
+	}
+	if err := runApp(context.Background()); err != nil {
+		os.Exit(1)
 	}
 }
 

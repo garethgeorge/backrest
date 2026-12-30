@@ -1,17 +1,17 @@
-import { Box, Stack, Input, Text } from "@chakra-ui/react";
+import { Box, Stack, Text } from "@chakra-ui/react";
 import { Radio, RadioGroup } from "../ui/radio";
 import { NumberInputField } from "./NumberInput";
 import { SegmentedControl } from "./SegmentedControl";
+import { CronPicker } from "./CronPicker";
 import { Field } from "../ui/field";
 import React, { useEffect } from "react";
 import {
   Schedule_Clock,
   Schedule_ClockSchema,
 } from "../../../gen/ts/v1/config_pb";
-import cronstrue from "cronstrue";
 import * as m from "../../paraglide/messages";
 
-interface ScheduleDefaults {
+export interface ScheduleDefaults {
   maxFrequencyDays: number;
   maxFrequencyHours: number;
   cron: string;
@@ -21,8 +21,8 @@ interface ScheduleDefaults {
 export const ScheduleDefaultsInfrequent: ScheduleDefaults = {
   maxFrequencyDays: 30,
   maxFrequencyHours: 30 * 24,
-  // midnight on the first day of the month
-  cron: "0 0 1 * *",
+  // 05:00 on the first day of the month
+  cron: "0 5 1 * *",
   clock: Schedule_Clock.LAST_RUN_TIME,
 };
 
@@ -30,9 +30,18 @@ export const ScheduleDefaultsDaily: ScheduleDefaults = {
   maxFrequencyDays: 1,
   maxFrequencyHours: 24,
   // every 4 hours
-  cron: "0 0/4 * * *",
+  cron: "0 */4 * * *",
   clock: Schedule_Clock.LOCAL,
 };
+
+export const isScheduleEnabled = (sched: any): boolean =>
+  Boolean(
+    sched &&
+      !sched.disabled &&
+      (sched.cron != null ||
+        sched.maxFrequencyHours > 0 ||
+        sched.maxFrequencyDays > 0),
+  );
 
 type SchedulingMode =
   "" | "disabled" | "maxFrequencyDays" | "maxFrequencyHours" | "cron";
@@ -64,9 +73,9 @@ export const ScheduleFormItem = ({
   const determineMode = (): SchedulingMode => {
     if (!schedule) return "";
     if (schedule.disabled) return "disabled";
-    if (schedule.maxFrequencyDays) return "maxFrequencyDays";
-    if (schedule.maxFrequencyHours) return "maxFrequencyHours";
-    if (schedule.cron) return "cron";
+    if (schedule.maxFrequencyDays != null) return "maxFrequencyDays";
+    if (schedule.maxFrequencyHours != null) return "maxFrequencyHours";
+    if (schedule.cron != null) return "cron";
     return ""; // Default or nothing
   };
 
@@ -107,10 +116,7 @@ export const ScheduleFormItem = ({
             value={mode}
             onChange={handleModeChange}
             options={[
-              {
-                value: "disabled",
-                label: m.add_plan_modal_schedule_disabled_label(),
-              },
+              { value: "cron", label: m.add_plan_modal_schedule_cron() },
               {
                 value: "maxFrequencyHours",
                 label: m.add_plan_modal_schedule_interval_hours(),
@@ -119,35 +125,21 @@ export const ScheduleFormItem = ({
                 value: "maxFrequencyDays",
                 label: m.add_plan_modal_schedule_interval_days(),
               },
-              { value: "cron", label: m.add_plan_modal_schedule_cron() },
+              {
+                value: "disabled",
+                label: m.add_plan_modal_schedule_disabled_label(),
+              },
             ]}
           />
         </Field>
 
         {/* Mode Specific Input */}
         {mode === "cron" && (
-          <Field
-            label={m.add_plan_modal_schedule_cron_expression()}
-            helperText={(() => {
-              try {
-                return schedule.cron
-                  ? cronstrue.toString(schedule.cron)
-                  : m.schedule_form_item_standard_cron_syntax_eg({
-                      cron: "0 0 * * *",
-                    });
-              } catch (e) {
-                return m.add_plan_modal_schedule_invalid_cron();
-              }
-            })()}
-          >
-            <Input
-              size="sm"
-              maxW="sm"
-              value={schedule.cron || ""}
-              onChange={(e) =>
-                onChange({ ...schedule, cron: e.target.value })
-              }
-              fontFamily="mono"
+          <Field label={m.add_plan_modal_schedule_cron_expression()}>
+            <CronPicker
+              value={schedule.cron ?? ""}
+              onChange={(cron) => onChange({ ...schedule, cron })}
+              clock={clockEnumValueToString(schedule.clock)}
             />
           </Field>
         )}
@@ -155,10 +147,12 @@ export const ScheduleFormItem = ({
         {mode === "maxFrequencyDays" && (
           <NumberInputField
             label={m.add_plan_modal_schedule_interval_in_days()}
-            value={schedule.maxFrequencyDays || 0}
-            onValueChange={(e: any) =>
-              onChange({ ...schedule, maxFrequencyDays: e.valueAsNumber })
-            }
+            value={schedule.maxFrequencyDays ?? 0}
+            onValueChange={(e: any) => {
+              if (!Number.isNaN(e.valueAsNumber)) {
+                onChange({ ...schedule, maxFrequencyDays: e.valueAsNumber });
+              }
+            }}
             min={1}
             maxW="sm"
           />
@@ -167,10 +161,12 @@ export const ScheduleFormItem = ({
         {mode === "maxFrequencyHours" && (
           <NumberInputField
             label={m.add_plan_modal_schedule_interval_in_hours()}
-            value={schedule.maxFrequencyHours || 0}
-            onValueChange={(e: any) =>
-              onChange({ ...schedule, maxFrequencyHours: e.valueAsNumber })
-            }
+            value={schedule.maxFrequencyHours ?? 0}
+            onValueChange={(e: any) => {
+              if (!Number.isNaN(e.valueAsNumber)) {
+                onChange({ ...schedule, maxFrequencyHours: e.valueAsNumber });
+              }
+            }}
             min={1}
             maxW="sm"
           />

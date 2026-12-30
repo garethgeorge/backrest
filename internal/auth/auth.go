@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -28,6 +29,7 @@ func NewAuthenticator(key []byte, config config.ConfigStore) *Authenticator {
 var ErrUserNotFound = errors.New("user not found")
 var ErrInvalidPassword = errors.New("invalid password")
 var ErrInvalidKey = errors.New("invalid key")
+var ErrEmptyPassword = errors.New("password cannot be empty")
 
 func (a *Authenticator) Login(username, password string) (*v1.User, error) {
 	cfg, err := a.config.Get()
@@ -70,7 +72,7 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 
 	t, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
 		return a.key, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 
 	if err != nil {
 		return nil, fmt.Errorf("parse token: %w", err)
@@ -95,7 +97,7 @@ func (a *Authenticator) VerifyJWT(token string) (*v1.User, error) {
 
 func (a *Authenticator) CreateJWT(user *v1.User) (string, error) {
 	claims := &jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(env.AuthSessionDuration())),
 		Subject:   user.Name,
 	}
 
@@ -132,6 +134,9 @@ func checkPassword(user *v1.User, password string) error {
 }
 
 func CreatePassword(password string) (string, error) {
+	if password == "" {
+		return "", ErrEmptyPassword
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return "", fmt.Errorf("generate password: %w", err)

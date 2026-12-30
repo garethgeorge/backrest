@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -316,7 +317,7 @@ func TestGetSummaryDashboard(t *testing.T) {
 		t.Fatalf("Couldn't find backup operation in oplog")
 	}
 
-	resp, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -404,7 +405,7 @@ func TestGetSummaryDashboardHistory(t *testing.T) {
 	addBackup(5, v1.OperationStatus_STATUS_ERROR, nil)
 	addBackup(40, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 7, TotalBytesProcessed: 70})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -533,7 +534,7 @@ func TestGetSummaryDashboardHistoryNoCutoff(t *testing.T) {
 	addBackup(0)
 	addBackup(3)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1661,12 +1662,13 @@ func TestMultihostIndexSnapshots(t *testing.T) {
 }
 
 type systemUnderTest struct {
-	handler  *BackrestHandler
-	oplog    *oplog.OpLog
-	opstore  *sqlitestore.SqliteStore
-	orch     *orchestrator.Orchestrator
-	logStore *logstore.LogStore
-	config   *v1.Config
+	handler   *BackrestHandler
+	uiHandler *BackrestUIHandler
+	oplog     *oplog.OpLog
+	opstore   *sqlitestore.SqliteStore
+	orch      *orchestrator.Orchestrator
+	logStore  *logstore.LogStore
+	config    *v1.Config
 }
 
 func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...HandlerOption) systemUnderTest {
@@ -1703,25 +1705,30 @@ func createSystemUnderTest(t *testing.T, config *config.ConfigManager, opts ...H
 	}
 
 	for _, repo := range cfg.Repos {
+		if repo.GetGuid() == "" {
+			continue
+		}
 		rorch, err := orch.GetRepoOrchestrator(repo.Id)
 		if err != nil {
 			t.Fatalf("Failed to get repo %s: %v", repo.Id, err)
 		}
 
-		if err := rorch.Init(context.Background()); err != nil {
+		if err := rorch.Init(context.Background(), nil); err != nil {
 			t.Fatalf("Failed to init repo %s: %v", repo.Id, err)
 		}
 	}
 
 	h := NewBackrestHandler(config, peerStateManager, orch, oplog, logStore, opts...)
+	uiH := NewBackrestUIHandler(config, orch, oplog, h.dockerProvider)
 
 	return systemUnderTest{
-		handler:  h,
-		oplog:    oplog,
-		opstore:  opstore,
-		orch:     orch,
-		logStore: logStore,
-		config:   cfg,
+		handler:   h,
+		uiHandler: uiH,
+		oplog:     oplog,
+		opstore:   opstore,
+		orch:      orch,
+		logStore:  logStore,
+		config:    cfg,
 	}
 }
 
@@ -1898,7 +1905,7 @@ func TestGetSummaryDashboardOverdue(t *testing.T) {
 	addBackup(25)
 	addBackup(18)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -1986,7 +1993,7 @@ func TestGetSummaryDashboardDispatch(t *testing.T) {
 	addBackup("plan-a", 1, v1.OperationStatus_STATUS_SUCCESS, 30)
 	addBackup("plan-b", 0, v1.OperationStatus_STATUS_SUCCESS, 7)
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -3160,7 +3167,7 @@ func TestGetSummaryDashboardOldBackups(t *testing.T) {
 	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 10, v1.OperationStatus_STATUS_ERROR, nil)
 	addBackup("old-then-failed", "repo-mixed", mixedRepoGUID, 45, v1.OperationStatus_STATUS_SUCCESS, &v1.BackupProgressSummary{DataAdded: 50, TotalBytesProcessed: 2500})
 
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -3371,7 +3378,7 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 
 	// Run CollectGarbageTask.
 	gcTask := tasks.NewCollectGarbageTask(sut.logStore)
-	st, err := sut.orch.CreateUnscheduledTask(gcTask, tasks.TaskPriorityDefault, now)
+	st, err := sut.orch.CreateUnscheduledTask(gcTask, now)
 	if err != nil {
 		t.Fatalf("CreateUnscheduledTask(gc): %v", err)
 	}
@@ -3399,7 +3406,7 @@ func TestGetSummaryDashboardAfterForgottenSnapshotGC(t *testing.T) {
 	}
 
 	// Call GetSummaryDashboard and verify plan & repo summaries.
-	resp, err := sut.handler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
+	resp, err := sut.uiHandler.GetSummaryDashboard(context.Background(), connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard() error = %v", err)
 	}
@@ -4427,7 +4434,7 @@ func TestListDockerContainersHandler(t *testing.T) {
 	}))
 
 	// Without a DockerProvider set, returns available=false cleanly.
-	resp, err := sut.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
+	resp, err := sut.uiHandler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{}))
 	if err != nil {
 		t.Fatalf("ListDockerContainers() without provider error = %v", err)
 	}
@@ -4449,7 +4456,7 @@ func TestListDockerContainersHandler(t *testing.T) {
 		Instance: "test",
 	}), WithDockerProvider(provider))
 
-	resp2, err := sutWithProvider.handler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
+	resp2, err := sutWithProvider.uiHandler.ListDockerContainers(ctx, connect.NewRequest(&v1.ListDockerContainersRequest{ForceRefresh: true}))
 	if err != nil {
 		t.Fatalf("ListDockerContainers() with provider error = %v", err)
 	}
@@ -4468,7 +4475,7 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 			Modno:    1,
 			Instance: "mutable",
 		}))
-		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		caps, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities: %v", err)
 		}
@@ -4534,7 +4541,7 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 			<-orchDone
 		})
 
-		caps, err := sut.handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		caps, err := sut.uiHandler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
 		if err != nil {
 			t.Fatalf("GetCapabilities: %v", err)
 		}
@@ -4563,6 +4570,16 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		}
 		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+
+		// Wait for async InitializeTask to initialize r1 and activate p1.
+		if err := testutil.Retry(t, orchCtx, func() error {
+			if _, err := sut.orch.GetRepo("r1"); err != nil {
+				return fmt.Errorf("waiting for r1 initialization: %w", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("r1 did not finish initializing: %v", err)
 		}
 
 		// Operational RPCs (e.g. Backup, DoRepoTask, PausePlan) still work in external config mode.
@@ -4662,7 +4679,7 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	}
 
 	// Capture unpaused next backup timestamp, pause for 2 hours, verify RuntimeState + delayed next run.
-	beforeSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	beforeSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard before pause: %v", err)
 	}
@@ -4694,7 +4711,7 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 		t.Fatalf("expected GetRuntimeState PausedPlansUntilMs[p1]=%d, got %d", pausedUntilMs, rtResp.Msg.PausedPlansUntilMs["p1"])
 	}
 
-	pausedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	pausedSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard while paused: %v", err)
 	}
@@ -4710,12 +4727,268 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("PausePlan(resume): %v", err)
 	}
-	resumedSummary, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
+	resumedSummary, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{}))
 	if err != nil {
 		t.Fatalf("GetSummaryDashboard after resume: %v", err)
 	}
 	rs := resumedSummary.Msg.PlanSummaries[0]
 	if rs.NextBackupTimeMs >= pausedUntilMs {
 		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
+	}
+}
+
+func TestDoRepoTask_UnlockQueuesOperationAndRecordsOutput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
+	defer cancel()
+
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "unlock-api-test",
+	}))
+
+	orchDone := make(chan struct{})
+	go func() {
+		defer close(orchDone)
+		sut.orch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-orchDone
+	})
+
+	if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:    "r1",
+			Uri:   repoDir,
+			Flags: flags,
+		},
+	})); err != nil {
+		t.Fatalf("AddRepo() error = %v", err)
+	}
+
+	resp, err := sut.handler.DoRepoTask(ctx, connect.NewRequest(&v1.DoRepoTaskRequest{
+		RepoId: "r1",
+		Task:   v1.DoRepoTaskRequest_TASK_UNLOCK,
+	}))
+	if err != nil {
+		t.Fatalf("DoRepoTask(TASK_UNLOCK) error = %v", err)
+	}
+	if resp.Msg.OperationId == 0 {
+		t.Fatal("expected non-zero OperationId for queued TASK_UNLOCK")
+	}
+
+	if err := testutil.Retry(t, ctx, func() error {
+		op, err := sut.oplog.Get(resp.Msg.OperationId)
+		if err != nil {
+			return err
+		}
+		if op.GetOperationUnlock() == nil {
+			return fmt.Errorf("expected OperationUnlock, got %T", op.Op)
+		}
+		if op.Status != v1.OperationStatus_STATUS_SUCCESS {
+			return fmt.Errorf("unlock op status = %v, want STATUS_SUCCESS (msg=%q)", op.Status, op.DisplayMessage)
+		}
+		if op.GetOperationUnlock().GetOutputLogref() != "" {
+			return fmt.Errorf("expected empty OutputLogref when unlock emits no output, got %q", op.GetOperationUnlock().GetOutputLogref())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("waiting for unlock op completion: %v", err)
+	}
+}
+
+func TestAddRepo_RecordsOperationInitializeOnlyWhenCreating(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	repoDir := filepath.Join(t.TempDir(), "new-repo")
+	flags := []string{"--no-cache", "--insecure-no-password"}
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  4,
+		Instance: "init-api-test",
+	}))
+
+	// Seed an earlier failed OperationInitialize with empty RepoGuid; AddRepo's
+	// RefreshConfig() should automatically backfill it via the orchestrator.
+	priorFailedInit := &v1.Operation{
+		InstanceId:      "init-api-test",
+		RepoId:          "r1",
+		RepoGuid:        "",
+		PlanId:          tasks.PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		UnixTimeStartMs: time.Now().Add(-time.Minute).UnixMilli(),
+		UnixTimeEndMs:   time.Now().Add(-time.Minute).UnixMilli(),
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	if err := sut.oplog.Add(priorFailedInit); err != nil {
+		t.Fatalf("oplog.Add(priorFailedInit) error = %v", err)
+	}
+
+	added, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: &v1.Repo{
+			Id:    "r1",
+			Uri:   repoDir,
+			Flags: flags,
+		},
+	}))
+	if err != nil {
+		t.Fatalf("AddRepo(create) error = %v", err)
+	}
+	repoGUID := added.Msg.Repos[0].Guid
+
+	backfilled, err := sut.oplog.Get(priorFailedInit.Id)
+	if err != nil {
+		t.Fatalf("oplog.Get(priorFailedInit) error = %v", err)
+	}
+	if backfilled.RepoGuid != repoGUID {
+		t.Fatalf("expected prior failed init op RepoGuid backfilled to %q, got %q", repoGUID, backfilled.RepoGuid)
+	}
+
+	countInitOps := func() []*v1.Operation {
+		var found []*v1.Operation
+		for _, op := range getOperations(t, sut.oplog) {
+			if op.GetOperationInitialize() != nil {
+				found = append(found, op)
+			}
+		}
+		return found
+	}
+
+	var succeeded []*v1.Operation
+	for _, op := range countInitOps() {
+		if op.Id != priorFailedInit.Id {
+			succeeded = append(succeeded, op)
+		}
+	}
+	if len(succeeded) != 1 {
+		t.Fatalf("expected 1 new OperationInitialize after creating repo, got %d", len(succeeded))
+	}
+	if succeeded[0].Status != v1.OperationStatus_STATUS_SUCCESS {
+		t.Fatalf("expected STATUS_SUCCESS, got %v", succeeded[0].Status)
+	}
+	if succeeded[0].RepoGuid != repoGUID {
+		t.Fatalf("expected RepoGuid %q, got %q", repoGUID, succeeded[0].RepoGuid)
+	}
+	if succeeded[0].DisplayMessage != "" {
+		t.Fatalf("expected empty DisplayMessage, got %q", succeeded[0].DisplayMessage)
+	}
+	initOp := succeeded[0].GetOperationInitialize()
+	if initOp.GetAction() != v1.OperationInitialize_ACTION_INITIALIZED {
+		t.Fatalf("expected ACTION_INITIALIZED, got %v", initOp.GetAction())
+	}
+	if initOp.GetRepositoryId() != repoGUID {
+		t.Fatalf("expected RepositoryId %q, got %q", repoGUID, initOp.GetRepositoryId())
+	}
+	if initOp.GetRepositoryUri() != repoDir {
+		t.Fatalf("expected RepositoryUri %q, got %q", repoDir, initOp.GetRepositoryUri())
+	}
+	if initOp.GetErrorCode() != 0 || initOp.GetErrorMessage() != "" {
+		t.Fatalf("expected cleared error fields, got code=%d msg=%q", initOp.GetErrorCode(), initOp.GetErrorMessage())
+	}
+	if initOp.GetOutputLogref() != "" {
+		t.Fatalf("expected empty OutputLogref for clean restic JSON init, got %q", initOp.GetOutputLogref())
+	}
+
+	// Editing an existing repo via AddRepo must not create another OperationInitialize.
+	edited := proto.Clone(added.Msg.Repos[0]).(*v1.Repo)
+	edited.AutoUnlock = true
+	if _, err := sut.handler.AddRepo(ctx, connect.NewRequest(&v1.AddRepoRequest{
+		Repo: edited,
+	})); err != nil {
+		t.Fatalf("AddRepo(edit) error = %v", err)
+	}
+	if got := len(countInitOps()); got != 2 {
+		t.Fatalf("expected still 2 total OperationInitialize ops after editing existing repo, got %d", got)
+	}
+}
+
+type rcFunc struct {
+	read  func([]byte) (int, error)
+	close func() error
+}
+
+func (f *rcFunc) Read(p []byte) (int, error) { return f.read(p) }
+func (f *rcFunc) Close() error {
+	if f.close != nil {
+		return f.close()
+	}
+	return nil
+}
+
+func TestStreamLogReader(t *testing.T) {
+	t.Parallel()
+	t.Run("preserves order and flushes partial bytes on read error", func(t *testing.T) {
+		t.Parallel()
+		payload := bytes.Repeat([]byte("0123456789abcdef"), 25*1024) // 400 KiB
+		var pos int
+		var closed atomic.Bool
+		var got bytes.Buffer
+		err := streamLogReader(context.Background(), &rcFunc{
+			read: func(p []byte) (int, error) {
+				if pos >= len(payload) {
+					return 0, io.EOF
+				}
+				n := copy(p, payload[pos:])
+				pos += n
+				return n, nil
+			},
+			close: func() error { closed.Store(true); return nil },
+		}, func(b []byte) error { got.Write(b); return nil })
+		if err != nil || !bytes.Equal(got.Bytes(), payload) || !closed.Load() {
+			t.Fatalf("err=%v len=%d want=%d closed=%v", err, got.Len(), len(payload), closed.Load())
+		}
+		readErr := errors.New("disk read failed")
+		for _, n := range []int{0, 16} {
+			got.Reset()
+			err := streamLogReader(context.Background(), &rcFunc{
+				read: func(p []byte) (int, error) { return copy(p, bytes.Repeat([]byte("a"), n)), readErr },
+			}, func(b []byte) error { got.Write(b); return nil })
+			if !errors.Is(err, readErr) || got.Len() != n {
+				t.Fatalf("n=%d: err=%v got=%d, want %v and %d bytes", n, err, got.Len(), readErr, n)
+			}
+		}
+	})
+	t.Run("send error and context cancel close reader cleanly", func(t *testing.T) {
+		t.Parallel()
+		sendErr := errors.New("client disconnected")
+		var closed atomic.Bool
+		err := streamLogReader(context.Background(), &rcFunc{
+			read:  func(p []byte) (int, error) { return copy(p, bytes.Repeat([]byte("x"), 4*1024)), nil },
+			close: func() error { closed.Store(true); return nil },
+		}, func([]byte) error { return sendErr })
+		if !errors.Is(err, sendErr) || !closed.Load() {
+			t.Fatalf("send error: err=%v closed=%v", err, closed.Load())
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		closeCh, reading := make(chan struct{}), make(chan struct{})
+		closeOnce, readOnce := sync.OnceFunc(func() { close(closeCh) }), sync.OnceFunc(func() { close(reading) })
+		go func() { <-reading; cancel() }()
+		if err := streamLogReader(ctx, &rcFunc{
+			read:  func([]byte) (int, error) { readOnce(); <-closeCh; return 0, os.ErrClosed },
+			close: func() error { closeOnce(); return nil },
+		}, func([]byte) error { return nil }); err != nil {
+			t.Fatalf("after cancel: err=%v, want nil", err)
+		}
+	})
+}
+
+func TestDoRepoTask_ForgetPolicyPreconditions(t *testing.T) {
+	t.Parallel()
+	for _, fp := range []*v1.ForgetPolicy{
+		nil,
+		{Schedule: &v1.Schedule{Schedule: &v1.Schedule_Disabled{Disabled: true}}, Retention: &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5}}},
+		{Schedule: &v1.Schedule{}},
+	} {
+		sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+			Version: migrations.CurrentVersion, Modno: 1, Instance: "test",
+			Repos: []*v1.Repo{{Id: "local", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits), Uri: t.TempDir(), Password: "test", ForgetPolicy: fp}},
+		}))
+		_, err := sut.handler.DoRepoTask(context.Background(), connect.NewRequest(&v1.DoRepoTaskRequest{RepoId: "local", Task: v1.DoRepoTaskRequest_TASK_FORGET}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("fp=%v: code=%v (err=%v), want FailedPrecondition", fp, connect.CodeOf(err), err)
+		}
 	}
 }

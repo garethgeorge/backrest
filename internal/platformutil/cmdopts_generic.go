@@ -11,6 +11,16 @@ import (
 )
 
 func SetPlatformOptions(cmd *exec.Cmd) {
+	setPlatformOptions(cmd, false)
+}
+
+// SetPlatformOptionsKillGroup configures cmd in its own process group and
+// cancels the entire process group (-pid) with SIGTERM on context cancellation.
+func SetPlatformOptionsKillGroup(cmd *exec.Cmd) {
+	setPlatformOptions(cmd, true)
+}
+
+func setPlatformOptions(cmd *exec.Cmd, killGroup bool) {
 	if cmd.Cancel == nil {
 		// Not created with exec.CommandContext; setting cmd.Cancel would cause
 		// cmd.Start to fail. Leave WaitDelay untouched as well.
@@ -20,15 +30,19 @@ func SetPlatformOptions(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	// Run the subprocess in its own process group so terminal SIGINT (Ctrl+C)
-	// hits backrest only; backrest then delivers a single SIGINT to the
-	// subprocess via cmd.Cancel instead of double-signaling it or killing its
-	// transport children (e.g. ssh/rclone) before it can remove repo locks.
+	// hits backrest only; backrest then delivers a single signal via cmd.Cancel.
 	cmd.SysProcAttr.Setpgid = true
 	cmd.Cancel = func() error {
-		if cmd.Process == nil {
+		if cmd.Process == nil || (killGroup && cmd.Process.Pid <= 1) {
 			return os.ErrProcessDone
 		}
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		var err error
+		if killGroup {
+			err = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		} else {
+			err = cmd.Process.Signal(os.Interrupt)
+		}
+		if err != nil {
 			if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
 				return os.ErrProcessDone
 			}

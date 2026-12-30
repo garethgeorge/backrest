@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Hook_ConditionSchema,
   Hook_Docker_ActionSchema,
@@ -185,9 +185,13 @@ const DockerHookBuilder = ({
   const dockerHook = hook.actionDocker ?? {};
   const joinedContainers = (dockerHook.containers ?? []).join(", ");
   const [containersDraft, setContainersDraft] = useState(joinedContainers);
+  const lastEmittedRef = useRef(joinedContainers);
 
   useEffect(() => {
-    setContainersDraft(joinedContainers);
+    if (joinedContainers !== lastEmittedRef.current) {
+      lastEmittedRef.current = joinedContainers;
+      setContainersDraft(joinedContainers);
+    }
   }, [joinedContainers]);
 
   const updateDocker = (patch: Partial<DockerHookFields>) => {
@@ -234,6 +238,7 @@ const DockerHookBuilder = ({
               .split(/[,\n]/)
               .map((s) => s.trim())
               .filter(Boolean);
+            lastEmittedRef.current = parsed.join(", ");
             updateDocker({ containers: parsed });
           }}
           size="sm"
@@ -829,7 +834,7 @@ const findHookTypeName = (field: HookFields): string => {
     return "Unknown";
   }
   for (const hookType of hookTypes) {
-    if (hookType.oneofKey in field) {
+    if (field[hookType.oneofKey as keyof HookFields] != null) {
       return hookType.name;
     }
   }
@@ -850,7 +855,7 @@ const HookBuilder = ({
   }
 
   for (const hookType of hookTypes) {
-    if (hookType.oneofKey in hook) {
+    if (hook[hookType.oneofKey as keyof HookFields] != null) {
       return hookType.component({ hook, allHooks, onChange });
     }
   }

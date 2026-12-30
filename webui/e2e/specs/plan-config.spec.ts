@@ -134,11 +134,12 @@ async function waitForForget(
 }
 
 /**
- * Forces the orchestrator's garbage-collection pass by round-tripping the
- * config: every applied config change reschedules the CollectGarbage task to
- * run ~1s later, which prunes all oplog operations belonging to a flow whose
- * snapshot has been forgotten. Then polls until exactly `wantIndex` index-
- * snapshot operations remain (the forgotten flow's ops have been collected).
+ * Forces the orchestrator's garbage-collection pass by restarting the
+ * backrest instance against the same data directory: on startup,
+ * CollectGarbageTask runs ~1s later and prunes all oplog operations belonging
+ * to a flow whose snapshot has been forgotten. Then polls until exactly
+ * `wantIndex` index-snapshot operations remain (the forgotten flow's ops have
+ * been collected).
  */
 async function forceGcUntilIndexCount(
   inst: BackrestInstance,
@@ -146,11 +147,8 @@ async function forceGcUntilIndexCount(
   wantIndex: number,
   timeoutMs = 60_000,
 ) {
-  const client = backrestClient(inst);
+  await inst.restart();
   const deadline = Date.now() + timeoutMs;
-  // Round-trip the config to reschedule (and thus soon run) collect-garbage.
-  const cfg = await client.getConfig({});
-  await client.setConfig(cfg);
   let last = await operationCounts(inst, planId);
   while (Date.now() < deadline) {
     last = await operationCounts(inst, planId);

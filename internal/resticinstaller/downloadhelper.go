@@ -13,19 +13,37 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/garethgeorge/backrest/internal/ioutil"
 )
 
-// getURL downloads the given url and returns the response body as a string.
+const (
+	metadataHTTPTimeout  = 30 * time.Second
+	downloadHTTPTimeout  = 5 * time.Minute
+	maxMetadataSizeBytes = 10 * 1024 * 1024  // 10 MiB
+	maxDownloadSizeBytes = 256 * 1024 * 1024 // 256 MiB
+)
+
+var (
+	metadataHTTPClient = &http.Client{Timeout: metadataHTTPTimeout}
+	downloadHTTPClient = &http.Client{Timeout: downloadHTTPTimeout}
+)
+
+// getURL downloads the given url and returns the response body as a byte slice.
 func getURL(url string) ([]byte, error) {
-	resp, err := http.Get(url)
+	resp, err := metadataHTTPClient.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("http GET %v: %w", url, err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("http GET %v: %v", url, resp.Status)
+	}
+
 	var body bytes.Buffer
-	_, err = io.Copy(&body, resp.Body)
-	if err != nil {
+	if _, err := io.Copy(&ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: &body}, Limit: maxMetadataSizeBytes}, resp.Body); err != nil {
 		return nil, fmt.Errorf("copy response body to buffer: %w", err)
 	}
 	return body.Bytes(), nil
@@ -38,7 +56,7 @@ func downloadFile(url string, downloadPath string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadHTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("http GET %v: %w", url, err)
 	}
@@ -56,21 +74,27 @@ func downloadFile(url string, downloadPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create file %v: %w", downloadPath, err)
 	}
-	defer dst.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = dst.Close()
+		}
+	}()
 
 	shasum := sha256.New()
-	reader := io.TeeReader(resp.Body, shasum)
+	reader := io.TeeReader(resp.Body, &ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: shasum}, Limit: maxDownloadSizeBytes})
+	limitedDst := &ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: dst}, Limit: maxDownloadSizeBytes}
 
 	if strings.HasSuffix(url, ".bz2") {
-		bz2Reader := bzip2.NewReader(reader)
-		if _, err := io.Copy(dst, bz2Reader); err != nil {
+		if _, err := io.Copy(limitedDst, bzip2.NewReader(reader)); err != nil {
 			return "", fmt.Errorf("copy bz2 response body to file %v: %w", downloadPath, err)
 		}
 	} else if strings.HasSuffix(url, ".zip") {
-		var bodyBytes []byte
-		if bodyBytes, err = io.ReadAll(reader); err != nil {
+		var bodyBuf bytes.Buffer
+		if _, err := io.Copy(&ioutil.SizeLimitedWriter{SizeTrackingWriter: ioutil.SizeTrackingWriter{Writer: &bodyBuf}, Limit: maxDownloadSizeBytes}, reader); err != nil {
 			return "", fmt.Errorf("read response body: %w", err)
 		}
+		bodyBytes := bodyBuf.Bytes()
 		zipReader, err := zip.NewReader(bytes.NewReader(bodyBytes), int64(len(bodyBytes)))
 		if err != nil {
 			return "", fmt.Errorf("read zip archive: %w", err)
@@ -82,15 +106,22 @@ func downloadFile(url string, downloadPath string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("open zip archive file %v: %w", zipReader.File[0].Name, err)
 		}
-		if _, err := io.Copy(dst, f); err != nil {
-			return "", fmt.Errorf("copy zip archive file %v to file %v: %w", zipReader.File[0].Name, downloadPath, err)
-		}
+		_, copyErr := io.Copy(limitedDst, f)
 		f.Close()
+		if copyErr != nil {
+			return "", fmt.Errorf("copy zip archive file %v to file %v: %w", zipReader.File[0].Name, downloadPath, copyErr)
+		}
 	} else {
-		if _, err := io.Copy(dst, reader); err != nil {
+		if _, err := io.Copy(limitedDst, reader); err != nil {
 			return "", fmt.Errorf("copy response body to file %v: %w", downloadPath, err)
 		}
 	}
+
+	closed = true
+	if err := dst.Close(); err != nil {
+		return "", fmt.Errorf("close file %v: %w", downloadPath, err)
+	}
+
 	hash := shasum.Sum(nil)
 
 	return hex.EncodeToString(hash[:]), nil

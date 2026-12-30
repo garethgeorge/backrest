@@ -47,7 +47,6 @@ export function createSyncedResource<T, TArg = void>(
   let inFlight: Promise<void> | null = null;
   let activeMutations = 0;
   let pendingInvalidate = false;
-  let pendingArg: TArg | undefined;
   let activeConsumers = 0;
   let topicUnsubscribe: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -56,6 +55,18 @@ export function createSyncedResource<T, TArg = void>(
     opts.onChange?.(state.data, activeConsumers);
     for (const listener of listeners) {
       listener();
+    }
+  };
+
+  const drainPendingInvalidate = () => {
+    if (
+      pendingInvalidate &&
+      inFlight === null &&
+      activeMutations === 0 &&
+      activeConsumers > 0
+    ) {
+      pendingInvalidate = false;
+      void runFetch(undefined as TArg);
     }
   };
 
@@ -79,7 +90,7 @@ export function createSyncedResource<T, TArg = void>(
         state = {
           data: opts.onError ? opts.onError(err, state.data) : state.data,
           loading: false,
-          initialized: true,
+          initialized: opts.onError ? true : state.initialized,
         };
       } finally {
         if (inFlight === request) {
@@ -88,17 +99,7 @@ export function createSyncedResource<T, TArg = void>(
         if (seq === requestSeq) {
           notify();
         }
-        if (
-          pendingInvalidate &&
-          inFlight === null &&
-          activeMutations === 0 &&
-          activeConsumers > 0
-        ) {
-          const nextArg = pendingArg as TArg;
-          pendingInvalidate = false;
-          pendingArg = undefined;
-          void runFetch(nextArg);
-        }
+        drainPendingInvalidate();
       }
     })();
 
@@ -113,12 +114,11 @@ export function createSyncedResource<T, TArg = void>(
       return inFlight;
     }
     pendingInvalidate = false;
-    pendingArg = undefined;
     return runFetch(arg);
   };
 
   const invalidate = () => {
-    if (inFlight) {
+    if (inFlight || activeMutations > 0) {
       pendingInvalidate = true;
       return;
     }
@@ -138,7 +138,6 @@ export function createSyncedResource<T, TArg = void>(
     topicUnsubscribe?.();
     topicUnsubscribe = null;
     pendingInvalidate = false;
-    pendingArg = undefined;
     if (opts.clearOnIdle) {
       requestSeq++;
       inFlight = null;
@@ -154,7 +153,6 @@ export function createSyncedResource<T, TArg = void>(
   const setData = (data: T) => {
     requestSeq++;
     pendingInvalidate = false;
-    pendingArg = undefined;
     state = {
       data,
       loading: false,
@@ -167,14 +165,13 @@ export function createSyncedResource<T, TArg = void>(
     fn: () => Promise<{ data: T; result: R }>,
   ): Promise<R> => {
     const seq = ++requestSeq;
-    pendingInvalidate = false;
-    pendingArg = undefined;
+    if (activeMutations === 0) {
+      pendingInvalidate = false;
+    }
     activeMutations++;
     try {
       const { data, result } = await fn();
       if (seq === requestSeq) {
-        pendingInvalidate = false;
-        pendingArg = undefined;
         state = {
           data,
           loading: false,
@@ -185,6 +182,7 @@ export function createSyncedResource<T, TArg = void>(
       return result;
     } finally {
       activeMutations--;
+      drainPendingInvalidate();
     }
   };
 
@@ -229,7 +227,6 @@ export function createSyncedResource<T, TArg = void>(
     requestSeq++;
     inFlight = null;
     pendingInvalidate = false;
-    pendingArg = undefined;
     activeConsumers = 0;
     topicUnsubscribe?.();
     topicUnsubscribe = null;

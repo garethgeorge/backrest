@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -75,10 +76,34 @@ func ValidateRepoPassword(repoConfig *v1.Repo) error {
 		return fmt.Errorf("expand secrets for repo %q: %w", repoConfig.GetId(), err)
 	}
 
-	if EngineFromProto(expanded) == EngineRustic {
-		return validateRusticRepoPassword(expanded)
+	return validateRepoPasswordFields(expanded)
+}
+
+// ValidateRepoPasswordSyntax checks that repoConfig structurally specifies a
+// repository password source for its engine without requiring secret references
+// (${VAR}, ${file:...}) to be resolvable yet. If secrets expand cleanly, the
+// expanded values are validated (rejecting empty resolved secrets); otherwise
+// secret expression syntax is verified and the unexpanded fields are checked.
+func ValidateRepoPasswordSyntax(repoConfig *v1.Repo) error {
+	if repoConfig == nil {
+		return errors.New("repo is required")
 	}
-	return validateResticRepoPassword(expanded)
+
+	if expanded, err := config.ExpandSecrets(repoConfig); err == nil {
+		return validateRepoPasswordFields(expanded)
+	}
+
+	if err := config.ValidateSecretExpressions(&v1.Config{Repos: []*v1.Repo{repoConfig}}, false); err != nil {
+		return fmt.Errorf("invalid secret syntax for repo %q: %w", repoConfig.GetId(), err)
+	}
+	return validateRepoPasswordFields(repoConfig)
+}
+
+func validateRepoPasswordFields(repoConfig *v1.Repo) error {
+	if EngineFromProto(repoConfig) == EngineRustic {
+		return validateRusticRepoPassword(repoConfig)
+	}
+	return validateResticRepoPassword(repoConfig)
 }
 
 func resolveCredentialEnv(repoConfig *v1.Repo, envKeys []string, inlineKey string) map[string]string {
@@ -194,6 +219,9 @@ func NewRepoOrchestrator(cfg *v1.Config, repoConfig *v1.Repo, resticPath string)
 
 // NewRepoOrchestratorWithEngine instantiates a RepoOrchestrator backed by the given engine and binary path.
 func NewRepoOrchestratorWithEngine(cfg *v1.Config, repoConfig *v1.Repo, engine Engine, binPath string) (*RepoOrchestrator, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
 	if cfg.Instance == "" {
 		return nil, errors.New("instance is a required field in the backrest config")
 	}
@@ -369,11 +397,14 @@ func parseSFTPUriTarget(uri string) (user, host, port string, ok bool) {
 	}
 }
 
-func (r *RepoOrchestrator) Init(ctx context.Context) error {
+func (r *RepoOrchestrator) Init(ctx context.Context, output io.Writer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
-	return r.repo.Init(ctx)
+	r.logger(ctx).Debug("initializing repo", zap.String("repo", r.repoConfig.Id))
+	return r.repo.Init(ctx, output)
 }
 
 // Snapshots and SnapshotsForPlan use --no-lock unconditionally, matching
@@ -451,6 +482,10 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []st
 			return nil, fmt.Errorf("failed to parse backup flag %q for plan %q: %w", f, plan.Id, err)
 		}
 		opts = append(opts, WithFlags(args...))
+	}
+	// Don't repeat the flag if backup_flags already sets it, rustic rejects duplicates.
+	if plan.GetSkipIfUnchanged() && !slices.Contains(ResolveOptions(opts...).ExtraFlags, "--skip-if-unchanged") {
+		opts = append(opts, WithFlags("--skip-if-unchanged"))
 	}
 	if dryRun {
 		opts = append(opts, WithDryRun())
@@ -634,17 +669,17 @@ func (r *RepoOrchestrator) UnlockIfAutoEnabled(ctx context.Context) error {
 
 	r.logger(ctx).Debug("auto-unlocking repo", zap.String("repo", r.repoConfig.Id))
 
-	return r.repo.Unlock(ctx)
+	return r.repo.Unlock(ctx, nil)
 }
 
-func (r *RepoOrchestrator) Unlock(ctx context.Context) error {
+func (r *RepoOrchestrator) Unlock(ctx context.Context, output io.Writer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
 	r.logger(ctx).Debug("unlocking repo", zap.String("repo", r.repoConfig.Id))
-	return r.repo.Unlock(ctx)
+	return r.repo.Unlock(ctx, output)
 }
 
 func (r *RepoOrchestrator) Stats(ctx context.Context) (*v1.RepoStats, error) {

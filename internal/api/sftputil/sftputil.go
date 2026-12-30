@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -358,18 +359,44 @@ func AddHostKeyContext(ctx context.Context, host, port string, sshDir string) er
 	return nil
 }
 
+var unsafeHostCharRe = regexp.MustCompile(`[^a-zA-Z0-9.-]`)
+
 // GenerateKey generates an Ed25519 key pair and saves it to the specified directory.
 // Returns the private key in OpenSSH PEM format, public key in SSH format, and the full path to the private key file.
 func GenerateKey(host string, sshDir string) ([]byte, []byte, string, error) {
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		return nil, nil, "", fmt.Errorf("failed to create ssh dir: %w", err)
+	}
+	sanitizedHost := unsafeHostCharRe.ReplaceAllString(host, "_")
+
+	keyPath := filepath.Join(sshDir, "id_ed25519_"+sanitizedHost)
+	if privPEM, err := os.ReadFile(keyPath); err == nil {
+		pubBytes, err := os.ReadFile(keyPath + ".pub")
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, nil, "", fmt.Errorf("failed to read public key: %w", err)
+			}
+			signer, parseErr := ssh.ParsePrivateKey(privPEM)
+			if parseErr != nil {
+				return nil, nil, "", fmt.Errorf("failed to derive public key from existing private key: %w", parseErr)
+			}
+			pubBytes = ssh.MarshalAuthorizedKey(signer.PublicKey())
+			if writeErr := os.WriteFile(keyPath+".pub", pubBytes, 0644); writeErr != nil {
+				zap.S().Warnf("failed to write derived public key: %v", writeErr)
+			}
+		}
+		return privPEM, pubBytes, keyPath, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, "", fmt.Errorf("failed to read private key: %w", err)
+	}
+
 	zap.S().Debugf("Generating ED25519 key for host %s", host)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("failed to generate key: %w", err)
 	}
 
-	// Marshal private key to OpenSSH PEM format (requires "golang.org/x/crypto/ssh")
-	// Note: ssh.MarshalPrivateKey returns a PEM block since Go 1.16+ for Ed25519?
-	// Actually ssh.MarshalPrivateKey returns an *pem.Block.
+	// Marshal private key to OpenSSH PEM format.
 	privBlock, err := ssh.MarshalPrivateKey(priv, "")
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("failed to marshal private key: %w", err)
@@ -381,32 +408,6 @@ func GenerateKey(host string, sshDir string) ([]byte, []byte, string, error) {
 		return nil, nil, "", fmt.Errorf("failed to create public key: %w", err)
 	}
 	pubBytes := ssh.MarshalAuthorizedKey(sshPub)
-
-	// Save to file
-	if err := os.MkdirAll(sshDir, 0700); err != nil {
-		return nil, nil, "", fmt.Errorf("failed to create ssh dir: %w", err)
-	}
-	sanitizedHost := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
-			return r
-		}
-		return '_'
-	}, host)
-
-	keyPath := filepath.Join(sshDir, "id_ed25519_"+string(sanitizedHost))
-	// check if file exists
-	if _, err := os.Stat(keyPath); err == nil {
-		// read the key from disk instead
-		privPEM, err = os.ReadFile(keyPath)
-		if err != nil {
-			return nil, nil, "", fmt.Errorf("failed to read private key: %w", err)
-		}
-		pubBytes, err = os.ReadFile(keyPath + ".pub")
-		if err != nil {
-			return nil, nil, "", fmt.Errorf("failed to read public key: %w", err)
-		}
-		return privPEM, pubBytes, keyPath, nil
-	}
 
 	if err := os.WriteFile(keyPath, privPEM, 0600); err != nil {
 		return nil, nil, "", fmt.Errorf("failed to write private key: %w", err)
