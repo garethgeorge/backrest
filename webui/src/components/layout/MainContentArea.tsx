@@ -24,7 +24,7 @@ export const MainContentAreaTemplate = ({
   const configMutable = canMutateConfig(useCapabilities());
 
   return (
-    <Box px={{ base: 4, md: 8 }} py={5} maxW="1360px" mx="auto" w="full">
+    <Box px={{ base: 4, md: 8 }} py={5} w="full">
       {!configMutable && (
         <StatusBanner
           status="info"
