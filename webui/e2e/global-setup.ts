@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
@@ -11,6 +12,13 @@ const CACHE_DIR = path.join(WEBUI_DIR, 'e2e', '.cache');
 const DIST_MARKER = path.join(CACHE_DIR, 'webui-dist-marker.json');
 const BACKREST_BIN = path.join(CACHE_DIR, 'backrest');
 const RESTIC_DATA_DIR = path.join(CACHE_DIR, 'restic-data');
+const RESTIC_INSTALLER_GO = path.resolve(
+  WEBUI_DIR,
+  '..',
+  'internal',
+  'resticinstaller',
+  'resticinstaller.go',
+);
 
 export default async function globalSetup() {
   await fs.mkdir(CACHE_DIR, { recursive: true });
@@ -124,11 +132,25 @@ async function provisionRestic(binPath: string): Promise<void> {
     return;
   }
 
+  const requiredVersion = await readRequiredResticVersion();
+  // Match resticinstaller_unix.go: prefer a compatible restic on PATH so we
+  // don't wait for a throwaway backrest instance to download into RESTIC_DATA_DIR.
+  if (await isCompatibleRestic('restic', requiredVersion)) {
+    console.log(`[e2e setup] using compatible restic from PATH (>= ${requiredVersion})`);
+    return;
+  }
+
   const resticPath = path.join(RESTIC_DATA_DIR, 'restic');
   if (await isExecutable(resticPath)) {
-    process.env.BACKREST_RESTIC_COMMAND = resticPath;
-    console.log(`[e2e setup] using cached restic: ${resticPath}`);
-    return;
+    if (await isCompatibleRestic(resticPath, requiredVersion)) {
+      process.env.BACKREST_RESTIC_COMMAND = resticPath;
+      console.log(`[e2e setup] using cached restic: ${resticPath}`);
+      return;
+    }
+    console.log(
+      `[e2e setup] cached restic at ${resticPath} is incompatible with required version ${requiredVersion}, removing`,
+    );
+    await fs.rm(resticPath, { force: true });
   }
 
   console.log(
@@ -200,9 +222,46 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+async function readRequiredResticVersion(): Promise<string> {
+  const src = await fs.readFile(RESTIC_INSTALLER_GO, 'utf8');
+  const match = src.match(/RequiredResticVersion\s*=\s*"(\d+\.\d+\.\d+)"/);
+  if (!match) {
+    throw new Error(`could not parse RequiredResticVersion from ${RESTIC_INSTALLER_GO}`);
+  }
+  return match[1];
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
+
+async function isCompatibleRestic(bin: string, requiredVersion: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(bin, ['version'], { timeout: 10_000 });
+    const match = stdout.match(/\brestic\s+(\d+\.\d+\.\d+)/);
+    if (!match) {
+      return false;
+    }
+    return compareSemver(match[1], requiredVersion) >= 0;
+  } catch {
+    return false;
+  }
+}
+
 async function isExecutable(p: string): Promise<boolean> {
   try {
-    await fs.access(p, (await import('node:fs')).constants.X_OK);
+    if (!(await fs.stat(p)).isFile()) {
+      return false;
+    }
+    await fs.access(p, fsConstants.X_OK);
     return true;
   } catch {
     return false;
