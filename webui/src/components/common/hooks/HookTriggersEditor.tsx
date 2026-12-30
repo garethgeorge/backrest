@@ -1,23 +1,25 @@
 import { Box, Button, Flex, IconButton, Stack, Text } from "@chakra-ui/react";
-import { FiPlus, FiTrash2 } from "react-icons/fi";
-import {
-  HookTypeDescriptor_TriggerMode,
-  type HookTypeDescriptor,
-} from "../../../../gen/ts/v1/uiservice_pb";
+import { FiInfo, FiPlus, FiTrash2 } from "react-icons/fi";
+import { HookTypeDescriptor_TriggerMode } from "../../../../gen/ts/v1/uiservice_pb";
+import { useCapabilities } from "../../../app/provider";
+import { hookEdgeLabel, hookScopeLabel } from "../../../lib/hookLabels";
 import {
   ALL_HOOK_EDGES,
   allowedScopeNamesForContext,
+  applyTriggerModeSwitch,
   filterBracketScopeNames,
+  getHookTypeDescriptor,
   toEdgeNames,
   type EffectiveTriggerMode,
   type HookEditorContext,
   type ScopeTriggerFields,
 } from "../../../lib/hookSpec";
-import { hookEdgeLabel, hookScopeLabel } from "../../../lib/hookLabels";
 import * as m from "../../../paraglide/messages";
-import { Checkbox } from "../../ui/checkbox";
 import { Field } from "../../ui/field";
+import { Tooltip } from "../../ui/tooltip";
 import { EnumSelector, type EnumOption } from "../EnumSelector";
+import { SegmentedControl } from "../SegmentedControl";
+import type { HookFields } from "./types";
 
 const toEnumOptions = (
   names: string[],
@@ -37,28 +39,42 @@ const SingleScopeTriggerEditor = ({
   value,
   hint,
   onSelect,
+  testId,
 }: {
   scopes: string[];
   value: string;
   hint: string;
   onSelect: (scope: string) => void;
+  testId?: string;
 }) => (
-  <Stack gap={1.5} width="full">
+  <Box width="full" data-testid={testId}>
     <Field label={m.hooks_field_scope()}>
-      <Box width="full" data-testid="hook-trigger-scope">
-        <EnumSelector
-          options={toEnumOptions(withCurrentScope(scopes, value), hookScopeLabel)}
-          value={value}
-          onChange={(val) => onSelect(Array.isArray(val) ? val[0] : val)}
-          placeholder={m.hooks_trigger_scope_placeholder()}
-          size="sm"
-        />
-      </Box>
+      <Flex align="center" gap={1.5} width="full">
+        <Box flex={1} minW={0} data-testid="hook-trigger-scope">
+          <EnumSelector
+            options={toEnumOptions(
+              withCurrentScope(scopes, value),
+              hookScopeLabel,
+            )}
+            value={value}
+            onChange={(val) => onSelect(Array.isArray(val) ? val[0] : val)}
+            placeholder={m.hooks_trigger_scope_placeholder()}
+            size="sm"
+          />
+        </Box>
+        <Tooltip content={hint}>
+          <IconButton
+            aria-label={m.hooks_trigger_lifo_info()}
+            size="sm"
+            variant="ghost"
+            flexShrink={0}
+          >
+            <FiInfo />
+          </IconButton>
+        </Tooltip>
+      </Flex>
     </Field>
-    <Text fontSize="xs" color="fg.muted">
-      {hint}
-    </Text>
-  </Stack>
+  </Box>
 );
 
 const EdgeTriggerRows = ({
@@ -86,6 +102,11 @@ const EdgeTriggerRows = ({
         i === idx ? { ...r, edges: r.edges ?? [], ...patch } : r,
       ),
     );
+  };
+
+  const addRow = () => {
+    if (unusedScopes.length === 0) return;
+    onChange([...rows, { scope: unusedScopes[0], edges: [...fallbackEdges] }]);
   };
 
   return (
@@ -171,12 +192,7 @@ const EdgeTriggerRows = ({
           size="xs"
           variant="ghost"
           alignSelf="flex-start"
-          onClick={() =>
-            onChange([
-              ...rows,
-              { scope: unusedScopes[0], edges: [...fallbackEdges] },
-            ])
-          }
+          onClick={addRow}
           data-testid="hook-trigger-add"
         >
           <FiPlus /> {m.hooks_trigger_add()}
@@ -186,82 +202,112 @@ const EdgeTriggerRows = ({
   );
 };
 
-export interface PairedToggleConfig {
-  getLabel: () => string;
-  getHint: () => string;
-  testId: string;
-}
-
 export const HookTriggersEditor = ({
-  desc,
-  triggers,
-  triggerMode,
+  hook,
+  actionKey,
   context,
-  pairedToggle,
-  onToggleMode,
+  isBracket,
+  onExitBracketMode,
   onChange,
 }: {
-  desc: HookTypeDescriptor | undefined;
-  triggers: ScopeTriggerFields[];
-  triggerMode: EffectiveTriggerMode;
+  hook: HookFields;
+  actionKey: string;
   context?: HookEditorContext;
-  pairedToggle?: PairedToggleConfig;
-  onToggleMode?: (nextMode: EffectiveTriggerMode) => void;
-  onChange: (next: ScopeTriggerFields[]) => void;
+  isBracket: boolean;
+  onExitBracketMode?: (hook: HookFields) => HookFields;
+  onChange: (h: HookFields) => void;
 }) => {
+  const caps = useCapabilities();
+  const desc = getHookTypeDescriptor(caps, actionKey);
+  const triggers = hook.triggers ?? [];
+
   const allowedScopes = allowedScopeNamesForContext(desc, context);
   const defaultEdges = toEdgeNames(
     desc && desc.defaultEdges.length > 0 ? desc.defaultEdges : ALL_HOOK_EDGES,
   );
+
   const isFlexible =
     desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE;
   const bracketScopes = filterBracketScopeNames(allowedScopes);
   const bracketValue = triggers[0]?.scope ?? "";
 
+  const handleModeChange = (mode: string) => {
+    const nextMode: EffectiveTriggerMode =
+      mode === "bracket" ? "bracket" : "edges";
+    const nextTriggers = applyTriggerModeSwitch(
+      triggers,
+      desc,
+      context,
+      nextMode,
+    );
+    const nextHook: HookFields = { ...hook, triggers: nextTriggers };
+    onChange(
+      nextMode === "edges" && onExitBracketMode
+        ? onExitBracketMode(nextHook)
+        : nextHook,
+    );
+  };
+
   const containerTestId = isFlexible
     ? "hook-triggers-flexible"
-    : triggerMode === "bracket"
-      ? "hook-triggers-bracket"
+    : isBracket
+      ? undefined
       : "hook-triggers-edges";
 
   return (
-    <Stack gap={2} width="full" data-testid={containerTestId}>
-      {(isFlexible || triggerMode === "edges") && (
+    <Stack gap={isFlexible ? 2.5 : 1.5} width="full" data-testid={containerTestId}>
+      {isFlexible ? (
         <Flex align="center" justify="space-between" gap={2} wrap="wrap">
           <Text fontSize="sm" fontWeight="medium">
             {m.hooks_field_triggers()}
           </Text>
-          {isFlexible && pairedToggle && onToggleMode && (
-            <Checkbox
-              checked={triggerMode === "bracket"}
-              onCheckedChange={(details) =>
-                onToggleMode(details.checked === true ? "bracket" : "edges")
-              }
-              data-testid={pairedToggle.testId}
-            >
-              <Text fontSize="xs">{pairedToggle.getLabel()}</Text>
-            </Checkbox>
-          )}
+          <SegmentedControl
+            size="xs"
+            testId="hook-command-mode"
+            value={isBracket ? "bracket" : "edges"}
+            onChange={handleModeChange}
+            options={[
+              {
+                value: "bracket",
+                label: m.hooks_command_mode_bracket(),
+                testId: "hook-command-mode-bracket",
+              },
+              {
+                value: "edges",
+                label: m.hooks_command_mode_edges(),
+                testId: "hook-command-mode-edges",
+              },
+            ]}
+          />
         </Flex>
+      ) : (
+        !isBracket && (
+          <Text fontSize="sm" fontWeight="medium">
+            {m.hooks_field_triggers()}
+          </Text>
+        )
       )}
 
-      {triggerMode === "bracket" ? (
+      {isBracket ? (
         <SingleScopeTriggerEditor
           scopes={bracketScopes}
           value={bracketValue}
           hint={
-            isFlexible && pairedToggle
-              ? pairedToggle.getHint()
+            isFlexible
+              ? m.hooks_command_paired_hint()
               : m.hooks_trigger_bracket_hint()
           }
-          onSelect={(nextScope) => onChange([{ scope: nextScope }])}
+          onSelect={(nextScope) =>
+            onChange({ ...hook, triggers: [{ scope: nextScope }] })
+          }
+          testId={isFlexible ? undefined : "hook-triggers-bracket"}
         />
       ) : (
         <EdgeTriggerRows
           triggers={triggers}
           allowedScopes={allowedScopes}
           defaultEdges={defaultEdges}
-          onChange={onChange}
+          onChange={(next) => onChange({ ...hook, triggers: next })}
         />
       )}
     </Stack>

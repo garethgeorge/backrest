@@ -23,7 +23,7 @@ import {
   formatBytes,
   formatRestoreTargetPath,
 } from "../../lib/formatting";
-import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import { HighlightedInput } from "../../components/common/HighlightedField";
 import { backrestService, backrestUIService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
@@ -889,10 +889,11 @@ export const RestoreModal = ({
         </Text>
 
         <Field label={m.snapshot_browser_restore_to_path()}>
-          <URIAutocomplete
+          <HighlightedInput
+            autocomplete="path"
             placeholder={m.snapshot_browser_restoring_to_downloads()}
             value={target}
-            onChange={(val: string) => setTarget(val || "")}
+            onValueChange={(val) => setTarget(val || "")}
           />
         </Field>
       </Stack>

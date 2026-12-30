@@ -31,6 +31,11 @@ export const fillCreateForm = async (
   await user.type(getPasswordInput(), password);
 };
 
+export const findJsonCode = (pattern: RegExp) =>
+  screen.findByText(
+    (_, el) => el?.tagName === "CODE" && pattern.test(el.textContent ?? ""),
+  );
+
 export const mockDefaultRepoModalRpc = () => {
   // pathAutocomplete is called by the URIAutocomplete on every keystroke; it
   // must return a thenable StringList or the input handler throws.
