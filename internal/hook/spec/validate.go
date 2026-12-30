@@ -32,6 +32,43 @@ func currentHandlerHooks() (func(h *v1.Hook) *v1.HookTypeDescriptor, func(h *v1.
 	return handlerDescLookup, handlerActionChecker
 }
 
+// NormalizeHook canonicalizes legacy hook.Conditions into hook.Triggers in place
+// so config boundaries (SetConfig, sync, external configs) do not persist raw
+// deprecated conditions that the WebUI cannot display.
+// Non-Healthchecks BRACKET hooks retain Conditions so ValidateHook rejects them.
+func NormalizeHook(h *v1.Hook) error {
+	if h == nil || len(h.Conditions) == 0 {
+		return nil
+	}
+	if len(h.Triggers) > 0 {
+		return errors.New("cannot set both deprecated conditions and triggers")
+	}
+	for _, cond := range h.Conditions {
+		if _, _, ok := ConditionToTrigger(cond); !ok {
+			return fmt.Errorf("unknown or unsupported hook condition %v", cond)
+		}
+	}
+	triggers := ConditionsToTriggers(h.Conditions)
+	if h.GetActionHealthchecks() != nil {
+		scope, _, err := CollapseHealthchecksScope(triggers, v1.Hook_SCOPE_UNSPECIFIED)
+		if err != nil {
+			return err
+		}
+		h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
+		h.Conditions = nil
+		return nil
+	}
+	lookup, _ := currentHandlerHooks()
+	if lookup != nil {
+		if desc := lookup(h); desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
+			return nil
+		}
+	}
+	h.Triggers = triggers
+	h.Conditions = nil
+	return nil
+}
+
 // ValidateHook validates hook trigger exclusivity, descriptor trigger constraints,
 // and delegates action-specific validation to the registered handler hooks.
 // Proto-only action_webhook is accepted without a descriptor.

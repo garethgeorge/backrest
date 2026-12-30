@@ -20,14 +20,9 @@ import {
   HookTypeDescriptor_TriggerMode,
 } from "../../gen/ts/v1/uiservice_pb";
 
-const CONCRETE_HOOK_SCOPES: Hook_Scope[] = [
-  Hook_Scope.FLOW,
-  Hook_Scope.TASK_BACKUP,
-  Hook_Scope.TASK_FORGET,
-  Hook_Scope.TASK_PRUNE,
-  Hook_Scope.TASK_CHECK,
-  Hook_Scope.TASK_RESTORE,
-];
+const CONCRETE_HOOK_SCOPES: Hook_Scope[] = ALL_HOOK_SCOPES.filter(
+  (s) => s !== Hook_Scope.TASK,
+);
 
 const notificationDesc = (actionName: string): HookTypeDescriptor =>
   create(HookTypeDescriptorSchema, {
@@ -37,6 +32,7 @@ const notificationDesc = (actionName: string): HookTypeDescriptor =>
     defaultRepoScope: Hook_Scope.TASK,
     defaultPlanScope: Hook_Scope.TASK,
     defaultEdges: [Hook_Edge.EXIT_ERROR],
+    available: true,
   });
 
 export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
@@ -47,6 +43,7 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     defaultRepoScope: Hook_Scope.TASK_BACKUP,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
     defaultEdges: [Hook_Edge.ENTER],
+    available: true,
   }),
   create(HookTypeDescriptorSchema, {
     actionName: "actionBackgroundCommand",
@@ -54,19 +51,19 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     allowedScopes: CONCRETE_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.FLOW,
+    available: true,
   }),
-  notificationDesc("actionShoutrrr"),
-  notificationDesc("actionDiscord"),
-  notificationDesc("actionGotify"),
-  notificationDesc("actionSlack"),
+  ...["actionShoutrrr", "actionDiscord", "actionGotify", "actionSlack", "actionTelegram"].map(
+    notificationDesc,
+  ),
   create(HookTypeDescriptorSchema, {
     actionName: "actionHealthchecks",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
     allowedScopes: CONCRETE_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    available: true,
   }),
-  notificationDesc("actionTelegram"),
   create(HookTypeDescriptorSchema, {
     actionName: "actionDockerLifecycle",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
@@ -77,6 +74,7 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     ],
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    available: true,
   }),
 ];
 

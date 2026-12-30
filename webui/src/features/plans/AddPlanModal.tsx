@@ -55,6 +55,7 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
+import { hasEmptyEdgeTriggers } from "../../lib/hookSpec";
 import { DynamicList } from "../../components/common/DynamicList";
 import {
   ReadOnlyFieldset,
@@ -345,6 +346,10 @@ export const AddPlanModal = ({
             docker: syncedDocker,
           };
         }
+      }
+
+      if (hasEmptyEdgeTriggers(submissionData.hooks, capabilities)) {
+        throw new Error(m.hooks_trigger_edges_required());
       }
 
       const plan = fromJson(PlanSchema, submissionData, {
@@ -756,6 +761,7 @@ export const AddPlanModal = ({
                 {hooksListTooltipText}
               </CText>
               <HooksFormList
+                key={template?.id ?? "new"}
                 context="plan"
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}

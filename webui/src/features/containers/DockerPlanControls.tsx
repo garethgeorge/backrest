@@ -14,7 +14,11 @@ import {
   DockerMount_AccessMode,
   type DockerContainer,
 } from "../../../gen/ts/v1/uiservice_pb";
-import type { HookFields } from "../../components/common/HooksFormList";
+import {
+  createDockerLifecycleHook,
+  type DockerLifecycleMode,
+  type HookFields,
+} from "../../lib/hookSpec";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusBanner } from "../../components/common/StatusBanner";
 import { StatusPill } from "../../components/common/StatusPill";
@@ -24,7 +28,6 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Tooltip } from "../../components/ui/tooltip";
 import * as m from "../../paraglide/messages";
 import {
-  buildDockerLifecycleHook,
   getMountRuleMode,
   hasDockerLifecycleMode,
   isMountSelected,
@@ -1140,14 +1143,16 @@ export const DockerHookPresets: React.FC<{
   hooks: HookFields[];
   onChange: (hooks: HookFields[]) => void;
 }> = ({ containerNames, hooks, onChange }) => {
-  const hasStopStart = hasDockerLifecycleMode(hooks, "stop-start");
-  const hasPauseUnpause = hasDockerLifecycleMode(hooks, "pause-unpause");
+  const hasStopStart = hasDockerLifecycleMode(hooks, "MODE_STOP_AND_RESTART");
+  const hasPauseUnpause = hasDockerLifecycleMode(
+    hooks,
+    "MODE_PAUSE_AND_UNPAUSE",
+  );
 
-  const appendHook = (mode: "stop-start" | "pause-unpause") => {
+  const appendHook = (mode: DockerLifecycleMode) => {
     if (containerNames.length === 0) return;
-    if (mode === "stop-start" && hasStopStart) return;
-    if (mode === "pause-unpause" && hasPauseUnpause) return;
-    onChange([...(hooks || []), buildDockerLifecycleHook(mode)]);
+    if (hasDockerLifecycleMode(hooks, mode)) return;
+    onChange([...(hooks || []), createDockerLifecycleHook(mode)]);
   };
 
   return (
@@ -1165,7 +1170,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasStopStart}
-          onClick={() => appendHook("stop-start")}
+          onClick={() => appendHook("MODE_STOP_AND_RESTART")}
           data-testid="docker-add-stop-start-hooks"
         >
           <FiTerminal />
@@ -1175,7 +1180,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasPauseUnpause}
-          onClick={() => appendHook("pause-unpause")}
+          onClick={() => appendHook("MODE_PAUSE_AND_UNPAUSE")}
           data-testid="docker-add-pause-unpause-hooks"
         >
           <FiTerminal />

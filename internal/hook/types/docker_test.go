@@ -34,7 +34,6 @@ type fakeHookDockerServer struct {
 	calls        []string
 	failStopFor  string
 	failStartFor string
-	failPauseFor string
 	onStop       func(name string, ctx context.Context)
 	forbidAll    bool
 }
@@ -118,11 +117,6 @@ func (s *fakeHookDockerServer) handler() http.HandlerFunc {
 			target.paused = false
 			w.WriteHeader(http.StatusNoContent)
 		case "pause":
-			if s.failPauseFor == target.name {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"message":"pause failed"}`))
-				return
-			}
 			target.paused = true
 			w.WriteHeader(http.StatusNoContent)
 		case "unpause":
@@ -351,42 +345,6 @@ func TestDockerLifecycleHandlerModes(t *testing.T) {
 		}
 	})
 
-	t.Run("mid-batch enter failure rolls back even when context is cancelled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		state := &fakeHookDockerServer{
-			containers: map[string]*hookTestContainer{
-				"first":  {id: "id-1", name: "first", running: true},
-				"second": {id: "id-2", name: "second", running: true},
-			},
-			failStopFor: "second",
-		}
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/id-2/stop") {
-				cancel()
-			}
-			state.handler()(w, r)
-		}))
-		t.Cleanup(srv.Close)
-		lh := NewDockerLifecycleHandler(docker.NewClientWithHTTP(srv.Client(), srv.URL)).(*dockerLifecycleHandler)
-
-		hook := &v1.Hook{
-			Action: &v1.Hook_ActionDockerLifecycle{
-				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
-					Mode:       v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
-					Containers: []string{"first", "second"},
-				},
-			},
-		}
-		_, err := lh.Enter(ctx, EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER, Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p1"}}}, hook)
-		if err == nil {
-			t.Fatal("expected Enter error")
-		}
-		if !state.containers["first"].running {
-			t.Fatal("expected rollback to restart 'first' despite cancelled ctx")
-		}
-	})
-
 	t.Run("self-container guard on stop and pause enter", func(t *testing.T) {
 		state := &fakeHookDockerServer{
 			containers: map[string]*hookTestContainer{
@@ -540,6 +498,31 @@ func TestDockerLifecycleRollbackWithCancelledCtxAndPausedSkip(t *testing.T) {
 		}
 		if err := h.Validate(badMode); err == nil {
 			t.Fatal("expected Validate to reject unknown mode 99")
+		}
+	})
+
+	t.Run("MODE_STOP_AND_RESTART exit skips missing and already-running containers", func(t *testing.T) {
+		s := &fakeHookDockerServer{
+			containers: map[string]*hookTestContainer{
+				"already": {id: "id-a", name: "already", running: true},
+				"stopped": {id: "id-s", name: "stopped", running: false},
+			},
+		}
+		h := setupDockerHookTest(t, s)
+		hk := &v1.Hook{
+			Action: &v1.Hook_ActionDockerLifecycle{
+				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+					Mode:                v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+					Containers:          []string{"missing", "already", "stopped"},
+					OnlyRestoreAffected: true,
+				},
+			},
+		}
+		if err := h.Exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-exit"}}}, hk, dockerLifecycleState{Affected: []string{"missing", "already", "stopped"}}); err != nil {
+			t.Fatalf("Exit: %v", err)
+		}
+		if !s.containers["stopped"].running {
+			t.Fatal("expected stopped container restarted")
 		}
 	})
 }

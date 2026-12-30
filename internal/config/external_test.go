@@ -120,6 +120,7 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 					"paths": ["/data"],
 					"hooks": [
 						{"conditions": ["CONDITION_SNAPSHOT_START"], "actionCommand": {"command": "echo start"}},
+						{"conditions": ["CONDITION_SNAPSHOT_START", "CONDITION_SNAPSHOT_SUCCESS"], "actionHealthchecks": {"webhookUrl": "https://hc.example/id"}},
 						{"triggers": [{"scope": "SCOPE_TASK_BACKUP"}], "onError": "ON_ERROR_FATAL", "actionDockerLifecycle": {"mode": "MODE_PAUSE_AND_UNPAUSE", "containers": ["/redis"]}}
 					]
 				}
@@ -134,13 +135,16 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
 		}
-		if len(reconciled.Plans[0].Hooks) != 2 {
-			t.Fatalf("expected 2 hooks preserved, got %d", len(reconciled.Plans[0].Hooks))
+		if len(reconciled.Plans[0].Hooks) != 3 {
+			t.Fatalf("expected 3 hooks preserved, got %d", len(reconciled.Plans[0].Hooks))
 		}
 		if h0 := reconciled.Plans[0].Hooks[0]; len(h0.Conditions) != 0 || len(h0.Triggers) != 1 || h0.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(h0.Triggers[0].Edges) != 1 || h0.Triggers[0].Edges[0] != v1.Hook_EDGE_ENTER {
 			t.Fatalf("expected legacy conditions normalized to triggers in memory, got %+v", h0)
 		}
-		if got := reconciled.Plans[0].Hooks[1].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
+		if h1 := reconciled.Plans[0].Hooks[1]; len(h1.Conditions) != 0 || len(h1.Triggers) != 1 || h1.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(h1.Triggers[0].Edges) != 0 {
+			t.Fatalf("expected single-scope healthchecks conditions collapsed to bracket trigger, got %+v", h1)
+		}
+		if got := reconciled.Plans[0].Hooks[2].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
 			t.Fatalf("expected normalized lifecycle docker container [redis], got %v", got)
 		}
 	})

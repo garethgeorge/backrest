@@ -142,7 +142,7 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 			t.Fatalf("Enter: %v", err)
 		}
 		select {
-		case <-st.processExited:
+		case <-st.exited:
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for background command to exit")
 		}
@@ -169,6 +169,36 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 					_ = syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatalf("timed-out process %d still running", pid)
 				}
+			}
+		}
+	})
+
+	t.Run("LiveCtx cancel overlapping Exit does not double-signal or report premature exit", func(t *testing.T) {
+		liveCtx, liveCancel := context.WithCancel(context.Background())
+		trapCountFile := filepath.Join(t.TempDir(), "traps")
+		script := fmt.Sprintf(`#!/bin/sh
+trap 'echo term >> %q; exit 0' TERM
+echo >&"$BACKREST_READY_FD"
+while :; do sleep 0.05; done
+`, trapCountFile)
+		st, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER, LiveCtx: liveCtx}, bgHook(script, 5, 5))
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		liveCancel()
+		// Wait until process has actually been stopped by LiveCtx watcher before calling Exit.
+		select {
+		case <-st.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for LiveCtx cancel to stop process")
+		}
+		if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 5), st); err != nil {
+			t.Fatalf("Exit after LiveCtx cancel = %v, want nil", err)
+		}
+		if raw, err := os.ReadFile(trapCountFile); err == nil {
+			lines := strings.Fields(string(raw))
+			if len(lines) != 1 {
+				t.Fatalf("expected exactly 1 SIGTERM delivery, got %d (%q)", len(lines), string(raw))
 			}
 		}
 	})

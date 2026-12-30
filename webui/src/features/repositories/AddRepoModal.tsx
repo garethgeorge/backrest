@@ -46,6 +46,7 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
+import { hasEmptyEdgeTriggers } from "../../lib/hookSpec";
 import { useShowModal } from "../../components/common/ModalManager";
 import { NumberInputField } from "../../components/common/NumberInput";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
@@ -351,6 +352,9 @@ export const AddRepoModal = ({
       if (hasUnsupportedSftpQuotes(sftpIdentityFile) || hasUnsupportedSftpQuotes(sftpKnownHostsPath)) {
         throw new Error(m.add_repo_modal_error_sftp_path_quotes());
       }
+    }
+    if (hasEmptyEdgeTriggers(getField(["hooks"]), capabilities)) {
+      throw new Error(m.hooks_trigger_edges_required());
     }
   };
 
@@ -1082,6 +1086,7 @@ export const AddRepoModal = ({
                 {hooksListTooltipText}
               </CText>
               <HooksFormList
+                key={template?.id ?? "new"}
                 context="repo"
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}

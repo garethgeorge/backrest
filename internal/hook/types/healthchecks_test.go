@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"go.uber.org/zap"
 )
@@ -294,7 +295,8 @@ func TestHealthchecksHandlerConditionsAndQueryParams(t *testing.T) {
 				},
 			}
 
-			if err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(tc.event), Edge: v1.Hook_EDGE_UNSPECIFIED, Logger: zap.NewNop()}, hook); err != nil {
+			_, edge, _ := spec.ConditionToTrigger(tc.event)
+			if err := h.Execute(context.Background(), EdgeEvent{Vars: newTestHookVars(tc.event), Edge: edge, Logger: zap.NewNop()}, hook); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 

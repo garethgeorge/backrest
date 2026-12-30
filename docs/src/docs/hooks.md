@@ -72,17 +72,9 @@ See the [command cookbook](../cookbooks/command-hook-examples) for fuller exampl
 
 ### Docker Lifecycle Hooks
 
-The `Docker Lifecycle` hook type (`actionDockerLifecycle`) manages Docker containers directly via the Docker Engine HTTP API without requiring a shell or the `docker` CLI binary:
+The `Docker Lifecycle` hook type (`actionDockerLifecycle`) manages Docker containers directly via the Docker Engine HTTP API (`MODE_STOP_AND_RESTART`, `MODE_PAUSE_AND_UNPAUSE`, or `MODE_START_AND_STOP`) on `SCOPE_TASK_BACKUP`, `SCOPE_FLOW`, or `SCOPE_TASK_RESTORE`, with stateful reverse-order restore and self-container protection.
 
-- **Modes**: `MODE_STOP_AND_RESTART`, `MODE_PAUSE_AND_UNPAUSE`, and `MODE_START_AND_STOP` (with optional `stop_timeout_seconds` for stop actions).
-- **Scopes**: Supported on `SCOPE_TASK_BACKUP`, `SCOPE_FLOW` (keeps containers stopped/paused across follow-up operations such as `IndexSnapshots` and `OneoffForget`), and `SCOPE_TASK_RESTORE`.
-- **Dynamic container targeting**: Leave the hook's target container list empty to automatically target all containers configured in the plan, or specify an explicit list of container names.
-- **Stateful restore (`only_restore_affected`)**: Tracks which containers were actually stopped, paused, or started on `EDGE_ENTER` so unaffected containers are left alone on `EDGE_EXIT`, restores affected containers in reverse order, and rolls back mid-batch failures.
-- **Self-container protection**: Backrest detects its own container ID and refuses to stop or pause itself.
-
-::: warning Docker Socket Permissions
-Docker lifecycle hooks require read-write access to the Docker socket (mount `/var/run/docker.sock:/var/run/docker.sock` without `:ro`). Read-only discovery and backups work with `:ro`.
-:::
+See [Docker Backups — Container Lifecycle Hooks](./docker-backups#container-lifecycle-hooks) for full configuration details and Docker socket permission requirements.
 
 ### Healthchecks.io Integration
 

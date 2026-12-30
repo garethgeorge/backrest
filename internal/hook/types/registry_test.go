@@ -3,7 +3,6 @@ package types
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"runtime"
 	"slices"
@@ -28,15 +27,14 @@ func TestDefaultRegistryDescriptors(t *testing.T) {
 		"actionSlack",
 		"actionTelegram",
 	}
-	if runtime.GOOS == "windows" {
-		wantNames = slices.DeleteFunc(wantNames, func(name string) bool {
-			return name == "actionBackgroundCommand"
-		})
-	}
 
 	gotNames := make([]string, len(got))
 	for i, d := range got {
 		gotNames[i] = d.ActionName
+		wantAvail := !(d.ActionName == "actionBackgroundCommand" && runtime.GOOS == "windows")
+		if d.Available != wantAvail {
+			t.Errorf("descriptor %q Available = %v, want %v", d.ActionName, d.Available, wantAvail)
+		}
 	}
 	if !slices.Equal(gotNames, wantNames) {
 		t.Fatalf("Descriptors() names = %v, want %v", gotNames, wantNames)
@@ -53,7 +51,7 @@ func TestDefaultRegistryDescriptors(t *testing.T) {
 		}
 	}
 
-	// DescriptorForHook ignores Supported() so Windows still validates actionBackgroundCommand configs.
+	// DescriptorForHook defensively clones descriptors.
 	bgHook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
 	bgDesc := DefaultRegistry().DescriptorForHook(bgHook)
 	if bgDesc == nil || bgDesc.TriggerMode != v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
@@ -62,120 +60,6 @@ func TestDefaultRegistryDescriptors(t *testing.T) {
 	bgDesc.ActionName = "mutated"
 	if again := DefaultRegistry().DescriptorForHook(bgHook); again == nil || again.ActionName != "actionBackgroundCommand" {
 		t.Fatalf("DescriptorForHook did not defensively clone descriptor: %v", again)
-	}
-}
-
-type testStatefulHandler struct {
-	name string
-}
-
-func (h *testStatefulHandler) Name() string                       { return h.name }
-func (h *testStatefulHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}) }
-func (h *testStatefulHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
-func (h *testStatefulHandler) Enter(context.Context, EdgeEvent, *v1.Hook) (int, error) {
-	return 42, nil
-}
-func (h *testStatefulHandler) Exit(_ context.Context, _ EdgeEvent, _ *v1.Hook, st int) error {
-	if st != 42 {
-		return fmt.Errorf("got state %d, want 42", st)
-	}
-	return nil
-}
-
-func TestRegistryCloneAndStatefulOverride(t *testing.T) {
-	orig := DefaultRegistry()
-	cloned := orig.Clone()
-	if cloned == orig {
-		t.Fatal("Clone returned same pointer")
-	}
-
-	hook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
-	override := &testStatefulHandler{name: "override"}
-	RegisterStateful(cloned, override)
-
-	hCloned, err := cloned.GetScopedHandler(hook)
-	if err != nil {
-		t.Fatalf("cloned.GetScopedHandler: %v", err)
-	}
-	if hCloned.Name() != "override" {
-		t.Fatalf("cloned handler = %q, want override", hCloned.Name())
-	}
-
-	hOrig, err := orig.GetScopedHandler(hook)
-	if err != nil {
-		t.Fatalf("orig.GetScopedHandler: %v", err)
-	}
-	if hOrig.Name() != "background_command" {
-		t.Fatalf("orig handler mutated to %q, want background_command", hOrig.Name())
-	}
-}
-
-func TestRegistryDualCommandRegistrationAndOverride(t *testing.T) {
-	hook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
-	if _, err := DefaultRegistry().GetHandler(hook); err != nil {
-		t.Fatalf("expected stateless handler for actionCommand: %v", err)
-	}
-	if _, err := DefaultRegistry().GetScopedHandler(hook); err != nil {
-		t.Fatalf("expected scoped handler for actionCommand: %v", err)
-	}
-
-	r := DefaultRegistry().Clone()
-	cmdType := reflect.TypeOf(&v1.Hook_ActionCommand{})
-	RegisterStateful(r, &testStatefulHandlerWithType{name: "override-scoped", actionType: cmdType})
-	if _, err := r.GetHandler(hook); err == nil {
-		t.Fatal("RegisterScoped should remove existing stateless handler for same action type")
-	}
-	if _, err := r.GetScopedHandler(hook); err != nil {
-		t.Fatalf("expected scoped handler after override: %v", err)
-	}
-}
-
-func TestRegistryNilHookAndCrossMapAndExtraDescriptorOrder(t *testing.T) {
-	r := DefaultRegistry().Clone()
-	if _, err := r.GetHandler(nil); err == nil {
-		t.Fatal("expected error for GetHandler(nil)")
-	}
-	if _, err := r.GetScopedHandler(nil); err == nil {
-		t.Fatal("expected error for GetScopedHandler(nil)")
-	}
-
-	hook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
-	cmdType := reflect.TypeOf(&v1.Hook_ActionCommand{})
-	RegisterStateful(r, &testStatefulHandlerWithType{name: "scoped-cmd", actionType: cmdType})
-	if _, err := r.GetHandler(hook); err == nil {
-		t.Fatal("RegisterScoped should remove existing stateless handler for same action type")
-	}
-	if _, err := r.GetScopedHandler(hook); err != nil {
-		t.Fatalf("expected scoped handler after override: %v", err)
-	}
-
-	// Register two extra descriptors in reverse order; Descriptors() must sort them deterministically.
-	RegisterStateful(r, &testStatefulHandlerWithType{
-		name:       "z",
-		actionType: reflect.TypeOf(&v1.Hook_ActionWebhook{}),
-		desc:       &v1.HookTypeDescriptor{ActionName: "zetaAction"},
-	})
-	RegisterStateful(r, &testStatefulHandlerWithType{
-		name:       "a",
-		actionType: reflect.TypeOf(&v1.Hook_ActionDocker{}),
-		desc:       &v1.HookTypeDescriptor{ActionName: "alphaAction"},
-	})
-	descs := r.Descriptors()
-	if !slices.IsSortedFunc(descs, func(a, b *v1.HookTypeDescriptor) int {
-		return strings.Compare(a.ActionName, b.ActionName)
-	}) {
-		t.Fatalf("Descriptors() not sorted by ActionName: %v", descs)
-	}
-	alphaIdx := slices.IndexFunc(descs, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "alphaAction" })
-	zetaIdx := slices.IndexFunc(descs, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" })
-	if alphaIdx < 0 || zetaIdx < 0 {
-		t.Fatalf("expected custom descriptors alphaAction and zetaAction in %v", descs)
-	}
-	// Mutating returned descriptor must not affect registry.
-	descs[zetaIdx].ActionName = "mutated"
-	descs2 := r.Descriptors()
-	if !slices.ContainsFunc(descs2, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" }) {
-		t.Fatal("Descriptors() did not defensively clone custom descriptor")
 	}
 }
 
@@ -196,6 +80,107 @@ func (h *testStatefulHandlerWithType) Exit(context.Context, EdgeEvent, *v1.Hook,
 	return nil
 }
 func (h *testStatefulHandlerWithType) Validate(*v1.Hook) error { return h.validateErr }
+
+func TestRegistryCloneOverrideAndBind(t *testing.T) {
+	orig := DefaultRegistry()
+	cloned := orig.Clone()
+	if cloned == orig {
+		t.Fatal("Clone returned same pointer")
+	}
+
+	bgHook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
+	RegisterStateful(cloned, &testStatefulHandlerWithType{
+		name:       "override",
+		actionType: reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}),
+	})
+	if h, err := cloned.GetScopedHandler(bgHook); err != nil || h.Name() != "override" {
+		t.Fatalf("cloned.GetScopedHandler = (%v, %v), want override", h, err)
+	}
+	if h, err := orig.GetScopedHandler(bgHook); err != nil || h.Name() != "background_command" {
+		t.Fatalf("orig.GetScopedHandler mutated: (%v, %v)", h, err)
+	}
+
+	// Nil hook errors.
+	if _, err := cloned.GetHandler(nil); err == nil {
+		t.Fatal("expected error for GetHandler(nil)")
+	}
+	if _, err := cloned.GetScopedHandler(nil); err == nil {
+		t.Fatal("expected error for GetScopedHandler(nil)")
+	}
+	if _, err := cloned.Bind(nil, nil); err == nil {
+		t.Fatal("expected error for Bind(nil)")
+	}
+
+	// Dual command handler binds paired for bracket triggers and edge-reactive for explicit edges.
+	cmdHook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
+	if b, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}); err != nil || !b.Paired {
+		t.Fatalf("Bind(bracket cmd) = (%+v, %v), want Paired=true", b, err)
+	}
+	if b, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}); err != nil || b.Paired {
+		t.Fatalf("Bind(explicit cmd) = (%+v, %v), want Paired=false", b, err)
+	}
+
+	// Bracket-mode stateless handler (Healthchecks) generically expands empty edges to spec.AllEdges.
+	hcHook := &v1.Hook{Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{}}}
+	hcBound, err := orig.Bind(hcHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}})
+	if err != nil || hcBound.Paired || len(hcBound.Triggers) != 1 || !slices.Equal(hcBound.Triggers[0].Edges, spec.AllEdges) {
+		t.Fatalf("Bind(healthchecks) = (%+v, %v), want expanded AllEdges", hcBound, err)
+	}
+	// Mutating expanded slice must not affect spec.AllEdges.
+	hcBound.Triggers[0].Edges[0] = v1.Hook_EDGE_UNSPECIFIED
+	if spec.AllEdges[0] != v1.Hook_EDGE_ENTER {
+		t.Fatalf("Bind aliased spec.AllEdges: %v", spec.AllEdges)
+	}
+
+	// Overriding dual handler with scoped-only removes stateless handler.
+	cmdType := reflect.TypeOf(&v1.Hook_ActionCommand{})
+	RegisterStateful(cloned, &testStatefulHandlerWithType{name: "override-scoped", actionType: cmdType})
+	if _, err := cloned.GetHandler(cmdHook); err == nil {
+		t.Fatal("RegisterScoped should remove existing stateless handler for same action type")
+	}
+	if _, err := cloned.GetScopedHandler(cmdHook); err != nil {
+		t.Fatalf("expected scoped handler after override: %v", err)
+	}
+
+	// Register two extra descriptors in reverse order; Descriptors() sorts deterministically and clones.
+	RegisterStateful(cloned, &testStatefulHandlerWithType{
+		name:       "z",
+		actionType: reflect.TypeOf(&v1.Hook_ActionWebhook{}),
+		desc:       &v1.HookTypeDescriptor{ActionName: "zetaAction"},
+	})
+	RegisterStateful(cloned, &testStatefulHandlerWithType{
+		name:       "a",
+		actionType: reflect.TypeOf(&v1.Hook_ActionDocker{}),
+		desc:       &v1.HookTypeDescriptor{ActionName: "alphaAction"},
+	})
+	descs := cloned.Descriptors()
+	if !slices.IsSortedFunc(descs, func(a, b *v1.HookTypeDescriptor) int {
+		return strings.Compare(a.ActionName, b.ActionName)
+	}) {
+		t.Fatalf("Descriptors() not sorted by ActionName: %v", descs)
+	}
+	zetaIdx := slices.IndexFunc(descs, func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" })
+	if zetaIdx < 0 {
+		t.Fatalf("expected zetaAction in %v", descs)
+	}
+	descs[zetaIdx].ActionName = "mutated"
+	if !slices.ContainsFunc(cloned.Descriptors(), func(d *v1.HookTypeDescriptor) bool { return d.ActionName == "zetaAction" }) {
+		t.Fatal("Descriptors() did not defensively clone custom descriptor")
+	}
+}
+
+func TestCommandHandlerBracketWithoutExitReturnsNilExitFunc(t *testing.T) {
+	_, h := makeRecordingCommandHandler("linux", nil)
+	exitFn, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, &v1.Hook{
+		Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Enter: %v", err)
+	}
+	if exitFn != nil {
+		t.Fatal("expected nil ExitFunc when exit_command is empty")
+	}
+}
 
 func TestValidateHookActionRules(t *testing.T) {
 	flowBracket := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
@@ -264,76 +249,15 @@ func TestValidateHookWithBuiltinHandlers(t *testing.T) {
 		hook    *v1.Hook
 		wantErr bool
 	}{
-		{
-			name: "docker lifecycle valid bracket",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
-			},
-		},
-		{
-			name: "docker lifecycle rejects explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects SCOPE_TASK in bracket mode",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command rejects explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "discord notification requires explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: "https://discord.com"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "healthchecks rejects legacy conditions",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-				Action:     &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "legacy webhook allowed with conditions",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-				Action:     &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
-			},
-		},
-		{
-			name: "legacy webhook rejects bracket trigger",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "legacy actionDocker rejected",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}},
-			},
-			wantErr: true,
-		},
+		{"docker lifecycle valid bracket", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}}, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}}}, false},
+		{"docker lifecycle rejects explicit edges", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}}}, true},
+		{"command rejects SCOPE_TASK in bracket mode", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}}}, true},
+		{"background command rejects explicit edges", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}, true},
+		{"discord notification requires explicit edges", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: "https://discord.com"}}}, true},
+		{"healthchecks rejects legacy conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}}}, true},
+		{"legacy webhook allowed with conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END}, Action: &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}}}, false},
+		{"legacy webhook rejects bracket trigger", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}}}, true},
+		{"legacy actionDocker rejected", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: v1.Hook_Docker_ACTION_STOP}}}, true},
 	}
 
 	for _, tc := range tests {

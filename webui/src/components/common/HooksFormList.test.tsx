@@ -148,7 +148,7 @@ describe("HooksFormList", () => {
     expect(screen.queryByTestId("hook-command-exit")).not.toBeInTheDocument();
   });
 
-  it("hides Background Command from Add Hook menu when server capabilities omit it and keeps existing ones in BRACKET mode", async () => {
+  it("hides unsupported hook types from Add Hook menu while showing platform warning and descriptor scopes", async () => {
     const existing: HookFields[] = [
       {
         triggers: [{ scope: "SCOPE_FLOW" }],
@@ -159,14 +159,19 @@ describe("HooksFormList", () => {
       <HooksFormList context="repo" defaultValue={existing} />,
       {
         capabilities: makeCapabilities({
-          hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS.filter(
-            (d) => d.actionName !== "actionBackgroundCommand",
+          hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS.map((d) =>
+            d.actionName === "actionBackgroundCommand"
+              ? { ...d, available: false }
+              : d,
           ),
         }),
       },
     );
 
     expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("hook-unsupported-warning"),
+    ).toHaveTextContent(m.hooks_unsupported_on_platform());
     await openAddHookMenu(user);
     expect(
       screen.queryByRole("menuitem", {
@@ -218,7 +223,9 @@ describe("HooksFormList", () => {
       },
     ]);
     expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
-    expect(screen.queryByTestId("hook-custom-edges")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hook-command-paired-mode"),
+    ).not.toBeInTheDocument();
   });
 
   it("filters prune/check scopes on plan context but keeps them on repo context", async () => {
@@ -307,6 +314,9 @@ describe("HooksFormList", () => {
     await user.click(await screen.findByRole("option", { name: /EDGE_EXIT_ERROR/ }));
 
     expect(screen.getByTestId("hook-trigger-edges")).toBeInTheDocument();
+    expect(
+      screen.getByText(m.hooks_trigger_edges_required()),
+    ).toBeInTheDocument();
     const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
     expect(emitted[0].triggers).toEqual([{ scope: "SCOPE_TASK", edges: [] }]);
 

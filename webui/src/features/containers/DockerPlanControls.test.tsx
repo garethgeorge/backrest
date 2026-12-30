@@ -25,7 +25,6 @@ import {
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
-  Hook_Condition,
   Hook_DockerLifecycle_Mode,
   Hook_OnError,
   Hook_Scope,
@@ -926,7 +925,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
             actionDockerLifecycle: { mode: "MODE_STOP_AND_RESTART" },
           },
         ],
-        "stop-start",
+        "MODE_STOP_AND_RESTART",
       ),
     ).toBe(true);
     expect(
@@ -937,7 +936,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
             actionDockerLifecycle: { mode: "MODE_PAUSE_AND_UNPAUSE" },
           },
         ],
-        "stop-start",
+        "MODE_STOP_AND_RESTART",
       ),
     ).toBe(false);
   });

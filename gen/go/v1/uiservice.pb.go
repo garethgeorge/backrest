@@ -718,6 +718,7 @@ type HookTypeDescriptor struct {
 	AllowedScopes    []Hook_Scope                   `protobuf:"varint,3,rep,packed,name=allowed_scopes,json=allowedScopes,proto3,enum=v1.Hook_Scope" json:"allowed_scopes,omitempty"`
 	DefaultRepoScope Hook_Scope                     `protobuf:"varint,4,opt,name=default_repo_scope,json=defaultRepoScope,proto3,enum=v1.Hook_Scope" json:"default_repo_scope,omitempty"`
 	DefaultPlanScope Hook_Scope                     `protobuf:"varint,5,opt,name=default_plan_scope,json=defaultPlanScope,proto3,enum=v1.Hook_Scope" json:"default_plan_scope,omitempty"`
+	Available        bool                           `protobuf:"varint,6,opt,name=available,proto3" json:"available,omitempty"`
 	DefaultEdges     []Hook_Edge                    `protobuf:"varint,7,rep,packed,name=default_edges,json=defaultEdges,proto3,enum=v1.Hook_Edge" json:"default_edges,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
@@ -786,6 +787,13 @@ func (x *HookTypeDescriptor) GetDefaultPlanScope() Hook_Scope {
 		return x.DefaultPlanScope
 	}
 	return Hook_SCOPE_UNSPECIFIED
+}
+
+func (x *HookTypeDescriptor) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
 }
 
 func (x *HookTypeDescriptor) GetDefaultEdges() []Hook_Edge {
@@ -1358,14 +1366,15 @@ const file_v1_uiservice_proto_rawDesc = "" +
 	"\x0eACCESS_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rACCESS_DIRECT\x10\x01\x12\x16\n" +
 	"\x12ACCESS_NEEDS_MOUNT\x10\x02\x12\x16\n" +
-	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xdd\x03\n" +
+	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xfb\x03\n" +
 	"\x12HookTypeDescriptor\x12\x1f\n" +
 	"\vaction_name\x18\x01 \x01(\tR\n" +
 	"actionName\x12E\n" +
 	"\ftrigger_mode\x18\x02 \x01(\x0e2\".v1.HookTypeDescriptor.TriggerModeR\vtriggerMode\x125\n" +
 	"\x0eallowed_scopes\x18\x03 \x03(\x0e2\x0e.v1.Hook.ScopeR\rallowedScopes\x12<\n" +
 	"\x12default_repo_scope\x18\x04 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultRepoScope\x12<\n" +
-	"\x12default_plan_scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultPlanScope\x122\n" +
+	"\x12default_plan_scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultPlanScope\x12\x1c\n" +
+	"\tavailable\x18\x06 \x01(\bR\tavailable\x122\n" +
 	"\rdefault_edges\x18\a \x03(\x0e2\r.v1.Hook.EdgeR\fdefaultEdges\"x\n" +
 	"\vTriggerMode\x12\x1c\n" +
 	"\x18TRIGGER_MODE_UNSPECIFIED\x10\x00\x12\x16\n" +

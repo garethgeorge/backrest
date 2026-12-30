@@ -8,7 +8,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
@@ -27,19 +26,19 @@ func (o *Orchestrator) CreateUnscheduledTask(t tasks.Task, curTime time.Time) (t
 func (o *Orchestrator) createScheduledTask(t tasks.Task, curTime time.Time) (tasks.ScheduledTask, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.createScheduledTaskLocked(t, curTime, 0, false, time.Time{})
+	return o.createScheduledTaskLocked(t, curTime, 0, time.Time{})
 }
 
-func (o *Orchestrator) createScheduledTaskForFollowup(t tasks.Task, curTime time.Time, defaultFlowID int64) (tasks.ScheduledTask, error) {
+func (o *Orchestrator) createScheduledTaskForFollowup(t tasks.Task, curTime time.Time, followupFlowID int64) (tasks.ScheduledTask, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.createScheduledTaskLocked(t, curTime, defaultFlowID, true, time.Time{})
+	return o.createScheduledTaskLocked(t, curTime, followupFlowID, time.Time{})
 }
 
 // createScheduledTaskLocked computes t's next run and persists its pending
-// operation. Caller must hold o.mu; t.Next reads o.config and o.pausedPlans
-// directly via lockedScheduleContext without cloning o.config or re-acquiring o.mu.
-func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time, defaultFlowID int64, registerActive bool, rescheduleAfter time.Time) (tasks.ScheduledTask, error) {
+// operation. When followupFlowID != 0, it defaults op.FlowId and registers the
+// pending op as active immediately. Caller must hold o.mu.
+func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time, followupFlowID int64, rescheduleAfter time.Time) (tasks.ScheduledTask, error) {
 	nextRun, err := t.Next(curTime, lockedScheduleContext{o: o, t: t, rescheduleAfter: rescheduleAfter})
 	if err != nil {
 		return tasks.NeverScheduledTask, fmt.Errorf("finding run time for task %q: %w", t.Name(), err)
@@ -60,8 +59,8 @@ func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time
 		nextRun.Op.RepoGuid = t.Repo().GetGuid()
 		nextRun.Op.Status = v1.OperationStatus_STATUS_PENDING
 		nextRun.Op.UnixTimeStartMs = nextRun.RunAt.UnixMilli()
-		if nextRun.Op.FlowId == 0 && defaultFlowID != 0 {
-			nextRun.Op.FlowId = defaultFlowID
+		if nextRun.Op.FlowId == 0 && followupFlowID != 0 {
+			nextRun.Op.FlowId = followupFlowID
 		}
 
 		if o.OpLog != nil {
@@ -69,7 +68,7 @@ func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time
 				return tasks.NeverScheduledTask, fmt.Errorf("add operation to oplog: %w", err)
 			}
 		}
-		if registerActive && nextRun.Op.Id != 0 {
+		if followupFlowID != 0 && nextRun.Op.Id != 0 {
 			if o.activeOps == nil {
 				o.activeOps = make(map[int64]*activeOp)
 			}
@@ -79,96 +78,49 @@ func (o *Orchestrator) createScheduledTaskLocked(t tasks.Task, curTime time.Time
 	return nextRun, nil
 }
 
-// RunTask executes a task attempt, routing flow-participating tasks through FlowRunner,
-// task-only tasks through a single SCOPE_TASK frame, and internal tasks directly.
-func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
-	return o.runTask(parentCtx, &st, 0, nil)
+type opSessionOpts struct {
+	retryCount         int
+	originalOp         *v1.Operation
+	normalizeCancelErr bool // true for regular tasks; false for TaskTypeHook
 }
 
-func (o *Orchestrator) runTask(parentCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation) error {
-	scope, hasFlow, hasTask := spec.TaskTypeScope(st.Task.Type())
-	switch {
-	case hasFlow && hasTask:
-		return o.runFlow(parentCtx, st, retryCount, originalOp, scope)
-	case hasTask:
-		return o.runTaskWithScopeOnly(parentCtx, st, retryCount, originalOp, scope)
-	default:
-		return o.runSingleOp(parentCtx, st, retryCount, originalOp, nil)
+// opSession encapsulates the lifecycle of one persisted Operation execution:
+// OpLog persistence, activeOps cancellation registration, live log writer,
+// cancellation normalization, finalization, and idempotent cleanup.
+type opSession struct {
+	orch               *Orchestrator
+	taskName           string
+	op                 *v1.Operation
+	ctx                context.Context
+	cancel             context.CancelFunc
+	logWriter          io.WriteCloser
+	registeredOpID     int64
+	normalizeCancelErr bool
+	closed             bool
+}
+
+func startOpSession(o *Orchestrator, parentCtx context.Context, st *tasks.ScheduledTask, opts opSessionOpts) (*opSession, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
-}
-
-func (o *Orchestrator) runSingleOp(parentCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation, addFlowStep func(tasks.Task) error) error {
-	return o.runSingleOpWithScope(parentCtx, st, retryCount, originalOp, nil, v1.Hook_SCOPE_UNSPECIFIED, 0, 0, addFlowStep)
-}
-
-func (o *Orchestrator) runSingleOpWithScope(
-	parentCtx context.Context,
-	st *tasks.ScheduledTask,
-	retryCount int,
-	originalOp *v1.Operation,
-	stack *ScopeStack,
-	scope v1.Hook_Scope,
-	flowID int64,
-	parentOpID int64,
-	addFlowStep func(tasks.Task) error,
-) error {
-	zap.L().Info("running task", zap.String("task", st.Task.Name()), zap.String("runAt", st.RunAt.Format(time.RFC3339)))
-
 	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-
-	op, logWriter, registeredOpID, earlyCancelled, earlyErr := o.beginOpExecution(ctx, cancel, st, retryCount, originalOp)
-	if earlyCancelled {
-		return earlyErr
+	sess := &opSession{
+		orch:               o,
+		taskName:           st.Task.Name(),
+		op:                 st.Op,
+		ctx:                ctx,
+		cancel:             cancel,
+		normalizeCancelErr: opts.normalizeCancelErr,
 	}
-	defer o.finishOpRegistration(registeredOpID, logWriter)
-
-	ctx = contextWithOpLogWriter(ctx, logWriter)
-
-	var err error
-	if stack != nil && scope != v1.Hook_SCOPE_UNSPECIFIED {
-		runErr, popErr := o.execTaskInScope(ctx, st, op, stack, scope, flowID, parentOpID, addFlowStep)
-		if runErr != nil {
-			err = runErr
-		} else {
-			err = popErr
-		}
-	} else {
-		err = o.execTaskUnscoped(ctx, st, op, addFlowStep)
+	if o == nil || st.Op == nil {
+		sess.ctx = contextWithOpLogWriter(ctx, nil)
+		return sess, nil
 	}
 
-	if op != nil {
-		cancelStatus := o.getCancelStatus(registeredOpID)
-		if st.Task.Type() != tasks.TaskTypeHook {
-			err = o.suppressRetryOnCancel(ctx, err, cancelStatus)
-		}
-		o.finalizeOp(ctx, op, err, cancelStatus)
-	}
-	return err
-}
-
-func contextWithOpLogWriter(ctx context.Context, logWriter io.WriteCloser) context.Context {
-	if logWriter != nil {
-		return logging.ContextWithWriter(ctx, logWriter)
-	}
-	return logging.ContextWithWriter(ctx, io.Discard)
-}
-
-func (o *Orchestrator) beginOpExecution(
-	ctx context.Context,
-	cancel context.CancelFunc,
-	st *tasks.ScheduledTask,
-	retryCount int,
-	originalOp *v1.Operation,
-) (op *v1.Operation, logWriter io.WriteCloser, registeredOpID int64, earlyCancelled bool, earlyErr error) {
-	op = st.Op
-	if op == nil {
-		return nil, nil, 0, false, nil
-	}
-
+	op := st.Op
 	startTimeMs := o.curTime().UnixMilli()
 	added := false
-	if retryCount == 0 {
+	if opts.retryCount == 0 {
 		op.UnixTimeStartMs = startTimeMs
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
 			op.Status = v1.OperationStatus_STATUS_INPROGRESS
@@ -186,47 +138,48 @@ func (o *Orchestrator) beginOpExecution(
 	}
 
 	if op.Id != 0 {
-		registeredOpID = op.Id
+		sess.registeredOpID = op.Id
 		o.mu.Lock()
 		if o.activeOps == nil {
 			o.activeOps = make(map[int64]*activeOp)
 		}
-		ao := o.activeOps[registeredOpID]
+		ao := o.activeOps[sess.registeredOpID]
 		if ao == nil {
 			ao = &activeOp{fromQueue: false}
-			o.activeOps[registeredOpID] = ao
+			o.activeOps[sess.registeredOpID] = ao
 		}
 		if ao.cancelStatus != v1.OperationStatus_STATUS_UNKNOWN {
 			cancelStatus := ao.cancelStatus
 			if !ao.fromQueue {
-				delete(o.activeOps, registeredOpID)
+				delete(o.activeOps, sess.registeredOpID)
 			}
 			o.mu.Unlock()
 			cancel()
 			cancelErr := fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, context.Canceled)
 			o.finalizeOp(ctx, op, cancelErr, cancelStatus)
-			return op, nil, registeredOpID, true, cancelErr
+			return nil, cancelErr
 		}
 		ao.cancel = cancel
 		o.mu.Unlock()
 	}
 
-	if retryCount > 0 {
-		op = o.prepareOperationForRetry(op, originalOp, retryCount)
+	if opts.retryCount > 0 {
+		op = o.prepareOperationForRetry(op, opts.originalOp, opts.retryCount)
 		st.Op = op
 		op.UnixTimeStartMs = startTimeMs
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
 			op.Status = v1.OperationStatus_STATUS_INPROGRESS
 		}
 	}
+	sess.op = op
 
 	if o.logStore != nil {
 		logID := "t-" + uuid.New().String()
-		var err error
-		logWriter, err = o.logStore.Create(logID, op.Id, defaultTaskLogDuration)
+		logWriter, err := o.logStore.Create(logID, op.Id, defaultTaskLogDuration)
 		if err != nil {
 			zap.S().Errorf("failed to create live log writer: %v", err)
 		} else {
+			sess.logWriter = logWriter
 			op.Logref = logID
 		}
 	}
@@ -236,25 +189,82 @@ func (o *Orchestrator) beginOpExecution(
 			zap.S().Errorf("failed to update operation in oplog: %v", err)
 		}
 	}
-	return op, logWriter, registeredOpID, false, nil
+	sess.ctx = contextWithOpLogWriter(ctx, sess.logWriter)
+	return sess, nil
 }
 
-func (o *Orchestrator) finishOpRegistration(registeredOpID int64, logWriter io.WriteCloser) {
-	if registeredOpID != 0 {
-		o.mu.Lock()
-		if ao := o.activeOps[registeredOpID]; ao != nil {
+func (s *opSession) Ctx() context.Context { return s.ctx }
+func (s *opSession) Op() *v1.Operation    { return s.op }
+
+func (s *opSession) WithLog(baseCtx context.Context) context.Context {
+	return contextWithOpLogWriter(baseCtx, s.logWriter)
+}
+
+func (s *opSession) Logger(ctx context.Context) *zap.Logger {
+	return logging.Logger(ctx, "[tasklog] ").Named(s.taskName)
+}
+
+func (s *opSession) Finish(err error) error {
+	if s == nil {
+		return err
+	}
+	return s.FinishWithCtx(s.ctx, err)
+}
+
+func (s *opSession) FinishWithCtx(finalizeCtx context.Context, err error) error {
+	if s == nil || s.closed {
+		return err
+	}
+	defer s.Close()
+
+	if s.orch == nil || s.op == nil {
+		return err
+	}
+	cancelStatus := s.orch.getCancelStatus(s.registeredOpID)
+	opErr := err
+	if s.normalizeCancelErr {
+		err = s.orch.suppressRetryOnCancel(s.ctx, err, cancelStatus)
+		opErr = err
+	} else if s.ctx.Err() != nil && cancelStatus != v1.OperationStatus_STATUS_UNKNOWN {
+		finalizeCtx = s.ctx
+		if opErr == nil {
+			opErr = s.ctx.Err()
+		}
+	}
+	s.orch.finalizeOp(finalizeCtx, s.op, opErr, cancelStatus)
+	return err
+}
+
+func (s *opSession) Close() {
+	if s == nil || s.closed {
+		return
+	}
+	s.closed = true
+	if s.orch != nil && s.registeredOpID != 0 {
+		s.orch.mu.Lock()
+		if ao := s.orch.activeOps[s.registeredOpID]; ao != nil {
 			ao.cancel = nil
 			if !ao.fromQueue {
-				delete(o.activeOps, registeredOpID)
+				delete(s.orch.activeOps, s.registeredOpID)
 			}
 		}
-		o.mu.Unlock()
+		s.orch.mu.Unlock()
 	}
-	if logWriter != nil {
-		if err := logWriter.Close(); err != nil {
+	if s.logWriter != nil {
+		if err := s.logWriter.Close(); err != nil {
 			zap.S().Warnf("failed to close log writer, logs may be partial: %v", err)
 		}
 	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func contextWithOpLogWriter(ctx context.Context, logWriter io.WriteCloser) context.Context {
+	if logWriter != nil {
+		return logging.ContextWithWriter(ctx, logWriter)
+	}
+	return logging.ContextWithWriter(ctx, io.Discard)
 }
 
 func (o *Orchestrator) getCancelStatus(registeredOpID int64) v1.OperationStatus {
@@ -430,14 +440,27 @@ func (o *Orchestrator) finalizeOp(ctx context.Context, op *v1.Operation, err err
 	}
 }
 
-// taskMetricStatus classifies a task result for metrics. Cancellations (by the
-// user or by shutdown) and attempts that will be retried are not failures.
+func logAndRecordTaskResult(ctx context.Context, logger *zap.Logger, t tasks.Task, start time.Time, err error) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	if err != nil {
+		logger.Error("task failed", zap.Error(err), zap.Duration("duration", time.Since(start)))
+	} else {
+		logger.Info("task finished", zap.Duration("duration", time.Since(start)))
+	}
+	metric.GetRegistry().RecordTaskRun(t.RepoID(), t.PlanID(), t.Type(), time.Since(start).Seconds(), taskMetricStatus(ctx, err))
+}
+
+// taskMetricStatus classifies a task result for metrics. Only explicit
+// cancellation (TaskCancelledError or context.Canceled) is classified as
+// cancelled; deadline expiration counts as failure.
 func taskMetricStatus(ctx context.Context, err error) metric.TaskStatus {
 	var retryErr *tasks.TaskRetryError
 	switch {
 	case err == nil:
 		return metric.TaskStatusSuccess
-	case errors.Is(err, tasks.TaskCancelledError{}) || ctx.Err() != nil:
+	case errors.Is(err, tasks.TaskCancelledError{}) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)):
 		return metric.TaskStatusCancelled
 	case errors.As(err, &retryErr):
 		return metric.TaskStatusRetrying

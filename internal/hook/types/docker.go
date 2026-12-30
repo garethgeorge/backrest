@@ -34,11 +34,8 @@ func (h *dockerLifecycleHandler) getClient() *docker.Client {
 }
 
 func (h *dockerLifecycleHandler) checkSelf(insp docker.ContainerInspect) bool {
-	h.clientMu.Lock()
-	fn := h.isSelf
-	h.clientMu.Unlock()
-	if fn != nil {
-		return fn(insp)
+	if h.isSelf != nil {
+		return h.isSelf(insp)
 	}
 	return docker.IsSelfContainer(insp)
 }
@@ -110,10 +107,7 @@ func effectiveStopTimeout(seconds int32) int {
 }
 
 func perContainerRollbackTimeout(stopTimeoutSeconds int) time.Duration {
-	if d := time.Duration(stopTimeoutSeconds)*time.Second + 15*time.Second; d > 30*time.Second {
-		return d
-	}
-	return 30 * time.Second
+	return max(time.Duration(stopTimeoutSeconds)*time.Second+15*time.Second, 30*time.Second)
 }
 
 func reversed(in []string) []string {
@@ -122,203 +116,155 @@ func reversed(in []string) []string {
 	return out
 }
 
-// applyBatch applies fn to each running/eligible inspected container and rolls back
-// previously affected containers in reverse order if any step fails.
-func (h *dockerLifecycleHandler) applyBatch(
-	ctx context.Context,
-	client *docker.Client,
-	actionLabel string,
-	targets []string,
-	skipSelf bool,
-	undoTimeout time.Duration,
-	logf func(string, ...any),
-	shouldApply func(*docker.ContainerInspect) (bool, string),
-	apply func(context.Context, *docker.Client, *docker.ContainerInspect) error,
-	undo func(context.Context, *docker.Client, string) error,
-) ([]string, error) {
-	if len(targets) == 0 {
-		logf("no target containers configured for %s", actionLabel)
-		return nil, nil
-	}
-
-	var affected []string
-	rollback := func(primaryErr error) error {
-		baseCtx := ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		multiErr := primaryErr
-		for i := len(affected) - 1; i >= 0; i-- {
-			logf("rolling back %s for container %q", actionLabel, affected[i])
-			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(baseCtx), undoTimeout)
-			if err := undo(rbCtx, client, affected[i]); err != nil {
-				logf("warning: rollback %s for container %q failed: %v", actionLabel, affected[i], err)
-				multiErr = multierror.Append(multiErr, fmt.Errorf("rollback %s container %q: %w", actionLabel, affected[i], err))
-			}
-			rbCancel()
-		}
-		return multiErr
-	}
-
-	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping %s for %q: container not found", actionLabel, target)
-				continue
-			}
-			return nil, rollback(fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err))
-		}
-		if skipSelf && h.checkSelf(*insp) {
-			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", actionLabel, target, strings.ToLower(actionLabel))
-			continue
-		}
-		if ok, reason := shouldApply(insp); !ok {
-			logf("skipping %s for %q: %s", actionLabel, target, reason)
-			continue
-		}
-		logf("%s container %q", actionLabel, target)
-		if err := apply(ctx, client, insp); err != nil {
-			return nil, rollback(fmt.Errorf("%s container %q: %w", actionLabel, target, err))
-		}
-		affected = append(affected, containerRef(insp))
-	}
-	return affected, nil
+type containerOp struct {
+	label    string
+	skipSelf bool
+	eligible func(*docker.ContainerInspect) (bool, string)
+	exec     func(context.Context, *docker.Client, string, int) error
 }
 
-func (h *dockerLifecycleHandler) stopContainers(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) ([]string, error) {
-	timeout := effectiveStopTimeout(timeoutSeconds)
-	return h.applyBatch(
-		ctx, client, "STOP", targets, true, perContainerRollbackTimeout(timeout), logf,
-		func(insp *docker.ContainerInspect) (bool, string) {
+var (
+	opStop = containerOp{
+		label:    "STOP",
+		skipSelf: true,
+		eligible: func(insp *docker.ContainerInspect) (bool, string) {
 			if !insp.State.Running || insp.State.Paused {
 				return false, fmt.Sprintf("state=%s, running=%v, paused=%v", insp.State.Status, insp.State.Running, insp.State.Paused)
 			}
 			return true, ""
 		},
-		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
-			return cl.StopContainer(c, insp.ID, timeout)
+		exec: func(c context.Context, cl *docker.Client, ref string, timeout int) error {
+			return cl.StopContainer(c, ref, timeout)
 		},
-		func(c context.Context, cl *docker.Client, ref string) error {
-			return cl.StartContainer(c, ref)
-		},
-	)
-}
-
-func (h *dockerLifecycleHandler) pauseContainers(ctx context.Context, client *docker.Client, targets []string, logf func(string, ...any)) ([]string, error) {
-	return h.applyBatch(
-		ctx, client, "PAUSE", targets, true, 30*time.Second, logf,
-		func(insp *docker.ContainerInspect) (bool, string) {
-			if !insp.State.Running || insp.State.Paused {
-				return false, fmt.Sprintf("running=%v, paused=%v", insp.State.Running, insp.State.Paused)
-			}
-			return true, ""
-		},
-		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
-			return cl.PauseContainer(c, insp.ID)
-		},
-		func(c context.Context, cl *docker.Client, ref string) error {
-			return cl.UnpauseContainer(c, ref)
-		},
-	)
-}
-
-func (h *dockerLifecycleHandler) startStoppedContainers(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) ([]string, error) {
-	timeout := effectiveStopTimeout(timeoutSeconds)
-	return h.applyBatch(
-		ctx, client, "START", targets, false, perContainerRollbackTimeout(timeout), logf,
-		func(insp *docker.ContainerInspect) (bool, string) {
+	}
+	opStart = containerOp{
+		label: "START",
+		eligible: func(insp *docker.ContainerInspect) (bool, string) {
 			if insp.State.Running {
 				return false, "already running"
 			}
 			return true, ""
 		},
-		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
-			return cl.StartContainer(c, insp.ID)
+		exec: func(c context.Context, cl *docker.Client, ref string, _ int) error {
+			return cl.StartContainer(c, ref)
 		},
-		func(c context.Context, cl *docker.Client, ref string) error {
-			return cl.StopContainer(c, ref, timeout)
-		},
-	)
-}
-
-func applyRefs(ctx context.Context, refs []string, verb string, logf func(string, ...any), fn func(context.Context, string) error) error {
-	var multiErr error
-	for _, target := range refs {
-		logf("%sing container %q", verb, target)
-		if err := fn(ctx, target); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", verb, target, err))
-		}
 	}
-	return multiErr
-}
-
-func (h *dockerLifecycleHandler) applyInspectedBestEffort(
-	ctx context.Context,
-	client *docker.Client,
-	actionLabel string,
-	targets []string,
-	skipSelf bool,
-	logf func(string, ...any),
-	shouldApply func(*docker.ContainerInspect) (bool, string),
-	apply func(context.Context, *docker.Client, *docker.ContainerInspect) error,
-) error {
-	var multiErr error
-	for _, target := range targets {
-		insp, err := client.InspectContainer(ctx, target)
-		if err != nil {
-			if errors.Is(err, docker.ErrContainerNotFound) {
-				logf("skipping %s for %q: container not found", actionLabel, target)
-				continue
+	opPause = containerOp{
+		label:    "PAUSE",
+		skipSelf: true,
+		eligible: func(insp *docker.ContainerInspect) (bool, string) {
+			if !insp.State.Running || insp.State.Paused {
+				return false, fmt.Sprintf("running=%v, paused=%v", insp.State.Running, insp.State.Paused)
 			}
-			multiErr = multierror.Append(multiErr, fmt.Errorf("inspect container %q before %s: %w", target, actionLabel, err))
-			continue
-		}
-		if skipSelf && h.checkSelf(*insp) {
-			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", actionLabel, target, strings.ToLower(actionLabel))
-			continue
-		}
-		if ok, reason := shouldApply(insp); !ok {
-			logf("skipping %s for %q: %s", actionLabel, target, reason)
-			continue
-		}
-		logf("%s container %q", actionLabel, target)
-		if err := apply(ctx, client, insp); err != nil {
-			multiErr = multierror.Append(multiErr, fmt.Errorf("%s container %q: %w", strings.ToLower(actionLabel), target, err))
-		}
+			return true, ""
+		},
+		exec: func(c context.Context, cl *docker.Client, ref string, _ int) error {
+			return cl.PauseContainer(c, ref)
+		},
 	}
-	return multiErr
-}
-
-func (h *dockerLifecycleHandler) unpausePausedTargets(ctx context.Context, client *docker.Client, targets []string, logf func(string, ...any)) error {
-	return h.applyInspectedBestEffort(
-		ctx, client, "UNPAUSE", targets, false, logf,
-		func(insp *docker.ContainerInspect) (bool, string) {
+	opUnpause = containerOp{
+		label: "UNPAUSE",
+		eligible: func(insp *docker.ContainerInspect) (bool, string) {
 			if !insp.State.Paused {
 				return false, "not paused"
 			}
 			return true, ""
 		},
-		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
-			return cl.UnpauseContainer(c, insp.ID)
+		exec: func(c context.Context, cl *docker.Client, ref string, _ int) error {
+			return cl.UnpauseContainer(c, ref)
 		},
-	)
+	}
+)
+
+type dockerModeSpec struct {
+	enter containerOp
+	exit  containerOp
 }
 
-func (h *dockerLifecycleHandler) stopTargetsBestEffort(ctx context.Context, client *docker.Client, targets []string, timeoutSeconds int32, logf func(string, ...any)) error {
-	timeout := effectiveStopTimeout(timeoutSeconds)
-	return h.applyInspectedBestEffort(
-		ctx, client, "STOP", targets, true, logf,
-		func(insp *docker.ContainerInspect) (bool, string) {
-			if !insp.State.Running || insp.State.Paused {
-				return false, fmt.Sprintf("state=%s, running=%v, paused=%v", insp.State.Status, insp.State.Running, insp.State.Paused)
-			}
-			return true, ""
-		},
-		func(c context.Context, cl *docker.Client, insp *docker.ContainerInspect) error {
-			return cl.StopContainer(c, insp.ID, timeout)
-		},
+// dockerLifecycleModes pairs each mode's enter transition with its inverse exit
+// transition; Enter reuses mode.exit to roll back partial batches.
+var dockerLifecycleModes = map[v1.Hook_DockerLifecycle_Mode]dockerModeSpec{
+	v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART:  {enter: opStop, exit: opStart},
+	v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE: {enter: opPause, exit: opUnpause},
+	v1.Hook_DockerLifecycle_MODE_START_AND_STOP:    {enter: opStart, exit: opStop},
+}
+
+// executeTargets inspects each target, skips missing/self/ineligible containers,
+// and invokes op.exec. When rollbackOp is non-nil (Enter), the first error aborts
+// and rolls back previously affected containers in reverse order. When rollbackOp
+// is nil (Exit), errors are accumulated and execution continues best-effort.
+func (h *dockerLifecycleHandler) executeTargets(
+	ctx context.Context,
+	client *docker.Client,
+	targets []string,
+	op containerOp,
+	timeout int,
+	logf func(string, ...any),
+	rollbackOp *containerOp,
+) ([]string, error) {
+	if len(targets) == 0 {
+		logf("no target containers configured for %s", op.label)
+		return nil, nil
+	}
+
+	var (
+		affected []string
+		multiErr error
 	)
+	rollback := func(primaryErr error) error {
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		undoTimeout := perContainerRollbackTimeout(timeout)
+		errOut := primaryErr
+		for i := len(affected) - 1; i >= 0; i-- {
+			logf("rolling back %s for container %q", op.label, affected[i])
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(baseCtx), undoTimeout)
+			if err := rollbackOp.exec(rbCtx, client, affected[i], timeout); err != nil {
+				logf("warning: rollback %s for container %q failed: %v", op.label, affected[i], err)
+				errOut = multierror.Append(errOut, fmt.Errorf("rollback %s container %q: %w", op.label, affected[i], err))
+			}
+			rbCancel()
+		}
+		return errOut
+	}
+
+	for _, target := range targets {
+		insp, err := client.InspectContainer(ctx, target)
+		if err != nil {
+			if errors.Is(err, docker.ErrContainerNotFound) {
+				logf("skipping %s for %q: container not found", op.label, target)
+				continue
+			}
+			wrapped := fmt.Errorf("inspect container %q before %s: %w", target, op.label, err)
+			if rollbackOp != nil {
+				return nil, rollback(wrapped)
+			}
+			multiErr = multierror.Append(multiErr, wrapped)
+			continue
+		}
+		if op.skipSelf && h.checkSelf(*insp) {
+			logf("warning: skipping %s for %q: refusing to %s Backrest's own container", op.label, target, strings.ToLower(op.label))
+			continue
+		}
+		if ok, reason := op.eligible(insp); !ok {
+			logf("skipping %s for %q: %s", op.label, target, reason)
+			continue
+		}
+		ref := containerRef(insp)
+		logf("%s container %q", op.label, target)
+		if err := op.exec(ctx, client, ref, timeout); err != nil {
+			wrapped := fmt.Errorf("%s container %q: %w", strings.ToLower(op.label), target, err)
+			if rollbackOp != nil {
+				return nil, rollback(wrapped)
+			}
+			multiErr = multierror.Append(multiErr, wrapped)
+			continue
+		}
+		affected = append(affected, ref)
+	}
+	return affected, multiErr
 }
 
 func normalizeDockerContainerList(containers []string, field string) ([]string, error) {
@@ -374,7 +320,7 @@ func (h *dockerLifecycleHandler) Validate(hook *v1.Hook) error {
 	if d == nil || d.Mode == v1.Hook_DockerLifecycle_MODE_UNSPECIFIED {
 		return errors.New("action_docker_lifecycle.mode is required")
 	}
-	if _, ok := v1.Hook_DockerLifecycle_Mode_name[int32(d.Mode)]; !ok {
+	if _, ok := dockerLifecycleModes[d.Mode]; !ok {
 		return fmt.Errorf("action_docker_lifecycle.mode: unknown mode %v", d.Mode)
 	}
 	if d.StopTimeoutSeconds < 0 {
@@ -393,22 +339,12 @@ func (h *dockerLifecycleHandler) Enter(ctx context.Context, ev EdgeEvent, hook *
 	if d == nil {
 		return dockerLifecycleState{}, nil
 	}
-	client, targets, logf := h.prepare(ctx, ev, true, d.GetContainers())
-
-	var (
-		affected []string
-		err      error
-	)
-	switch d.Mode {
-	case v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART:
-		affected, err = h.stopContainers(ctx, client, targets, d.StopTimeoutSeconds, logf)
-	case v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE:
-		affected, err = h.pauseContainers(ctx, client, targets, logf)
-	case v1.Hook_DockerLifecycle_MODE_START_AND_STOP:
-		affected, err = h.startStoppedContainers(ctx, client, targets, d.StopTimeoutSeconds, logf)
-	default:
+	mode, ok := dockerLifecycleModes[d.Mode]
+	if !ok {
 		return dockerLifecycleState{}, fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
 	}
+	client, targets, logf := h.prepare(ctx, ev, true, d.GetContainers())
+	affected, err := h.executeTargets(ctx, client, targets, mode.enter, effectiveStopTimeout(d.StopTimeoutSeconds), logf, &mode.exit)
 	if err != nil {
 		return dockerLifecycleState{}, err
 	}
@@ -419,6 +355,10 @@ func (h *dockerLifecycleHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v
 	d := hook.GetActionDockerLifecycle()
 	if d == nil {
 		return nil
+	}
+	mode, ok := dockerLifecycleModes[d.Mode]
+	if !ok {
+		return fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
 	}
 	client, _, logf := h.prepare(ctx, ev, false, nil)
 
@@ -433,19 +373,8 @@ func (h *dockerLifecycleHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v
 		toRestore = reversed(resolveDockerTargets(d.GetContainers(), ev.Vars.Plan))
 	}
 
-	switch d.Mode {
-	case v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART:
-		return applyRefs(ctx, toRestore, "start", logf, client.StartContainer)
-	case v1.Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE:
-		if d.OnlyRestoreAffected {
-			return applyRefs(ctx, toRestore, "unpause", logf, client.UnpauseContainer)
-		}
-		return h.unpausePausedTargets(ctx, client, toRestore, logf)
-	case v1.Hook_DockerLifecycle_MODE_START_AND_STOP:
-		return h.stopTargetsBestEffort(ctx, client, toRestore, d.StopTimeoutSeconds, logf)
-	default:
-		return fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
-	}
+	_, err := h.executeTargets(ctx, client, toRestore, mode.exit, effectiveStopTimeout(d.StopTimeoutSeconds), logf, nil)
+	return err
 }
 
 func init() {

@@ -14,11 +14,6 @@ import {
   FiFileText,
   FiMoreVertical,
 } from "react-icons/fi";
-import {
-  Hook_Condition,
-  Hook_Edge,
-  Hook_Scope,
-} from "../../../gen/ts/v1/config_pb";
 import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import { CancelOperationRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
@@ -27,7 +22,10 @@ import {
   getTypeForDisplay,
   nameForStatus,
 } from "../../api/flowDisplayAggregator";
-import { hookEdgeLabel, hookScopeLabel } from "../../lib/hookLabels";
+import {
+  formatHookRunName,
+  formatHookTriggerLabel,
+} from "../../lib/hookLabels";
 import { alerts } from "../../components/common/Alerts";
 import { FormModal } from "../../components/common/FormModal";
 import { LogView } from "../../components/common/LogView";
@@ -152,59 +150,6 @@ export const OperationDisplayMessage = ({
   );
 };
 
-const hookConditionLabel = (condition: Hook_Condition): string => {
-  switch (condition) {
-    case Hook_Condition.ANY_ERROR:
-      return m.hook_cond_any_error();
-    case Hook_Condition.SNAPSHOT_START:
-      return m.hook_cond_snapshot_start();
-    case Hook_Condition.SNAPSHOT_END:
-      return m.hook_cond_snapshot_end();
-    case Hook_Condition.SNAPSHOT_ERROR:
-      return m.hook_cond_snapshot_error();
-    case Hook_Condition.SNAPSHOT_WARNING:
-      return m.hook_cond_snapshot_warning();
-    case Hook_Condition.SNAPSHOT_SUCCESS:
-      return m.hook_cond_snapshot_success();
-    case Hook_Condition.SNAPSHOT_SKIPPED:
-      return m.hook_cond_snapshot_skipped();
-    case Hook_Condition.PRUNE_START:
-      return m.hook_cond_prune_start();
-    case Hook_Condition.PRUNE_ERROR:
-      return m.hook_cond_prune_error();
-    case Hook_Condition.PRUNE_SUCCESS:
-      return m.hook_cond_prune_success();
-    case Hook_Condition.CHECK_START:
-      return m.hook_cond_check_start();
-    case Hook_Condition.CHECK_ERROR:
-      return m.hook_cond_check_error();
-    case Hook_Condition.CHECK_SUCCESS:
-      return m.hook_cond_check_success();
-    case Hook_Condition.FORGET_START:
-      return m.hook_cond_forget_start();
-    case Hook_Condition.FORGET_ERROR:
-      return m.hook_cond_forget_error();
-    case Hook_Condition.FORGET_SUCCESS:
-      return m.hook_cond_forget_success();
-    default:
-      return m.hook_cond_unknown();
-  }
-};
-
-const formatHookName = (rawName: string | undefined, fallback: string) => {
-  const trimmed = rawName?.trim();
-  if (!trimmed) return fallback;
-  const match = /^(.+?)\s+hook\s+(?:plan|repo)\/(.+?)\/hook\/(\d+)$/i.exec(
-    trimmed,
-  );
-  if (match) {
-    const [, kind, target, idx] = match;
-    const capKind = kind.charAt(0).toUpperCase() + kind.slice(1);
-    return `${capKind} · ${target} #${Number(idx) + 1}`;
-  }
-  return trimmed;
-};
-
 const isRedundantHookMessage = (trimmedMessage: string) =>
   !trimmedMessage.includes("\n") &&
   /^running\b.*\b(?:hook|triggered by)\b/i.test(trimmedMessage);
@@ -219,7 +164,8 @@ const HookRunItem = ({ op }: { op: Operation }) => {
   const opName = displayTypeToString(displayType);
   const statusName = nameForStatus(op.status);
   const hookOp = op.op.case === "operationRunHook" ? op.op.value : undefined;
-  const hookLabel = formatHookName(hookOp?.name, opName);
+  const hookLabel = formatHookRunName(hookOp?.name, opName);
+  const triggerLabel = formatHookTriggerLabel(hookOp);
   const durationMs = Number(op.unixTimeEndMs - op.unixTimeStartMs);
 
   const isErrorOrWarn =
@@ -289,24 +235,10 @@ const HookRunItem = ({ op }: { op: Operation }) => {
             <StatusPill size="xs" tone={pillToneForOpStatus(op.status)}>
               {statusName}
             </StatusPill>
-            {hookOp &&
-            hookOp.scope !== Hook_Scope.UNSPECIFIED &&
-            hookOp.edge !== Hook_Edge.UNSPECIFIED ? (
+            {triggerLabel && (
               <StatusPill size="xs" tone="neutral">
-                {m.op_row_hook_scope_edge({
-                  scope: hookScopeLabel(hookOp.scope),
-                  edge: hookEdgeLabel(hookOp.edge),
-                })}
+                {triggerLabel}
               </StatusPill>
-            ) : (
-              hookOp &&
-              hookOp.condition !== Hook_Condition.UNKNOWN && (
-                <StatusPill size="xs" tone="neutral">
-                  {m.op_row_hook_triggered_by({
-                    condition: hookConditionLabel(hookOp.condition),
-                  })}
-                </StatusPill>
-              )
             )}
             {durationMs > 100 && (
               <Text

@@ -232,7 +232,7 @@ func (o *Orchestrator) enqueueWithRescheduleAfterLocked(t tasks.Task, priority i
 	if o.stopped {
 		return 0, false, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
 	}
-	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, false, rescheduleAfter)
+	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, rescheduleAfter)
 	if err != nil {
 		return 0, false, err
 	}
@@ -567,12 +567,11 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 
 	valid := o.OpLog == nil || validateTaskForConfig(entry.Task, cfg, pendingRepos) == nil
 	if isRetryErr {
-		if !hadPendingCancel && !shuttingDown && valid {
-			o.retryEntryLocked(entry, retryErr)
-			return true
+		if hadPendingCancel {
+			cancelUnretried()
+			return false
 		}
-		cancelUnretried()
-		return false
+		return o.admitUnmanagedRetryLocked(entry, retryErr, false, shuttingDown, valid)
 	}
 
 	if shuttingDown || !valid {
@@ -580,6 +579,26 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 	}
 	if _, _, e := o.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, o.curTime(), nil); e != nil && !errors.Is(e, ErrOrchestratorStopped) {
 		zap.L().Error("reschedule task", zap.String("task", entry.Task.Name()), zap.Error(e))
+	}
+	return false
+}
+
+func (o *Orchestrator) scheduleRetryOrCancel(ctx context.Context, entry *scheduledEntry, retryErr *tasks.TaskRetryError) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	shuttingDown := o.stopped || (ctx != nil && ctx.Err() != nil)
+	valid := o.OpLog == nil || validateTaskForConfig(entry.Task, o.config, o.pendingRepos) == nil
+	return o.admitUnmanagedRetryLocked(entry, retryErr, false, shuttingDown, valid)
+}
+
+func (o *Orchestrator) admitUnmanagedRetryLocked(entry *scheduledEntry, retryErr *tasks.TaskRetryError, hadPendingCancel bool, shuttingDown bool, valid bool) bool {
+	if !hadPendingCancel && !shuttingDown && valid {
+		o.retryEntryLocked(entry, retryErr)
+		return true
+	}
+	status := v1.OperationStatus_STATUS_SYSTEM_CANCELLED
+	if cancelErr := o.cancelOp(entry.Op, status, nil); cancelErr != nil && !errors.Is(cancelErr, oplog.ErrNotExist) {
+		zap.S().Warnf("failed to finalize unretried task %d in oplog: %v", entry.Op.GetId(), cancelErr)
 	}
 	return false
 }

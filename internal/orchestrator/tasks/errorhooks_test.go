@@ -3,7 +3,6 @@ package tasks
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -126,7 +125,7 @@ func TestBackupTaskScopeAndOutcomeReporting(t *testing.T) {
 	})
 }
 
-func TestClassifyScopeErrorAndPostCompletionHookError(t *testing.T) {
+func TestClassifyScopeErrorAndStatusLattice(t *testing.T) {
 	t.Parallel()
 
 	t.Run("ClassifyScopeError distinguishes cancel from deadline", func(t *testing.T) {
@@ -153,17 +152,5 @@ func TestClassifyScopeErrorAndPostCompletionHookError(t *testing.T) {
 		assert.Equal(t, ScopeStatusRetrying, ScopeStatusWarning.Merge(ScopeStatusRetrying))
 		assert.Equal(t, ScopeStatusCancelled, ScopeStatusRetrying.Merge(ScopeStatusCancelled))
 		assert.Equal(t, ScopeStatusError, ScopeStatusCancelled.Merge(ScopeStatusError))
-	})
-
-	t.Run("PostCompletionHookError strips TaskRetryError", func(t *testing.T) {
-		underlying := errors.New("webhook 500")
-		err := PostCompletionHookError(nil, "exit hook", fmt.Errorf("wrap: %w", &TaskRetryError{
-			Err:     underlying,
-			Backoff: func(int) time.Duration { return time.Minute },
-		}))
-		require.Error(t, err)
-		var retryErr *TaskRetryError
-		assert.False(t, errors.As(err, &retryErr))
-		assert.ErrorIs(t, err, underlying)
 	})
 }

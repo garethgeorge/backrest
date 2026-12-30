@@ -177,6 +177,10 @@ func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) 
 func validateHooks(hooks []*v1.Hook) error {
 	var err error
 	for i, h := range hooks {
+		if e := spec.NormalizeHook(h); e != nil {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
+			continue
+		}
 		if e := spec.ValidateHook(h); e != nil {
 			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
 		}

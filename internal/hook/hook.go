@@ -63,8 +63,10 @@ func NewRunHookTask(
 	}
 }
 
-// ApplyErrorPolicyForContext applies onError and downgrades HookErrorRetry to
-// HookErrorRequestCancel when ctx is already cancelled or expired.
+// ApplyErrorPolicyForContext applies onError and downgrades HookErrorRetry when
+// ctx is already cancelled or expired: context.Canceled becomes
+// HookErrorRequestCancel, while deadline expiration becomes HookErrorFatal so
+// timeouts are never misclassified as cancellations or silently ignored on exit.
 func ApplyErrorPolicyForContext(ctx context.Context, onError v1.Hook_OnError, err error) error {
 	if err == nil {
 		return nil
@@ -73,7 +75,10 @@ func ApplyErrorPolicyForContext(ctx context.Context, onError v1.Hook_OnError, er
 	if ctx != nil && ctx.Err() != nil {
 		var retryErr *HookErrorRetry
 		if errors.As(err, &retryErr) {
-			return &HookErrorRequestCancel{Err: retryErr.Err}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return &HookErrorRequestCancel{Err: retryErr.Err}
+			}
+			return &HookErrorFatal{Err: retryErr.Err}
 		}
 	}
 	return err

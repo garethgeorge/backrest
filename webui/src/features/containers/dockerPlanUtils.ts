@@ -3,7 +3,11 @@ import {
   type DockerContainer,
   type DockerMount,
 } from "../../../gen/ts/v1/uiservice_pb";
-import type { HookFields } from "../../components/common/HooksFormList";
+import {
+  createDockerLifecycleHook,
+  type DockerLifecycleMode,
+  type HookFields,
+} from "../../lib/hookSpec";
 
 export interface DockerContainerTargetJson {
   containerName: string;
@@ -358,30 +362,10 @@ export const setAutoSyncInTarget = (
 };
 
 export const buildDockerLifecycleHook = (
-  mode: "stop-start" | "pause-unpause",
-): HookFields => ({
-  triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
-  onError: "ON_ERROR_FATAL",
-  actionDockerLifecycle: {
-    mode:
-      mode === "stop-start"
-        ? "MODE_STOP_AND_RESTART"
-        : "MODE_PAUSE_AND_UNPAUSE",
-    containers: [],
-    stopTimeoutSeconds: 10,
-    onlyRestoreAffected: true,
-  },
-});
+  mode: DockerLifecycleMode,
+): HookFields => createDockerLifecycleHook(mode);
 
 export const hasDockerLifecycleMode = (
   hooks: HookFields[] | undefined,
-  mode: "stop-start" | "pause-unpause",
-): boolean => {
-  const lifecycleMode =
-    mode === "stop-start"
-      ? "MODE_STOP_AND_RESTART"
-      : "MODE_PAUSE_AND_UNPAUSE";
-  return (hooks ?? []).some(
-    (h) => h.actionDockerLifecycle?.mode === lifecycleMode,
-  );
-};
+  mode: DockerLifecycleMode,
+): boolean => (hooks ?? []).some((h) => h.actionDockerLifecycle?.mode === mode);

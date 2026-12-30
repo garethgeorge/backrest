@@ -168,4 +168,18 @@ func TestHookErrorHelpersAndPolicy(t *testing.T) {
 		retryErr.Backoff(0) != 10*time.Second || retryErr.Backoff(1) != 10*time.Second || retryErr.Backoff(31) != time.Hour || retryErr.Backoff(100) != time.Hour {
 		t.Fatal("unexpected exponential backoff behavior")
 	}
+
+	cancelCtx, cancelCtxFn := context.WithCancel(context.Background())
+	cancelCtxFn()
+	var cancelErr *HookErrorRequestCancel
+	if !errors.As(ApplyErrorPolicyForContext(cancelCtx, v1.Hook_ON_ERROR_RETRY_1MINUTE, sentinel), &cancelErr) {
+		t.Fatal("expected HookErrorRequestCancel when retry policy runs under context.Canceled")
+	}
+
+	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadlineCancel()
+	var fatalErr *HookErrorFatal
+	if !errors.As(ApplyErrorPolicyForContext(deadlineCtx, v1.Hook_ON_ERROR_RETRY_1MINUTE, sentinel), &fatalErr) {
+		t.Fatal("expected HookErrorFatal when retry policy runs under context.DeadlineExceeded")
+	}
 }

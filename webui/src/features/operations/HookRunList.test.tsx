@@ -31,7 +31,28 @@ describe("HookRunList", () => {
       },
     });
     renderWithProviders(<HookRunList operations={[op]} />);
+    expect(screen.getByText("Docker Lifecycle · p1 #1")).toBeInTheDocument();
     expect(screen.getByText("Entire Flow · Enter")).toBeInTheDocument();
+  });
+
+  it("formats background_command hook display names without raw snake_case", () => {
+    const op = create(OperationSchema, {
+      id: 3n,
+      status: OperationStatus.STATUS_SUCCESS,
+      unixTimeStartMs: 1000n,
+      unixTimeEndMs: 1500n,
+      op: {
+        case: "operationRunHook",
+        value: {
+          name: "background_command hook repo/r1/hook/0",
+          scope: Hook_Scope.FLOW,
+          edge: Hook_Edge.ENTER,
+          condition: Hook_Condition.UNKNOWN,
+        },
+      },
+    });
+    renderWithProviders(<HookRunList operations={[op]} />);
+    expect(screen.getByText("Background Command · r1 #1")).toBeInTheDocument();
   });
 
   it("falls back to legacy condition badge when scope/edge are unspecified", () => {

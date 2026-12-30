@@ -85,7 +85,7 @@ func (v HookVars) EventLabel() string {
 }
 
 func (v HookVars) IsErrorEdge(edge v1.Hook_Edge) bool {
-	return spec.IsErrorEdge(edge)
+	return edge == v1.Hook_EDGE_EXIT_ERROR
 }
 
 func (v HookVars) EventName(cond v1.Hook_Condition) string {

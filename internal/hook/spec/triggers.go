@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"errors"
 	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -15,6 +16,16 @@ var AllScopes = []v1.Hook_Scope{
 	v1.Hook_SCOPE_TASK_PRUNE,
 	v1.Hook_SCOPE_TASK_CHECK,
 	v1.Hook_SCOPE_TASK_RESTORE,
+}
+
+// AllEdges lists every defined non-unspecified lifecycle edge in display order.
+var AllEdges = []v1.Hook_Edge{
+	v1.Hook_EDGE_ENTER,
+	v1.Hook_EDGE_EXIT_SUCCESS,
+	v1.Hook_EDGE_EXIT_WARNING,
+	v1.Hook_EDGE_EXIT_SKIPPED,
+	v1.Hook_EDGE_EXIT_ERROR,
+	v1.Hook_EDGE_EXIT,
 }
 
 // ConcreteScopes lists scopes representing a single execution unit (excluding wildcard SCOPE_TASK).
@@ -80,23 +91,31 @@ func IsTaskScope(scope v1.Hook_Scope) bool {
 		scope == v1.Hook_SCOPE_TASK_RESTORE
 }
 
-// IsExitEdge reports whether edge belongs to a scope's exit phase.
-func IsExitEdge(edge v1.Hook_Edge) bool {
-	switch edge {
-	case v1.Hook_EDGE_EXIT,
-		v1.Hook_EDGE_EXIT_SUCCESS,
-		v1.Hook_EDGE_EXIT_WARNING,
-		v1.Hook_EDGE_EXIT_ERROR,
-		v1.Hook_EDGE_EXIT_SKIPPED:
-		return true
-	default:
-		return false
+// CollapseHealthchecksScope resolves triggers onto a single concrete bracket scope.
+// When triggers contain multiple concrete scopes or wildcard SCOPE_TASK, fallbackScope
+// is returned (with usedFallback=true) if non-unspecified; otherwise an error is returned.
+func CollapseHealthchecksScope(triggers []*v1.Hook_ScopeTrigger, fallbackScope v1.Hook_Scope) (scope v1.Hook_Scope, usedFallback bool, err error) {
+	var concrete []v1.Hook_Scope
+	hasWildcard := false
+	for _, trig := range triggers {
+		if trig == nil || trig.Scope == v1.Hook_SCOPE_UNSPECIFIED {
+			continue
+		}
+		if trig.Scope == v1.Hook_SCOPE_TASK {
+			hasWildcard = true
+			continue
+		}
+		if !slices.Contains(concrete, trig.Scope) {
+			concrete = append(concrete, trig.Scope)
+		}
 	}
-}
-
-// IsErrorEdge reports whether edge represents an error outcome.
-func IsErrorEdge(edge v1.Hook_Edge) bool {
-	return edge == v1.Hook_EDGE_EXIT_ERROR
+	if !hasWildcard && len(concrete) == 1 {
+		return concrete[0], false, nil
+	}
+	if fallbackScope != v1.Hook_SCOPE_UNSPECIFIED {
+		return fallbackScope, len(triggers) > 0, nil
+	}
+	return v1.Hook_SCOPE_UNSPECIFIED, false, errors.New("actionHealthchecks legacy conditions span multiple scopes or wildcard; migrate to a single bracket trigger")
 }
 
 // ConditionsToTriggers losslessly maps legacy Hook.Condition values into grouped,
@@ -191,29 +210,4 @@ func ActionJSONName(h *v1.Hook) string {
 		return fd.JSONName()
 	}
 	return ""
-}
-
-var healthchecksEdges = []v1.Hook_Edge{
-	v1.Hook_EDGE_ENTER,
-	v1.Hook_EDGE_EXIT_SUCCESS,
-	v1.Hook_EDGE_EXIT_WARNING,
-	v1.Hook_EDGE_EXIT_SKIPPED,
-	v1.Hook_EDGE_EXIT_ERROR,
-	v1.Hook_EDGE_EXIT,
-}
-
-// EffectiveEdges returns the active edges for trigger on h, expanding bracketed
-// Healthchecks triggers to all lifecycle edges (not actionCommand, where omitted
-// edges denote paired enter/exit bracket mode).
-func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
-	if trigger == nil {
-		return nil
-	}
-	if len(trigger.Edges) > 0 {
-		return trigger.Edges
-	}
-	if h.GetActionHealthchecks() != nil {
-		return slices.Clone(healthchecksEdges)
-	}
-	return nil
 }

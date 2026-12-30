@@ -388,7 +388,6 @@ exit 1
 					{
 						Conditions: []v1.Hook_Condition{
 							v1.Hook_CONDITION_ANY_ERROR,
-							v1.Hook_CONDITION_UNKNOWN,
 						},
 						Action: &v1.Hook_ActionDiscord{
 							ActionDiscord: &v1.Hook_Discord{

@@ -294,7 +294,6 @@ func TestQuotePowerShell(t *testing.T) {
 
 type recordedCommandRun struct {
 	args            []string
-	extraEnv        []string
 	hasStdin        bool
 	stdinBody       string
 	scriptFilePath  string
@@ -305,9 +304,8 @@ func makeRecordingCommandHandler(goos string, runErr error) (*recordedCommandRun
 	rec := &recordedCommandRun{}
 	handler := commandHandler{
 		goos: goos,
-		runCmd: func(_ context.Context, args []string, extraEnv []string, stdin io.Reader, stdout, _ io.Writer) error {
+		runCmd: func(_ context.Context, args []string, stdin io.Reader, stdout, _ io.Writer) error {
 			rec.args = append([]string(nil), args...)
-			rec.extraEnv = append([]string(nil), extraEnv...)
 			if stdin != nil {
 				rec.hasStdin = true
 				b, err := io.ReadAll(stdin)
@@ -874,11 +872,14 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 	}
 
 	h := commandHandler{}
-	st, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, hook)
+	exitFn, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, hook)
 	if err != nil {
 		t.Fatalf("Enter: %v", err)
 	}
-	if err := h.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, hook, st); err != nil {
+	if exitFn == nil {
+		t.Fatal("expected non-nil ExitFunc")
+	}
+	if err := exitFn(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}); err != nil {
 		t.Fatalf("Exit: %v", err)
 	}
 	raw, err := os.ReadFile(logFile)
@@ -889,14 +890,14 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 		t.Fatalf("sequence = %q, want enter\\nexit", got)
 	}
 
-	// Empty enter / exit scripts are clean no-ops.
+	// Empty enter / exit scripts are clean no-ops with nil ExitFunc.
 	emptyBoth := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}}}
-	st2, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyBoth)
+	exitFn2, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyBoth)
 	if err != nil {
 		t.Fatalf("Enter(empty): %v", err)
 	}
-	if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, emptyBoth, st2); err != nil {
-		t.Fatalf("Exit(empty): %v", err)
+	if exitFn2 != nil {
+		t.Fatal("expected nil ExitFunc when exit_command is empty")
 	}
 }
 

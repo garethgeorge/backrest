@@ -23,7 +23,7 @@ import (
 	"github.com/google/shlex"
 )
 
-type commandExecFunc func(ctx context.Context, args []string, extraEnv []string, stdin io.Reader, stdout, stderr io.Writer) error
+type commandExecFunc func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error
 
 type commandHandler struct {
 	goos   string
@@ -74,20 +74,20 @@ func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook
 	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
 }
 
-func (h commandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (struct{}, error) {
-	script := hook.GetActionCommand().GetCommand()
-	if strings.TrimSpace(script) == "" {
-		return struct{}{}, nil
+func (h commandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (ExitFunc, error) {
+	cmd := hook.GetActionCommand()
+	if script := cmd.GetCommand(); strings.TrimSpace(script) != "" {
+		if err := h.executeScript(ctx, script, ev.Vars); err != nil {
+			return nil, err
+		}
 	}
-	return struct{}{}, h.executeScript(ctx, script, ev.Vars)
-}
-
-func (h commandHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, _ struct{}) error {
-	script := hook.GetActionCommand().GetExitCommand()
-	if strings.TrimSpace(script) == "" {
-		return nil
+	exitScript := cmd.GetExitCommand()
+	if strings.TrimSpace(exitScript) == "" {
+		return nil, nil
 	}
-	return h.executeScript(ctx, script, ev.Vars)
+	return func(exitCtx context.Context, exitEv EdgeEvent) error {
+		return h.executeScript(exitCtx, exitScript, exitEv.Vars)
+	}, nil
 }
 
 func prepareCommandExec(rawTemplate string, vars tasks.HookVars, goos string) (execArgs []string, command string, stdin io.Reader, cleanup func(), err error) {
@@ -148,18 +148,15 @@ func (h commandHandler) executeScript(ctx context.Context, rawTemplate string, v
 	if runCmd == nil {
 		runCmd = runOSCommand
 	}
-	return runCmd(ctx, execArgs, nil, stdin, stdout, stdout)
+	return runCmd(ctx, execArgs, stdin, stdout, stdout)
 }
 
-func runOSCommand(ctx context.Context, args []string, extraEnv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runOSCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	execCmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	platformutil.SetPlatformOptionsKillGroup(execCmd)
-	if len(extraEnv) > 0 {
-		execCmd.Env = append(os.Environ(), extraEnv...)
-	}
 	execCmd.Stdin = stdin
 	execCmd.Stderr = stderr
 	execCmd.Stdout = stdout
@@ -393,5 +390,5 @@ func wrapVarsForShell(vars interface{}, isPS bool) interface{} {
 }
 
 func init() {
-	RegisterDual(DefaultRegistry(), &commandHandler{})
+	DefaultRegistry().RegisterDualHandler(&commandHandler{})
 }

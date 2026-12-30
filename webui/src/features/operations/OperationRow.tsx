@@ -43,6 +43,10 @@ import {
   normalizeSnapshotId,
 } from "../../lib/formatting";
 import { triggerDownload } from "../../lib/browserUtil";
+import {
+  formatHookRunName,
+  formatHookTriggerLabel,
+} from "../../lib/hookLabels";
 import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import { useShowModal } from "../../components/common/ModalManager";
@@ -403,6 +407,13 @@ export const OperationRow = ({
       ? operation.op.value
       : undefined;
 
+  const hookOp =
+    operation.op.case === "operationRunHook" ? operation.op.value : undefined;
+  const headerTitle = hookOp
+    ? formatHookRunName(hookOp.name, opName)
+    : opName;
+  const hookTriggerLabel = formatHookTriggerLabel(hookOp);
+
   return (
     <Box
       className="backrest visible-on-hover"
@@ -419,11 +430,16 @@ export const OperationRow = ({
           <OperationIcon type={displayType} status={operation.status} />
           <Flex align="center" gap={2} wrap="wrap" flex={1} minW={0}>
             <Text fontSize="sm" fontWeight="semibold">
-              {opName}
+              {headerTitle}
             </Text>
             <StatusPill size="xs" tone={pillToneForOpStatus(operation.status)}>
               {statusName}
             </StatusPill>
+            {hookTriggerLabel && (
+              <StatusPill size="xs" tone="neutral">
+                {hookTriggerLabel}
+              </StatusPill>
+            )}
             {showPlan && (
               <StatusPill size="xs" tone="mono">
                 {operation.planId === "_system_"

@@ -150,6 +150,7 @@ message HookTypeDescriptor {
   repeated Hook.Scope allowed_scopes = 3;
   Hook.Scope default_repo_scope = 4;
   Hook.Scope default_plan_scope = 5;
+  bool available = 6;
   repeated Hook.Edge default_edges = 7;
 }
 

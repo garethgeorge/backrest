@@ -78,13 +78,7 @@ func (h healthchecksHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.
 	l.Sugar().Infof("Sending healthchecks message to %s", redactedURL)
 	l.Debug("Sending healthchecks message", zap.String("payload", payload))
 
-	edge := ev.Edge
-	if edge == v1.Hook_EDGE_UNSPECIFIED && ev.Vars.Event != v1.Hook_CONDITION_UNKNOWN {
-		if _, mapped, ok := spec.ConditionToTrigger(ev.Vars.Event); ok {
-			edge = mapped
-		}
-	}
-	pingUrl, err := buildHealthchecksPingURL(baseURL, edge)
+	pingUrl, err := buildHealthchecksPingURL(baseURL, ev.Edge)
 	if err != nil {
 		return secret.SanitizeError(err, baseURL, redactedURL)
 	}
