@@ -870,10 +870,13 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 
 	h := commandHandler{}
 	bound := h.Bind(hook, hook.Triggers)
-	if len(bound.Triggers) != 1 || !slices.Equal(bound.Triggers[0].Edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
-		t.Fatalf("bracket triggers = %v, want [EDGE_ENTER]", bound.Triggers)
-	}
 	ops := &testOpRunner{}
+	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+		t.Fatalf("OnEdge(EXIT): %v", err)
+	}
+	if len(ops.edges) != 0 {
+		t.Fatalf("OnEdge(EXIT) created ops %v, want none", ops.edges)
+	}
 	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
 		t.Fatalf("OnEdge(ENTER): %v", err)
 	}

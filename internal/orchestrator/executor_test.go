@@ -74,15 +74,13 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 		t.Fatal("expected op.Id to be assigned before Task.Run started")
 	}
 
-	orch.mu.Lock()
-	_, hasZero := orch.activeOps[0]
-	_, hasAssigned := orch.activeOps[assignedID]
-	orch.mu.Unlock()
+	hasZero := orch.cancels.Has(0)
+	hasAssigned := orch.cancels.Has(assignedID)
 	if hasZero {
-		t.Fatal("activeOps map leaked key 0")
+		t.Fatal("cancels registry leaked key 0")
 	}
 	if !hasAssigned {
-		t.Fatalf("activeOps map missing assigned op ID %d", assignedID)
+		t.Fatalf("cancels registry missing assigned op ID %d", assignedID)
 	}
 
 	// Live log must be associated with the persisted op ID, not 0.
@@ -111,11 +109,8 @@ func TestExecutorRunUnpersistedOpAssignsIDAndDoesNotLeakZeroKey(t *testing.T) {
 		t.Fatal("timed out waiting for RunTask to finish")
 	}
 
-	orch.mu.Lock()
-	_, stillActive := orch.activeOps[assignedID]
-	orch.mu.Unlock()
-	if stillActive {
-		t.Fatalf("expected activeOps[%d] to be cleaned up after unscheduled RunTask", assignedID)
+	if orch.cancels.Has(assignedID) {
+		t.Fatalf("expected cancels[%d] to be cleaned up after unscheduled RunTask", assignedID)
 	}
 
 	stored, err := opLog.Get(assignedID)
@@ -559,9 +554,10 @@ func TestPrepareRetryAttempt(t *testing.T) {
 		}
 
 		// Simulate user cancel arriving in the dequeue-to-run window.
-		orch.mu.Lock()
-		orch.activeOps[parentOp.Id] = &activeOp{fromQueue: true, cancelStatus: v1.OperationStatus_STATUS_USER_CANCELLED}
-		orch.mu.Unlock()
+		tok := orch.cancels.NewToken()
+		tok.Bind(parentOp.Id)
+		defer tok.Unbind(parentOp.Id)
+		tok.Cancel(v1.OperationStatus_STATUS_USER_CANCELLED)
 
 		var ran bool
 		st := tasks.ScheduledTask{
@@ -575,9 +571,15 @@ func TestPrepareRetryAttempt(t *testing.T) {
 			RunAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
 			Op:    parentOp,
 		}
-		err = orch.runTask(context.Background(), &st, 1, originalOp)
+		entry := scheduledEntry{
+			ScheduledTask: st,
+			retryCount:    1,
+			originalOp:    originalOp,
+			cancel:        tok,
+		}
+		err = orch.runEntry(context.Background(), &entry, true)
 		if !errors.Is(err, tasks.TaskCancelledError{}) {
-			t.Fatalf("runTask error = %v, want TaskCancelledError", err)
+			t.Fatalf("runEntry error = %v, want TaskCancelledError", err)
 		}
 		if ran {
 			t.Fatal("cancelled retry task body must not execute")
@@ -631,7 +633,7 @@ func TestFinalizeOpSkipsUpdateWhenOpIDZero(t *testing.T) {
 				Status: v1.OperationStatus_STATUS_INPROGRESS,
 				Op:     &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
 			}
-			orch.finalizeOp(context.Background(), op, tc.err, v1.OperationStatus_STATUS_UNKNOWN)
+			orch.finalizeOp(context.Background(), op, tc.err, v1.OperationStatus_STATUS_UNKNOWN, false)
 			if op.Status != tc.wantStatus {
 				t.Fatalf("op.Status = %v, want %v", op.Status, tc.wantStatus)
 			}

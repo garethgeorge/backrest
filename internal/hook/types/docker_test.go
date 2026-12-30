@@ -545,9 +545,6 @@ func TestDockerLifecycleBindingOnErrorIgnoreSkipsTeardown(t *testing.T) {
 		},
 	}
 	bound := h.Bind(hk, hk.Triggers)
-	if len(bound.Triggers) != 1 || !slices.Equal(bound.Triggers[0].Edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
-		t.Fatalf("triggers = %v, want [EDGE_ENTER]", bound.Triggers)
-	}
 	ops := &testOpRunner{}
 	vars := tasks.HookVars{Plan: &v1.Plan{Id: "p-ignore"}}
 	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_ENTER, Vars: vars}, ops); err == nil {

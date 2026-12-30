@@ -212,12 +212,7 @@ type GenericOneoffTask struct {
 	FlowID      int64 // the ID of the flow this task is associated with.
 	DidSchedule bool
 	ProtoOp     *v1.Operation // the prototype operation for this class of task.
-	SkipScope   func(cfg *v1.Config) bool
 	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
-}
-
-func (g *GenericOneoffTask) ShouldSkipTaskScope(cfg *v1.Config) bool {
-	return g.SkipScope != nil && g.SkipScope(cfg)
 }
 
 func (o *GenericOneoffTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {

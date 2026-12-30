@@ -77,15 +77,13 @@ func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook
 func (h commandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
 	if !hasEmptyEdges(triggers) {
 		return BoundHook{
-			Name:     h.Name(),
-			Triggers: triggers,
-			Binding:  &statelessBinding{h: h, hook: hook},
+			Name:    h.Name(),
+			Binding: &statelessBinding{h: h, hook: hook},
 		}
 	}
 	return BoundHook{
-		Name:     h.Name(),
-		Triggers: enterOnlyTriggers(triggers),
-		Binding:  &commandBracketBinding{h: h, hook: hook},
+		Name:    h.Name(),
+		Binding: &commandBracketBinding{h: h, hook: hook},
 	}
 }
 

@@ -210,9 +210,6 @@ func TestBackgroundCommandBindingLifecycle(t *testing.T) {
 	hk.Triggers = []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
 	var h backgroundCommandHandler
 	bound := h.Bind(hk, hk.Triggers)
-	if len(bound.Triggers) != 1 || len(bound.Triggers[0].Edges) != 1 || bound.Triggers[0].Edges[0] != v1.Hook_EDGE_ENTER {
-		t.Fatalf("triggers = %v, want [EDGE_ENTER]", bound.Triggers)
-	}
 
 	liveCtx, liveCancel := context.WithCancel(context.Background())
 	defer liveCancel()

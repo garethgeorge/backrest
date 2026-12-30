@@ -14,14 +14,24 @@ import (
 // while keeping Descriptor available for config validation.
 func (backgroundCommandHandler) Supported() bool { return false }
 
-func (h backgroundCommandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+func (h backgroundCommandHandler) Bind(_ *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
-		Name:     h.Name(),
-		Triggers: enterOnlyTriggers(triggers),
-		Binding:  &statelessBinding{h: h, hook: hook},
+		Name:    h.Name(),
+		Binding: unsupportedBackgroundCommandBinding{},
 	}
 }
 
-func (backgroundCommandHandler) Execute(context.Context, EdgeEvent, *v1.Hook) error {
-	return errors.New("background command hooks are not supported on Windows")
+type unsupportedBackgroundCommandBinding struct{}
+
+func (unsupportedBackgroundCommandBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !ev.IsEnter() {
+		return nil
+	}
+	return RunOp(ctx, ops, ev, func(context.Context) error {
+		return errors.New("background command hooks are not supported on Windows")
+	})
+}
+
+func (unsupportedBackgroundCommandBinding) Teardown(context.Context, EdgeEvent, OpRunner) error {
+	return nil
 }

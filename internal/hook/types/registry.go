@@ -68,11 +68,10 @@ type HookExecutionBinding interface {
 	Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error
 }
 
-// BoundHook represents a hook resolved against the registry and its effective triggers.
+// BoundHook represents a hook resolved against the registry.
 type BoundHook struct {
-	Name     string
-	Triggers []*v1.Hook_ScopeTrigger
-	Binding  HookExecutionBinding
+	Name    string
+	Binding HookExecutionBinding
 }
 
 // Handler is the single interface stored in HandlerRegistry.
@@ -123,11 +122,10 @@ func (a *statelessAdapter) Validate(hook *v1.Hook) error {
 	return nil
 }
 
-func (a *statelessAdapter) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+func (a *statelessAdapter) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
-		Name:     a.h.Name(),
-		Triggers: triggers,
-		Binding:  &statelessBinding{h: a.h, hook: hook},
+		Name:    a.h.Name(),
+		Binding: &statelessBinding{h: a.h, hook: hook},
 	}
 }
 
@@ -145,28 +143,6 @@ func hasEmptyEdges(triggers []*v1.Hook_ScopeTrigger) bool {
 		}
 	}
 	return false
-}
-
-func enterOnlyTriggers(triggers []*v1.Hook_ScopeTrigger) []*v1.Hook_ScopeTrigger {
-	return expandEmptyEdges(triggers, []v1.Hook_Edge{v1.Hook_EDGE_ENTER})
-}
-
-func expandEmptyEdges(triggers []*v1.Hook_ScopeTrigger, edges []v1.Hook_Edge) []*v1.Hook_ScopeTrigger {
-	out := make([]*v1.Hook_ScopeTrigger, 0, len(triggers))
-	for _, trig := range triggers {
-		if trig == nil {
-			continue
-		}
-		if len(trig.Edges) == 0 {
-			out = append(out, &v1.Hook_ScopeTrigger{
-				Scope: trig.Scope,
-				Edges: slices.Clone(edges),
-			})
-			continue
-		}
-		out = append(out, trig)
-	}
-	return out
 }
 
 func positiveOrDefault(seconds int32, fallback int) int {

@@ -121,11 +121,10 @@ func (h *testBindingHandler) Name() string                       { return h.name
 func (h *testBindingHandler) ActionType() reflect.Type           { return h.actionType }
 func (h *testBindingHandler) Descriptor() *v1.HookTypeDescriptor { return h.desc }
 func (h *testBindingHandler) Validate(*v1.Hook) error            { return h.validateErr }
-func (h *testBindingHandler) Bind(_ *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+func (h *testBindingHandler) Bind(_ *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
-		Name:     h.name,
-		Triggers: triggers,
-		Binding:  noopBinding{},
+		Name:    h.name,
+		Binding: noopBinding{},
 	}
 }
 
@@ -161,12 +160,12 @@ func TestRegistryCloneOverrideAndBind(t *testing.T) {
 		t.Fatal("expected error for Bind(nil)")
 	}
 
-	// Command handler binds bracketed triggers to [EDGE_ENTER] with commandBracketBinding
-	// and preserves explicit-edge triggers with statelessBinding.
+	// Command handler binds bracketed triggers to commandBracketBinding
+	// and explicit-edge triggers to statelessBinding.
 	cmdHook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
 	bracketBound, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}})
-	if err != nil || len(bracketBound.Triggers) != 1 || !slices.Equal(bracketBound.Triggers[0].Edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
-		t.Fatalf("Bind(bracket cmd) = (%+v, %v), want [EDGE_ENTER]", bracketBound, err)
+	if err != nil {
+		t.Fatalf("Bind(bracket cmd) err = %v", err)
 	}
 	if _, ok := bracketBound.Binding.(*commandBracketBinding); !ok {
 		t.Fatalf("Bind(bracket cmd) binding = %T, want *commandBracketBinding", bracketBound.Binding)
@@ -174,22 +173,21 @@ func TestRegistryCloneOverrideAndBind(t *testing.T) {
 
 	explicitEdges := []v1.Hook_Edge{v1.Hook_EDGE_ENTER}
 	explicitBound, err := orig.Bind(cmdHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: explicitEdges}})
-	if err != nil || len(explicitBound.Triggers) != 1 || !slices.Equal(explicitBound.Triggers[0].Edges, explicitEdges) {
-		t.Fatalf("Bind(explicit cmd) = (%+v, %v), want [EDGE_ENTER]", explicitBound, err)
+	if err != nil {
+		t.Fatalf("Bind(explicit cmd) err = %v", err)
 	}
 	if _, ok := explicitBound.Binding.(*statelessBinding); !ok {
 		t.Fatalf("Bind(explicit cmd) binding = %T, want *statelessBinding", explicitBound.Binding)
 	}
 
-	// Healthchecks expands empty edges to spec.AllEdges without aliasing it.
+	// Healthchecks uses statelessBinding directly; ScopeStack matches empty edges unfiltered.
 	hcHook := &v1.Hook{Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{}}}
 	hcBound, err := orig.Bind(hcHook, []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}})
-	if err != nil || len(hcBound.Triggers) != 1 || !slices.Equal(hcBound.Triggers[0].Edges, spec.AllEdges) {
-		t.Fatalf("Bind(healthchecks) = (%+v, %v), want expanded AllEdges", hcBound, err)
+	if err != nil {
+		t.Fatalf("Bind(healthchecks) err = %v", err)
 	}
-	hcBound.Triggers[0].Edges[0] = v1.Hook_EDGE_UNSPECIFIED
-	if spec.AllEdges[0] != v1.Hook_EDGE_ENTER {
-		t.Fatalf("Bind aliased spec.AllEdges: %v", spec.AllEdges)
+	if _, ok := hcBound.Binding.(*statelessBinding); !ok {
+		t.Fatalf("Bind(healthchecks) binding = %T, want *statelessBinding", hcBound.Binding)
 	}
 
 	// Register two extra descriptors in reverse order; Descriptors() sorts deterministically and clones.

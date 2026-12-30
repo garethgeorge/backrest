@@ -6,7 +6,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
 	"github.com/garethgeorge/backrest/internal/protoutil"
@@ -28,10 +27,6 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 		RunAt:  at,
 		ProtoOp: &v1.Operation{
 			Op: &v1.Operation_OperationForget{},
-		},
-		SkipScope: func(cfg *v1.Config) bool {
-			plan := config.FindPlan(cfg, planID)
-			return plan != nil && protoutil.IsRetentionPolicyKeepAll(plan.Retention)
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 			if st.Op.GetOperationForget() == nil {
@@ -124,11 +119,6 @@ func (t *ScheduledForgetTask) Next(now time.Time, sctx ScheduleContext) (Schedul
 			Op: &v1.Operation_OperationForget{},
 		},
 	}, nil
-}
-
-func (t *ScheduledForgetTask) ShouldSkipTaskScope(cfg *v1.Config) bool {
-	r := config.FindRepo(cfg, t.RepoID())
-	return r != nil && protoutil.IsRetentionPolicyKeepAll(r.GetForgetPolicy().GetRetention())
 }
 
 func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {

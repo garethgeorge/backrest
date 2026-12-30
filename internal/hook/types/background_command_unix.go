@@ -212,11 +212,10 @@ func (s *backgroundCommandState) readWaitErr() error {
 	return s.waitErr
 }
 
-func (h *backgroundCommandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+func (h *backgroundCommandHandler) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
-		Name:     h.Name(),
-		Triggers: enterOnlyTriggers(triggers),
-		Binding:  &backgroundCommandBinding{h: h, hook: hook},
+		Name:    h.Name(),
+		Binding: &backgroundCommandBinding{h: h, hook: hook},
 	}
 }
 

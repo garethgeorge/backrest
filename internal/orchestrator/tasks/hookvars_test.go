@@ -96,6 +96,29 @@ func TestHookVarsScopeEdgeAndSummary(t *testing.T) {
 		}
 		assert.True(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT_ERROR))
 		assert.False(t, vars.IsErrorEdge(v1.Hook_EDGE_EXIT))
+
+		assert.True(t, vars.IsEnterEdge(v1.Hook_EDGE_ENTER))
+		assert.False(t, vars.IsExitEdge(v1.Hook_EDGE_ENTER))
+		assert.False(t, vars.IsEnterEdge(v1.Hook_EDGE_UNSPECIFIED))
+		assert.False(t, vars.IsExitEdge(v1.Hook_EDGE_UNSPECIFIED))
+		for _, e := range []v1.Hook_Edge{
+			v1.Hook_EDGE_EXIT,
+			v1.Hook_EDGE_EXIT_SUCCESS,
+			v1.Hook_EDGE_EXIT_WARNING,
+			v1.Hook_EDGE_EXIT_ERROR,
+			v1.Hook_EDGE_EXIT_SKIPPED,
+		} {
+			assert.False(t, vars.IsEnterEdge(e), e.String())
+			assert.True(t, vars.IsExitEdge(e), e.String())
+		}
+
+		enterRendered, err := HookVars{Edge: v1.Hook_EDGE_ENTER}.renderTemplate(`{{ .IsEnterEdge .Edge }}/{{ .IsExitEdge .Edge }}`)
+		require.NoError(t, err)
+		assert.Equal(t, "true/false", enterRendered)
+
+		exitRendered, err := HookVars{Edge: v1.Hook_EDGE_EXIT_ERROR}.renderTemplate(`{{ .IsEnterEdge .Edge }}/{{ .IsExitEdge .Edge }}`)
+		require.NoError(t, err)
+		assert.Equal(t, "false/true", exitRendered)
 	})
 
 	t.Run("prune start does not render snapshot start template", func(t *testing.T) {

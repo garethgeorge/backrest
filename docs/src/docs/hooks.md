@@ -148,6 +148,8 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `.EventLabel`      | Human-readable label for the current scope and edge | <code v-pre>{{ .EventLabel }}</code> |
 | `.ScopeName`       | Short name for a `v1.Hook_Scope` (`flow`, `task`, `backup`, `forget`, `prune`, `check`, `restore`) | <code v-pre>{{ .ScopeName .Scope }}</code> |
 | `.EdgeName`        | Short name for a `v1.Hook_Edge` (`enter`, `exit`, `success`, `warning`, `error`, `skipped`) | <code v-pre>{{ .EdgeName .Edge }}</code> |
+| `.IsEnterEdge`     | Returns `true` when the edge is `EDGE_ENTER` | <code v-pre>{{ .IsEnterEdge .Edge }}</code> |
+| `.IsExitEdge`      | Returns `true` when the edge is any exit edge (`EDGE_EXIT*`) | <code v-pre>{{ .IsExitEdge .Edge }}</code> |
 | `.IsErrorEdge`     | Returns `true` when the edge is `EDGE_EXIT_ERROR` | <code v-pre>{{ .IsErrorEdge .Edge }}</code> |
 | `.FormatTime`      | Formats timestamp               | <code v-pre>{{ .FormatTime .CurTime }}</code>        |
 | `.FormatDuration`  | Formats a `time.Duration` or a number of seconds as a compact human-readable string (e.g. `1.235s`, `3m30s`, `1h23m45s`). Rounded to the nearest millisecond below 10s and to the nearest second from 10s up. | <code v-pre>{{ .FormatDuration .SnapshotStats.TotalDuration }}</code> |

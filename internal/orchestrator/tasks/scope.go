@@ -3,8 +3,6 @@ package tasks
 import (
 	"context"
 	"errors"
-
-	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
 // ScopeStatus represents the outcome of an execution scope ordered by roll-up
@@ -80,10 +78,4 @@ func ClassifyScopeError(ctx context.Context, err error) ScopeStatus {
 	default:
 		return ScopeStatusError
 	}
-}
-
-// TaskScopePolicy may be implemented by tasks that conditionally opt out of
-// entering their task scope (and SCOPE_FLOW when running as a root task).
-type TaskScopePolicy interface {
-	ShouldSkipTaskScope(cfg *v1.Config) bool
 }

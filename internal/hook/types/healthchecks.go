@@ -95,18 +95,10 @@ func (h healthchecksHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.
 	return nil
 }
 
-func (h healthchecksHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
-	return BoundHook{
-		Name:     h.Name(),
-		Triggers: expandEmptyEdges(triggers, spec.AllEdges),
-		Binding:  &statelessBinding{h: h, hook: hook},
-	}
-}
-
 func (healthchecksHandler) ActionType() reflect.Type {
 	return reflect.TypeOf(&v1.Hook_ActionHealthchecks{})
 }
 
 func init() {
-	DefaultRegistry().Register(&healthchecksHandler{})
+	DefaultRegistry().RegisterStateless(&healthchecksHandler{})
 }

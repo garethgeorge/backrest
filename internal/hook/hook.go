@@ -7,64 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 )
-
-// NewRunHookTask constructs a one-off Task wrapping a single hook edge invocation
-// recorded as an OperationRunHook in OpLog.
-func NewRunHookTask(
-	title string,
-	repo *v1.Repo,
-	planID string,
-	flowID int64,
-	parentOpID int64,
-	hook *v1.Hook,
-	scope v1.Hook_Scope,
-	edge v1.Hook_Edge,
-	legacyCond v1.Hook_Condition,
-	run func(ctx context.Context, taskRunner tasks.TaskRunner) error,
-) tasks.Task {
-	if planID == "" {
-		planID = tasks.PlanForSystemTasks
-	}
-	triggerLabel := edge.String()
-	if legacyCond != v1.Hook_CONDITION_UNKNOWN {
-		triggerLabel = legacyCond.String()
-	} else if scope != v1.Hook_SCOPE_UNSPECIFIED {
-		triggerLabel = fmt.Sprintf("%s:%s", scope, edge)
-	}
-	return &tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:   tasks.TaskTypeHook,
-			TaskName:   fmt.Sprintf("run hook %v", title),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
-		},
-		FlowID: flowID,
-		RunAt:  time.Now(),
-		ProtoOp: &v1.Operation{
-			DisplayMessage: fmt.Sprintf("running %v triggered by %v", title, triggerLabel),
-			Op: &v1.Operation_OperationRunHook{
-				OperationRunHook: &v1.OperationRunHook{
-					Name:      title,
-					Condition: legacyCond,
-					Scope:     scope,
-					Edge:      edge,
-					ParentOp:  parentOpID,
-				},
-			},
-		},
-		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
-			if run == nil {
-				return nil
-			}
-			if err := run(ctx, taskRunner); err != nil {
-				return ApplyErrorPolicyForContext(ctx, hook.GetOnError(), err)
-			}
-			return nil
-		},
-	}
-}
 
 // ApplyErrorPolicyForContext applies onError and downgrades HookErrorRetry when
 // ctx is already cancelled or expired: context.Canceled becomes

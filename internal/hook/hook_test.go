@@ -7,17 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"go.uber.org/zap"
 )
-
-type hookTestRunner struct {
-	tasks.TaskRunner
-}
-
-func (hookTestRunner) Logger(ctx context.Context) *zap.Logger {
-	return zap.NewNop()
-}
 
 // TestApplyHookErrorPolicy tests that ApplyHookErrorPolicy is defined for all values of Hook_OnError.
 func TestApplyHookErrorPolicy(t *testing.T) {
@@ -27,7 +17,7 @@ func TestApplyHookErrorPolicy(t *testing.T) {
 	}
 }
 
-func TestRunHookTaskOnErrorWithCancelledContext(t *testing.T) {
+func TestApplyErrorPolicyForContextWithCancelledContext(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -78,34 +68,12 @@ func TestRunHookTaskOnErrorWithCancelledContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			h := &v1.Hook{
-				OnError: tc.onError,
-				Action:  &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "noop"}},
-			}
-			hookTask := NewRunHookTask(
-				"test-hook",
-				&v1.Repo{Id: "repo1"},
-				"",
-				1,
-				1,
-				h,
-				v1.Hook_SCOPE_TASK_BACKUP,
-				v1.Hook_EDGE_ENTER,
-				v1.Hook_CONDITION_SNAPSHOT_START,
-				func(ctx context.Context, _ tasks.TaskRunner) error {
-					return ctx.Err()
-				},
-			)
-			if hookTask.PlanID() != tasks.PlanForSystemTasks {
-				t.Fatalf("PlanID() = %q, want %q", hookTask.PlanID(), tasks.PlanForSystemTasks)
-			}
-
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 
-			runErr := hookTask.Run(ctx, tasks.ScheduledTask{Task: hookTask, Op: &v1.Operation{}}, hookTestRunner{})
+			runErr := ApplyErrorPolicyForContext(ctx, tc.onError, ctx.Err())
 			if !errors.Is(runErr, context.Canceled) {
-				t.Fatalf("Run error = %v, want wrapping context.Canceled", runErr)
+				t.Fatalf("error = %v, want wrapping context.Canceled", runErr)
 			}
 			if got := IsHaltingError(runErr); got != tc.wantHalting {
 				t.Fatalf("IsHaltingError(%v) = %v, want %v", runErr, got, tc.wantHalting)
@@ -126,34 +94,6 @@ func TestRunHookTaskOnErrorWithCancelledContext(t *testing.T) {
 				t.Fatalf("errors.As(HookErrorRequestCancel) = %v, want %v (err=%v)", got, tc.wantCancel, runErr)
 			}
 		})
-	}
-}
-
-func TestNewRunHookTaskNilHookAndScopeEdgeLabel(t *testing.T) {
-	t.Parallel()
-	task := NewRunHookTask(
-		"flow-hook",
-		&v1.Repo{Id: "repo1"},
-		"plan1",
-		7,
-		42,
-		nil,
-		v1.Hook_SCOPE_FLOW,
-		v1.Hook_EDGE_ENTER,
-		v1.Hook_CONDITION_UNKNOWN,
-		func(ctx context.Context, _ tasks.TaskRunner) error {
-			return errors.New("boom")
-		},
-	)
-	st, err := task.Next(tasks.NeverScheduledTask.RunAt, nil)
-	if err != nil {
-		t.Fatalf("Next: %v", err)
-	}
-	if st.Op.GetOperationRunHook().GetScope() != v1.Hook_SCOPE_FLOW || st.Op.GetOperationRunHook().GetEdge() != v1.Hook_EDGE_ENTER {
-		t.Fatalf("unexpected OperationRunHook scope/edge: %+v", st.Op.GetOperationRunHook())
-	}
-	if got := task.Run(context.Background(), st, hookTestRunner{}); got == nil || got.Error() != "boom" {
-		t.Fatalf("Run with nil hook = %v, want boom", got)
 	}
 }
 

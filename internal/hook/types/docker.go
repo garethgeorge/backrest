@@ -298,11 +298,10 @@ func NewDockerLifecycleHandler(client *docker.Client) Handler {
 	return &dockerLifecycleHandler{client: client}
 }
 
-func (h *dockerLifecycleHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+func (h *dockerLifecycleHandler) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
-		Name:     h.Name(),
-		Triggers: enterOnlyTriggers(triggers),
-		Binding:  &dockerLifecycleBinding{h: h, hook: hook},
+		Name:    h.Name(),
+		Binding: &dockerLifecycleBinding{h: h, hook: hook},
 	}
 }
 

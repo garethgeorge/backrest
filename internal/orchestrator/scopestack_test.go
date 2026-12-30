@@ -56,24 +56,9 @@ func (h *recordingHandler) Bind(hk *v1.Hook, triggers []*v1.Hook_ScopeTrigger) t
 			break
 		}
 	}
-	resolved := triggers
-	if isBracket {
-		resolved = make([]*v1.Hook_ScopeTrigger, 0, len(triggers))
-		for _, trig := range triggers {
-			if trig == nil {
-				continue
-			}
-			if len(trig.Edges) == 0 {
-				resolved = append(resolved, &v1.Hook_ScopeTrigger{Scope: trig.Scope, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}})
-			} else {
-				resolved = append(resolved, trig)
-			}
-		}
-	}
 	return types.BoundHook{
-		Name:     h.Name(),
-		Triggers: resolved,
-		Binding:  &recordingBinding{h: h, hook: hk, paired: isBracket || h.onExec == nil},
+		Name:    h.Name(),
+		Binding: &recordingBinding{h: h, hook: hk, paired: isBracket || h.onExec == nil},
 	}
 }
 
@@ -86,7 +71,10 @@ type recordingBinding struct {
 }
 
 func (b *recordingBinding) OnEdge(ctx context.Context, ev types.EdgeEvent, ops types.OpRunner) error {
-	if ev.IsEnter() && b.paired && b.h.onEnter != nil {
+	if b.paired {
+		if !ev.IsEnter() || b.h.onEnter == nil {
+			return nil
+		}
 		if b.h.liveOp {
 			op, err := ops.StartOp(ctx, ev)
 			if err != nil {
@@ -593,6 +581,106 @@ func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
 		assert.NotContains(t, string(logBytes), "task finished")
 		assert.Contains(t, string(logBytes), "task failed")
 	})
+
+	t.Run("parent flow cancel leaves cleanly-stopped live hook SUCCESS and failed teardown ERROR", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			teardownErr error
+			wantStatus  v1.OperationStatus
+		}{
+			{name: "clean teardown", teardownErr: nil, wantStatus: v1.OperationStatus_STATUS_SUCCESS},
+			{name: "failed teardown", teardownErr: errors.New("sigkill timeout"), wantStatus: v1.OperationStatus_STATUS_ERROR},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				reg := types.DefaultRegistry().Clone()
+				reg.Register(&recordingHandler{
+					name:       "background_command",
+					actionType: bgType,
+					liveOp:     true,
+					onEnter: func(context.Context, types.EdgeEvent, *v1.Hook) (func(context.Context, types.EdgeEvent) error, error) {
+						return func(context.Context, types.EdgeEvent) error { return tc.teardownErr }, nil
+					},
+				})
+				repo := makeTestRepo(t, "repo1")
+				plan := makeTestPlan("plan1", repo.Id)
+				plan.Hooks = []*v1.Hook{bgScopeHook(v1.Hook_SCOPE_FLOW, v1.Hook_ON_ERROR_RETRY_1MINUTE)}
+				orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+
+				flowTok := orch.cancels.NewToken()
+				flowCtx, detach := flowTok.WithContext(context.Background())
+				defer detach()
+				_, frame, err := pushTestFrame(orch, context.Background(), flowCtx, v1.Hook_SCOPE_FLOW, repo, plan)
+				require.NoError(t, err)
+
+				// Cancel the parent flow (NOT the hook op directly).
+				flowTok.Cancel(v1.OperationStatus_STATUS_USER_CANCELLED)
+				popErr := frame.Pop(flowCtx, tasks.ScopeResult{Status: tasks.ScopeStatusCancelled})
+				if tc.teardownErr != nil {
+					require.ErrorContains(t, popErr, "sigkill timeout")
+				} else {
+					require.NoError(t, popErr)
+				}
+
+				opsAfter := queryHookOps(t, opLog, v1.Hook_EDGE_UNSPECIFIED)
+				require.Len(t, opsAfter, 1)
+				assert.Equal(t, tc.wantStatus, opsAfter[0].Status)
+			})
+		}
+	})
+
+	t.Run("panic in enter hook unwinds previously entered hook and pops frame", func(t *testing.T) {
+		t.Parallel()
+		var unwound bool
+		reg := types.DefaultRegistry().Clone()
+		reg.Register(&recordingHandler{
+			name:       "background_command",
+			actionType: bgType,
+			liveOp:     false,
+			onEnter: func(_ context.Context, _ types.EdgeEvent, hk *v1.Hook) (func(context.Context, types.EdgeEvent) error, error) {
+				if hk.GetActionBackgroundCommand().GetCommand() == "second" {
+					panic("enter boom")
+				}
+				return func(context.Context, types.EdgeEvent) error {
+					unwound = true
+					return nil
+				}, nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				OnError:  v1.Hook_ON_ERROR_IGNORE,
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "first"}},
+			},
+			{
+				OnError:  v1.Hook_ON_ERROR_IGNORE,
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "second"}},
+			},
+		}
+		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+		stack := newScopeStack(orch, context.Background())
+		require.Panics(t, func() {
+			_, _ = stack.Push(context.Background(), scopeSpec{
+				Scope:        v1.Hook_SCOPE_FLOW,
+				TaskName:     "backup",
+				RepoID:       repo.Id,
+				FallbackRepo: repo,
+				PlanID:       plan.Id,
+			})
+		})
+		assert.True(t, unwound, "first hook must be torn down when second hook panics")
+		assert.Nil(t, stack.Top(), "frame must be popped after panic")
+		ops := queryHookOps(t, opLog, v1.Hook_EDGE_UNSPECIFIED)
+		require.Len(t, ops, 3)
+		assert.Equal(t, v1.OperationStatus_STATUS_SUCCESS, ops[0].Status)
+		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, ops[1].Status)
+		assert.Equal(t, v1.OperationStatus_STATUS_SUCCESS, ops[2].Status)
+	})
 }
 
 func TestScopeStackBracketHealthchecks(t *testing.T) {
@@ -895,7 +983,7 @@ func TestScopeStackOpenHookOpFailureAppliesErrorPolicy(t *testing.T) {
 	r := frame.opRunnerFor(b)
 
 	runErr := types.RunOp(context.Background(), r, ev, func(context.Context) error {
-		t.Fatal("fn must not be invoked when openHookOp fails")
+		t.Fatal("fn must not be invoked when startHookSession fails")
 		return nil
 	})
 	var fatalErr *hook.HookErrorFatal
@@ -931,7 +1019,70 @@ func TestScopeStackHookOpCancelPropagatesToBinding(t *testing.T) {
 	require.Len(t, ops, 1)
 	require.NoError(t, orch.CancelOperation(ops[0].Id, v1.OperationStatus_STATUS_USER_CANCELLED))
 	assert.Eventually(t, func() bool {
-		return errors.Is(frame.hooks[0].ctx.Err(), context.Canceled) && errors.Is(bindingCtx.Err(), context.Canceled)
+		return errors.Is(bindingCtx.Err(), context.Canceled)
 	}, 2*time.Second, 5*time.Millisecond)
 	require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+}
+
+func TestNewHookOperationDefaultsAndLabels(t *testing.T) {
+	t.Parallel()
+	frame := &ScopeFrame{
+		repo:       &v1.Repo{Id: "repo1", Guid: "guid1"},
+		flowID:     7,
+		parentOpID: 42,
+	}
+	op := frame.newHookOperation("flow-hook", types.EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER})
+	assert.Equal(t, tasks.PlanForSystemTasks, op.GetPlanId())
+	assert.Equal(t, "repo1", op.GetRepoId())
+	assert.Equal(t, "guid1", op.GetRepoGuid())
+	assert.Equal(t, int64(7), op.GetFlowId())
+	assert.Contains(t, op.GetDisplayMessage(), "SCOPE_FLOW:EDGE_ENTER")
+	rh := op.GetOperationRunHook()
+	assert.Equal(t, v1.Hook_SCOPE_FLOW, rh.GetScope())
+	assert.Equal(t, v1.Hook_EDGE_ENTER, rh.GetEdge())
+	assert.Equal(t, int64(42), rh.GetParentOp())
+	assert.Equal(t, "flow-hook", rh.GetName())
+
+	legacyFrame := &ScopeFrame{
+		repo:       &v1.Repo{Id: "repo1"},
+		planID:     "plan1",
+		flowID:     9,
+		parentOpID: 11,
+	}
+	legacyOp := legacyFrame.newHookOperation("legacy-hook", types.EdgeEvent{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edge: v1.Hook_EDGE_ENTER})
+	assert.Equal(t, "plan1", legacyOp.GetPlanId())
+	assert.Contains(t, legacyOp.GetDisplayMessage(), "CONDITION_SNAPSHOT_START")
+}
+
+func TestStartHookSessionPreCancelledSkipsOpLogAdd(t *testing.T) {
+	t.Parallel()
+	repo := makeTestRepo(t, "repo1")
+	plan := makeTestPlan("plan1", repo.Id)
+	orch, opLog := newScopeTestOrch(t, repo, plan, types.DefaultRegistry().Clone())
+
+	var reg cancelRegistry
+	tok := reg.NewToken()
+	tok.Cancel(v1.OperationStatus_STATUS_USER_CANCELLED)
+	preCtx, detach := tok.WithContext(context.Background())
+	defer detach()
+
+	stack := newScopeStack(orch, context.Background())
+	frame := &ScopeFrame{
+		stack:  stack,
+		scope:  v1.Hook_SCOPE_FLOW,
+		planID: plan.Id,
+		repo:   repo,
+	}
+	b := hookBinding{
+		title: "pre-cancelled",
+		hook:  &v1.Hook{OnError: v1.Hook_ON_ERROR_FATAL},
+	}
+	ev := types.EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}
+
+	op, err := frame.opRunnerFor(b).StartOp(preCtx, ev)
+	assert.Nil(t, op)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, tasks.TaskCancelledError{}))
+	assert.True(t, errors.Is(err, context.Canceled))
+	assert.Empty(t, queryHookOps(t, opLog, v1.Hook_EDGE_UNSPECIFIED))
 }

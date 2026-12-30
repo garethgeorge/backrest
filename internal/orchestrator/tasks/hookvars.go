@@ -84,6 +84,23 @@ func (v HookVars) EventLabel() string {
 	return "unknown"
 }
 
+func (v HookVars) IsEnterEdge(edge v1.Hook_Edge) bool {
+	return edge == v1.Hook_EDGE_ENTER
+}
+
+func (v HookVars) IsExitEdge(edge v1.Hook_Edge) bool {
+	switch edge {
+	case v1.Hook_EDGE_EXIT,
+		v1.Hook_EDGE_EXIT_SUCCESS,
+		v1.Hook_EDGE_EXIT_WARNING,
+		v1.Hook_EDGE_EXIT_ERROR,
+		v1.Hook_EDGE_EXIT_SKIPPED:
+		return true
+	default:
+		return false
+	}
+}
+
 func (v HookVars) IsErrorEdge(edge v1.Hook_Edge) bool {
 	return edge == v1.Hook_EDGE_EXIT_ERROR
 }
