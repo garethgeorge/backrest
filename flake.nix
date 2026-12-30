@@ -38,6 +38,7 @@
           pnpmPkg = pkgs.pnpm_11.override { nodejs-slim = pkgs.nodejs_24; };
         in
         rec {
+          # Protobuf / ConnectRPC codegen toolchain (used by devShells.proto and default).
           protoPackages = with pkgs; [
             protobuf
             buf
@@ -46,7 +47,8 @@
             protoc-gen-connect-go
             protoc-gen-es
           ];
-          ciCorePackages = with pkgs; [
+          # Core Go/WebUI/backup engine toolchain shared by local dev and the :core CI image.
+          corePackages = with pkgs; [
             (pkgs.go_1_27 or go)
             gotestsum
             restic
@@ -56,14 +58,14 @@
             pnpmPkg
             jq
           ];
-          basePackages =
-            ciCorePackages
-            ++ protoPackages
-            ++ (with pkgs; [
-              goreleaser
-              gnumake
-              git
-            ]);
+          # Additional tools for local development (not needed in the :core CI image).
+          localDevPackages = with pkgs; [
+            goreleaser
+            gnumake
+            git
+          ];
+          # Full day-to-day local dev environment (excludes Playwright browsers, act, and docker).
+          defaultPackages = corePackages ++ protoPackages ++ localDevPackages;
         };
     in
     {
@@ -96,7 +98,7 @@
           # (kept out of Darwin devShells so macOS UseKeychain continues working).
           ci-env-core = pkgs.buildEnv {
             name = "backrest-ci-env-core";
-            paths = tools.ciCorePackages ++ [
+            paths = tools.corePackages ++ [
               pkgs.gcc
               pkgs.openssh
             ];
@@ -152,7 +154,7 @@
         in
         {
           default = pkgs.mkShell {
-            packages = tools.basePackages;
+            packages = tools.defaultPackages;
           };
 
           # Minimal shell (no C compiler) for fast proto generation & CI checks.
@@ -163,7 +165,7 @@
           # Opt-in shell with Playwright browsers and local GitHub Actions tooling.
           # Keep webui's @playwright/test pinned to pkgs.playwright-driver.version.
           e2e = pkgs.mkShell {
-            packages = tools.basePackages ++ (with pkgs; [
+            packages = tools.defaultPackages ++ (with pkgs; [
               act
               docker
             ]);
