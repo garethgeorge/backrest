@@ -56,7 +56,6 @@ func (s *backgroundCommandState) markReaped() {
 	s.reapedMu.Lock()
 	s.reaped = true
 	s.reapedMu.Unlock()
-	close(s.processExited)
 }
 
 func (s *backgroundCommandState) closeResources() {
@@ -217,6 +216,7 @@ func (backgroundCommandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v
 		waitErr := execCmd.Wait()
 		st.markReaped()
 		st.waitDone <- waitErr
+		close(st.processExited)
 	}()
 
 	readyCh := make(chan error, 1)
@@ -253,6 +253,25 @@ func (backgroundCommandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v
 			return nil, err
 		}
 	case waitErr := <-st.waitDone:
+		// The child closes its copy of readyW before Wait() returns, so any
+		// readiness byte written right before exit is already in the pipe buffer,
+		// even if the reader goroutine has not delivered it to readyCh yet.
+		// Wait briefly for readyCh to report that byte (or EOF); the timer only
+		// expires if a grandchild inherited readyW without writing.
+		drainGrace := min(abortGrace, 500*time.Millisecond)
+		drainTimer := time.NewTimer(drainGrace)
+		gotReady := false
+		select {
+		case readyErr := <-readyCh:
+			gotReady = readyErr == nil
+		case <-drainTimer.C:
+		}
+		drainTimer.Stop()
+		if gotReady {
+			// Re-queue waitErr so Exit observes the early exit.
+			st.waitDone <- waitErr
+			break
+		}
 		_, _ = st.waitGroupExit(context.Background(), time.Now().Add(abortGrace))
 		st.closeResources()
 		if waitErr != nil {

@@ -141,7 +141,11 @@ func TestBackgroundCommand_EarlyExitAndMidScopeCrashAndReadyTimeout(t *testing.T
 		if err != nil {
 			t.Fatalf("Enter: %v", err)
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-st.processExited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for background command to exit")
+		}
 		exitErr := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, bgHook(script, 5, 2), st)
 		if exitErr == nil || !strings.Contains(exitErr.Error(), "exited unexpectedly") {
 			t.Fatalf("expected mid-scope unexpected exit error, got %v", exitErr)
