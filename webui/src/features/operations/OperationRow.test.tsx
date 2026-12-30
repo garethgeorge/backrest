@@ -1,5 +1,11 @@
 import { create } from "@bufbuild/protobuf";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationInitialize_Action,
@@ -149,6 +155,95 @@ describe("OperationRow", () => {
         }),
       ),
     );
+  });
+
+  describe("snapshot diff", () => {
+    const makeSnapshotOp = () =>
+      create(OperationSchema, {
+        id: 7n,
+        flowId: 7n,
+        repoId: "repo1",
+        repoGuid: "guid1",
+        planId: "plan1",
+        instanceId: "host1",
+        unixTimeStartMs: 1_700_000_000_000n,
+        unixTimeEndMs: 1_700_000_005_000n,
+        status: OperationStatus.STATUS_SUCCESS,
+        op: {
+          case: "operationIndexSnapshot",
+          value: {
+            snapshot: {
+              id: "cccc1111",
+              parent: "bbbb1111",
+              unixTimeMs: 1_700_000_000_000n,
+              hostname: "host",
+              username: "user",
+            },
+          },
+        },
+      });
+
+    const renderSnapshot = () =>
+      renderWithProviders(<OperationRow operation={makeSnapshotOp()} />, {
+        config: makeConfig({
+          repos: [makeRepo({ id: "repo1", guid: "guid1" })],
+        }),
+      });
+
+    it("diffs against the parent snapshot by default", async () => {
+      vi.mocked(backrestService.diffSnapshot).mockResolvedValue({
+        entries: [],
+      } as any);
+      const { user } = renderSnapshot();
+
+      await user.click(await screen.findByText(m.op_row_show_diff()));
+
+      await waitFor(() =>
+        expect(backrestService.diffSnapshot).toHaveBeenCalledWith(
+          expect.objectContaining({
+            repoId: "repo1",
+            parentId: "bbbb1111",
+            snapshotId: "cccc1111",
+          }),
+        ),
+      );
+    });
+
+    it("diffs against an arbitrary snapshot chosen in the selector", async () => {
+      vi.mocked(backrestService.listSnapshots).mockResolvedValue({
+        snapshots: [
+          { id: "cccc1111", unixTimeMs: 1_700_000_000_000n },
+          { id: "aaaa1111", unixTimeMs: 1_600_000_000_000n },
+        ],
+      } as any);
+      vi.mocked(backrestService.diffSnapshot).mockResolvedValue({
+        entries: [],
+      } as any);
+      const { user } = renderSnapshot();
+
+      const trigger = await screen.findByRole("combobox");
+      await user.hover(trigger);
+      await waitFor(() =>
+        expect(backrestService.listSnapshots).toHaveBeenCalledWith({
+          repoId: "repo1",
+        }),
+      );
+      await user.click(trigger);
+      // The snapshot being viewed is not offered as a comparison target.
+      const listbox = await screen.findByRole("listbox");
+      expect(within(listbox).queryByText(/cccc1111 —/)).not.toBeInTheDocument();
+      await user.click(await within(listbox).findByText(/aaaa1111 —/));
+      await user.click(screen.getByText(m.op_row_show_diff()));
+
+      await waitFor(() =>
+        expect(backrestService.diffSnapshot).toHaveBeenCalledWith(
+          expect.objectContaining({
+            parentId: "aaaa1111",
+            snapshotId: "cccc1111",
+          }),
+        ),
+      );
+    });
   });
 
   it("renders Unlock and Initialize operation rows with output logref when present and omits empty output accordion when absent", async () => {

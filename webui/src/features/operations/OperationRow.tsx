@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Operation,
   OperationForget,
@@ -34,6 +34,7 @@ import {
   BackupProgressEntrySchema,
   ResticSnapshot,
 } from "../../../gen/ts/v1/restic_pb";
+import { EnumSelector, EnumOption } from "../../components/common/EnumSelector";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
   clampPercent,
@@ -43,7 +44,12 @@ import {
   normalizeSnapshotId,
 } from "../../lib/formatting";
 import { triggerDownload } from "../../lib/browserUtil";
-import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
+import {
+  ClearHistoryRequestSchema,
+  DiffChange,
+  DiffEntry,
+  DiffSnapshotRequestSchema,
+} from "../../../gen/ts/v1/service_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import { useShowModal } from "../../components/common/ModalManager";
 import { alerts } from "../../components/common/Alerts";
@@ -251,7 +257,12 @@ export const OperationRow = ({
     bodyItems.push({
       key: "details",
       label: m.op_row_details(),
-      children: <SnapshotDetails snapshot={snapshotOp.snapshot!} />,
+      children: (
+        <SnapshotDetails
+          snapshot={snapshotOp.snapshot!}
+          repoId={currentRepoId}
+        />
+      ),
     });
     bodyItems.push({
       key: "browser",
@@ -504,18 +515,91 @@ const StatCell = ({
     <Text fontSize="xs" fontWeight="medium" color="fg.muted">
       {label}
     </Text>
-    <Text
-      fontSize="sm"
-      fontWeight="semibold"
-      fontVariantNumeric="tabular-nums"
-    >
+    <Text fontSize="sm" fontWeight="semibold" fontVariantNumeric="tabular-nums">
       {value}
     </Text>
   </Box>
 );
 
-const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
+const DIFF_PARENT = "__parent__";
+
+const changeColor = (change: DiffChange) => {
+  switch (change) {
+    case DiffChange.ADDED:
+      return "green.500";
+    case DiffChange.REMOVED:
+      return "red.500";
+    case DiffChange.MODIFIED:
+      return "yellow.500";
+    default:
+      return "gray.500";
+  }
+};
+
+const SnapshotDetails = ({
+  snapshot,
+  repoId,
+}: {
+  snapshot: ResticSnapshot;
+  repoId: string;
+}) => {
   const summary = snapshot.summary;
+  const [diff, setDiff] = useState<DiffEntry[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  // Snapshot to compare against; DIFF_PARENT means the snapshot's own parent.
+  const [compareWith, setCompareWith] = useState<string>(DIFF_PARENT);
+  const [otherSnapshots, setOtherSnapshots] = useState<ResticSnapshot[] | null>(
+    null,
+  );
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+
+  const fromId = compareWith === DIFF_PARENT ? snapshot.parent : compareWith;
+
+  const loadOtherSnapshots = async () => {
+    if (otherSnapshots !== null || loadingSnapshots) return;
+    setLoadingSnapshots(true);
+    try {
+      const resp = await backrestService.listSnapshots({ repoId });
+      setOtherSnapshots(
+        resp.snapshots
+          .filter((s) => s.id !== snapshot.id)
+          .sort((a, b) => Number(b.unixTimeMs) - Number(a.unixTimeMs)),
+      );
+    } catch (e: any) {
+      alerts.error(e.message || m.op_row_diff_failed());
+    } finally {
+      setLoadingSnapshots(false);
+    }
+  };
+
+  const loadDiff = async () => {
+    if (!fromId) return;
+    setLoading(true);
+    try {
+      const resp = await backrestService.diffSnapshot(
+        create(DiffSnapshotRequestSchema, {
+          repoId,
+          parentId: fromId,
+          snapshotId: snapshot.id,
+        }),
+      );
+      setDiff(resp.entries);
+    } catch (e: any) {
+      alerts.error(e.message || m.op_row_diff_failed());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const compareOptions: EnumOption<string>[] = [
+    ...(snapshot.parent
+      ? [{ value: DIFF_PARENT, label: m.op_row_compare_parent() }]
+      : []),
+    ...(otherSnapshots ?? []).map((s) => ({
+      value: s.id!,
+      label: `${normalizeSnapshotId(s.id!)} — ${formatTime(Number(s.unixTimeMs))}`,
+    })),
+  ];
 
   return (
     <>
@@ -607,6 +691,62 @@ const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
             />
           </SimpleGrid>
         </>
+      )}
+
+      {(snapshot.parent ||
+        otherSnapshots === null ||
+        otherSnapshots.length > 0) && (
+        <Box mt={4}>
+          <Flex gap={2} align="center" wrap="wrap">
+            <Button onClick={loadDiff} disabled={loading || !fromId}>
+              {m.op_row_show_diff()}
+            </Button>
+            <Box
+              minW="260px"
+              onMouseEnter={loadOtherSnapshots}
+              onFocus={loadOtherSnapshots}
+            >
+              <EnumSelector<string>
+                value={compareWith}
+                options={compareOptions}
+                onChange={(v) => {
+                  setCompareWith(v as string);
+                  setDiff(null);
+                }}
+                placeholder={m.op_row_compare_with()}
+                ariaLabel={m.op_row_compare_with()}
+                disabled={loadingSnapshots}
+              />
+            </Box>
+          </Flex>
+          {diff !== null && (
+            <Box
+              mt={2}
+              maxH="300px"
+              overflowY="auto"
+              borderWidth="1px"
+              borderRadius="md"
+              p={2}
+            >
+              {diff.length === 0 ? (
+                <Text color="fg.muted">{m.op_row_no_changes()}</Text>
+              ) : (
+                <Stack gap={1}>
+                  {diff.map((entry, idx) => (
+                    <Text
+                      key={idx}
+                      fontSize="sm"
+                      color={changeColor(entry.change)}
+                      fontFamily="mono"
+                    >
+                      {entry.path}
+                    </Text>
+                  ))}
+                </Stack>
+              )}
+            </Box>
+          )}
+        </Box>
       )}
     </>
   );
