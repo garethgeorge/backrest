@@ -5,17 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
-import { DockerContainerBanner } from "./DockerPlanControls";
+import { DockerContainerBanner, DockerHookPresets, DockerMountScopeSection, setAutoSyncInTarget } from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import {
   DockerContainerSchema,
   DockerMount_AccessMode,
   ListDockerContainersResponseSchema,
   type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
@@ -171,7 +171,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -342,7 +342,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pgContainer = makePgContainer();
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -412,7 +412,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
 
   it("does not query local Docker or overwrite paths during remote multihost plan edits", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const listMock = vi.mocked(backrestService.listDockerContainers);
+    const listMock = vi.mocked(backrestUIService.listDockerContainers);
     listMock.mockClear();
 
     const remotePlan = makePlan({
@@ -534,7 +534,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -629,7 +629,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -755,7 +755,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -823,7 +823,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pgContainer = makePgContainer();
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -917,5 +917,32 @@ describe("AddPlanModal multi-container Docker integration", () => {
       const matches = screen.getAllByText(longImage);
       expect(matches.length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it("preserves non-ACCESS_DIRECT rules, omits /etc/localtime hints, and appends only missing hook half", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const mounts = [
+      { type: "bind", source: "/srv/data", destination: "/data", rw: true, accessMode: DockerMount_AccessMode.ACCESS_DIRECT, resolvedPath: "/srv/data", recommended: true },
+      { type: "volume", name: "scratch", source: "/var/lib/docker/volumes/scratch/_data", destination: "/scratch", rw: true, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /scratch" },
+      { type: "bind", source: "/etc/localtime", destination: "/etc/localtime", rw: false, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /etc/localtime" },
+    ];
+    const container = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts });
+    const manual = setAutoSyncInTarget({ containerName: "app-r", autoSyncMounts: true, mountDestinations: ["/pinned-offline"], excludedMountDestinations: ["/scratch"] }, container, false);
+    expect(manual.mountDestinations).toEqual(["/data", "/pinned-offline"]);
+    expect(manual.excludedMountDestinations).toEqual(["/scratch"]);
+    const reEnabled = setAutoSyncInTarget(manual, container, true);
+    expect(reEnabled.mountDestinations).toEqual(["/pinned-offline"]);
+    expect(reEnabled.excludedMountDestinations).toEqual(["/scratch"]);
+
+    const noDirect = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts: mounts.slice(1) });
+    const onHooksChange = vi.fn();
+    renderWithProviders(<>
+      <DockerMountScopeSection dockerCfg={{ containers: [{ containerName: "app-r", autoSyncMounts: true }] }} availableContainers={[noDirect]} containersByName={{ "app-r": noDirect }} onChange={vi.fn()} />
+      <DockerHookPresets containerNames={["app-r"]} hooks={[{ conditions: ["CONDITION_SNAPSHOT_START"], onError: "ON_ERROR_FATAL", actionDocker: { action: "ACTION_STOP", containers: [] } }]} onChange={onHooksChange} />
+    </>);
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).toHaveTextContent("Mount /scratch");
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).not.toHaveTextContent("Mount /etc/localtime");
+    await user.click(screen.getByTestId("docker-add-stop-start-hooks"));
+    expect(onHooksChange.mock.calls[0][0].map((h: any) => h.actionDocker?.action)).toEqual(["ACTION_STOP", "ACTION_START"]);
   });
 });

@@ -9,10 +9,32 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
+
+const discordMaxRunes = 2000
+const messageTruncateSuffix = "\n... (truncated)"
+
+func truncateByWeight(s string, maxWeight int, suffix string, weight func(rune) int) string {
+	sw := 0
+	for _, r := range suffix {
+		sw += weight(r)
+	}
+	if sw >= maxWeight {
+		suffix, sw = "", 0
+	}
+	limit, used, cut := maxWeight-sw, 0, -1
+	for i, r := range s {
+		if used += weight(r); used > limit && cut < 0 {
+			cut = i
+		}
+		if used > maxWeight {
+			return s[:cut] + suffix
+		}
+	}
+	return s
+}
 
 type discordHandler struct{}
 
@@ -20,11 +42,12 @@ func (discordHandler) Name() string {
 	return "discord"
 }
 
-func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	payload, err := hookutil.RenderTemplateOrDefault(h.GetActionDiscord().GetTemplate(), hookutil.DefaultTemplate, vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
+	payload = truncateByWeight(payload, discordMaxRunes, messageTruncateSuffix, func(rune) int { return 1 })
 
 	rawURL := h.GetActionDiscord().GetWebhookUrl()
 	webhookURL, err := secret.Expand(rawURL)
@@ -33,7 +56,7 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 	}
 	redactedURL := secret.RedactForLog(rawURL, webhookURL)
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 	l.Sugar().Infof("Sending discord message to %s", redactedURL)
 	l.Debug("Sending discord message", zap.String("payload", payload))
 
@@ -42,7 +65,7 @@ func (discordHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{},
 	}
 
 	request := Message{
-		Content: payload, // leading newline looks better in discord.
+		Content: payload,
 	}
 
 	requestBytes, _ := json.Marshal(request)

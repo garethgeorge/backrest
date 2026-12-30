@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 CER_FILE="${1:-}"
 if [ -z "$CER_FILE" ]; then
@@ -70,5 +71,5 @@ echo ""
 echo "Created PKCS#12 bundle and CI secrets:"
 echo "  P12 backup            : $P12_FILE"
 echo "  MACOS_CERT_P12_BASE64 : $B64_FILE"
-echo "  MACOS_CERT_PASSWORD   : $PASS_FILE ($MACOS_CERT_PASSWORD)"
+echo "  MACOS_CERT_PASSWORD   : $PASS_FILE"
 echo "  MACOS_SIGNING_IDENTITY: $identity"

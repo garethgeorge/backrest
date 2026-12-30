@@ -1,4 +1,5 @@
 import { screen } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
 import { RetentionPolicyView } from "./RetentionPolicyView";
@@ -166,5 +167,24 @@ describe("RetentionPolicyView", () => {
     await user.type(input, "5");
 
     expect(onChange).toHaveBeenLastCalledWith({ policyKeepLastN: 5 });
+  });
+
+  it("keeps policyKeepLastN mounted on clear/zero and enforces min=1", async () => {
+    const onChange = vi.fn();
+    const Controlled = () => {
+      const [ret, setRet] = useState<any>({ policyKeepLastN: 30 });
+      return <RetentionPolicyView retention={ret} onChange={(n) => { onChange(n); setRet(n); }} />;
+    };
+    const { user } = renderWithProviders(<Controlled />);
+    const input = screen.getByRole("spinbutton", { name: m.add_plan_modal_retention_policy_keep_last_n_snapshots_label() });
+    expect(input).toHaveAttribute("aria-valuemin", "1");
+    await user.clear(input);
+    expect(input).toBeInTheDocument();
+    expect(onChange.mock.calls.some(([c]) => Number.isNaN(c.policyKeepLastN))).toBe(false);
+    await user.type(input, "0");
+    expect(input).toBeInTheDocument();
+    await user.clear(input);
+    await user.type(input, "7");
+    expect(onChange).toHaveBeenLastCalledWith({ policyKeepLastN: 7 });
   });
 });

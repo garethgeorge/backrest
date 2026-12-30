@@ -14,6 +14,8 @@ export enum DisplayType {
   FORGET,
   PRUNE,
   CHECK,
+  UNLOCK,
+  INITIALIZE,
   RESTORE,
   STATS,
   RUNHOOK,
@@ -49,6 +51,8 @@ const primaryOpRank = (op: Operation): number => {
     case "operationRestore":
     case "operationPrune":
     case "operationCheck":
+    case "operationUnlock":
+    case "operationInitialize":
     case "operationForget":
     case "operationStats":
     case "operationRunCommand":
@@ -59,6 +63,19 @@ const primaryOpRank = (op: Operation): number => {
       return 3;
     default:
       return 4;
+  }
+};
+
+const statusPrecedence = (status: OperationStatus): number => {
+  switch (status) {
+    case OperationStatus.STATUS_INPROGRESS:
+      return 3;
+    case OperationStatus.STATUS_ERROR:
+      return 2;
+    case OperationStatus.STATUS_WARNING:
+      return 1;
+    default:
+      return 0;
   }
 };
 
@@ -229,11 +246,7 @@ export const displayInfoForFlow = (ops: Operation[]): FlowDisplayInfo => {
       if (info.status === OperationStatus.STATUS_SUCCESS) {
         info.status = OperationStatus.STATUS_WARNING;
       }
-    } else if (
-      op.status === OperationStatus.STATUS_INPROGRESS ||
-      op.status === OperationStatus.STATUS_ERROR ||
-      op.status === OperationStatus.STATUS_WARNING
-    ) {
+    } else if (statusPrecedence(op.status) > statusPrecedence(info.status)) {
       info.status = op.status;
     }
   }
@@ -254,6 +267,10 @@ export const getTypeForDisplay = (op: Operation) => {
       return DisplayType.PRUNE;
     case "operationCheck":
       return DisplayType.CHECK;
+    case "operationUnlock":
+      return DisplayType.UNLOCK;
+    case "operationInitialize":
+      return DisplayType.INITIALIZE;
     case "operationRestore":
       return DisplayType.RESTORE;
     case "operationStats":
@@ -281,6 +298,10 @@ export const displayTypeToString = (type: DisplayType) => {
       return m.op_type_prune();
     case DisplayType.CHECK:
       return m.op_type_check();
+    case DisplayType.UNLOCK:
+      return m.op_type_unlock();
+    case DisplayType.INITIALIZE:
+      return m.op_type_initialize();
     case DisplayType.RESTORE:
       return m.op_type_restore();
     case DisplayType.STATS:

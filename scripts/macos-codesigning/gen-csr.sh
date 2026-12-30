@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 OUT_DIR="${1:-$HOME/backrest-apple-signing}"
 NAME="${MACOS_CERT_NAME:-Gareth George}"

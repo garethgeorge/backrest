@@ -236,4 +236,31 @@ describe("createSyncedResource & AppProvider config sync", () => {
     });
     expect(result.current.config?.instance).toBe("local-save");
   });
+
+  it("defers invalidations during mutate() and drains in finally", async () => {
+    const stream = installStateEventsStream();
+    let n = 0;
+    const fetchFn = vi.fn(async () => `fetch-${++n}`);
+    const resource = createSyncedResource({ topic: StateTopic.RUNTIME_STATE, initialValue: "init", fetch: fetchFn });
+    const { result, unmount } = renderHook(() => resource.useResource(true));
+    await waitFor(() => expect(result.current.data).toBe("fetch-1"));
+
+    let resolveM!: (v: { data: string; result: string }) => void;
+    const m1 = resource.mutate<string>(() => new Promise((r) => { resolveM = r; }));
+    stream.emit(create(StateEventSchema, { invalidated: [StateTopic.RUNTIME_STATE] }));
+    await act(async () => { await Promise.resolve(); });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveM({ data: "mutated", result: "ok" }); await m1; });
+    await waitFor(() => expect(result.current.data).toBe("fetch-2"));
+
+    let rejectM!: (e: Error) => void;
+    const m2 = resource.mutate(() => new Promise((_r, j) => { rejectM = j; }));
+    stream.emit(create(StateEventSchema, { invalidated: [StateTopic.RUNTIME_STATE] }));
+    await act(async () => { await Promise.resolve(); });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    await act(async () => { rejectM(new Error("fail")); await expect(m2).rejects.toThrow("fail"); });
+    await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(3));
+    unmount();
+    resource.reset();
+  });
 });

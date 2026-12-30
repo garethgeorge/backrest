@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button, ButtonProps } from "../ui/button";
 
 export const SpinButton = React.forwardRef<
@@ -15,15 +15,18 @@ export const SpinButton = React.forwardRef<
     ref,
   ) => {
     const [loading, setLoading] = useState(false);
+    const inFlightRef = useRef(false);
 
     const onClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
-      if (loading) {
+      if (inFlightRef.current) {
         return;
       }
+      inFlightRef.current = true;
       try {
         setLoading(true);
         await onClickAsync();
       } finally {
+        inFlightRef.current = false;
         setLoading(false);
       }
     };
@@ -96,20 +99,31 @@ export const ConfirmButton = React.forwardRef<
     ref,
   ) => {
     const [clicked, setClicked] = useState(false);
+    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    if (confirmTimeout === undefined) {
-      confirmTimeout = 2000;
-    }
+    const clearTimer = () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    useEffect(() => clearTimer, []);
+
+    const timeout = confirmTimeout ?? 2000;
 
     const onClick = async () => {
       if (!clicked) {
+        clearTimer();
         setClicked(true);
-        setTimeout(() => {
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
           setClicked(false);
-        }, confirmTimeout);
+        }, timeout);
         return;
       }
 
+      clearTimer();
       setClicked(false);
       await onClickAsync();
     };

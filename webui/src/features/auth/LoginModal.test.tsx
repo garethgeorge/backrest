@@ -178,5 +178,17 @@ describe("LoginModal", () => {
 
       expect(authenticationService.login).toHaveBeenCalledTimes(1);
     });
+    it("surfaces non-auth errors instead of invalid-credentials message", async () => {
+      vi.useFakeTimers();
+      const errorSpy = vi.spyOn(alerts, "error");
+      vi.mocked(authenticationService.login).mockRejectedValueOnce(connectError(Code.Unavailable, "backend unreachable"));
+      const { user } = renderWithFakeTimerUser(<LoginModal />);
+      await flushUserEvent(user.type(screen.getByPlaceholderText(m.login_username_placeholder()), "someuser"));
+      await flushUserEvent(user.type(screen.getByPlaceholderText(m.login_password_placeholder()), "secret-password"));
+      await flushUserEvent(user.click(screen.getByRole("button", { name: m.login_button() })));
+      const [content] = errorSpy.mock.calls.at(-1)!;
+      expect(String(content)).toContain("backend unreachable");
+      expect(String(content)).not.toContain(m.login_password_invalid());
+    });
   });
 });

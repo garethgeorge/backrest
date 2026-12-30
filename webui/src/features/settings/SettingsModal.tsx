@@ -23,6 +23,7 @@ import { formatErrorAlert, alerts } from "../../components/common/Alerts";
 import { backrestService, authenticationService } from "../../api/client";
 import { clone, create, fromJson, toJson } from "@bufbuild/protobuf";
 import {
+  type Config,
   AuthSchema,
   ConfigSchema,
   UserSchema,
@@ -64,6 +65,7 @@ import {
 import { SectionCard } from "../../components/common/SectionCard";
 import { StatusBanner } from "../../components/common/StatusBanner";
 import { ToggleField } from "../../components/common/ToggleField";
+import { copyToClipboard } from "../../lib/browserUtil";
 import { getAtPath, setAtPath } from "../../lib/util";
 
 interface PermissionFormItem {
@@ -143,8 +145,7 @@ export const SettingsModal = () => {
   >({});
   const [generateLoading, setGenerateLoading] = useState(false);
 
-  // Local state initialized from config
-  const [formData, setFormData] = useState<any>(() => {
+  const buildFormDataFromConfig = (config: Config | null) => {
     if (!config) return null;
     return {
       instance: config.instance || "",
@@ -168,7 +169,10 @@ export const SettingsModal = () => {
           ) || [],
       },
     };
-  });
+  };
+
+  // Local state initialized from config
+  const [formData, setFormData] = useState<any>(() => buildFormDataFromConfig(config));
 
   const [initialFormData, setInitialFormData] = useState(() =>
     JSON.stringify(formData),
@@ -268,6 +272,9 @@ export const SettingsModal = () => {
       const workingData = JSON.parse(JSON.stringify(formData));
 
       if (workingData.auth?.users) {
+        if (workingData.auth.users.some((u: any) => u.needsBcrypt && !isSealedSecret(u.passwordBcrypt) && !u.passwordBcrypt?.trim())) {
+          throw new Error(m.settings_auth_password_required());
+        }
         for (const user of workingData.auth.users) {
           if (user.needsBcrypt && !isSealedSecret(user.passwordBcrypt)) {
             const hash = await authenticationService.hashPassword({
@@ -298,8 +305,11 @@ export const SettingsModal = () => {
         );
       }
 
-      setConfig(await backrestService.setConfig(newConfig));
-      setInitialFormData(JSON.stringify(formData));
+      const savedConfig = await backrestService.setConfig(newConfig);
+      setConfig(savedConfig);
+      const syncedFormData = buildFormDataFromConfig(savedConfig);
+      setFormData(syncedFormData);
+      setInitialFormData(JSON.stringify(syncedFormData));
       setReloadOnCancel(true);
       alerts.success(m.settings_success_updated());
     } catch (e: any) {
@@ -538,7 +548,7 @@ export const SettingsModal = () => {
                     size="sm"
                     variant="outline"
                     onClick={() =>
-                      navigator.clipboard.writeText(
+                      void copyToClipboard(
                         getField(["multihost", "identity", "keyid"]) || "",
                       )
                     }
@@ -796,7 +806,7 @@ const PairingTokenItem = ({
           <IconButton
             size="sm"
             variant="outline"
-            onClick={() => navigator.clipboard.writeText(fullTokenString)}
+            onClick={() => void copyToClipboard(fullTokenString)}
             aria-label={m.settings_modal_copy_token()}
           >
             <Copy />

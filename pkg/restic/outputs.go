@@ -2,10 +2,12 @@ package restic
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -117,8 +119,8 @@ type BackupProgressEntry struct {
 	Action string `json:"action"`
 
 	// Exit error fields
-	ExitError string `json:"exit_error"`
-	Message   string `json:"message"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 var validBackupMessageTypes = map[string]struct{}{
@@ -142,11 +144,18 @@ func (b *BackupProgressEntry) Validate() error {
 	return nil
 }
 
-func (b *BackupProgressEntry) IsFatalError() error {
-	if b.MessageType == "exit_error" {
-		return errors.New(b.Message)
+func exitErrorFromEntry(messageType string, code int, msg string) error {
+	if messageType != "exit_error" {
+		return nil
 	}
-	return nil
+	if msg == "" {
+		msg = fmt.Sprintf("restic exited with code %d", code)
+	}
+	return &ErrorWithOutput{Err: errors.New(msg), Code: code}
+}
+
+func (b *BackupProgressEntry) IsFatalError() error {
+	return exitErrorFromEntry(b.MessageType, b.Code, b.Message)
 }
 
 func (b *BackupProgressEntry) IsSummary() bool {
@@ -166,8 +175,8 @@ type RestoreProgressEntry struct {
 	Action string `json:"action"`
 
 	// Exit error fields
-	ExitError string `json:"exit_error"`
-	Message   string `json:"message"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
 var validRestoreMessageTypes = map[string]struct{}{
@@ -184,10 +193,7 @@ func (e *RestoreProgressEntry) Validate() error {
 	return nil
 }
 func (e *RestoreProgressEntry) IsFatalError() error {
-	if e.MessageType == "exit_error" {
-		return errors.New(e.Message)
-	}
-	return nil
+	return exitErrorFromEntry(e.MessageType, e.Code, e.Message)
 }
 
 func (r *RestoreProgressEntry) IsSummary() bool {
@@ -220,7 +226,7 @@ func processProgressOutput[T ProgressEntryValidator](
 
 	scanner := NewLineScanner(output)
 
-	nonJSONOutput := &errorMessageCollector{}
+	nonJSONOutput := &ErrorMessageCollector{}
 	var captureNonJSON io.Writer = nonJSONOutput
 	if logger != nil {
 		captureNonJSON = io.MultiWriter(nonJSONOutput, logger)
@@ -231,9 +237,15 @@ func processProgressOutput[T ProgressEntryValidator](
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		var event T
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			captureNonJSON.Write(line)
+			captureNonJSON.Write([]byte("\n"))
+			continue
+		}
 
-		if err := json.Unmarshal(line, &event); err != nil {
+		var event T
+		if err := json.Unmarshal(trimmed, &event); err != nil {
 			captureNonJSON.Write(line)
 			captureNonJSON.Write([]byte("\n"))
 			continue
@@ -308,14 +320,20 @@ func readLs(output io.Reader) (*Snapshot, []*LsEntry, error) {
 	}
 
 	var snapshot *Snapshot
-	if err := json.Unmarshal(scanner.Bytes(), &snapshot); err != nil {
+	if err := json.Unmarshal(scanner.Bytes(), &snapshot); err != nil || snapshot == nil {
+		if err == nil {
+			err = errors.New("expected snapshot object, got null")
+		}
 		return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 	}
 
 	var entries []*LsEntry
 	for scanner.Scan() {
 		var entry *LsEntry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil || entry == nil {
+			if err == nil {
+				err = errors.New("expected ls entry object, got null")
+			}
 			return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 		}
 		entries = append(entries, entry)
@@ -366,4 +384,95 @@ type RepoConfig struct {
 	Version           int    `json:"version"`
 	Id                string `json:"id"`
 	ChunkerPolynomial string `json:"chunker_polynomial"`
+}
+
+// ExitErrorMessage represents a restic JSON exit_error message emitted with --json.
+type ExitErrorMessage struct {
+	MessageType string `json:"message_type"`
+	Code        int    `json:"code"`
+	Message     string `json:"message"`
+}
+
+func stripFatalPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		trimmed, ok := strings.CutPrefix(s, "Fatal:")
+		if !ok {
+			break
+		}
+		s = strings.TrimSpace(trimmed)
+	}
+	return s
+}
+
+// ParseErrorOutput parses CLI error output that may contain restic JSON
+// exit_error lines mixed with non-JSON diagnostics (e.g. SSH host-key errors
+// or backend warnings). It extracts any non-zero exit_error code, normalizes
+// repeated leading "Fatal: " prefixes, preserves non-JSON lines in order, and
+// joins deduplicated non-empty lines with "\n".
+func ParseErrorOutput(raw string) (code int, message string) {
+	var lines []string
+	seen := make(map[string]struct{})
+	addLine := func(s string) {
+		cleaned := stripFatalPrefix(s)
+		if cleaned == "" {
+			return
+		}
+		if _, ok := seen[cleaned]; ok {
+			return
+		}
+		seen[cleaned] = struct{}{}
+		lines = append(lines, cleaned)
+	}
+
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "{") {
+			var msg ExitErrorMessage
+			if err := json.Unmarshal([]byte(trimmed), &msg); err == nil && msg.MessageType == "exit_error" {
+				if msg.Code > 0 {
+					code = msg.Code
+				}
+				if msg.Message != "" {
+					addLine(msg.Message)
+				}
+				continue
+			}
+		}
+		addLine(trimmed)
+	}
+
+	return code, strings.Join(lines, "\n")
+}
+
+func isResticInitJSONLine(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var header struct {
+		MessageType string `json:"message_type"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &header); err != nil {
+		return false
+	}
+	return header.MessageType == "initialized" || header.MessageType == "exit_error"
+}
+
+func extractNonJSONInitOutput(raw string) string {
+	var lines []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || isResticInitJSONLine(trimmed) {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
