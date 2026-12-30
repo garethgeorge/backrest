@@ -101,6 +101,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          # Protobuf/buf compilers and plugins (shared by proto and default shells).
           protoPackages = with pkgs; [
             protobuf
             buf
@@ -109,41 +110,50 @@
             protoc-gen-connect-go
             protoc-gen-es
           ];
-          basePackages =
-            (with pkgs; [
-              # Go backend
-              (pkgs.go_1_27 or go)
-              goreleaser
 
-              # Frontend
-              nodejs_24
-              pnpm_11
+          # Core runtime and build dependencies for tests and builds.
+          corePackages = with pkgs; [
+            # Go backend
+            (pkgs.go_1_27 or go)
+            gotestsum
 
-              # General build tools
-              gnumake
-              git
-              jq
+            # Backup engines and remotes
+            restic
+            rustic
+            rclone
 
-              # Runtime dependencies (for local testing)
-              restic
-              rclone
-            ])
-            ++ protoPackages;
+            # Frontend
+            nodejs_24
+            pnpm_11
+
+            # Utilities
+            jq
+          ];
+
+          # Additional tools for local development and releases.
+          localDevPackages = with pkgs; [
+            goreleaser
+            gnumake
+            git
+          ];
+
+          # Full local development environment (union of all sets above).
+          defaultPackages = corePackages ++ protoPackages ++ localDevPackages;
         in
         {
           default = pkgs.mkShell {
-            packages = basePackages;
+            packages = defaultPackages;
           };
 
           # Minimal shell with only protobuf/buf compilers for fast proto generation & CI checks.
-          proto = pkgs.mkShell {
+          proto = pkgs.mkShellNoCC {
             packages = protoPackages;
           };
 
           # Opt-in shell with Playwright browsers and local GitHub Actions tooling.
           # Keep webui's @playwright/test pinned to pkgs.playwright-driver.version.
           e2e = pkgs.mkShell {
-            packages = basePackages ++ (with pkgs; [
+            packages = defaultPackages ++ (with pkgs; [
               act
               docker
             ]);
