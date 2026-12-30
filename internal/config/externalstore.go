@@ -21,10 +21,9 @@ type ExternalConfigStore struct {
 	Mutable      ConfigStore
 	ExternalPath string
 
-	mu               sync.Mutex
-	external         *v1.Config
-	effective        *v1.Config
-	persistedRuntime *v1.Config
+	mu        sync.Mutex
+	external  *v1.Config
+	effective *v1.Config
 }
 
 var (
@@ -128,7 +127,6 @@ func (s *ExternalConfigStore) applyWriteLocked(next *v1.Config) error {
 	}
 
 	s.effective = updated
-	s.persistedRuntime = proto.Clone(sparse).(*v1.Config)
 	next.ExternalConfigState = proto.Clone(updated.ExternalConfigState).(*v1.ExternalConfigState)
 	return nil
 }
@@ -194,7 +192,6 @@ func (s *ExternalConfigStore) reloadLocked() (bool, error) {
 
 	s.external = external
 	s.effective = proto.Clone(merged).(*v1.Config)
-	s.persistedRuntime = proto.Clone(sparse).(*v1.Config)
 
 	return effectiveChanged, nil
 }

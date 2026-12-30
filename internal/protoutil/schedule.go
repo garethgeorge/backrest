@@ -3,6 +3,7 @@ package protoutil
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -10,6 +11,22 @@ import (
 )
 
 var ErrScheduleDisabled = errors.New("never")
+
+func frequencyDuration(sched *v1.Schedule) (time.Duration, bool, error) {
+	switch s := sched.GetSchedule().(type) {
+	case *v1.Schedule_MaxFrequencyDays:
+		if s.MaxFrequencyDays < 1 || int64(s.MaxFrequencyDays) > math.MaxInt64/int64(24*time.Hour) {
+			return 0, true, fmt.Errorf("invalid max frequency days: %d", s.MaxFrequencyDays)
+		}
+		return time.Duration(s.MaxFrequencyDays) * 24 * time.Hour, true, nil
+	case *v1.Schedule_MaxFrequencyHours:
+		if s.MaxFrequencyHours < 1 || int64(s.MaxFrequencyHours) > math.MaxInt64/int64(time.Hour) {
+			return 0, true, fmt.Errorf("invalid max frequency hours: %d", s.MaxFrequencyHours)
+		}
+		return time.Duration(s.MaxFrequencyHours) * time.Hour, true, nil
+	}
+	return 0, false, nil
+}
 
 // ScheduleEnabled returns true if the schedule is set and will actually fire,
 // i.e. it is non-nil and its oneof case is not `disabled`. Use this (rather
@@ -45,19 +62,18 @@ func ResolveSchedule(sched *v1.Schedule, lastRan time.Time, curTime time.Time) (
 		return time.Time{}, fmt.Errorf("unknown clock type: %v", sched.GetClock().String())
 	}
 
+	if d, ok, err := frequencyDuration(sched); ok {
+		if err != nil {
+			return time.Time{}, err
+		}
+		if neverRan && !curTime.IsZero() {
+			return curTime, nil
+		}
+		return t.Add(d), nil
+	}
 	switch s := sched.GetSchedule().(type) {
 	case *v1.Schedule_Disabled, nil:
 		return time.Time{}, ErrScheduleDisabled
-	case *v1.Schedule_MaxFrequencyDays:
-		if neverRan && !curTime.IsZero() {
-			return curTime, nil
-		}
-		return t.Add(time.Duration(s.MaxFrequencyDays) * 24 * time.Hour), nil
-	case *v1.Schedule_MaxFrequencyHours:
-		if neverRan && !curTime.IsZero() {
-			return curTime, nil
-		}
-		return t.Add(time.Duration(s.MaxFrequencyHours) * time.Hour), nil
 	case *v1.Schedule_Cron:
 		cron, err := cronexpr.Parse(s.Cron)
 		if err != nil {
@@ -93,13 +109,12 @@ const cronPeriodSamples = 8
 // NominalPeriod returns the largest expected gap between consecutive runs of the
 // schedule. It is a display-grade staleness bound, not a scheduling calculation.
 func NominalPeriod(sched *v1.Schedule, from time.Time) (time.Duration, error) {
+	if d, ok, err := frequencyDuration(sched); ok {
+		return d, err
+	}
 	switch s := sched.GetSchedule().(type) {
 	case *v1.Schedule_Disabled, nil:
 		return 0, ErrScheduleDisabled
-	case *v1.Schedule_MaxFrequencyDays:
-		return time.Duration(s.MaxFrequencyDays) * 24 * time.Hour, nil
-	case *v1.Schedule_MaxFrequencyHours:
-		return time.Duration(s.MaxFrequencyHours) * time.Hour, nil
 	case *v1.Schedule_Cron:
 		cron, err := cronexpr.Parse(s.Cron)
 		if err != nil {
@@ -124,15 +139,10 @@ func NominalPeriod(sched *v1.Schedule, from time.Time) (time.Duration, error) {
 }
 
 func ValidateSchedule(sched *v1.Schedule) error {
+	if _, ok, err := frequencyDuration(sched); ok {
+		return err
+	}
 	switch s := sched.GetSchedule().(type) {
-	case *v1.Schedule_MaxFrequencyDays:
-		if s.MaxFrequencyDays < 1 {
-			return errors.New("invalid max frequency days")
-		}
-	case *v1.Schedule_MaxFrequencyHours:
-		if s.MaxFrequencyHours < 1 {
-			return errors.New("invalid max frequency hours")
-		}
 	case *v1.Schedule_Cron:
 		if s.Cron == "" {
 			return errors.New("empty cron expression")

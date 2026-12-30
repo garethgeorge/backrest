@@ -1,7 +1,7 @@
 import React, { Suspense } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Code, Text } from "@chakra-ui/react";
-import { FiAlertTriangle, FiEdit2 } from "react-icons/fi";
+import { Box, Code, Stack, Text } from "@chakra-ui/react";
+import { FiAlertTriangle, FiClock, FiEdit2, FiEye } from "react-icons/fi";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
   DoRepoTaskRequest_Task,
@@ -11,11 +11,13 @@ import {
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
 import {
+  canMutateConfig,
   isEngineAvailable,
   useCapabilities,
   useConfig,
 } from "../../app/provider";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
+import { FormModal } from "../../components/common/FormModal";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
 import { StatusBanner } from "../../components/common/StatusBanner";
@@ -33,7 +35,7 @@ import * as m from "../../paraglide/messages";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
-import { formatScheduleSummary } from "../plans/PlanView";
+import { formatRetentionSummary, formatScheduleSummary } from "../plans/PlanView";
 
 const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
 
@@ -42,8 +44,11 @@ export const RepoView = ({
 }: React.PropsWithChildren<{ repo: RepoProps }>) => {
   const [config] = useConfig();
   const capabilities = useCapabilities();
+  const configMutable = canMutateConfig(capabilities);
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const showModal = useShowModal();
+  const [confirmForgetOpen, setConfirmForgetOpen] = React.useState(false);
+  const [forgetLoading, setForgetLoading] = React.useState(false);
 
   const handleIndexNow = async () => {
     try {
@@ -60,14 +65,12 @@ export const RepoView = ({
 
   const handleUnlockNow = async () => {
     try {
-      alerts.info(m.repo_info_unlocking());
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
           repoId: repo.id!,
           task: DoRepoTaskRequest_Task.UNLOCK,
         }),
       );
-      alerts.success(m.repo_success_unlocked());
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_unlock()));
     }
@@ -113,6 +116,7 @@ export const RepoView = ({
   };
 
   const handleForgetNow = async () => {
+    setForgetLoading(true);
     try {
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
@@ -120,8 +124,11 @@ export const RepoView = ({
           task: DoRepoTaskRequest_Task.FORGET,
         }),
       );
+      setConfirmForgetOpen(false);
     } catch (e: any) {
       alerts.error(formatErrorAlert(e, m.repo_error_forget()));
+    } finally {
+      setForgetLoading(false);
     }
   };
 
@@ -130,16 +137,26 @@ export const RepoView = ({
   // Memoize the operations request so its identity is stable across unrelated
   // re-renders; a fresh protobuf per render cascaded into OperationTreeView
   // re-renders and full tree remounts.
-  const repoGuid = (repoInConfig ?? repo).guid;
+  const targetRepo = repoInConfig ?? repo;
+  const repoGuid = targetRepo.guid;
+  const repoId = targetRepo.id;
+  const isPending = !repoGuid;
+  const instanceId = config?.instance;
   const operationsReq = React.useMemo(
     () =>
       create(GetOperationsRequestSchema, {
-        selector: {
-          repoGuid,
-        },
+        selector: isPending
+          ? {
+              instanceId,
+              repoGuid: "",
+              repoId,
+            }
+          : {
+              repoGuid,
+            },
         lastN: BigInt(MAX_OPERATION_HISTORY),
       }),
-    [repoGuid],
+    [isPending, instanceId, repoGuid, repoId],
   );
   if (!repoInConfig) {
     return <Box>{m.repo_deleted_message()}</Box>;
@@ -160,11 +177,10 @@ export const RepoView = ({
   const checkSchedule = formatScheduleSummary(
     repoInConfig.checkPolicy?.schedule,
   );
-  const forgetSchedule =
-    repoInConfig.forgetPolicy?.schedule?.schedule.case &&
-    repoInConfig.forgetPolicy.schedule.schedule.case !== "disabled"
-      ? formatScheduleSummary(repoInConfig.forgetPolicy.schedule)
-      : null;
+  const forgetScheduleEnabled = Boolean(repoInConfig.forgetPolicy?.schedule?.schedule.case) && repoInConfig.forgetPolicy?.schedule?.schedule.case !== "disabled";
+  const forgetSchedule = forgetScheduleEnabled ? formatScheduleSummary(repoInConfig.forgetPolicy!.schedule) : null;
+  const forgetRetentionSummary = formatRetentionSummary(repoInConfig.forgetPolicy?.retention);
+  const canRunForget = forgetScheduleEnabled && Boolean(repoInConfig.forgetPolicy?.retention?.policy.case);
   const hookCount = repoInConfig.hooks?.length ?? 0;
 
   return (
@@ -177,14 +193,19 @@ export const RepoView = ({
             onClick={handleEditRepo}
             data-testid="repo-edit"
           >
-            <FiEdit2 />
-            {m.app_menu_edit_repo()}
+            {configMutable ? <FiEdit2 /> : <FiEye />}
+            {configMutable ? m.app_menu_edit_repo() : m.app_menu_view_repo()}
           </Button>
         }
-        primaryLabel={m.repo_button_index()}
-        onPrimaryClick={handleIndexNow}
+        primaryLabel={isPending ? undefined : m.repo_button_index()}
+        onPrimaryClick={isPending ? undefined : handleIndexNow}
         metadata={
           <>
+            {isPending && (
+              <StatusPill size="xs" tone="warn" icon={<FiClock />}>
+                {m.repo_badge_pending_initialization()}
+              </StatusPill>
+            )}
             {isRustic && (
               <StatusPill size="xs" tone="warn">
                 {m.repo_badge_rustic_experimental()}
@@ -229,44 +250,46 @@ export const RepoView = ({
           </>
         }
         menuItems={
-          <>
-            <MenuItem
-              value="run-command"
-              onClick={async () => {
-                const { RunCommandModal } =
-                  await import("../operations/RunCommandModal");
-                showModal(<RunCommandModal repo={repo} />);
-              }}
-            >
-              {m.op_type_run_command()}
-            </MenuItem>
-            {!isRustic && (
-              <MenuItem value="unlock" onClick={handleUnlockNow}>
-                {m.repo_button_unlock()}
+          isPending ? undefined : (
+            <>
+              <MenuItem
+                value="run-command"
+                onClick={async () => {
+                  const { RunCommandModal } =
+                    await import("../operations/RunCommandModal");
+                  showModal(<RunCommandModal repo={repo} />);
+                }}
+              >
+                {m.op_type_run_command()}
               </MenuItem>
-            )}
-            <MenuItem value="prune" onClick={handlePruneNow}>
-              {m.repo_button_prune()}
-            </MenuItem>
-            <MenuItem value="check" onClick={handleCheckNow}>
-              {m.repo_button_check()}
-            </MenuItem>
-            <MenuItem value="stats" onClick={handleStatsNow}>
-              {m.repo_button_stats()}
-            </MenuItem>
-            {repoInConfig.forgetPolicy && (
-              <>
-                <MenuSeparator />
-                <MenuItem
-                  value="forget"
-                  onClick={handleForgetNow}
-                  color="fg.error"
-                >
-                  {m.repo_button_forget()}
+              {!isRustic && (
+                <MenuItem value="unlock" onClick={handleUnlockNow}>
+                  {m.repo_button_unlock()}
                 </MenuItem>
-              </>
-            )}
-          </>
+              )}
+              <MenuItem value="prune" onClick={handlePruneNow}>
+                {m.repo_button_prune()}
+              </MenuItem>
+              <MenuItem value="check" onClick={handleCheckNow}>
+                {m.repo_button_check()}
+              </MenuItem>
+              <MenuItem value="stats" onClick={handleStatsNow}>
+                {m.repo_button_stats()}
+              </MenuItem>
+              {canRunForget && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    value="forget"
+                    onClick={() => setConfirmForgetOpen(true)}
+                    color="fg.error"
+                  >
+                    {m.repo_button_forget()}
+                  </MenuItem>
+                </>
+              )}
+            </>
+          )
         }
       />
 
@@ -276,6 +299,22 @@ export const RepoView = ({
             {repoInConfig.description}
           </Text>
         </Box>
+      )}
+
+      {isPending && (
+        <StatusBanner
+          status="warning"
+          icon={<FiClock />}
+          mb={4}
+          data-testid="repo-pending-banner"
+        >
+          <Text fontWeight="semibold">{m.repo_pending_banner_title()}</Text>
+          <Text mt={1}>
+            {configMutable
+              ? m.repo_pending_banner_body_mutable()
+              : m.repo_pending_banner_body_readonly()}
+          </Text>
+        </StatusBanner>
       )}
 
       {isRustic && !rusticAvailable && (
@@ -297,9 +336,11 @@ export const RepoView = ({
           <TabsTrigger value="list" data-testid="view-tab-list">
             {m.repo_tab_list()}
           </TabsTrigger>
-          <TabsTrigger value="stats" data-testid="view-tab-stats">
-            {m.op_type_stats()}
-          </TabsTrigger>
+          {!isPending && (
+            <TabsTrigger value="stats" data-testid="view-tab-stats">
+              {m.op_type_stats()}
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="tree">
@@ -314,17 +355,42 @@ export const RepoView = ({
           />
         </TabsContent>
 
-        <TabsContent value="stats">
-          <Suspense fallback={<div>{m.loading()}</div>}>
-            <StatsPanel
-              selector={create(OpSelectorSchema, {
-                repoGuid: repo.guid,
-                instanceId: config?.instance,
-              })}
-            />
-          </Suspense>
-        </TabsContent>
+        {!isPending && (
+          <TabsContent value="stats">
+            <Suspense fallback={<div>{m.loading()}</div>}>
+              <StatsPanel
+                selector={create(OpSelectorSchema, {
+                  repoGuid: repo.guid,
+                  instanceId: config?.instance,
+                })}
+              />
+            </Suspense>
+          </TabsContent>
+        )}
       </TabsRoot>
+      {confirmForgetOpen && (
+        <FormModal
+          isOpen={confirmForgetOpen}
+          onClose={() => !forgetLoading && setConfirmForgetOpen(false)}
+          title={m.repo_forget_confirm_title()}
+          size="md"
+          footer={
+            <>
+              <Button variant="ghost" disabled={forgetLoading} onClick={() => setConfirmForgetOpen(false)}>
+                {m.button_cancel()}
+              </Button>
+              <Button colorPalette="red" loading={forgetLoading} data-testid="repo-forget-confirm" onClick={handleForgetNow}>
+                {m.repo_button_forget()}
+              </Button>
+            </>
+          }
+        >
+          <Stack gap={3}>
+            <Text>{m.repo_forget_confirm_message({ repo: repoInConfig.id })}</Text>
+            {forgetRetentionSummary && <Code p={2} borderRadius="md" fontSize="sm">{forgetRetentionSummary}</Code>}
+          </Stack>
+        </FormModal>
+      )}
     </Box>
   );
 };

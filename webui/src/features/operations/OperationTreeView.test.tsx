@@ -3,12 +3,15 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  OperationEvent,
+  OperationEventSchema,
   OperationListSchema,
   OperationSchema,
   OperationStatus,
 } from "../../../gen/ts/v1/operations_pb";
 import { GetOperationsRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
+import { makeEventStream } from "../../test/mocks/client";
 import { alerts } from "../../components/common/Alerts";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -433,5 +436,27 @@ describe("OperationTreeView", () => {
     await waitFor(() =>
       expect(screen.getByTestId("forget-snapshot")).toBeEnabled(),
     );
+  });
+
+  it("keeps user-collapsed branches collapsed across live stream updates and avoids stray nested branch-content", async () => {
+    const makeOp = (id: bigint) =>
+      create(OperationSchema, { id, flowId: id * 10n, repoId: "repo1", repoGuid: "guid1", planId: "plan1", instanceId: "test-instance", unixTimeStartMs: 1_700_000_000_000n + id, status: OperationStatus.STATUS_INPROGRESS, op: { case: "operationBackup", value: { dryRun: false } } });
+    const stream = makeEventStream<OperationEvent>();
+    vi.mocked(backrestService.getOperationEvents).mockReturnValue(stream.stream);
+    vi.mocked(backrestService.getOperations).mockResolvedValue(create(OperationListSchema, { operations: [makeOp(1n)] }));
+
+    const { user, container } = renderWithProviders(<OperationTreeView req={req} isPlanView />, { config });
+    await screen.findByTestId("tree-node");
+    const monthControl = container.querySelector('[data-part="branch-control"]') as HTMLElement;
+    expect(container.querySelector('[data-part="branch-control"] [data-part="branch-content"]')).toBeNull();
+
+    await user.click(monthControl);
+    await waitFor(() => expect(monthControl).toHaveAttribute("data-state", "closed"));
+    stream.emit(create(OperationEventSchema, { event: { case: "createdOperations", value: { operations: [makeOp(2n)] } } }));
+    await waitFor(() => expect(monthControl).toHaveTextContent("(2)"));
+    expect(monthControl).toHaveAttribute("data-state", "closed");
+    await user.click(monthControl);
+    await waitFor(() => expect(monthControl).toHaveAttribute("data-state", "open"));
+    stream.end();
   });
 });

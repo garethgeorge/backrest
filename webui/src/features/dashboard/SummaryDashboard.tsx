@@ -12,10 +12,11 @@ import {
 } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
 import { motion } from "framer-motion";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FiAlertTriangle,
   FiCheck,
+  FiClock,
   FiDatabase,
   FiPauseCircle,
   FiRefreshCw,
@@ -35,12 +36,14 @@ import { Operation, OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import {
   GetOperationsRequestSchema,
   OpSelectorSchema,
+} from "../../../gen/ts/v1/service_pb";
+import {
   SummaryDashboardResponse,
   SummaryDashboardResponse_Summary,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
 import { create } from "@bufbuild/protobuf";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { getOperations, operationsStream } from "../../api/oplog";
 import { matchSelector } from "../../api/logState";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
@@ -52,9 +55,10 @@ import {
   AccordionItemTrigger,
   AccordionRoot,
 } from "../../components/ui/accordion";
+import { Button } from "../../components/ui/button";
 import { DataListItem, DataListRoot } from "../../components/ui/data-list";
 import { EmptyState } from "../../components/ui/empty-state";
-import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
+import { clampPercent, formatBytes, formatDuration, formatTime } from "../../lib/formatting";
 import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
 import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
@@ -179,6 +183,7 @@ type PlanState =
   | "warn"
   | "err"
   | "run"
+  | "pending"
   | "idle"
   | "noSnapshots"
   | "external";
@@ -203,6 +208,7 @@ const STATE_COLORS: Record<PlanState, string> = {
   warn: "orange.fg",
   err: "red.fg",
   run: "blue.fg",
+  pending: "orange.fg",
   idle: "fg.muted",
   noSnapshots: "fg.muted",
   external: "blue.fg",
@@ -216,6 +222,7 @@ const STATE_PILL_TONE: Record<
   warn: "warn",
   err: "error",
   run: "info",
+  pending: "warn",
   idle: "neutral",
   noSnapshots: "neutral",
   external: "info",
@@ -226,6 +233,7 @@ const STATE_BG: Record<PlanState, string> = {
   warn: "orange.subtle",
   err: "red.subtle",
   run: "blue.subtle",
+  pending: "orange.subtle",
   idle: "bg.muted",
   noSnapshots: "bg.muted",
   external: "blue.subtle",
@@ -236,6 +244,7 @@ const STATE_SEVERITY: Record<PlanState, number> = {
   err: 4,
   warn: 3,
   run: 2,
+  pending: 1.5,
   ok: 1,
   noSnapshots: 0,
   idle: -1,
@@ -247,6 +256,7 @@ const STATE_LABEL: Record<PlanState, () => string> = {
   warn: m.dashboard_hero_warn,
   err: m.dashboard_state_label_err,
   run: m.dashboard_state_label_run,
+  pending: m.repo_badge_pending_initialization,
   idle: m.dashboard_state_label_idle,
   noSnapshots: m.dashboard_state_label_no_snapshots,
   external: m.dashboard_state_label_external,
@@ -263,7 +273,16 @@ interface SummaryStatus {
 
 function summaryStatus(
   summary: SummaryDashboardResponse_Summary,
+  isPendingRepo = false,
 ): SummaryStatus {
+  if (isPendingRepo) {
+    return {
+      latestTs: 0,
+      running: false,
+      state: "pending",
+      color: STATE_COLORS.pending,
+    };
+  }
   const rb = summary.recentBackups;
   const latestStatus = rb?.status[0];
   const latestTs = Number(rb?.timestampMs[0] ?? 0);
@@ -298,7 +317,7 @@ const ProgressBar = ({ pct }: { pct: number }) => (
   <Box h="7px" borderRadius="full" bg="bg.muted" overflow="hidden" my={3}>
     <motion.div
       initial={{ width: 0 }}
-      animate={{ width: `${Math.max(2, pct)}%` }}
+      animate={{ width: `${Math.max(2, clampPercent(pct))}%` }}
       transition={{ duration: 0.6, ease: "easeOut" }}
       style={{
         height: "100%",
@@ -317,6 +336,7 @@ const HERO_ICON: Record<PlanState, React.ReactNode> = {
   run: <FiRefreshCw strokeWidth={2.4} />,
   warn: <FiAlertTriangle strokeWidth={2.4} />,
   err: <LuX strokeWidth={2.4} />,
+  pending: <FiClock strokeWidth={2.4} />,
   idle: <FiDatabase strokeWidth={2.4} />,
   noSnapshots: <FiDatabase strokeWidth={2.4} />,
   external: <FiServer strokeWidth={2.4} />,
@@ -327,6 +347,7 @@ const HERO_TITLE: Record<PlanState, () => string> = {
   run: m.dashboard_hero_run,
   warn: m.dashboard_hero_warn,
   err: m.dashboard_hero_err,
+  pending: m.dashboard_hero_pending,
   idle: m.dashboard_hero_idle,
   noSnapshots: m.dashboard_hero_no_snapshots,
   external: m.dashboard_hero_external,
@@ -340,14 +361,20 @@ interface HeroStats {
 
 // Worst state across all plans (a running backup takes over the hero), the
 // newest backup time, and the soonest upcoming backup time.
-function heroStats(plans: SummaryDashboardResponse_Summary[]): HeroStats {
+function heroStats(
+  plans: SummaryDashboardResponse_Summary[],
+  pendingPlanIds?: Set<string>,
+): HeroStats {
   let state: PlanState | undefined;
   let newestMs = 0;
   let nextMs: number | null = null;
   let anyRunning = false;
 
   for (const summary of plans) {
-    const status = summaryStatus(summary);
+    const status = summaryStatus(
+      summary,
+      pendingPlanIds?.has(summary.id) ?? false,
+    );
     anyRunning ||= status.running;
     newestMs = Math.max(newestMs, status.latestTs);
     if (
@@ -427,15 +454,41 @@ function progressFromOp(op: Operation): LiveProgress | null {
   const entry = op.op.value.lastStatus?.entry;
   if (entry?.case !== "status") return null;
   return {
-    pct: Math.round(entry.value.percentDone * 100),
+    pct: clampPercent(Math.round(entry.value.percentDone * 100)),
     done: Number(entry.value.bytesDone),
     total: Number(entry.value.totalBytes),
   };
 }
 
+const isActiveStatus = (s: OperationStatus) =>
+  s === OperationStatus.STATUS_INPROGRESS || s === OperationStatus.STATUS_PENDING;
+
+function pickActiveBackup(
+  ops: Operation[],
+  trackedId: bigint | null,
+  trackedInProgress: boolean,
+  expectedFlowId?: bigint,
+): Operation | undefined {
+  const backups = ops.filter((o) => o.op.case === "operationBackup").reverse();
+  const tracked = trackedId !== null ? backups.find((o) => o.id === trackedId) : undefined;
+  if (tracked && trackedInProgress) return tracked;
+  return (
+    backups.find((o) => o.status === OperationStatus.STATUS_INPROGRESS) ??
+    tracked ??
+    (expectedFlowId
+      ? backups.find(
+          (o) =>
+            o.status === OperationStatus.STATUS_PENDING &&
+            o.flowId === expectedFlowId,
+        )
+      : backups.find((o) => o.status === OperationStatus.STATUS_PENDING))
+  );
+}
+
 const useLiveProgress = (
   planId: string,
   running: boolean,
+  expectedFlowId?: bigint,
   onFinished?: () => void,
 ) => {
   const [progress, setProgress] = useState<LiveProgress | null>(null);
@@ -447,31 +500,50 @@ const useLiveProgress = (
     }
     let cancelled = false;
     let finished = false;
+    let trackedId: bigint | null = null;
+    let trackedInProgress = false;
     const selector = create(OpSelectorSchema, { planId });
 
-    const apply = (op: Operation) => {
-      if (op.op.case !== "operationBackup") return;
-      // Once the backup leaves the in-progress/pending state it's done: clear the
-      // live bar and refresh the summary so the card leaves its running state.
-      if (
-        op.status !== OperationStatus.STATUS_INPROGRESS &&
-        op.status !== OperationStatus.STATUS_PENDING
-      ) {
-        if (finished) return;
-        finished = true;
-        setProgress(null);
-        onFinished?.();
-        return;
-      }
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      setProgress(null);
+      onFinished?.();
+    };
+    const track = (op: Operation) => {
+      trackedId = op.id;
+      trackedInProgress = op.status === OperationStatus.STATUS_INPROGRESS;
       const p = progressFromOp(op);
       if (p) setProgress(p);
     };
+    const apply = (op: Operation) => {
+      if (op.op.case !== "operationBackup") return;
+      if (op.status === OperationStatus.STATUS_INPROGRESS) {
+        if (trackedId === null || trackedId === op.id || !trackedInProgress) track(op);
+      } else if (op.status === OperationStatus.STATUS_PENDING) {
+        if (
+          trackedId === op.id ||
+          (trackedId === null && !!expectedFlowId && op.flowId === expectedFlowId)
+        ) track(op);
+      } else if (
+        op.id === trackedId ||
+        (trackedId === null && !!expectedFlowId && op.flowId === expectedFlowId)
+      ) {
+        finish();
+      }
+    };
 
-    // Seed with the in-flight operation so the bar isn't empty until the first event.
     const seed = () => {
-      getOperations(create(GetOperationsRequestSchema, { lastN: 1n, selector }))
+      getOperations(create(GetOperationsRequestSchema, { lastN: 20n, selector }))
         .then((ops) => {
-          if (!cancelled && ops[0]) apply(ops[0]);
+          if (cancelled || finished) return;
+          const active = pickActiveBackup(ops, trackedId, trackedInProgress, expectedFlowId);
+          if (!active) {
+            if (ops.some((o) => o.op.case === "operationBackup")) finish();
+            return;
+          }
+          if (isActiveStatus(active.status)) track(active);
+          else finish();
         })
         .catch(() => {}); // best-effort; live updates follow
     };
@@ -496,7 +568,7 @@ const useLiveProgress = (
       cancelled = true;
       unsubscribe();
     };
-  }, [planId, running, onFinished]);
+  }, [planId, running, expectedFlowId, onFinished]);
 
   return progress;
 };
@@ -645,6 +717,8 @@ const SummaryCardShell = ({
               icon={
                 status.running ? (
                   <StatusDot color={status.color} pulsing />
+                ) : status.state === "pending" ? (
+                  <FiClock />
                 ) : undefined
               }
             >
@@ -680,10 +754,6 @@ const PlanCard = ({
   onFinished?: () => void;
 }) => {
   const [config] = useConfig();
-  const status = summaryStatus(summary);
-  const { running } = status;
-
-  const progress = useLiveProgress(summary.id, running, onFinished);
 
   // Plan config fields
   const planCfg = useMemo(
@@ -694,6 +764,11 @@ const PlanCard = ({
     () => config?.repos.find((r) => r.id === planCfg?.repo),
     [config, planCfg?.repo],
   );
+  const isPendingRepo = Boolean(repoCfg && !repoCfg.guid);
+  const status = summaryStatus(summary, isPendingRepo);
+  const { running } = status;
+
+  const progress = useLiveProgress(summary.id, running, summary.recentBackups?.flowId[0], onFinished);
   const schedLine = scheduleText(planCfg?.schedule);
   const destLabel = planCfg?.repo ?? "";
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
@@ -788,15 +863,16 @@ const RepoCard = ({
   summary: SummaryDashboardResponse_Summary;
 }) => {
   const [config] = useConfig();
-  const status = summaryStatus(summary);
-  const protectedBytes = Number(summary.protectedBytes);
-  const totalSnapshots = Number(summary.totalSnapshots);
-  const bytesAdded30d = Number(summary.bytesAddedLast30days);
-
   const repoCfg = useMemo(
     () => config?.repos.find((r) => r.id === summary.id),
     [config, summary.id],
   );
+  const isPendingRepo = Boolean(repoCfg && !repoCfg.guid);
+  const status = summaryStatus(summary, isPendingRepo);
+  const protectedBytes = Number(summary.protectedBytes);
+  const totalSnapshots = Number(summary.totalSnapshots);
+  const bytesAdded30d = Number(summary.bytesAddedLast30days);
+
   const retLine = hasScheduledForget(repoCfg)
     ? retentionText(repoCfg?.forgetPolicy?.retention)
     : null;
@@ -1024,12 +1100,23 @@ export const SummaryDashboard = () => {
   const navigate = useNavigate();
   const [summaryData, setSummaryData] =
     useState<SummaryDashboardResponse | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const refreshSummary = useCallback(async () => {
     try {
-      const data = await backrestService.getSummaryDashboard({});
+      const data = await backrestUIService.getSummaryDashboard({});
+      if (!mountedRef.current) return;
       setSummaryData(data);
+      setFetchError(null);
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
+      const detail = e instanceof Error ? e.message : String(e ?? "");
+      setFetchError(detail);
       alerts.error(formatErrorAlert(e, m.dashboard_error_fetch()));
     }
   }, []);
@@ -1055,14 +1142,36 @@ export const SummaryDashboard = () => {
     if (
       config.repos.length === 0 &&
       config.plans.length === 0 &&
-      config.multihost?.knownHosts.length === 0 &&
-      config.multihost?.authorizedClients.length === 0
+      (config.multihost?.knownHosts.length ?? 0) === 0 &&
+      (config.multihost?.authorizedClients.length ?? 0) === 0
     ) {
       navigate("/getting-started");
     }
   }, [config, navigate]);
 
+  const pendingPlanIds = useMemo(() => {
+    const pendingRepoIds = new Set(
+      (config?.repos ?? []).filter((r) => !r.guid).map((r) => r.id),
+    );
+    const ids = new Set<string>();
+    for (const plan of config?.plans ?? []) {
+      if (pendingRepoIds.has(plan.repo)) {
+        ids.add(plan.id);
+      }
+    }
+    return ids;
+  }, [config]);
+
   if (!summaryData) {
+    if (fetchError !== null) {
+      return (
+        <EmptyState title={m.dashboard_error_fetch().replace(/[:：]\s*$/, "")} description={fetchError || undefined} icon={<FiAlertTriangle />}>
+          <Button size="sm" variant="outline" onClick={() => { setFetchError(null); void refreshSummary(); }}>
+            {m.app_retry()}
+          </Button>
+        </EmptyState>
+      );
+    }
     return (
       <Center h="200px">
         <Spinner size="lg" />
@@ -1071,7 +1180,7 @@ export const SummaryDashboard = () => {
   }
 
   const plans = summaryData.planSummaries;
-  const hero = heroStats(plans);
+  const hero = heroStats(plans, pendingPlanIds);
 
   return (
     <Stack gap={8} width="full">

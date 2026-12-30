@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"connectrpc.com/connect"
 	"github.com/garethgeorge/backrest/gen/go/types"
@@ -43,8 +44,11 @@ func (s *AuthenticationHandler) Login(ctx context.Context, req *connect.Request[
 }
 
 func (s *AuthenticationHandler) HashPassword(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[types.StringValue], error) {
-	hash, err := auth.CreatePassword(req.Msg.Value)
+	hash, err := auth.CreatePassword(req.Msg.GetValue())
 	if err != nil {
+		if errors.Is(err, auth.ErrEmptyPassword) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
 		return nil, err
 	}
 	return connect.NewResponse(&types.StringValue{Value: hash}), nil

@@ -12,7 +12,7 @@ import {
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
-} from "../../gen/ts/v1/service_pb";
+} from "../../gen/ts/v1/uiservice_pb";
 
 /** A configured instance: shouldShowSettings(makeConfig()) === false. */
 export const makeConfig = (

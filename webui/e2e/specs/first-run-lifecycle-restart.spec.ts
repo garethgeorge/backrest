@@ -44,7 +44,7 @@ test.describe('first-run lifecycle and restart', () => {
     await expect(page.getByTestId('sidebar-add-plan')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    // 2. Add repository using UI defaults (cron 0 0 1 * * + CLOCK_LAST_RUN_TIME for prune/check).
+    // 2. Add repository using UI defaults (staggered prune 0 3 * * 0 / check 0 5 1 * * + CLOCK_LAST_RUN_TIME).
     await page.getByTestId('sidebar-add-repo').click();
     const repoDialog = page.getByRole('dialog');
     await expect(repoDialog).toBeVisible();
@@ -61,7 +61,7 @@ test.describe('first-run lifecycle and restart', () => {
     });
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    // 3. Add backup plan using UI defaults (hourly cron + time-bucketed retention).
+    // 3. Add backup plan using UI defaults (every-4h cron + time-bucketed retention).
     await page.getByTestId('sidebar-add-plan').click();
     const planDialog = page.getByRole('dialog');
     await expect(planDialog).toBeVisible();

@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import {
   Operation,
   OperationForget,
+  OperationInitialize,
+  OperationInitialize_Action,
   OperationRestore,
   OperationStatus,
 } from "../../../gen/ts/v1/operations_pb";
@@ -34,13 +36,15 @@ import {
 } from "../../../gen/ts/v1/restic_pb";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
+  clampPercent,
   formatBytes,
   formatDuration,
   formatTime,
   normalizeSnapshotId,
 } from "../../lib/formatting";
+import { triggerDownload } from "../../lib/browserUtil";
 import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { useShowModal } from "../../components/common/ModalManager";
 import { alerts } from "../../components/common/Alerts";
 import {
@@ -84,23 +88,15 @@ export const OperationRow = ({
   const showModal = useShowModal();
   const reposByGuid = useReposByGuid();
   const displayType = getTypeForDisplay(operation);
-  const setRefresh = useState(0)[1];
 
   // The operation's repoId reflects the repo's name when the operation was
   // recorded, which may be stale if the repo was removed and re-added under a
   // different name. Resolve the current repoId from the stable repoGuid so that
   // actions (e.g. browsing files, restoring) target the repo as it exists now.
   const currentRepoId =
-    reposByGuid.get(operation.repoGuid)?.id ?? operation.repoId;
-
-  useEffect(() => {
-    if (operation.status === OperationStatus.STATUS_INPROGRESS) {
-      const interval = setInterval(() => {
-        setRefresh((x) => x + 1);
-      }, 1000);
-      return () => clearInterval(interval);
-    }
-  }, [operation.status]);
+    (operation.repoGuid
+      ? reposByGuid.get(operation.repoGuid)?.id
+      : undefined) ?? operation.repoId;
 
   const doDelete = async () => {
     try {
@@ -183,6 +179,27 @@ export const OperationRow = ({
   }[] = [];
   const expandedBodyItems: string[] = [];
 
+  const addOutputBodyItem = (
+    key: string,
+    label: string,
+    outputLogref?: string,
+    legacyOutput?: string,
+  ) => {
+    if (!outputLogref && !legacyOutput) {
+      return;
+    }
+    expandedBodyItems.push(key);
+    bodyItems.push({
+      key,
+      label,
+      children: outputLogref ? (
+        <LogView logref={outputLogref} />
+      ) : (
+        <pre>{legacyOutput}</pre>
+      ),
+    });
+  };
+
   if (operation.op.case === "operationBackup") {
     if (operation.status === OperationStatus.STATUS_INPROGRESS) {
       expandedBodyItems.push("details");
@@ -225,7 +242,10 @@ export const OperationRow = ({
         ),
       });
     }
-  } else if (operation.op.case === "operationIndexSnapshot") {
+  } else if (
+    operation.op.case === "operationIndexSnapshot" &&
+    operation.op.value.snapshot
+  ) {
     expandedBodyItems.push("details");
     const snapshotOp = operation.op.value;
     bodyItems.push({
@@ -264,28 +284,47 @@ export const OperationRow = ({
     });
   } else if (operation.op.case === "operationPrune") {
     const prune = operation.op.value;
-    expandedBodyItems.push("prune");
-    bodyItems.push({
-      key: "prune",
-      label: m.op_row_prune_output(),
-      children: prune.outputLogref ? (
-        <LogView logref={prune.outputLogref} />
-      ) : (
-        <pre>{prune.output}</pre>
-      ),
-    });
+    addOutputBodyItem(
+      "prune",
+      m.op_row_prune_output(),
+      prune.outputLogref,
+      prune.output,
+    );
   } else if (operation.op.case === "operationCheck") {
     const check = operation.op.value;
-    expandedBodyItems.push("check");
-    bodyItems.push({
-      key: "check",
-      label: m.op_row_check_output(),
-      children: check.outputLogref ? (
-        <LogView logref={check.outputLogref} />
-      ) : (
-        <pre>{check.output}</pre>
-      ),
-    });
+    addOutputBodyItem(
+      "check",
+      m.op_row_check_output(),
+      check.outputLogref,
+      check.output,
+    );
+  } else if (operation.op.case === "operationUnlock") {
+    addOutputBodyItem(
+      "unlock",
+      m.op_row_unlock_output(),
+      operation.op.value.outputLogref,
+    );
+  } else if (operation.op.case === "operationInitialize") {
+    const initOp = operation.op.value;
+    if (
+      !initOp.errorMessage &&
+      (initOp.action === OperationInitialize_Action.INITIALIZED ||
+        initOp.action === OperationInitialize_Action.CONNECTED_EXISTING)
+    ) {
+      expandedBodyItems.push("details");
+      bodyItems.push({
+        key: "details",
+        label: m.op_row_initialize_details(),
+        children: (
+          <InitializeOperationDetails operation={operation} initOp={initOp} />
+        ),
+      });
+    }
+    addOutputBodyItem(
+      "initialize",
+      m.op_row_initialize_output(),
+      initOp.outputLogref,
+    );
   } else if (operation.op.case === "operationRunCommand") {
     const run = operation.op.value;
     if (run.outputSizeBytes < 64 * 1024) {
@@ -358,6 +397,12 @@ export const OperationRow = ({
     }
   }
 
+  const initErrorOp =
+    operation.op.case === "operationInitialize" &&
+    operation.op.value.errorMessage
+      ? operation.op.value
+      : undefined;
+
   return (
     <Box
       className="backrest visible-on-hover"
@@ -423,10 +468,17 @@ export const OperationRow = ({
           )}
         </Flex>
 
-        <OperationDisplayMessage
-          message={operation.displayMessage}
-          status={operation.status}
-        />
+        {initErrorOp ? (
+          <InitializeOperationDetails
+            operation={operation}
+            initOp={initErrorOp}
+          />
+        ) : (
+          <OperationDisplayMessage
+            message={operation.displayMessage}
+            status={operation.status}
+          />
+        )}
 
         {bodyItems.length > 0 && (
           <Box mt={2} pl={2}>
@@ -563,7 +615,7 @@ const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
 const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
   const restoreOp = operation.op.value as OperationRestore;
   const isDone = restoreOp.lastStatus?.messageType === "summary";
-  const progress = restoreOp.lastStatus?.percentDone || 0;
+  const progress = clampPercent((restoreOp.lastStatus?.percentDone || 0) * 100);
   const lastStatus = restoreOp.lastStatus;
 
   return (
@@ -600,7 +652,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
       </Stack>
 
       {!isDone ? (
-        <ProgressRoot value={progress * 100} max={100} size="sm" mb={4}>
+        <ProgressRoot value={progress} max={100} size="sm" mb={4}>
           <ProgressBar />
         </ProgressRoot>
       ) : null}
@@ -611,10 +663,10 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
             variant="outline"
             size="sm"
             onClick={() => {
-              backrestService
+              backrestUIService
                 .getDownloadURL({ opId: operation.id!, filePath: "" })
                 .then((resp) => {
-                  window.open(resp.value, "_blank");
+                  triggerDownload(resp.value);
                 })
                 .catch((e) => {
                   alerts.error(m.op_row_fetch_download_error() + e.message);
@@ -672,9 +724,12 @@ const BackupOperationStatus = ({
   if (status.entry.case === "status") {
     const st = status.entry.value;
     const progress =
-      Math.round(
-        (Number(st.bytesDone) / Math.max(Number(st.totalBytes), 1)) * 1000,
-      ) / 10;
+      st.totalBytes > 0n
+        ? clampPercent(
+            Math.round((Number(st.bytesDone) / Number(st.totalBytes)) * 1000) /
+              10,
+          )
+        : 0;
     return (
       <>
         <ProgressRoot value={progress} max={100} size="sm" mb={4}>
@@ -773,6 +828,151 @@ const BackupOperationStatus = ({
       </>
     );
   }
+};
+
+const extractInitializeStatusNotes = (
+  displayMessage: string | undefined,
+  errorMessage: string,
+): string[] => {
+  if (!displayMessage) return [];
+  const errLines = new Set(
+    errorMessage
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+  const notes: string[] = [];
+  for (const rawLine of displayMessage.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || errLines.has(line)) continue;
+    if (/^(?:waiting for retry\b|note:)/i.test(line)) {
+      notes.push(line);
+    }
+  }
+  return notes;
+};
+
+const InitializeOperationDetails = ({
+  operation,
+  initOp,
+}: {
+  operation: Operation;
+  initOp: OperationInitialize;
+}) => {
+  if (initOp.errorMessage) {
+    const isError = operation.status === OperationStatus.STATUS_ERROR;
+    const isPendingRetry = operation.status === OperationStatus.STATUS_PENDING;
+    const metaLines = extractInitializeStatusNotes(
+      operation.displayMessage,
+      initOp.errorMessage,
+    );
+
+    return (
+      <Box
+        mt={2}
+        px={3}
+        py={2}
+        borderRadius="sm"
+        borderLeftWidth="3px"
+        borderLeftColor={
+          isError
+            ? "red.fg"
+            : isPendingRetry
+              ? "orange.fg"
+              : "border.emphasized"
+        }
+        bg={
+          isError
+            ? "red.subtle"
+            : isPendingRetry
+              ? "orange.subtle"
+              : "bg.subtle"
+        }
+        data-testid="initialize-error-details"
+      >
+        <Flex align="flex-start" justify="space-between" gap={2} wrap="wrap">
+          <Text
+            fontSize="xs"
+            whiteSpace="pre-wrap"
+            overflowWrap="anywhere"
+            flex="1"
+            minW={0}
+          >
+            {initOp.errorMessage}
+          </Text>
+          {initOp.errorCode > 0 && (
+            <StatusPill size="xs" tone="mono">
+              {m.op_row_initialize_exit_code({ code: initOp.errorCode })}
+            </StatusPill>
+          )}
+        </Flex>
+        {initOp.repositoryUri && (
+          <Flex align="center" gap={1.5} wrap="wrap" mt={1.5}>
+            <Text fontSize="xs" fontWeight="medium" color="fg.muted">
+              {m.op_row_initialize_repository()}
+            </Text>
+            <Code fontSize="xs" wordBreak="break-all">
+              {initOp.repositoryUri}
+            </Code>
+          </Flex>
+        )}
+        {metaLines.length > 0 && (
+          <Text
+            fontSize="xs"
+            color="fg.muted"
+            mt={1.5}
+            whiteSpace="pre-wrap"
+            overflowWrap="anywhere"
+          >
+            {metaLines.join("\n")}
+          </Text>
+        )}
+      </Box>
+    );
+  }
+
+  const isInitialized =
+    initOp.action === OperationInitialize_Action.INITIALIZED;
+  const isConnectedExisting =
+    initOp.action === OperationInitialize_Action.CONNECTED_EXISTING;
+
+  if (!isInitialized && !isConnectedExisting) {
+    return null;
+  }
+
+  return (
+    <Stack gap={2.5} data-testid="initialize-success-details">
+      <Flex align="center" gap={2} wrap="wrap">
+        <StatusPill size="xs" tone={isInitialized ? "ok" : "info"}>
+          {isInitialized
+            ? m.op_row_initialize_action_initialized()
+            : m.op_row_initialize_action_connected()}
+        </StatusPill>
+      </Flex>
+      {initOp.repositoryId && (
+        <Box minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted" mb={1}>
+            {m.op_row_initialize_repository_id()}
+          </Text>
+          <StatusPill size="xs" tone="mono">
+            <Box as="span" wordBreak="break-all">
+              {initOp.repositoryId}
+            </Box>
+          </StatusPill>
+        </Box>
+      )}
+      {initOp.repositoryUri && (
+        <Box minW={0}>
+          <Text fontSize="xs" fontWeight="medium" color="fg.muted" mb={1}>
+            {m.op_row_initialize_repository()}
+          </Text>
+          <Code fontSize="xs" wordBreak="break-all">
+            {initOp.repositoryUri}
+          </Code>
+        </Box>
+      )}
+    </Stack>
+  );
 };
 
 const ForgetOperationDetails = ({

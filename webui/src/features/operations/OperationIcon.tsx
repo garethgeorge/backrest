@@ -9,6 +9,8 @@ import {
   FaPaperclip,
   FaRobot,
   FaSave,
+  FaUnlock,
+  FaPlusCircle,
 } from "react-icons/fa";
 import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
 
@@ -42,6 +44,12 @@ export const OperationIcon = ({
       break;
     case DisplayType.CHECK:
       avatar = <FaSearch style={style} />;
+      break;
+    case DisplayType.UNLOCK:
+      avatar = <FaUnlock style={style} />;
+      break;
+    case DisplayType.INITIALIZE:
+      avatar = <FaPlusCircle style={style} />;
       break;
     case DisplayType.RUNHOOK:
       avatar = <FaRobot style={style} />;

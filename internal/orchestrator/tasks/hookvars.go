@@ -9,6 +9,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
@@ -18,6 +19,7 @@ import (
 type HookVars struct {
 	Task          string                      // the name of the task that triggered the hook.
 	Event         v1.Hook_Condition           // the event that triggered the hook.
+	Instance      InstanceVars                // the backrest instance that triggered the hook.
 	Repo          *v1.Repo                    // the v1.Repo that triggered the hook.
 	Plan          *v1.Plan                    // the v1.Plan that triggered the hook.
 	SnapshotId    string                      // the snapshot ID that triggered the hook.
@@ -25,6 +27,11 @@ type HookVars struct {
 	CurTime       time.Time                   // the current time as time.Time
 	Duration      time.Duration               // the duration of the operation that triggered the hook.
 	Error         string                      // the error that caused the hook to run as a string.
+}
+
+// InstanceVars describes the backrest instance to a hook.
+type InstanceVars struct {
+	Id string // the instance ID from the config.
 }
 
 func (v HookVars) EventName(cond v1.Hook_Condition) string {
@@ -133,7 +140,7 @@ func (v HookVars) FormatSizeBytes(val any) string {
 }
 
 func (v HookVars) IsError(cond v1.Hook_Condition) bool {
-	return cond == v1.Hook_CONDITION_ANY_ERROR || cond == v1.Hook_CONDITION_SNAPSHOT_ERROR
+	return protoutil.IsErrorCondition(cond)
 }
 
 func (v HookVars) ShellEscape(s string) string {

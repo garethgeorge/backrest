@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,8 +21,9 @@ var (
 )
 
 type JsonFileStore struct {
-	Path string
-	mu   sync.Mutex
+	Path           string
+	mu             sync.Mutex
+	lastBackupTime time.Time
 }
 
 var _ ConfigStore = &JsonFileStore{}
@@ -100,7 +102,6 @@ func (f *JsonFileStore) update(config *v1.Config) error {
 	if err != nil {
 		return fmt.Errorf("write config file: %w", err)
 	}
-
 	// only the user running backrest should be able to read the config.
 	if err := os.Chmod(f.Path, 0600); err != nil {
 		return fmt.Errorf("chmod(0600) config file: %w", err)
@@ -118,27 +119,44 @@ func (f *JsonFileStore) makeBackup() error {
 		return err
 	}
 
-	// backup the current config file
-	backupName := fmt.Sprintf("%s.bak.%s", f.Path, time.Now().Format("2006-01-02-15-04-05"))
-	if err := atomic.WriteFile(backupName, bytes.NewBuffer(curConfig)); err != nil {
+	// Monotonic sub-second timestamps avoid overwrites on rapid updates or coarse clocks.
+	now := time.Now().Round(0)
+	if !now.After(f.lastBackupTime) {
+		now = f.lastBackupTime.Add(time.Nanosecond)
+	}
+	f.lastBackupTime = now
+	backupName := fmt.Sprintf("%s.bak.%s", f.Path, now.Format("2006-01-02-15-04-05.000000000"))
+	if err := atomic.WriteFile(backupName, bytes.NewReader(curConfig)); err != nil {
 		return err
 	}
 	if err := os.Chmod(backupName, 0600); err != nil {
 		return err
 	}
 
-	// only keep the last 10 versions
-	files, err := filepath.Glob(f.Path + ".bak.*")
+	// Retain configKeepVersions backups; avoid filepath.Glob for paths with metacharacters.
+	dir, prefix := filepath.Dir(f.Path), filepath.Base(f.Path)+".bak."
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	if len(files) > configKeepVersions {
-		for _, file := range files[:len(files)-configKeepVersions] {
-			if err := os.Remove(file); err != nil {
+	var backups []string
+	for _, entry := range entries {
+		if name := entry.Name(); !entry.IsDir() && strings.HasPrefix(name, prefix) && isBackupTimestamp(strings.TrimPrefix(name, prefix)) {
+			backups = append(backups, name)
+		}
+	}
+	if len(backups) > configKeepVersions {
+		for _, name := range backups[:len(backups)-configKeepVersions] {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
 				return err
 			}
 		}
 	}
 
 	return nil
+}
+
+func isBackupTimestamp(s string) bool {
+	_, err := time.Parse("2006-01-02-15-04-05.999999999", s)
+	return err == nil
 }

@@ -15,6 +15,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1sync"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
+	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
@@ -1237,6 +1238,74 @@ func TestSyncServer_IndexSnapshotDeduplication(t *testing.T) {
 		}
 		if prevOpID, _, err := mapper.TranslateOpIdAndFlowID("observer-key", 70, 70); err != nil || prevOpID != 0 {
 			t.Fatalf("expected observer opID evicted from mapper, got opID=%d err=%v", prevOpID, err)
+		}
+	})
+}
+
+func TestSyncServer_SendSharedReposSkipsPendingRepos(t *testing.T) {
+	t.Parallel()
+
+	perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+		{
+			Type:   v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS,
+			Scopes: []string{"*"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPermissionSet: %v", err)
+	}
+
+	h := &syncSessionHandlerServer{
+		peer:        &v1.Multihost_Peer{InstanceId: "spoke-1", Keyid: "k-spoke-1"},
+		permissions: perms,
+		l:           zap.NewNop(),
+	}
+
+	activeGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+
+	t.Run("pushes only initialized shared repos and skips pending shared repos", func(t *testing.T) {
+		stream := newBidiSyncCommandStream()
+		cfg := &v1.Config{
+			Instance: "hub-1",
+			Repos: []*v1.Repo{
+				{Id: "shared-pending", Uri: "/tmp/p1", Guid: "", Shared: true},
+				{Id: "shared-active", Uri: "/tmp/a1", Guid: activeGUID, Shared: true},
+				{Id: "private-active", Uri: "/tmp/priv", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits), Shared: false},
+			},
+		}
+
+		sentCount := h.sendSharedReposToClient(stream, cfg)
+		if sentCount != 1 {
+			t.Fatalf("sendSharedReposToClient() = %d, want 1", sentCount)
+		}
+
+		select {
+		case item := <-stream.sendChan:
+			repos := item.GetSetConfig().GetRepos()
+			if len(repos) != 1 || repos[0].Id != "shared-active" || repos[0].Guid != activeGUID || repos[0].OriginInstanceId != "hub-1" {
+				t.Fatalf("unexpected SetConfig repos sent: %+v", repos)
+			}
+		default:
+			t.Fatal("expected SetConfig item sent on stream")
+		}
+	})
+
+	t.Run("sends nothing when all shared repos are pending", func(t *testing.T) {
+		stream := newBidiSyncCommandStream()
+		cfg := &v1.Config{
+			Instance: "hub-1",
+			Repos: []*v1.Repo{
+				{Id: "shared-pending-1", Uri: "/tmp/p1", Guid: "", Shared: true},
+				{Id: "shared-pending-2", Uri: "/tmp/p2", Guid: "", Shared: true},
+			},
+		}
+
+		sentCount := h.sendSharedReposToClient(stream, cfg)
+		if sentCount != 0 {
+			t.Fatalf("sendSharedReposToClient() = %d, want 0", sentCount)
+		}
+		if len(stream.sendChan) != 0 {
+			t.Fatalf("expected no SetConfig item when only pending repos exist, got %d items", len(stream.sendChan))
 		}
 	})
 }

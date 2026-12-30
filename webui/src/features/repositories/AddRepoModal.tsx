@@ -9,7 +9,9 @@ import {
   Textarea,
 } from "@chakra-ui/react";
 import { create, fromJson, toJson } from "@bufbuild/protobuf";
+import { Code as ConnectCode, ConnectError } from "@connectrpc/connect";
 import React, { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   FiAlertTriangle,
   FiClock,
@@ -49,9 +51,11 @@ import { useShowModal } from "../../components/common/ModalManager";
 import { NumberInputField } from "../../components/common/NumberInput";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
+  isScheduleEnabled,
   ScheduleDefaultsDaily,
   ScheduleDefaultsInfrequent,
   ScheduleFormItem,
+  type ScheduleDefaults,
 } from "../../components/common/ScheduleFormItem";
 import { SectionCard } from "../../components/common/SectionCard";
 import { ConfirmButton } from "../../components/common/SpinButton";
@@ -83,18 +87,36 @@ import {
 } from "../../components/ui/dialog";
 import { Field } from "../../components/ui/field";
 import { PasswordInput } from "../../components/ui/password-input";
-import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { clampPercent } from "../../lib/formatting";
+import { flagPattern, getAtPath, namePattern, setAtPath } from "../../lib/util";
 import * as m from "../../paraglide/messages";
 import { isWindows } from "../../state/buildcfg";
 import {
   applySftpConfigToFlags,
   extractSftpFieldsFromFlags,
   hasCustomSftpFlags,
+  hasUnsupportedSftpQuotes,
   isHostKeyError,
+  isValidSftpPort,
   splitShellTokens,
   type SftpFieldsState,
 } from "./sftpFlags";
 import { SftpConfigSection } from "./SftpConfigSection";
+
+const pruneScheduleDefaults: ScheduleDefaults = {
+  ...ScheduleDefaultsInfrequent,
+  // Sundays at 03:00
+  cron: "0 3 * * 0",
+};
+
+const checkScheduleDefaults: ScheduleDefaults = ScheduleDefaultsInfrequent;
+
+const forgetScheduleDefaults: ScheduleDefaults = {
+  ...ScheduleDefaultsDaily,
+  // Daily at 02:00 when opted in
+  cron: "0 2 * * *",
+  clock: Schedule_Clock.LAST_RUN_TIME,
+};
 
 const repoDefaults = create(RepoSchema, {
   prunePolicy: {
@@ -102,18 +124,18 @@ const repoDefaults = create(RepoSchema, {
     schedule: {
       schedule: {
         case: "cron",
-        value: "0 0 1 * *",
+        value: pruneScheduleDefaults.cron,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: pruneScheduleDefaults.clock,
     },
   },
   checkPolicy: {
     schedule: {
       schedule: {
         case: "cron",
-        value: "0 0 1 * *",
+        value: checkScheduleDefaults.cron,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: checkScheduleDefaults.clock,
     },
   },
   // ForgetPolicy defaults to a disabled schedule. Per-plan retention
@@ -126,7 +148,7 @@ const repoDefaults = create(RepoSchema, {
         case: "disabled",
         value: true,
       },
-      clock: Schedule_Clock.LAST_RUN_TIME,
+      clock: forgetScheduleDefaults.clock,
     },
     retention: {
       policy: {
@@ -145,6 +167,18 @@ const repoDefaults = create(RepoSchema, {
   },
 });
 
+const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
+  ConnectCode.InvalidArgument,
+  ConnectCode.FailedPrecondition,
+  ConnectCode.Unavailable,
+  ConnectCode.Unauthenticated,
+  ConnectCode.PermissionDenied,
+  ConnectCode.Canceled,
+]);
+
+export const isPendingSaveEligibleError = (err: unknown): boolean =>
+  err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
+
 export const AddRepoModal = ({
   template,
   onSaveOverride,
@@ -153,13 +187,17 @@ export const AddRepoModal = ({
   onSaveOverride?: (repo: Repo) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const showModal = useShowModal();
+  const navigate = useNavigate();
   const [config, setConfig] = useConfig();
   const capabilities = useCapabilities();
   const rusticAvailable = isEngineAvailable(capabilities, Repo_Engine.RUSTIC);
   const isRemoteOrigin = !!template?.originInstanceId;
   const isExternalReadOnly = !onSaveOverride && !canMutateConfig(capabilities);
   const isReadOnly = isRemoteOrigin || isExternalReadOnly;
+  const isPendingRepo = !!template && template.guid === "";
+  const canEditCreationFields = !template || isPendingRepo;
 
   const [formData, setFormData] = useState<any>(
     template
@@ -185,6 +223,7 @@ export const AddRepoModal = ({
   const prevIsSftpRef = useRef(isSftpUri);
 
   useEffect(() => {
+    setInitError(null);
     setFormData(
       template
         ? toJson(RepoSchema, template, { alwaysEmitImplicit: true })
@@ -212,16 +251,19 @@ export const AddRepoModal = ({
   }, [isSftpUri]);
 
   const updateField = (path: string[], value: unknown) => {
+    setInitError(null);
     setFormData((prev: any) => setAtPath(prev, path, value));
   };
 
   const getField = (path: string[]) => getAtPath(formData, path);
 
   const handleEngineChange = (val: string) => {
+    setInitError(null);
     setFormData((prev: any) => {
       let next = setAtPath(prev, ["engine"], val);
       if (val === "ENGINE_RUSTIC") {
         next = setAtPath(next, ["autoUnlock"], false);
+        next = setAtPath(next, ["flags"], applySftpConfigToFlags(next.flags || [], { identityFile: "", port: null, knownHostsPath: "" }));
       }
       return next;
     });
@@ -233,25 +275,20 @@ export const AddRepoModal = ({
   };
 
   const handleUpdateSftpConfig = (updates: Partial<SftpFieldsState>) => {
-    const nextFields: SftpFieldsState = {
-      identityFile: updates.identityFile ?? sftpIdentityFile,
-      port: updates.port !== undefined ? updates.port : sftpPort,
-      knownHostsPath: updates.knownHostsPath ?? sftpKnownHostsPath,
-    };
-    if (updates.identityFile !== undefined) {
-      setSftpIdentityFile(updates.identityFile);
-    }
-    if (updates.port !== undefined) {
-      setSftpPort(updates.port);
-    }
-    if (updates.knownHostsPath !== undefined) {
-      setSftpKnownHostsPath(updates.knownHostsPath);
-    }
-
+    setInitError(null);
+    if (updates.identityFile !== undefined) setSftpIdentityFile(updates.identityFile);
+    if (updates.port !== undefined) setSftpPort(updates.port);
+    if (updates.knownHostsPath !== undefined) setSftpKnownHostsPath(updates.knownHostsPath);
     setFormData((prev: any) => {
-      if (!prev?.uri?.startsWith("sftp:")) return prev;
-      const nextFlags = applySftpConfigToFlags(prev.flags || [], nextFields);
-      return setAtPath(prev, ["flags"], nextFlags);
+      if (isRusticForm(prev) || !prev?.uri?.startsWith("sftp:")) return prev;
+      const flags = prev.flags || [];
+      const base = extractSftpFieldsFromFlags(flags);
+      const merged: SftpFieldsState = {
+        identityFile: updates.identityFile ?? base.identityFile,
+        port: updates.port !== undefined ? updates.port : base.port,
+        knownHostsPath: updates.knownHostsPath ?? base.knownHostsPath,
+      };
+      return setAtPath(prev, ["flags"], applySftpConfigToFlags(flags, merged));
     });
   };
 
@@ -299,13 +336,22 @@ export const AddRepoModal = ({
     }
 
     const env = getField(["env"]);
-    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e.trim()))) {
+    if (env && env.some((e: string) => !/^[^\s=]+=[\s\S]*$/.test(e))) {
       throw new Error(m.add_repo_modal_error_env_format());
     }
 
     const flags = getField(["flags"]);
-    if (flags && flags.some((f: string) => !/^\-\-?.*$/.test(f.trim()))) {
+    if (flags && flags.some((f: string) => !flagPattern.test(f.trim()))) {
       throw new Error(m.add_repo_modal_error_flag_format());
+    }
+
+    if (isSftpUri && !hasCustomSftp) {
+      if (sftpPort != null && !isValidSftpPort(sftpPort)) {
+        throw new Error(m.add_repo_modal_error_sftp_port_invalid());
+      }
+      if (hasUnsupportedSftpQuotes(sftpIdentityFile) || hasUnsupportedSftpQuotes(sftpKnownHostsPath)) {
+        throw new Error(m.add_repo_modal_error_sftp_path_quotes());
+      }
     }
   };
 
@@ -335,6 +381,7 @@ export const AddRepoModal = ({
 
   const handleOk = async () => {
     setConfirmLoading(true);
+    setInitError(null);
     try {
       validateLocal();
 
@@ -371,6 +418,39 @@ export const AddRepoModal = ({
       } else {
         alerts.error(formatErrorAlert(e, m.settings_error_operation()));
       }
+      if (
+        !onSaveOverride &&
+        canEditCreationFields &&
+        isPendingSaveEligibleError(e)
+      ) {
+        setInitError(
+          e instanceof ConnectError
+            ? e.rawMessage || e.message
+            : String(e?.message || e),
+        );
+      }
+    } finally {
+      setConfirmLoading(false);
+    }
+  };
+
+  const handleSavePending = async () => {
+    setConfirmLoading(true);
+    try {
+      validateLocal();
+      const repo = fromJson(RepoSchema, formData, {
+        ignoreUnknownFields: true,
+      });
+      const req = create(AddRepoRequestSchema, { repo, skipInit: true });
+      setConfig(await backrestService.addRepo(req));
+      showModal(null);
+      alerts.success(m.add_repo_modal_success_saved_pending({ id: repo.id }));
+      navigate(`/repo/${encodeURIComponent(repo.id)}`);
+    } catch (e: any) {
+      alerts.error(formatErrorAlert(e, m.settings_error_operation()));
+      if (!isPendingSaveEligibleError(e)) {
+        setInitError(null);
+      }
     } finally {
       setConfirmLoading(false);
     }
@@ -397,14 +477,16 @@ export const AddRepoModal = ({
       }
 
       if (response.exists) {
+        setInitError(null);
         alerts.success(
           m.add_repo_modal_test_success_existing({ uri: repo.uri }),
         );
-      } else if (template && repo.uri !== template.uri) {
+      } else if (template && !isPendingRepo && repo.uri !== template.uri) {
         alerts.error(
           m.add_repo_modal_test_error_not_found_on_edit({ uri: repo.uri }),
         );
       } else {
+        setInitError(null);
         alerts.success(m.add_repo_modal_test_success_new({ uri: repo.uri }));
       }
     } catch (e: any) {
@@ -541,8 +623,15 @@ export const AddRepoModal = ({
             {m.add_repo_modal_test_config()}
           </Button>
         }
-        onSubmit={handleOk}
-        submitLabel={m.add_plan_modal_button_submit()}
+        onSubmit={initError ? handleSavePending : handleOk}
+        submitLabel={
+          initError
+            ? m.add_repo_modal_save_pending()
+            : m.add_plan_modal_button_submit()
+        }
+        submitColorPalette={initError ? "orange" : undefined}
+        submitIcon={initError ? <FiAlertTriangle /> : undefined}
+        submitTitle={initError ?? undefined}
         submitting={confirmLoading}
         readOnly={isReadOnly}
         readOnlyBanner={
@@ -627,7 +716,7 @@ export const AddRepoModal = ({
                   <Field
                     label={m.add_repo_modal_field_engine()}
                     helperText={
-                      !template
+                      canEditCreationFields
                         ? m.add_repo_modal_field_engine_tooltip()
                         : undefined
                     }
@@ -637,7 +726,7 @@ export const AddRepoModal = ({
                         ariaLabel={m.add_repo_modal_field_engine()}
                         options={engineOptions}
                         value={isRustic ? "ENGINE_RUSTIC" : "ENGINE_RESTIC"}
-                        disabled={!!template || isReadOnly}
+                        disabled={!canEditCreationFields || isReadOnly}
                         portalled={false}
                         onChange={(val) => handleEngineChange(val as string)}
                       />
@@ -679,7 +768,7 @@ export const AddRepoModal = ({
                   checked={getField(["shared"]) || false}
                   onChange={(v) => updateField(["shared"], v)}
                   label={m.add_repo_modal_shared()}
-                  hint="If using multihost management, enables sharing this repo's configuration to all authorized clients with read permission."
+                  hint={m.add_repo_modal_shared_hint()}
                   disabled={isReadOnly}
                 />
                 {getField(["shared"]) && (
@@ -740,7 +829,7 @@ export const AddRepoModal = ({
                           </li>
                         </Box>
                       )}
-                      {template && !isReadOnly && (
+                      {template && !isPendingRepo && !isReadOnly && (
                         <Box mt={2} color="fg.muted">
                           {m.add_repo_modal_field_uri_edit_hint()}
                         </Box>
@@ -773,6 +862,7 @@ export const AddRepoModal = ({
                 )}
 
                 {!!template &&
+                  !isPendingRepo &&
                   !isReadOnly &&
                   (getField(["uri"]) || "") !== template.uri && (
                     <StatusBanner
@@ -799,7 +889,7 @@ export const AddRepoModal = ({
                 <Field
                   label={m.login_password_placeholder()}
                   helperText={
-                    !template ? (
+                    canEditCreationFields ? (
                       <>
                         {m.add_repo_modal_field_password_tooltip_intro()}
                         <Box as="ul" ml={4} mt={1}>
@@ -828,12 +918,12 @@ export const AddRepoModal = ({
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           updateField(["password"], e.target.value)
                         }
-                        disabled={!!template}
+                        disabled={!canEditCreationFields || isReadOnly}
                         showSecretRefHint
                         secretRefTestId="add-repo-password-secret-hint"
                       />
                     </Box>
-                    {!template && (
+                    {canEditCreationFields && !isReadOnly && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -910,13 +1000,15 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_max_unused()}
                   helperText={m.add_repo_modal_field_max_unused_tooltip()}
                   value={getField(["prunePolicy", "maxUnusedPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
                   }) =>
                     updateField(
                       ["prunePolicy", "maxUnusedPercent"],
-                      e.valueAsNumber,
+                      clampPercent(e.valueAsNumber),
                     )
                   }
                 />
@@ -925,7 +1017,7 @@ export const AddRepoModal = ({
                   onChange={(val: any) =>
                     updateField(["prunePolicy", "schedule"], val)
                   }
-                  defaults={ScheduleDefaultsInfrequent}
+                  defaults={pruneScheduleDefaults}
                 />
               </Stack>
             </SectionCard>
@@ -940,13 +1032,15 @@ export const AddRepoModal = ({
                   label={m.add_repo_modal_field_read_data()}
                   helperText={m.add_repo_modal_field_read_data_tooltip()}
                   value={getField(["checkPolicy", "readDataSubsetPercent"])}
+                  min={0}
+                  max={100}
                   onValueChange={(e: {
                     value: string;
                     valueAsNumber: number;
                   }) =>
                     updateField(
                       ["checkPolicy", "readDataSubsetPercent"],
-                      e.valueAsNumber,
+                      clampPercent(e.valueAsNumber),
                     )
                   }
                 />
@@ -955,7 +1049,7 @@ export const AddRepoModal = ({
                   onChange={(val: any) =>
                     updateField(["checkPolicy", "schedule"], val)
                   }
-                  defaults={ScheduleDefaultsInfrequent}
+                  defaults={checkScheduleDefaults}
                 />
               </Stack>
             </SectionCard>
@@ -968,14 +1062,15 @@ export const AddRepoModal = ({
               <Stack gap={4}>
                 <ScheduleFormItem
                   value={getField(["forgetPolicy", "schedule"])}
-                  onChange={(val: any) =>
-                    updateField(["forgetPolicy", "schedule"], val)
-                  }
-                  defaults={ScheduleDefaultsDaily}
+                  onChange={(val: any) => {
+                    if (!getField(["forgetPolicy"]) && val && !val.disabled && !isScheduleEnabled(val)) return;
+                    updateField(["forgetPolicy", "schedule"], val);
+                  }}
+                  defaults={forgetScheduleDefaults}
                 />
                 {(() => {
                   const sched = getField(["forgetPolicy", "schedule"]);
-                  return sched && !sched.disabled ? (
+                  return isScheduleEnabled(sched) ? (
                     <Field
                       label={m.add_repo_modal_retention_policy_label()}
                       helperText={m.add_repo_modal_retention_policy_help()}
@@ -1292,7 +1387,7 @@ export const getMissingSchemeEnvVarsHint = (formData: any): string | null => {
     if (!entry) continue;
     const idx = entry.indexOf("=");
     if (idx <= 0) continue;
-    const name = entry.substring(0, idx).trim();
+    const name = entry.substring(0, idx);
     const val = entry.substring(idx + 1);
     if (name.length > 0 && val.length > 0) {
       envVarNames.add(name);

@@ -1,4 +1,5 @@
 import {
+  Flex,
   Stack,
   Input,
   Textarea,
@@ -23,10 +24,9 @@ import {
   ConfigSchema,
   PlanSchema,
   RetentionPolicySchema,
-  Schedule_Clock,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
-import type { DockerContainer } from "../../../gen/ts/v1/service_pb";
+import type { DockerContainer } from "../../../gen/ts/v1/uiservice_pb";
 import {
   FiFileText,
   FiFolder,
@@ -35,7 +35,8 @@ import {
   FiSliders,
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { flagPattern, getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { isSubHourlyCron } from "../../lib/cronUtil";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import {
   canMutateConfig,
@@ -64,6 +65,7 @@ import {
 } from "../../components/common/TwoPaneModal";
 import { SectionCard } from "../../components/common/SectionCard";
 import { StatusBanner } from "../../components/common/StatusBanner";
+import { StatusPill } from "../../components/common/StatusPill";
 import {
   DockerContainerBanner,
   DockerHookPresets,
@@ -86,9 +88,9 @@ const planDefaults = create(PlanSchema, {
   schedule: {
     schedule: {
       case: "cron",
-      value: "0 * * * *",
+      value: ScheduleDefaultsDaily.cron,
     },
-    clock: Schedule_Clock.LOCAL,
+    clock: ScheduleDefaultsDaily.clock,
   },
   retention: {
     policy: {
@@ -137,6 +139,7 @@ export const AddPlanModal = ({
   onSaveOverride?: (plan: Plan) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
   const capabilities = useCapabilities();
@@ -216,6 +219,7 @@ export const AddPlanModal = ({
     selectedRepo.forgetPolicy.schedule.schedule.case !== "disabled";
 
   useEffect(() => {
+    setSubmitted(false);
     setFormData(
       buildInitialPlanFormData(
         template,
@@ -263,6 +267,7 @@ export const AddPlanModal = ({
   };
 
   const handleOk = async () => {
+    setSubmitted(true);
     setConfirmLoading(true);
     try {
       if (!formData.id?.trim()) {
@@ -279,7 +284,7 @@ export const AddPlanModal = ({
       }
       if (
         formData.backup_flags &&
-        formData.backup_flags.some((f: string) => !/^\-\-?.*$/.test(f))
+        formData.backup_flags.some((f: string) => !flagPattern.test(f.trim()))
       ) {
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
@@ -290,12 +295,12 @@ export const AddPlanModal = ({
           : formData.schedule?.schedule?.case === "cron"
             ? formData.schedule.schedule.value
             : undefined;
-      const isSubHourly =
-        typeof cronExpr === "string" &&
-        cronExpr.length > 0 &&
-        !/^\d+ /.test(cronExpr);
+      const isSubHourly = isSubHourlyCron(
+        typeof cronExpr === "string" ? cronExpr : undefined,
+      );
 
       if (
+        !repoHasScheduledForget &&
         isSubHourly &&
         formData.retention?.policyTimeBucketed &&
         !(formData.retention.policyTimeBucketed.keepLastN > 1)
@@ -393,13 +398,35 @@ export const AddPlanModal = ({
   const remoteRepos = allRepos.filter((r) => !!r.originInstanceId);
   const repoOptions = createListCollection({
     items: [
-      ...localRepos.map((r) => ({ label: r.id, value: r.id })),
+      ...localRepos.map((r) => ({
+        label: r.id,
+        value: r.id,
+        pending: !r.guid,
+      })),
       ...remoteRepos.map((r) => ({
         label: `${r.id} (from ${r.originInstanceId})`,
         value: r.id,
+        pending: !r.guid,
       })),
     ],
   });
+
+  const renderRepoSelectItem = (item: {
+    label: string;
+    value: string;
+    pending: boolean;
+  }) => (
+    <SelectItem item={item} key={item.value}>
+      <Flex align="center" justify="space-between" gap={2} width="full">
+        <span>{item.label}</span>
+        {item.pending && (
+          <StatusPill size="xs" tone="warn">
+            {m.repo_badge_pending_initialization()}
+          </StatusPill>
+        )}
+      </Flex>
+    </SelectItem>
+  );
 
   const sections: SectionDef[] = [
     { id: "details", label: m.op_row_details(), icon: <FiFileText size={14} /> },
@@ -515,12 +542,13 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_repository()}
               helperText={m.add_plan_modal_field_repository_tooltip()}
               required
-              invalid={!getField(["repo"]) && confirmLoading}
+              invalid={submitted && !getField(["repo"])}
+              errorText={submitted && !getField(["repo"]) ? m.add_plan_modal_validation_repository_required() : undefined}
             >
               <SelectRoot
                 collection={repoOptions}
                 size="sm"
-                value={[getField(["repo"])]}
+                value={getField(["repo"]) ? [getField(["repo"])] : []}
                 onValueChange={(e: any) => updateField(["repo"], e.value[0])}
                 disabled={!!template}
                 width="full"
@@ -547,11 +575,7 @@ export const AddPlanModal = ({
                   )}
                   {repoOptions.items
                     .slice(0, localRepos.length)
-                    .map((item: any) => (
-                      <SelectItem item={item} key={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
+                    .map(renderRepoSelectItem)}
                   {remoteRepos.length > 0 && (
                     <CText
                       fontSize="xs"
@@ -568,14 +592,22 @@ export const AddPlanModal = ({
                   )}
                   {repoOptions.items
                     .slice(localRepos.length)
-                    .map((item: any) => (
-                      <SelectItem item={item} key={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
+                    .map(renderRepoSelectItem)}
                 </SelectContent>
               </SelectRoot>
             </Field>
+
+            {selectedRepo && !selectedRepo.guid && (
+              <StatusBanner
+                status="warning"
+                icon={<FiClock />}
+                data-testid="add-plan-pending-repo-hint"
+              >
+                <CText>
+                  {m.plan_repo_pending_banner({ repo: selectedRepo.id })}
+                </CText>
+              </StatusBanner>
+            )}
           </Stack>
         </SectionCard>
       </TwoPaneSection>

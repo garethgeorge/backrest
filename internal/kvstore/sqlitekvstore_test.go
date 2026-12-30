@@ -3,11 +3,16 @@ package kvstore
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/vfs"
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 )
 
@@ -252,6 +257,48 @@ func BenchmarkSqliteKvStore_RangeScanWithFilter(b *testing.B) {
 		}
 		if count != numKeys/10 {
 			b.Fatalf("expected %d keys, got %d", numKeys/10, count)
+		}
+	}
+}
+
+func TestNewSqliteDbForKvStorePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	kvdbPath := filepath.Join(t.TempDir(), "sub", "kvdb.sqlite")
+	dbpool, err := NewSqliteDbForKvStore(kvdbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbpool.Close()
+
+	store, err := NewSqliteKVStore(dbpool, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	ChmodSqliteFiles(kvdbPath)
+
+	wantModes := map[string]os.FileMode{
+		filepath.Dir(kvdbPath): 0o700,
+		kvdbPath:               0o600,
+	}
+	if vfs.SupportsSharedMemory {
+		wantModes[kvdbPath+"-wal"] = 0o600
+		wantModes[kvdbPath+"-shm"] = 0o600
+	}
+	for p, want := range wantModes {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, err=%v, want %o", p, info, err, want)
+		}
+	}
+
+	for _, dsn := range []string{":memory:", "file:test?mode=memory"} {
+		ChmodSqliteFiles(dsn)
+		if _, err := os.Stat(dsn); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected non-path DSN %q not to exist on disk, err=%v", dsn, err)
 		}
 	}
 }

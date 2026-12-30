@@ -1,21 +1,31 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
+	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
+	"github.com/garethgeorge/backrest/internal/auth"
 	"github.com/garethgeorge/backrest/internal/config"
+	"github.com/garethgeorge/backrest/internal/config/migrations"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/oplog"
+	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/oplog/sqlitestore"
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func testOperation(msg string) *v1.Operation {
@@ -47,10 +57,9 @@ func queryAllOpMessages(t *testing.T, log *oplog.OpLog) []string {
 func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
 	// Step 1: Create initial valid DB with op1 and take a clean backup b1.
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("initial openOpLog: %v", err)
 	}
@@ -72,7 +81,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 2: Add op2 to main DB so migration detects SQLITE_CORRUPT on main DB only.
-	log2, store2, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log2, store2, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("second openOpLog: %v", err)
 	}
@@ -100,7 +109,7 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 	}
 
 	// Step 3: openOpLog quarantines main DB on SQLITE_CORRUPT and restores b1.
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, applyWithCorrupt)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, applyWithCorrupt)
 	if err != nil {
 		t.Fatalf("expected recovery after SQLITE_CORRUPT migration failure, got error: %v", err)
 	}
@@ -119,9 +128,8 @@ func TestOpenOpLog_MigrationCorruptError_RestoresValidBackup(t *testing.T) {
 func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +150,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		return fmt.Errorf("couldn't apply migration 5: transform: rows err: %w", sqlite3.IOERR)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, applyWithIOErr)
+	_, _, err = openOpLog(oplogFile, applyWithIOErr)
 	if !errors.Is(err, sqlite3.IOERR) {
 		t.Fatalf("expected sqlite3.IOERR error, got %v", err)
 	}
@@ -153,7 +161,7 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 		t.Fatalf("IOERR must not quarantine DB, got %v", q)
 	}
 
-	reopenedLog, reopenedStore, err := openOpLog(oplogFile, cfg, nil)
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen after IOERR failed: %v", err)
 	}
@@ -166,9 +174,8 @@ func TestOpenOpLog_MigrationIOError_FailsFastWithoutWipingDB(t *testing.T) {
 func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +189,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	_, _, err = openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err == nil {
 		t.Fatal("expected error for newer oplog spec version")
 	}
@@ -194,7 +201,7 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 	}
 
 	// Ensure lock was released and DB can still be opened without migration check.
-	_, store2, err := openOpLog(oplogFile, cfg, nil)
+	_, store2, err := openOpLog(oplogFile, nil)
 	if err != nil {
 		t.Fatalf("reopen without migrations: %v", err)
 	}
@@ -204,9 +211,8 @@ func TestOpenOpLog_DowngradeError_DoesNotWipeDB(t *testing.T) {
 func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 	dir := t.TempDir()
 	oplogFile := filepath.Join(dir, "oplog.sqlite")
-	cfg := &v1.Config{}
 
-	log1, store1, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +245,7 @@ func TestOpenOpLog_CorruptHeaderAndShm_RestoresBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recoveredLog, recoveredStore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	recoveredLog, recoveredStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if err != nil {
 		t.Fatalf("expected recovery from corrupt header, got: %v", err)
 	}
@@ -365,4 +371,149 @@ func TestValidateConfigOfflineAndAppConfigManager(t *testing.T) {
 			t.Fatalf("newAppConfigManager without external config error = %v, want ErrExternalConfigRequired", err)
 		}
 	})
+}
+
+func TestOpenOpLog_PreservesPendingOperationInitializeEmptyGUID(t *testing.T) {
+	dir := t.TempDir()
+	oplogFile := filepath.Join(dir, "oplog.sqlite")
+
+	log1, store1, err := openOpLog(oplogFile, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("initial openOpLog: %v", err)
+	}
+
+	pendingConfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_000,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+	pendingUnconfigured := &v1.Operation{
+		InstanceId:      "test-instance",
+		RepoId:          "orphan-pending-repo",
+		RepoGuid:        "",
+		PlanId:          "_system_",
+		UnixTimeStartMs: 1_100,
+		Status:          v1.OperationStatus_STATUS_ERROR,
+		DisplayMessage:  "orphan pending init",
+		Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+	}
+
+	for _, op := range []*v1.Operation{pendingConfigured, pendingUnconfigured} {
+		if err := log1.Add(op); err != nil {
+			t.Fatalf("add op %q: %v", op.DisplayMessage, err)
+		}
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatalf("close store1: %v", err)
+	}
+
+	reopenedLog, reopenedStore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
+	if err != nil {
+		t.Fatalf("reopen openOpLog: %v", err)
+	}
+	defer reopenedStore.Close()
+
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{name: "configured pending repo", id: pendingConfigured.Id},
+		{name: "unconfigured pending repo", id: pendingUnconfigured.Id},
+	} {
+		got, err := reopenedLog.Get(tc.id)
+		if err != nil {
+			t.Fatalf("get %s (%d): %v", tc.name, tc.id, err)
+		}
+		if got.RepoGuid != "" {
+			t.Errorf("%s: got RepoGuid = %q, want empty string", tc.name, got.RepoGuid)
+		}
+	}
+}
+
+func TestNewRootMuxAuth(t *testing.T) {
+	passHash, err := bcrypt.GenerateFromPassword([]byte("secret-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &v1.Config{Version: migrations.CurrentVersion, Instance: "test", Auth: &v1.Auth{
+		Users: []*v1.User{{Name: "admin", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: string(passHash)}}},
+	}}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticator := auth.NewAuthenticator([]byte("0123456789abcdef0123456789abcdef"), cfgMgr)
+	token, err := authenticator.CreateJWT(cfg.Auth.Users[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := serverDeps{configMgr: cfgMgr, opLog: opLog, syncMgr: syncapi.NewSyncManager(cfgMgr, opLog, nil, nil), authenticator: authenticator}
+	ctx := context.Background()
+	srv := newServer(ctx, deps)
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.BaseContext == nil || srv.BaseContext(nil) != ctx {
+		t.Fatalf("unexpected server config: ReadHeaderTimeout=%v hasBaseContext=%v", srv.ReadHeaderTimeout, srv.BaseContext != nil)
+	}
+	mux := newRootMux(deps)
+	do := func(method, path, body, authHeader string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, tc := range []struct {
+		method, path, body, auth string
+		want                     int
+	}{
+		{http.MethodOptions, "/metrics", "", "", http.StatusUnauthorized},
+		{http.MethodPost, v1connect.AuthenticationLoginProcedure, `{"username":"admin","password":"secret-pass"}`, "", http.StatusOK},
+		{http.MethodPost, v1connect.AuthenticationHashPasswordProcedure, `{"value":""}`, "", http.StatusUnauthorized},
+		{http.MethodPost, v1connect.AuthenticationHashPasswordProcedure, `{"value":""}`, "Bearer " + token, http.StatusBadRequest},
+	} {
+		if got := do(tc.method, tc.path, tc.body, tc.auth); got != tc.want {
+			t.Errorf("%s %s (auth=%v): status=%d, want %d", tc.method, tc.path, tc.auth != "", got, tc.want)
+		}
+	}
+	if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) { c.Auth.Disabled = true; return c, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := do(http.MethodPost, v1connect.AuthenticationHashPasswordProcedure, `{"value":""}`, ""); got != http.StatusBadRequest {
+		t.Errorf("auth-disabled HashPassword(\"\"): status=%d, want 400", got)
+	}
+}
+
+func TestLoadOrCreateJWTSecret(t *testing.T) {
+	secretFile := filepath.Join(t.TempDir(), "sub", "jwt-secret")
+	secret, err := loadOrCreateJWTSecret(secretFile)
+	if err != nil || len(secret) != 64 {
+		t.Fatalf("create: len=%d err=%v", len(secret), err)
+	}
+	if info, err := os.Stat(secretFile); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		t.Fatalf("stat: info=%v err=%v", info, err)
+	}
+	if reloaded, err := loadOrCreateJWTSecret(secretFile); err != nil || !bytes.Equal(secret, reloaded) {
+		t.Fatalf("reload mismatch: err=%v", err)
+	}
+	shortFile := filepath.Join(t.TempDir(), "jwt-secret")
+	if err := os.WriteFile(shortFile, []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreateJWTSecret(shortFile); err == nil {
+		t.Fatal("expected error for short secret")
+	}
+	if got, err := os.ReadFile(shortFile); err != nil || string(got) != "short" {
+		t.Fatalf("short secret modified: got=%q err=%v", got, err)
+	}
+	if _, err := loadOrCreateJWTSecret(t.TempDir()); err == nil {
+		t.Fatal("expected error when secret path is a directory")
+	}
 }

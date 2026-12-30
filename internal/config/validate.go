@@ -114,11 +114,17 @@ func validateRepo(repo *v1.Repo) error {
 			err = multierror.Append(err, fmt.Errorf("prune policy schedule: %w", e))
 		}
 	}
+	if p := repo.PrunePolicy.GetMaxUnusedPercent(); !(p >= 0 && p <= 100) {
+		err = multierror.Append(err, fmt.Errorf("prune policy max_unused_percent %v must be between 0 and 100", p))
+	}
 
 	if repo.CheckPolicy.GetSchedule() != nil {
 		if e := protoutil.ValidateSchedule(repo.CheckPolicy.GetSchedule()); e != nil {
 			err = multierror.Append(err, fmt.Errorf("check policy schedule: %w", e))
 		}
+	}
+	if m, ok := repo.CheckPolicy.GetMode().(*v1.CheckPolicy_ReadDataSubsetPercent); ok && !(m.ReadDataSubsetPercent >= 0 && m.ReadDataSubsetPercent <= 100) {
+		err = multierror.Append(err, fmt.Errorf("check policy read_data_subset_percent %v must be between 0 and 100", m.ReadDataSubsetPercent))
 	}
 
 	if repo.ForgetPolicy != nil {
@@ -139,7 +145,8 @@ func validateRepo(repo *v1.Repo) error {
 	}
 
 	for _, env := range repo.Env {
-		if !strings.Contains(env, "=") {
+		key, _, ok := strings.Cut(env, "=")
+		if !ok || strings.TrimSpace(key) == "" {
 			err = multierror.Append(err, fmt.Errorf("invalid env var %s, must take format KEY=VALUE", env))
 		}
 	}
@@ -193,6 +200,8 @@ func validateHooks(hooks []*v1.Hook) error {
 		}
 		if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
 			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action is required", i))
+		} else if _, ok := v1.Hook_Docker_Action_name[int32(d.Action)]; !ok {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action: unknown action %v", i, d.Action))
 		}
 		if d.StopTimeoutSeconds < 0 {
 			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.stop_timeout_seconds must be >= 0", i))
@@ -324,10 +333,15 @@ func validateAuth(auth *v1.Auth) error {
 		return errors.New("auth enabled but no users")
 	}
 
+	seen := make(map[string]struct{}, len(auth.Users))
 	for _, user := range auth.Users {
 		if e := validationutil.ValidateID(user.Name, 0); e != nil {
 			return fmt.Errorf("user %q: %w", user.Name, e)
 		}
+		if _, dup := seen[user.Name]; dup {
+			return fmt.Errorf("user %q: duplicate name", user.Name)
+		}
+		seen[user.Name] = struct{}{}
 		if user.GetPasswordBcrypt() == "" {
 			return fmt.Errorf("user %q: password is required", user.Name)
 		}

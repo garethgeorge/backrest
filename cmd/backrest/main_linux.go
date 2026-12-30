@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"os"
 
 	"go.uber.org/zap"
 )
@@ -13,9 +15,10 @@ var linuxTray = flag.Bool("tray", false, "run with system tray applet")
 func main() {
 	flag.Parse()
 	if *linuxTray {
-		startTray()
-	} else {
-		runApp()
+		os.Exit(startTray())
+	}
+	if err := runApp(context.Background()); err != nil {
+		os.Exit(1)
 	}
 }
 
