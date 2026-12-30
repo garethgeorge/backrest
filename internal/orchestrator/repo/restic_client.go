@@ -175,20 +175,32 @@ func (c *resticClient) Check(ctx context.Context, output io.Writer, opts ...Opti
 	return c.repo.Check(ctx, output, resticOpts...)
 }
 
+func resticRestoreSpec(snapshotID, snapshotPath string) (snapshotSpec, includePattern string) {
+	snapshotSpec = snapshotID
+	if snapshotPath == "" {
+		return snapshotSpec, ""
+	}
+	normalizedPath := path.Clean(strings.ReplaceAll(snapshotPath, "\\", "/"))
+	if normalizedPath == "/" || normalizedPath == "." {
+		return snapshotSpec, ""
+	}
+	dir := path.Dir(normalizedPath)
+	base := path.Base(normalizedPath)
+	if dir != "" {
+		snapshotSpec = snapshotSpec + ":" + dir
+	}
+	if base != "" && base != "/" && base != "." {
+		includePattern = "/" + escapeGlob(base)
+	}
+	return snapshotSpec, includePattern
+}
+
 func (c *resticClient) Restore(ctx context.Context, snapshotID, target string, progressCallback func(*restic.RestoreProgressEntry), opts ...Option) (*restic.RestoreProgressEntry, error) {
 	o := ResolveOptions(opts...)
 	resticOpts := []restic.GenericOption{restic.WithFlags("--target", target)}
-	snapshotSpec := snapshotID
-	if o.SnapshotPath != "" {
-		normalizedPath := strings.ReplaceAll(o.SnapshotPath, "\\", "/")
-		dir := path.Dir(normalizedPath)
-		base := path.Base(normalizedPath)
-		if dir != "" {
-			snapshotSpec = snapshotSpec + ":" + dir
-		}
-		if base != "" {
-			resticOpts = append(resticOpts, restic.WithFlags("--include", "/"+escapeGlob(base)))
-		}
+	snapshotSpec, includePattern := resticRestoreSpec(snapshotID, o.SnapshotPath)
+	if includePattern != "" {
+		resticOpts = append(resticOpts, restic.WithFlags("--include", includePattern))
 	}
 	resticOpts = append(resticOpts, passthroughGenericOpts(o)...)
 	return c.repo.Restore(ctx, snapshotSpec, progressCallback, resticOpts...)
