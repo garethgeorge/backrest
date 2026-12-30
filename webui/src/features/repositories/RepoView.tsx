@@ -53,6 +53,8 @@ const FILTER_TYPES = [
   DisplayType.FORGET,
   DisplayType.PRUNE,
   DisplayType.CHECK,
+  DisplayType.UNLOCK,
+  DisplayType.INITIALIZE,
   DisplayType.RESTORE,
   DisplayType.STATS,
   DisplayType.RUNHOOK,
