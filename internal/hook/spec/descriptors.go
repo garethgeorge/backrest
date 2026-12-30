@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"google.golang.org/protobuf/proto"
@@ -133,10 +133,29 @@ func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
 	return nil
 }
 
-// ValidateHook validates hook trigger exclusivity, on_error enum, action-specific
-// required fields (except container name normalization, handled in config), and
-// descriptor constraints. Legacy action_docker and proto-only action_webhook are
-// accepted without a descriptor.
+var (
+	actionValidatorMu sync.RWMutex
+	actionValidator   func(h *v1.Hook) error
+)
+
+// RegisterActionValidator sets the hook action validator invoked by ValidateHook
+// after generic trigger/scope checks pass. Called by internal/hook/types during
+// init so action-specific rules stay on the hook handlers without an import cycle.
+func RegisterActionValidator(fn func(h *v1.Hook) error) {
+	actionValidatorMu.Lock()
+	defer actionValidatorMu.Unlock()
+	actionValidator = fn
+}
+
+func currentActionValidator() func(h *v1.Hook) error {
+	actionValidatorMu.RLock()
+	defer actionValidatorMu.RUnlock()
+	return actionValidator
+}
+
+// ValidateHook validates hook trigger exclusivity, descriptor trigger constraints,
+// and delegates action-specific validation to the registered action validator.
+// Legacy action_docker and proto-only action_webhook are accepted without a descriptor.
 func ValidateHook(h *v1.Hook) error {
 	if h == nil {
 		return errors.New("hook must not be null")
@@ -145,63 +164,14 @@ func ValidateHook(h *v1.Hook) error {
 	if len(h.Conditions) > 0 && len(h.Triggers) > 0 {
 		return errors.New("cannot set both deprecated conditions and triggers")
 	}
-	if _, ok := v1.Hook_OnError_name[int32(h.OnError)]; !ok {
-		return fmt.Errorf("unknown on_error policy %v", h.OnError)
-	}
-
-	switch a := h.Action.(type) {
-	case *v1.Hook_ActionDocker:
-		d := a.ActionDocker
-		if d == nil || d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
-			return errors.New("action_docker.action is required")
-		}
-		if _, ok := v1.Hook_Docker_Action_name[int32(d.Action)]; !ok {
-			return fmt.Errorf("action_docker.action %v is invalid", d.Action)
-		}
-		if d.StopTimeoutSeconds < 0 {
-			return errors.New("action_docker.stop_timeout_seconds must be >= 0")
-		}
-	case *v1.Hook_ActionDockerLifecycle:
-		d := a.ActionDockerLifecycle
-		if d == nil || d.Mode == v1.Hook_DockerLifecycle_MODE_UNSPECIFIED {
-			return errors.New("action_docker_lifecycle.mode is required")
-		}
-		if _, ok := v1.Hook_DockerLifecycle_Mode_name[int32(d.Mode)]; !ok {
-			return fmt.Errorf("action_docker_lifecycle.mode %v is invalid", d.Mode)
-		}
-		if d.StopTimeoutSeconds < 0 {
-			return errors.New("action_docker_lifecycle.stop_timeout_seconds must be >= 0")
-		}
-	case *v1.Hook_ActionBackgroundCommand:
-		bg := a.ActionBackgroundCommand
-		if bg == nil || strings.TrimSpace(bg.Command) == "" {
-			return errors.New("action_background_command.command is required")
-		}
-		if bg.ReadyTimeoutSeconds < 0 {
-			return errors.New("action_background_command.ready_timeout_seconds must be >= 0")
-		}
-		if bg.StopTimeoutSeconds < 0 {
-			return errors.New("action_background_command.stop_timeout_seconds must be >= 0")
-		}
-	}
 
 	desc := descriptorByAction[ActionJSONName(h)]
-	for i, c := range h.Conditions {
-		if _, ok := v1.Hook_Condition_name[int32(c)]; !ok {
-			return fmt.Errorf("conditions[%d] %v is invalid", i, c)
-		}
-	}
 	if len(h.Conditions) > 0 && desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
 		return fmt.Errorf("%s cannot use deprecated conditions; use triggers instead", desc.ActionName)
 	}
 
 	triggers := EffectiveTriggers(h)
-
-	hasBracketFlow := false
-	hasBracketTask := false
-	hasBracketTrigger := false
-	hasExplicitTrigger := false
-	seenScopes := make(map[v1.Hook_Scope]struct{}, len(triggers))
+	hasBracket := false
 
 	for i, trig := range triggers {
 		if trig == nil {
@@ -210,37 +180,14 @@ func ValidateHook(h *v1.Hook) error {
 		if trig.Scope == v1.Hook_SCOPE_UNSPECIFIED {
 			return fmt.Errorf("triggers[%d].scope is required", i)
 		}
-		if _, ok := v1.Hook_Scope_name[int32(trig.Scope)]; !ok {
-			return fmt.Errorf("triggers[%d].scope %v is invalid", i, trig.Scope)
-		}
-		if _, dup := seenScopes[trig.Scope]; dup {
-			return fmt.Errorf("triggers[%d].scope %v is duplicated", i, trig.Scope)
-		}
-		seenScopes[trig.Scope] = struct{}{}
-
-		seenEdges := make(map[v1.Hook_Edge]struct{}, len(trig.Edges))
 		for j, e := range trig.Edges {
 			if e == v1.Hook_EDGE_UNSPECIFIED {
 				return fmt.Errorf("triggers[%d].edges[%d] must not be EDGE_UNSPECIFIED", i, j)
 			}
-			if _, ok := v1.Hook_Edge_name[int32(e)]; !ok {
-				return fmt.Errorf("triggers[%d].edges[%d] %v is invalid", i, j, e)
-			}
-			if _, dup := seenEdges[e]; dup {
-				return fmt.Errorf("triggers[%d].edges[%d] %v is duplicated", i, j, e)
-			}
-			seenEdges[e] = struct{}{}
 		}
 
 		if len(trig.Edges) == 0 {
-			hasBracketTrigger = true
-			if trig.Scope == v1.Hook_SCOPE_FLOW {
-				hasBracketFlow = true
-			} else if IsTaskScope(trig.Scope) {
-				hasBracketTask = true
-			}
-		} else {
-			hasExplicitTrigger = true
+			hasBracket = true
 		}
 
 		if desc == nil {
@@ -267,27 +214,15 @@ func ValidateHook(h *v1.Hook) error {
 				return fmt.Errorf("triggers[%d].scope SCOPE_TASK requires explicit edges for %s", i, desc.ActionName)
 			}
 		}
-		if desc.TriggerMode != v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
-			for j, e := range trig.Edges {
-				if !slices.Contains(desc.AllowedEdges, e) {
-					return fmt.Errorf("triggers[%d].edges[%d] %v is not supported for %s", i, j, e, desc.ActionName)
-				}
-			}
-		}
 	}
 
-	if hasBracketFlow && hasBracketTask {
-		return errors.New("bracketed triggers cannot combine SCOPE_FLOW with a task scope on the same hook")
+	if hasBracket && len(triggers) > 1 {
+		return errors.New("bracketed triggers (empty edges) must specify a single scope")
 	}
-	if desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE && hasBracketTrigger && hasExplicitTrigger {
-		return fmt.Errorf("%s cannot mix bracketed (empty edges) and explicit-edge triggers on the same hook", desc.ActionName)
-	}
-	if cmd := h.GetActionCommand(); cmd != nil {
-		if strings.TrimSpace(cmd.ExitCommand) != "" && (len(h.Conditions) > 0 || !hasBracketTrigger) {
-			return errors.New("action_command.exit_command is only valid with bracketed triggers (empty edges)")
-		}
-		if hasBracketTrigger && strings.TrimSpace(cmd.Command) == "" && strings.TrimSpace(cmd.ExitCommand) == "" {
-			return errors.New("action_command in bracket mode requires command or exit_command")
+
+	if validate := currentActionValidator(); validate != nil {
+		if err := validate(h); err != nil {
+			return err
 		}
 	}
 

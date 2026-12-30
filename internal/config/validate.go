@@ -147,10 +147,6 @@ func validateRepo(repo *v1.Repo) error {
 	return err
 }
 
-func normalizeDockerContainerName(raw string) (string, error) {
-	return validationutil.ValidateContainerName(raw)
-}
-
 func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) {
 	if len(items) == 0 {
 		return items, nil
@@ -171,58 +167,11 @@ func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) 
 	return out, nil
 }
 
-func normalizeDockerContainerList(containers []string, field string) ([]string, error) {
-	if len(containers) == 0 {
-		return containers, nil
-	}
-	var err error
-	seen := make(map[string]struct{}, len(containers))
-	normalized := make([]string, 0, len(containers))
-	for j, raw := range containers {
-		name, nameErr := normalizeDockerContainerName(raw)
-		if nameErr != nil {
-			err = multierror.Append(err, fmt.Errorf("%s[%d]: %w", field, j, nameErr))
-			continue
-		}
-		if _, dup := seen[name]; !dup {
-			seen[name] = struct{}{}
-			normalized = append(normalized, name)
-		}
-	}
-	return normalized, err
-}
-
 func validateHooks(hooks []*v1.Hook) error {
 	var err error
 	for i, h := range hooks {
-		if h == nil {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d]: hook must not be null", i))
-			continue
-		}
 		if e := spec.ValidateHook(h); e != nil {
 			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
-		}
-		var containers *[]string
-		var field string
-		switch a := h.Action.(type) {
-		case *v1.Hook_ActionDocker:
-			if a.ActionDocker != nil {
-				containers = &a.ActionDocker.Containers
-				field = fmt.Sprintf("hooks[%d].action_docker.containers", i)
-			}
-		case *v1.Hook_ActionDockerLifecycle:
-			if a.ActionDockerLifecycle != nil {
-				containers = &a.ActionDockerLifecycle.Containers
-				field = fmt.Sprintf("hooks[%d].action_docker_lifecycle.containers", i)
-			}
-		}
-		if containers != nil {
-			normalized, listErr := normalizeDockerContainerList(*containers, field)
-			if listErr != nil {
-				err = multierror.Append(err, listErr)
-			} else {
-				*containers = normalized
-			}
 		}
 	}
 	return err
@@ -261,7 +210,7 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 				err = multierror.Append(err, fmt.Errorf("docker.containers[%d] must not be null", i))
 				continue
 			}
-			name, nameErr := normalizeDockerContainerName(target.ContainerName)
+			name, nameErr := validationutil.ValidateContainerName(target.ContainerName)
 			if nameErr != nil {
 				err = multierror.Append(err, fmt.Errorf("docker.containers[%d]: %w", i, nameErr))
 			} else {

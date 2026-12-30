@@ -36,11 +36,13 @@ func TestBackgroundCommand_ReadyFDAndGracefulTrapCleanup(t *testing.T) {
 	ctx := logging.ContextWithWriter(context.Background(), &logs)
 
 	script := fmt.Sprintf(`#!/bin/sh
-trap 'echo cleaned > %q; exit 0' TERM
+sleep 30 &
+child=$!
+trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; echo cleaned > %q; exit 0' TERM
 echo "serving"
 echo "ready now" >&"$BACKREST_READY_FD"
 echo "still writing" >&"$BACKREST_READY_FD"
-sleep 30
+wait "$child"
 `, cleanupFile)
 
 	h := backgroundCommandHandler{}

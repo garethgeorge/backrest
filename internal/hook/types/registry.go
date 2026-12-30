@@ -68,6 +68,12 @@ type EdgeEvent struct {
 	LiveCtx context.Context
 }
 
+// Validator may be implemented by a Handler, ScopedHandler, or StatefulHandler
+// to enforce action-specific config validation (and optional normalization).
+type Validator interface {
+	Validate(hook *v1.Hook) error
+}
+
 // Handler executes a stateless point-in-time hook on matching edges.
 type Handler interface {
 	Name() string
@@ -126,6 +132,13 @@ func (a *statefulAdapter[S]) KeepOpOpenUntilExit() bool {
 	return false
 }
 
+func (a *statefulAdapter[S]) Validate(hook *v1.Hook) error {
+	if v, ok := a.h.(Validator); ok {
+		return v.Validate(hook)
+	}
+	return nil
+}
+
 func (a *statefulAdapter[S]) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (ExitFunc, error) {
 	state, err := a.h.Enter(ctx, ev, hook)
 	if err != nil {
@@ -152,6 +165,10 @@ func RegisterDual[S any](r *HandlerRegistry, h DualHandler[S]) {
 var defaultRegistry = &HandlerRegistry{
 	actionHandlers: make(map[reflect.Type]Handler),
 	scopedHandlers: make(map[reflect.Type]ScopedHandler),
+}
+
+func init() {
+	spec.RegisterActionValidator(DefaultRegistry().ValidateHook)
 }
 
 func DefaultRegistry() *HandlerRegistry {
@@ -212,6 +229,27 @@ func (r *HandlerRegistry) GetScopedHandler(hook *v1.Hook) (ScopedHandler, error)
 		return nil, fmt.Errorf("scoped hook type %T: %w", hook.Action, ErrHandlerNotFound)
 	}
 	return handler, nil
+}
+
+// ValidateHook delegates action-specific config validation to the registered
+// handler for hook.Action when it implements Validator.
+func (r *HandlerRegistry) ValidateHook(hook *v1.Hook) error {
+	if hook == nil || hook.Action == nil {
+		return nil
+	}
+	at := reflect.TypeOf(hook.Action)
+	if h, ok := r.actionHandlers[at]; ok {
+		if v, ok := h.(Validator); ok {
+			return v.Validate(hook)
+		}
+		return nil
+	}
+	if h, ok := r.scopedHandlers[at]; ok {
+		if v, ok := h.(Validator); ok {
+			return v.Validate(hook)
+		}
+	}
+	return nil
 }
 
 // Descriptors returns cloned HookTypeDescriptor entries for all registered handlers

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -137,17 +136,6 @@ func (s *backgroundCommandState) stopAndDrain(ctx context.Context, stopTimeout t
 		ctxErr = groupCtxErr
 	}
 	return waitErr, forcedKill, ctxErr
-}
-
-// backgroundCommandHandler starts a long-lived script on EDGE_ENTER, waits for
-// readiness via inherited pipe FD 3 (BACKREST_READY_FD=3), keeps it running
-// across the scope, and stops its process group on EDGE_EXIT.
-type backgroundCommandHandler struct{}
-
-func (backgroundCommandHandler) Name() string { return "background_command" }
-
-func (backgroundCommandHandler) ActionType() reflect.Type {
-	return reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{})
 }
 
 func (backgroundCommandHandler) Descriptor() *v1.HookTypeDescriptor {
@@ -362,8 +350,4 @@ func (backgroundCommandHandler) Exit(ctx context.Context, _ EdgeEvent, _ *v1.Hoo
 		return nil
 	}
 	return fmt.Errorf("background command exited with error during stop: %w", waitErr)
-}
-
-func init() {
-	RegisterStateful(DefaultRegistry(), &backgroundCommandHandler{})
 }

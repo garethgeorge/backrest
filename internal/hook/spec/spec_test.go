@@ -91,8 +91,8 @@ func TestValidateHook(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "nil hook",
-			hook: nil,
+			name:    "nil hook",
+			hook:    nil,
 			wantErr: true,
 		},
 		{
@@ -116,9 +116,26 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "unknown on_error rejected",
+			name: "nil trigger rejected",
 			hook: &v1.Hook{
-				OnError: v1.Hook_OnError(999),
+				Triggers: []*v1.Hook_ScopeTrigger{nil},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "unspecified trigger scope rejected",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_UNSPECIFIED}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "unspecified trigger edge rejected",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_UNSPECIFIED}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
 			},
 			wantErr: true,
 		},
@@ -157,10 +174,21 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "docker lifecycle rejects negative timeout",
+			name: "docker lifecycle rejects two concrete task scopes",
 			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-				Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, StopTimeoutSeconds: -1}},
+				Triggers: []*v1.Hook_ScopeTrigger{
+					{Scope: v1.Hook_SCOPE_TASK_BACKUP},
+					{Scope: v1.Hook_SCOPE_TASK_RESTORE},
+				},
+				Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker lifecycle rejects legacy conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
+				Action:     &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
 			},
 			wantErr: true,
 		},
@@ -179,73 +207,10 @@ func TestValidateHook(t *testing.T) {
 			},
 		},
 		{
-			name: "command rejects exit_command with explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command with legacy conditions",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command with unknown condition or empty triggers",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
-				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command rejects exit_command without triggers",
-			hook: &v1.Hook{
-				Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "command bracket mode requires at least one script",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "  ", ExitCommand: ""}},
-			},
-			wantErr: true,
-		},
-		{
 			name: "command rejects SCOPE_TASK in bracket mode",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
 				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command requires command",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "  "}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command rejects negative ready timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic", ReadyTimeoutSeconds: -1}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "background command rejects negative stop timeout",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic", StopTimeoutSeconds: -1}},
 			},
 			wantErr: true,
 		},
@@ -336,43 +301,6 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "docker lifecycle rejects legacy conditions",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
-				Action:     &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid condition enum rejected",
-			hook: &v1.Hook{
-				Conditions: []v1.Hook_Condition{v1.Hook_Condition(999)},
-				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "duplicate trigger scope rejected",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{
-					{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}},
-					{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT}},
-				},
-				Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-			},
-			wantErr: true,
-		},
-		{
-			name: "duplicate trigger edge rejected",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{
-					{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_ENTER}},
-				},
-				Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-			},
-			wantErr: true,
-		},
-		{
 			name: "legacy actionDocker with empty trigger edges rejected",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
@@ -391,6 +319,53 @@ func TestValidateHook(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateHookDelegatesToActionValidator(t *testing.T) {
+	prev := currentActionValidator()
+	t.Cleanup(func() { RegisterActionValidator(prev) })
+
+	called := 0
+	var retErr error
+	RegisterActionValidator(func(*v1.Hook) error {
+		called++
+		return retErr
+	})
+
+	// Generic trigger error short-circuits before action validator.
+	bad := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
+		Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}},
+	}
+	if err := ValidateHook(bad); err == nil {
+		t.Fatal("expected generic trigger validation error")
+	}
+	if called != 0 {
+		t.Fatalf("action validator called %d times on invalid triggers, want 0", called)
+	}
+
+	good := &v1.Hook{
+		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}},
+	}
+	if err := ValidateHook(good); err != nil {
+		t.Fatalf("unexpected ValidateHook error: %v", err)
+	}
+	if called != 1 {
+		t.Fatalf("action validator called %d times, want 1", called)
+	}
+
+	retErr = errSentinel{}
+	if err := ValidateHook(good); err != retErr {
+		t.Fatalf("ValidateHook() err = %v, want %v", err, retErr)
+	}
+	if called != 2 {
+		t.Fatalf("action validator called %d times, want 2", called)
+	}
+}
+
+type errSentinel struct{}
+
+func (errSentinel) Error() string { return "sentinel" }
 
 func TestEffectiveEdges(t *testing.T) {
 	hcHook := &v1.Hook{

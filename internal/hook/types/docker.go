@@ -11,6 +11,7 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
@@ -331,9 +332,48 @@ func NewDockerHandler(client *docker.Client) Handler {
 	return &dockerHandler{dockerClientHolder: dockerClientHolder{client: client}}
 }
 
+func normalizeDockerContainerList(containers []string, field string) ([]string, error) {
+	if len(containers) == 0 {
+		return containers, nil
+	}
+	var err error
+	seen := make(map[string]struct{}, len(containers))
+	normalized := make([]string, 0, len(containers))
+	for j, raw := range containers {
+		name, nameErr := validationutil.ValidateContainerName(raw)
+		if nameErr != nil {
+			err = multierror.Append(err, fmt.Errorf("%s[%d]: %w", field, j, nameErr))
+			continue
+		}
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			normalized = append(normalized, name)
+		}
+	}
+	return normalized, err
+}
+
 func (h *dockerHandler) Name() string                       { return "docker" }
 func (h *dockerHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionDocker{}) }
 func (h *dockerHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
+
+var _ Validator = (*dockerHandler)(nil)
+
+func (h *dockerHandler) Validate(hook *v1.Hook) error {
+	d := hook.GetActionDocker()
+	if d == nil || d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
+		return errors.New("action_docker.action is required")
+	}
+	if d.StopTimeoutSeconds < 0 {
+		return errors.New("action_docker.stop_timeout_seconds must be >= 0")
+	}
+	normalized, err := normalizeDockerContainerList(d.Containers, "action_docker.containers")
+	if err != nil {
+		return err
+	}
+	d.Containers = normalized
+	return nil
+}
 
 func restoreLegacyAffected(ctx context.Context, state *LegacyDockerFlowState, stopped bool, pastVerb, actionLabel, verb string, logf func(string, ...any), fn func(context.Context, string) error) error {
 	popped := state.pop(stopped)
@@ -403,6 +443,24 @@ func (h *dockerLifecycleHandler) Name() string             { return "docker_life
 func (h *dockerLifecycleHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionDockerLifecycle{}) }
 func (h *dockerLifecycleHandler) Descriptor() *v1.HookTypeDescriptor {
 	return spec.DescriptorForAction("actionDockerLifecycle")
+}
+
+var _ Validator = (*dockerLifecycleHandler)(nil)
+
+func (h *dockerLifecycleHandler) Validate(hook *v1.Hook) error {
+	d := hook.GetActionDockerLifecycle()
+	if d == nil || d.Mode == v1.Hook_DockerLifecycle_MODE_UNSPECIFIED {
+		return errors.New("action_docker_lifecycle.mode is required")
+	}
+	if d.StopTimeoutSeconds < 0 {
+		return errors.New("action_docker_lifecycle.stop_timeout_seconds must be >= 0")
+	}
+	normalized, err := normalizeDockerContainerList(d.Containers, "action_docker_lifecycle.containers")
+	if err != nil {
+		return err
+	}
+	d.Containers = normalized
+	return nil
 }
 
 func (h *dockerLifecycleHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (dockerLifecycleState, error) {

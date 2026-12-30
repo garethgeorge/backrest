@@ -45,6 +45,24 @@ func (commandHandler) Descriptor() *v1.HookTypeDescriptor {
 	return spec.DescriptorForAction("actionCommand")
 }
 
+var _ Validator = commandHandler{}
+
+func (commandHandler) Validate(h *v1.Hook) error {
+	cmd := h.GetActionCommand()
+	if cmd == nil {
+		return nil
+	}
+	triggers := spec.EffectiveTriggers(h)
+	isBracket := len(triggers) == 1 && triggers[0] != nil && len(triggers[0].Edges) == 0
+	if strings.TrimSpace(cmd.ExitCommand) != "" && !isBracket {
+		return errors.New("action_command.exit_command is only valid with bracketed triggers (empty edges)")
+	}
+	if isBracket && strings.TrimSpace(cmd.Command) == "" && strings.TrimSpace(cmd.ExitCommand) == "" {
+		return errors.New("action_command in bracket mode requires command or exit_command")
+	}
+	return nil
+}
+
 func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error {
 	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
 }
