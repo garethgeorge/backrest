@@ -57,63 +57,80 @@ function parseSegment(
   let unescaped = "";
 
   for (let i = 0; i < s.length; ) {
-    if (s.startsWith("$${", i)) {
+    if (s[i] !== "$") {
+      unescaped += s[i];
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < s.length && s[j] === "$") {
+      j++;
+    }
+    const count = j - i;
+    if (j >= s.length || s[j] !== "{") {
+      unescaped += s.slice(i, j);
+      i = j;
+      continue;
+    }
+    const pairs = Math.floor(count / 2);
+    if (pairs > 0) {
       hasEscapes = true;
-      unescaped += "${";
-      i += 3;
+      unescaped += "$".repeat(pairs);
+    }
+    if (count % 2 === 0) {
+      unescaped += "{";
+      i = j + 1;
       continue;
     }
-    if (s.startsWith("${", i)) {
-      const closeIdx = findClosingBrace(s, i + 1);
-      if (closeIdx === -1) {
-        return { refs, hasEscapes, unescaped, error: "unclosed" };
-      }
-      const raw = s.slice(i, closeIdx + 1);
-      const expr = s.slice(i + 2, closeIdx);
-      if (expr === "") {
-        return { refs, hasEscapes, unescaped, error: "empty" };
-      }
-      if (expr.startsWith("file:")) {
-        if (!allowFile) {
-          return { refs, hasEscapes, unescaped, error: "nested_file" };
-        }
-        const rawPath = expr.slice("file:".length);
-        if (rawPath === "") {
-          return { refs, hasEscapes, unescaped, error: "empty_file_path" };
-        }
-        const nested = parseSegment(rawPath, false);
-        if (nested.error) {
-          return { refs, hasEscapes, unescaped, error: nested.error };
-        }
-        const envVars = nested.refs
-          .filter((r): r is Extract<SecretRef, { kind: "env" }> => r.kind === "env")
-          .map((r) => r.name);
-        refs.push({
-          kind: "file",
-          path: nested.unescaped,
-          envVars,
-          raw,
-        });
-      } else {
-        if (!VALID_VAR_NAME_RE.test(expr)) {
-          return { refs, hasEscapes, unescaped, error: "invalid_var" };
-        }
-        refs.push({ kind: "env", name: expr, raw });
-      }
-      unescaped += raw;
-      i = closeIdx + 1;
-      continue;
+    const refStart = j - 1;
+    const closeIdx = findClosingBrace(s, j);
+    if (closeIdx === -1) {
+      return { refs, hasEscapes, unescaped, error: "unclosed" };
     }
-    unescaped += s[i];
-    i++;
+    const raw = s.slice(refStart, closeIdx + 1);
+    const expr = s.slice(j + 1, closeIdx);
+    if (expr === "") {
+      return { refs, hasEscapes, unescaped, error: "empty" };
+    }
+    if (expr.startsWith("file:")) {
+      if (!allowFile) {
+        return { refs, hasEscapes, unescaped, error: "nested_file" };
+      }
+      const rawPath = expr.slice("file:".length);
+      if (rawPath === "") {
+        return { refs, hasEscapes, unescaped, error: "empty_file_path" };
+      }
+      const nested = parseSegment(rawPath, false);
+      if (nested.error) {
+        return { refs, hasEscapes, unescaped, error: nested.error };
+      }
+      const envVars = nested.refs
+        .filter((r): r is Extract<SecretRef, { kind: "env" }> => r.kind === "env")
+        .map((r) => r.name);
+      refs.push({
+        kind: "file",
+        path: nested.unescaped,
+        envVars,
+        raw,
+      });
+    } else {
+      if (!VALID_VAR_NAME_RE.test(expr)) {
+        return { refs, hasEscapes, unescaped, error: "invalid_var" };
+      }
+      refs.push({ kind: "env", name: expr, raw });
+    }
+    unescaped += raw;
+    i = closeIdx + 1;
   }
 
   return { refs, hasEscapes, unescaped };
 }
 
 /**
- * Parses ${VAR}, ${file:/path}, and $${ escapes using the same grammar as
- * backend internal/secret/secret.go. Sealed AEAD tokens return empty refs.
+ * Parses ${VAR}, ${file:/path}, and dollar-parity escaping before "{"
+ * ($$ -> $, so $$${VAR} expands after a literal $ and $$$${VAR} stays literal
+ * $${VAR}) using the same grammar as backend internal/secret/secret.go. Sealed
+ * AEAD tokens return empty refs.
  */
 export function parseSecretRefs(value: unknown): ParsedSecretRefs {
   if (typeof value !== "string" || value === "" || isSealedSecret(value)) {
