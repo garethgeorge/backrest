@@ -38,6 +38,7 @@ type RepoOrchestrator struct {
 	repoConfig *v1.Repo
 	engine     Engine
 	repo       RepoClient
+	cache      snapshotCache // memoized read-only snapshot queries
 }
 
 // ErrMissingRepoPassword is returned when a repository has no password source
@@ -504,6 +505,10 @@ func (r *RepoOrchestrator) Backup(ctx context.Context, plan *v1.Plan, paths []st
 }
 
 func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId string, path string) ([]*v1.LsEntry, error) {
+	if cached, ok := r.cache.getListing(snapshotId, path); ok {
+		return cached, nil
+	}
+
 	ctx, flush := forwardResticLogs(ctx)
 	defer flush()
 
@@ -517,6 +522,8 @@ func (r *RepoOrchestrator) ListSnapshotFiles(ctx context.Context, snapshotId str
 		lsEnts = append(lsEnts, entry.ToProto())
 	}
 
+	r.cache.putListing(snapshotId, path, lsEnts)
+	r.maybePreloadSnapshot(snapshotId)
 	return lsEnts, nil
 }
 
