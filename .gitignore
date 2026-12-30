@@ -1,6 +1,7 @@
 # Nix
 result
 
+.worktrees/
 /backrest
 /backrest-*
 dist/*
@@ -10,6 +11,7 @@ cmd/backrest/backrest
 *.exe
 .DS_Store
 .idea/
+.vscode/
 .pnpm-store/
 package-lock.json
 .gemini

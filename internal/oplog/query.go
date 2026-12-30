@@ -1,13 +1,19 @@
 package oplog
 
-import v1 "github.com/garethgeorge/backrest/gen/go/v1"
+import (
+	"iter"
+	"slices"
+
+	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+)
 
 type Query struct {
 	// Filter by fields
 	OpIDs                 []int64
 	PlanID                *string
 	RepoGUID              *string
-	DeprecatedRepoID      *string // Deprecated: use RepoGUID instead
+	RepoID                *string
+	DeprecatedRepoID      *string // Deprecated: use RepoID (or RepoGUID for active repos) instead
 	SnapshotID            *string
 	FlowID                *int64
 	InstanceID            *string
@@ -20,8 +26,6 @@ type Query struct {
 	Limit    int
 	Offset   int
 	Reversed bool
-
-	opIDmap map[int64]struct{}
 }
 
 func (q Query) SetOpIDs(opIDs []int64) Query {
@@ -36,6 +40,11 @@ func (q Query) SetPlanID(planID string) Query {
 
 func (q Query) SetRepoGUID(repoGUID string) Query {
 	q.RepoGUID = &repoGUID
+	return q
+}
+
+func (q Query) SetRepoID(repoID string) Query {
+	q.RepoID = &repoID
 	return q
 }
 
@@ -91,21 +100,9 @@ func (q Query) SetReversed(reversed bool) Query {
 
 var SelectAll = Query{}
 
-func (q *Query) buildOpIDMap() {
-	if len(q.OpIDs) != len(q.opIDmap) {
-		q.opIDmap = make(map[int64]struct{}, len(q.OpIDs))
-		for _, opID := range q.OpIDs {
-			q.opIDmap[opID] = struct{}{}
-		}
-	}
-}
-
 func (q *Query) Match(op *v1.Operation) bool {
-	if len(q.OpIDs) > 0 {
-		q.buildOpIDMap()
-		if _, ok := q.opIDmap[op.Id]; !ok {
-			return false
-		}
+	if len(q.OpIDs) > 0 && !slices.Contains(q.OpIDs, op.Id) {
+		return false
 	}
 
 	if q.InstanceID != nil && op.InstanceId != *q.InstanceID {
@@ -117,6 +114,10 @@ func (q *Query) Match(op *v1.Operation) bool {
 	}
 
 	if q.RepoGUID != nil && op.RepoGuid != *q.RepoGUID {
+		return false
+	}
+
+	if q.RepoID != nil && op.RepoId != *q.RepoID {
 		return false
 	}
 
@@ -149,4 +150,31 @@ func (q *Query) Match(op *v1.Operation) bool {
 	}
 
 	return true
+}
+
+// FilterOps returns the subset of ops matching q.
+func (q *Query) FilterOps(ops []*v1.Operation) []*v1.Operation {
+	var matched []*v1.Operation
+	for _, op := range ops {
+		if q.Match(op) {
+			matched = append(matched, op)
+		}
+	}
+	return matched
+}
+
+// FilterEvents returns an iterator yielding only OpEvents containing operations
+// matching q, with each event's Ops narrowed to the matching subset.
+func (q Query) FilterEvents(seq iter.Seq[OpEvent]) iter.Seq[OpEvent] {
+	return func(yield func(OpEvent) bool) {
+		for ev := range seq {
+			matched := q.FilterOps(ev.Ops)
+			if len(matched) == 0 {
+				continue
+			}
+			if !yield(OpEvent{Ops: matched, Event: ev.Event}) {
+				return
+			}
+		}
+	}
 }

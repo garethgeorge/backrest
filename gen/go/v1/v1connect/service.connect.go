@@ -74,25 +74,11 @@ const (
 	BackrestGetLogsProcedure = "/v1.Backrest/GetLogs"
 	// BackrestRunCommandProcedure is the fully-qualified name of the Backrest's RunCommand RPC.
 	BackrestRunCommandProcedure = "/v1.Backrest/RunCommand"
-	// BackrestGetDownloadURLProcedure is the fully-qualified name of the Backrest's GetDownloadURL RPC.
-	BackrestGetDownloadURLProcedure = "/v1.Backrest/GetDownloadURL"
 	// BackrestClearHistoryProcedure is the fully-qualified name of the Backrest's ClearHistory RPC.
 	BackrestClearHistoryProcedure = "/v1.Backrest/ClearHistory"
-	// BackrestPathAutocompleteProcedure is the fully-qualified name of the Backrest's PathAutocomplete
-	// RPC.
-	BackrestPathAutocompleteProcedure = "/v1.Backrest/PathAutocomplete"
-	// BackrestGetSummaryDashboardProcedure is the fully-qualified name of the Backrest's
-	// GetSummaryDashboard RPC.
-	BackrestGetSummaryDashboardProcedure = "/v1.Backrest/GetSummaryDashboard"
 	// BackrestGeneratePairingTokenProcedure is the fully-qualified name of the Backrest's
 	// GeneratePairingToken RPC.
 	BackrestGeneratePairingTokenProcedure = "/v1.Backrest/GeneratePairingToken"
-	// BackrestListDockerContainersProcedure is the fully-qualified name of the Backrest's
-	// ListDockerContainers RPC.
-	BackrestListDockerContainersProcedure = "/v1.Backrest/ListDockerContainers"
-	// BackrestGetCapabilitiesProcedure is the fully-qualified name of the Backrest's GetCapabilities
-	// RPC.
-	BackrestGetCapabilitiesProcedure = "/v1.Backrest/GetCapabilities"
 	// BackrestPausePlanProcedure is the fully-qualified name of the Backrest's PausePlan RPC.
 	BackrestPausePlanProcedure = "/v1.Backrest/PausePlan"
 	// BackrestGetRuntimeStateProcedure is the fully-qualified name of the Backrest's GetRuntimeState
@@ -129,21 +115,11 @@ type BackrestClient interface {
 	GetLogs(context.Context, *connect.Request[v1.LogDataRequest]) (*connect.ServerStreamForClient[types.BytesValue], error)
 	// RunCommand executes a generic restic command on the repository.
 	RunCommand(context.Context, *connect.Request[v1.RunCommandRequest]) (*connect.Response[v1.RunCommandResponse], error)
-	// GetDownloadURL returns a signed download URL given an operation ID and file path.
-	GetDownloadURL(context.Context, *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
-	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
-	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines and config mutability.
-	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
 	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
 	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
@@ -274,46 +250,16 @@ func NewBackrestClient(httpClient connect.HTTPClient, baseURL string, opts ...co
 			connect.WithSchema(backrestMethods.ByName("RunCommand")),
 			connect.WithClientOptions(opts...),
 		),
-		getDownloadURL: connect.NewClient[v1.GetDownloadURLRequest, types.StringValue](
-			httpClient,
-			baseURL+BackrestGetDownloadURLProcedure,
-			connect.WithSchema(backrestMethods.ByName("GetDownloadURL")),
-			connect.WithClientOptions(opts...),
-		),
 		clearHistory: connect.NewClient[v1.ClearHistoryRequest, emptypb.Empty](
 			httpClient,
 			baseURL+BackrestClearHistoryProcedure,
 			connect.WithSchema(backrestMethods.ByName("ClearHistory")),
 			connect.WithClientOptions(opts...),
 		),
-		pathAutocomplete: connect.NewClient[types.StringValue, types.StringList](
-			httpClient,
-			baseURL+BackrestPathAutocompleteProcedure,
-			connect.WithSchema(backrestMethods.ByName("PathAutocomplete")),
-			connect.WithClientOptions(opts...),
-		),
-		getSummaryDashboard: connect.NewClient[emptypb.Empty, v1.SummaryDashboardResponse](
-			httpClient,
-			baseURL+BackrestGetSummaryDashboardProcedure,
-			connect.WithSchema(backrestMethods.ByName("GetSummaryDashboard")),
-			connect.WithClientOptions(opts...),
-		),
 		generatePairingToken: connect.NewClient[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse](
 			httpClient,
 			baseURL+BackrestGeneratePairingTokenProcedure,
 			connect.WithSchema(backrestMethods.ByName("GeneratePairingToken")),
-			connect.WithClientOptions(opts...),
-		),
-		listDockerContainers: connect.NewClient[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse](
-			httpClient,
-			baseURL+BackrestListDockerContainersProcedure,
-			connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
-			connect.WithClientOptions(opts...),
-		),
-		getCapabilities: connect.NewClient[emptypb.Empty, v1.CapabilitiesResponse](
-			httpClient,
-			baseURL+BackrestGetCapabilitiesProcedure,
-			connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
 			connect.WithClientOptions(opts...),
 		),
 		pausePlan: connect.NewClient[v1.PausePlanRequest, v1.RuntimeState](
@@ -357,13 +303,8 @@ type backrestClient struct {
 	cancel               *connect.Client[v1.CancelOperationRequest, emptypb.Empty]
 	getLogs              *connect.Client[v1.LogDataRequest, types.BytesValue]
 	runCommand           *connect.Client[v1.RunCommandRequest, v1.RunCommandResponse]
-	getDownloadURL       *connect.Client[v1.GetDownloadURLRequest, types.StringValue]
 	clearHistory         *connect.Client[v1.ClearHistoryRequest, emptypb.Empty]
-	pathAutocomplete     *connect.Client[types.StringValue, types.StringList]
-	getSummaryDashboard  *connect.Client[emptypb.Empty, v1.SummaryDashboardResponse]
 	generatePairingToken *connect.Client[v1.GeneratePairingTokenRequest, v1.GeneratePairingTokenResponse]
-	listDockerContainers *connect.Client[v1.ListDockerContainersRequest, v1.ListDockerContainersResponse]
-	getCapabilities      *connect.Client[emptypb.Empty, v1.CapabilitiesResponse]
 	pausePlan            *connect.Client[v1.PausePlanRequest, v1.RuntimeState]
 	getRuntimeState      *connect.Client[emptypb.Empty, v1.RuntimeState]
 	getStateEvents       *connect.Client[emptypb.Empty, v1.StateEvent]
@@ -459,39 +400,14 @@ func (c *backrestClient) RunCommand(ctx context.Context, req *connect.Request[v1
 	return c.runCommand.CallUnary(ctx, req)
 }
 
-// GetDownloadURL calls v1.Backrest.GetDownloadURL.
-func (c *backrestClient) GetDownloadURL(ctx context.Context, req *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error) {
-	return c.getDownloadURL.CallUnary(ctx, req)
-}
-
 // ClearHistory calls v1.Backrest.ClearHistory.
 func (c *backrestClient) ClearHistory(ctx context.Context, req *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error) {
 	return c.clearHistory.CallUnary(ctx, req)
 }
 
-// PathAutocomplete calls v1.Backrest.PathAutocomplete.
-func (c *backrestClient) PathAutocomplete(ctx context.Context, req *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	return c.pathAutocomplete.CallUnary(ctx, req)
-}
-
-// GetSummaryDashboard calls v1.Backrest.GetSummaryDashboard.
-func (c *backrestClient) GetSummaryDashboard(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error) {
-	return c.getSummaryDashboard.CallUnary(ctx, req)
-}
-
 // GeneratePairingToken calls v1.Backrest.GeneratePairingToken.
 func (c *backrestClient) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	return c.generatePairingToken.CallUnary(ctx, req)
-}
-
-// ListDockerContainers calls v1.Backrest.ListDockerContainers.
-func (c *backrestClient) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
-	return c.listDockerContainers.CallUnary(ctx, req)
-}
-
-// GetCapabilities calls v1.Backrest.GetCapabilities.
-func (c *backrestClient) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
-	return c.getCapabilities.CallUnary(ctx, req)
 }
 
 // PausePlan calls v1.Backrest.PausePlan.
@@ -536,21 +452,11 @@ type BackrestHandler interface {
 	GetLogs(context.Context, *connect.Request[v1.LogDataRequest], *connect.ServerStream[types.BytesValue]) error
 	// RunCommand executes a generic restic command on the repository.
 	RunCommand(context.Context, *connect.Request[v1.RunCommandRequest]) (*connect.Response[v1.RunCommandResponse], error)
-	// GetDownloadURL returns a signed download URL given an operation ID and file path.
-	GetDownloadURL(context.Context, *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error)
 	// Clears the history of operations
 	ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error)
-	// PathAutocomplete provides path autocompletion options for a given filesystem path.
-	PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error)
-	// GetSummaryDashboard returns data for the dashboard view.
-	GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error)
 	// GeneratePairingToken creates a new pairing token on the server that can be shared with clients to simplify peering.
 	// The token format is "<keyid>:<secret>#<instanceid>" — an opaque string the client pastes when adding a known host.
 	GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error)
-	// ListDockerContainers returns discovered Docker containers, their mounts, and daemon availability.
-	ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error)
-	// GetCapabilities returns server capabilities including available backup engines and config mutability.
-	GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error)
 	// PausePlan temporarily pauses scheduled backups for a plan in memory (not persisted across restarts).
 	// Passing duration_seconds <= 0 clears any active pause and immediately resumes the schedule.
 	PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error)
@@ -677,46 +583,16 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 		connect.WithSchema(backrestMethods.ByName("RunCommand")),
 		connect.WithHandlerOptions(opts...),
 	)
-	backrestGetDownloadURLHandler := connect.NewUnaryHandler(
-		BackrestGetDownloadURLProcedure,
-		svc.GetDownloadURL,
-		connect.WithSchema(backrestMethods.ByName("GetDownloadURL")),
-		connect.WithHandlerOptions(opts...),
-	)
 	backrestClearHistoryHandler := connect.NewUnaryHandler(
 		BackrestClearHistoryProcedure,
 		svc.ClearHistory,
 		connect.WithSchema(backrestMethods.ByName("ClearHistory")),
 		connect.WithHandlerOptions(opts...),
 	)
-	backrestPathAutocompleteHandler := connect.NewUnaryHandler(
-		BackrestPathAutocompleteProcedure,
-		svc.PathAutocomplete,
-		connect.WithSchema(backrestMethods.ByName("PathAutocomplete")),
-		connect.WithHandlerOptions(opts...),
-	)
-	backrestGetSummaryDashboardHandler := connect.NewUnaryHandler(
-		BackrestGetSummaryDashboardProcedure,
-		svc.GetSummaryDashboard,
-		connect.WithSchema(backrestMethods.ByName("GetSummaryDashboard")),
-		connect.WithHandlerOptions(opts...),
-	)
 	backrestGeneratePairingTokenHandler := connect.NewUnaryHandler(
 		BackrestGeneratePairingTokenProcedure,
 		svc.GeneratePairingToken,
 		connect.WithSchema(backrestMethods.ByName("GeneratePairingToken")),
-		connect.WithHandlerOptions(opts...),
-	)
-	backrestListDockerContainersHandler := connect.NewUnaryHandler(
-		BackrestListDockerContainersProcedure,
-		svc.ListDockerContainers,
-		connect.WithSchema(backrestMethods.ByName("ListDockerContainers")),
-		connect.WithHandlerOptions(opts...),
-	)
-	backrestGetCapabilitiesHandler := connect.NewUnaryHandler(
-		BackrestGetCapabilitiesProcedure,
-		svc.GetCapabilities,
-		connect.WithSchema(backrestMethods.ByName("GetCapabilities")),
 		connect.WithHandlerOptions(opts...),
 	)
 	backrestPausePlanHandler := connect.NewUnaryHandler(
@@ -775,20 +651,10 @@ func NewBackrestHandler(svc BackrestHandler, opts ...connect.HandlerOption) (str
 			backrestGetLogsHandler.ServeHTTP(w, r)
 		case BackrestRunCommandProcedure:
 			backrestRunCommandHandler.ServeHTTP(w, r)
-		case BackrestGetDownloadURLProcedure:
-			backrestGetDownloadURLHandler.ServeHTTP(w, r)
 		case BackrestClearHistoryProcedure:
 			backrestClearHistoryHandler.ServeHTTP(w, r)
-		case BackrestPathAutocompleteProcedure:
-			backrestPathAutocompleteHandler.ServeHTTP(w, r)
-		case BackrestGetSummaryDashboardProcedure:
-			backrestGetSummaryDashboardHandler.ServeHTTP(w, r)
 		case BackrestGeneratePairingTokenProcedure:
 			backrestGeneratePairingTokenHandler.ServeHTTP(w, r)
-		case BackrestListDockerContainersProcedure:
-			backrestListDockerContainersHandler.ServeHTTP(w, r)
-		case BackrestGetCapabilitiesProcedure:
-			backrestGetCapabilitiesHandler.ServeHTTP(w, r)
 		case BackrestPausePlanProcedure:
 			backrestPausePlanHandler.ServeHTTP(w, r)
 		case BackrestGetRuntimeStateProcedure:
@@ -876,32 +742,12 @@ func (UnimplementedBackrestHandler) RunCommand(context.Context, *connect.Request
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.RunCommand is not implemented"))
 }
 
-func (UnimplementedBackrestHandler) GetDownloadURL(context.Context, *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetDownloadURL is not implemented"))
-}
-
 func (UnimplementedBackrestHandler) ClearHistory(context.Context, *connect.Request[v1.ClearHistoryRequest]) (*connect.Response[emptypb.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.ClearHistory is not implemented"))
 }
 
-func (UnimplementedBackrestHandler) PathAutocomplete(context.Context, *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.PathAutocomplete is not implemented"))
-}
-
-func (UnimplementedBackrestHandler) GetSummaryDashboard(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.SummaryDashboardResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetSummaryDashboard is not implemented"))
-}
-
 func (UnimplementedBackrestHandler) GeneratePairingToken(context.Context, *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GeneratePairingToken is not implemented"))
-}
-
-func (UnimplementedBackrestHandler) ListDockerContainers(context.Context, *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.ListDockerContainers is not implemented"))
-}
-
-func (UnimplementedBackrestHandler) GetCapabilities(context.Context, *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.Backrest.GetCapabilities is not implemented"))
 }
 
 func (UnimplementedBackrestHandler) PausePlan(context.Context, *connect.Request[v1.PausePlanRequest]) (*connect.Response[v1.RuntimeState], error) {

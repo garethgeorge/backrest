@@ -78,7 +78,7 @@ func TestShoutrrrHandlerStatusCodes(t *testing.T) {
 				},
 			}
 
-			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+			err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for status %d, got nil", tc.statusCode)
 			}
@@ -124,7 +124,7 @@ func TestShoutrrrHandlerTimeout(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -159,7 +159,7 @@ func TestShoutrrrHandlerTimeout(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(context.Background(), hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -197,7 +197,7 @@ func TestShoutrrrHandlerContextCancellation(t *testing.T) {
 		defer cancel()
 
 		start := time.Now()
-		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if err == nil {
@@ -241,7 +241,7 @@ func TestShoutrrrHandlerContextCancellation(t *testing.T) {
 		}()
 
 		start := time.Now()
-		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), fakeTaskRunner{}, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		err := h.Execute(ctx, hook, newTestHookVars(v1.Hook_CONDITION_SNAPSHOT_SUCCESS), nil, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
 		elapsed := time.Since(start)
 
 		if !errors.Is(err, context.Canceled) {

@@ -39,17 +39,24 @@ func findIdentityKeyField(md protoreflect.MessageDescriptor) protoreflect.FieldD
 }
 
 func indexListByIdentityKey(list protoreflect.List, idField protoreflect.FieldDescriptor) map[string]protoreflect.Message {
+	byKey, _ := indexListByIdentityKeyStrict(list, idField, false)
+	return byKey
+}
+
+func indexListByIdentityKeyStrict(list protoreflect.List, idField protoreflect.FieldDescriptor, strict bool) (map[string]protoreflect.Message, string) {
 	if idField == nil || list == nil || list.Len() == 0 {
-		return nil
+		return nil, ""
 	}
 	byKey := make(map[string]protoreflect.Message, list.Len())
 	for i := 0; i < list.Len(); i++ {
 		elem := list.Get(i).Message()
-		if key := elem.Get(idField).String(); key != "" {
+		if key := elem.Get(idField).String(); strict && (key == "" || byKey[key] != nil) {
+			return nil, formatElemLabel(elem, idField, i)
+		} else if key != "" {
 			byKey[key] = elem
 		}
 	}
-	return byKey
+	return byKey, ""
 }
 
 func formatElemLabel(elem protoreflect.Message, idField protoreflect.FieldDescriptor, index int) string {

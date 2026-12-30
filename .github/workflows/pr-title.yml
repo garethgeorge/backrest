@@ -1,0 +1,30 @@
+name: PR Title
+
+permissions:
+  pull-requests: read
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  check-pr-title:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const title = context.payload.pull_request?.title ?? '';
+            const pattern = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: \S.*$/;
+            if (!pattern.test(title)) {
+              core.setFailed(
+                `PR title "${title}" does not follow Conventional Commits.\n\n` +
+                'Squash-merged PR titles become main-branch commits parsed by release-please for changelogs and versioning.\n' +
+                'Allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert (optional scope and !).\n' +
+                'Examples:\n' +
+                '  fix(webui): prevent crash when repo list is empty\n' +
+                '  feat: support custom retention policy tags\n' +
+                '  docs: clarify Docker mount paths'
+              );
+            }

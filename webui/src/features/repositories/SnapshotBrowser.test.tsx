@@ -4,19 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
 import {
-  DockerContainerSchema,
-  DockerMount_AccessMode,
-  ListDockerContainersResponseSchema,
   ListSnapshotFilesResponseSchema,
   LsEntrySchema,
   ScheduleTaskResponseSchema,
 } from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/uiservice_pb";
+import { backrestService, backrestUIService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
 import { resetDockerContainersStore } from "../containers/useDockerContainers";
 import { RestoreModal, SnapshotBrowser } from "./SnapshotBrowser";
+import { toResticSnapshotPath } from "./snapshotContainerTree";
 
 const mockBuildCfg = vi.hoisted(() => ({ isWindows: false }));
 
@@ -42,7 +45,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   beforeEach(() => {
     resetDockerContainersStore();
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.restore).mockResolvedValue(
@@ -286,11 +289,11 @@ describe("RestoreModal & SnapshotBrowser", () => {
     expect(
       screen.queryByTestId("snapshot-browser-view-mode"),
     ).not.toBeInTheDocument();
-    expect(backrestService.listDockerContainers).not.toHaveBeenCalled();
+    expect(backrestUIService.listDockerContainers).not.toHaveBeenCalled();
   });
 
   it("groups Docker snapshots by container, shows skipped unreadable mounts and Other paths, expands mounts directly, and toggles to Filesystem", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -522,7 +525,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   });
 
   it("handles shared host bind mounts across two containers without TreeView key collisions", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -632,7 +635,7 @@ describe("RestoreModal & SnapshotBrowser", () => {
   });
 
   it("falls back to target.cachedDirectPaths when Docker daemon is unavailable", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: false,
         containers: [],
@@ -673,5 +676,59 @@ describe("RestoreModal & SnapshotBrowser", () => {
     expect(screen.getByText("/srv/pg/data")).toBeInTheDocument();
     expect(screen.getByText(m.snapshot_browser_other_paths())).toBeInTheDocument();
     expect(screen.getByText("/srv/unmapped")).toBeInTheDocument();
+  });
+
+  const lsResp = (path: string, entries: Array<{ name: string; type: string; path: string; size?: bigint }> = []) =>
+    create(ListSnapshotFilesResponseSchema, { path, entries: entries.map((e) => create(LsEntrySchema, e)) });
+
+  it("treats symlinks and single-file mounts as leaves, caches folders, and collapses while loading", async () => {
+    let resolveSlow!: (v: any) => void;
+    vi.mocked(backrestService.listSnapshotFiles).mockImplementation(async (req: any) => {
+      if (req.path === "/") return lsResp("/", [{ name: "dirA", type: "dir", path: "/dirA" }, { name: "slow", type: "dir", path: "/slow" }, { name: "linkA", type: "symlink", path: "/linkA" }]);
+      if (req.path === "/dirA/") return lsResp("/dirA/", [{ name: "a.txt", type: "file", path: "/dirA/a.txt", size: 10n }]);
+      if (req.path === "/slow/") return new Promise((res) => { resolveSlow = res; }) as any;
+      return lsResp(req.path);
+    });
+    const { user, unmount } = renderWithProviders(<SnapshotBrowser repoId="repo1" snapshotId="snap-cache" />);
+    const link = await screen.findByText("linkA");
+    expect(link.closest('[data-part="branch-control"]')).toBeNull();
+    await user.click(link);
+    expect(backrestService.listSnapshotFiles).not.toHaveBeenCalledWith(expect.objectContaining({ path: "/linkA/" }));
+    const dir = screen.getByText("dirA");
+    await user.click(dir);
+    expect(await screen.findByText("a.txt")).toBeInTheDocument();
+    await user.click(dir);
+    await user.click(dir);
+    expect(vi.mocked(backrestService.listSnapshotFiles).mock.calls.filter((c) => c[0].path === "/dirA/")).toHaveLength(1);
+    const slow = screen.getByText("slow");
+    const slowBranch = slow.closest('[data-part="branch"]') as HTMLElement;
+    await user.click(slow);
+    await waitFor(() => expect(slowBranch).toHaveAttribute("data-state", "open"));
+    await user.click(slow);
+    await waitFor(() => expect(slowBranch).toHaveAttribute("data-state", "closed"));
+    resolveSlow(lsResp("/slow/"));
+    unmount();
+
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(create(ListDockerContainersResponseSchema, {
+      available: true,
+      containers: [create(DockerContainerSchema, { id: "c1", name: "app", state: "running", mounts: [{ type: "bind", source: "/srv/app.conf", destination: "/etc/app.conf", rw: true, accessMode: DockerMount_AccessMode.ACCESS_DIRECT, resolvedPath: "/srv/app.conf", recommended: true }] })],
+    }));
+    vi.mocked(backrestService.listSnapshotFiles).mockResolvedValue(lsResp("/srv/app.conf/", [{ name: "app.conf", type: "file", path: "/srv/app.conf", size: 42n }]));
+    const dockerPlan = makePlan({ id: "df", repo: "repo1", paths: ["/srv/app.conf"], docker: create(DockerPlanConfigSchema, { containers: [{ containerName: "app", autoSyncMounts: true }] }) });
+    const second = renderWithProviders(<SnapshotBrowser repoId="repo1" planId="df" snapshotId="snap-file" snapshotPaths={["/srv/app.conf"]} />, { config: makeConfig({ repos: [makeRepo({ id: "repo1", guid: "g1" })], plans: [dockerPlan] }) });
+    await second.user.click(await screen.findByText("/etc/app.conf"));
+    await waitFor(() => expect(screen.getByText("/etc/app.conf").closest('[data-part="branch-control"]')).toBeNull());
+    expect(screen.queryByText("app.conf")).not.toBeInTheDocument();
+  });
+});
+
+describe("toResticSnapshotPath", () => {
+  it("preserves spaces, POSIX backslashes, and UNC prefixes while normalizing Windows drive paths", () => {
+    expect(toResticSnapshotPath("   ")).toBe("");
+    expect(toResticSnapshotPath("/dir with space /")).toBe("/dir with space ");
+    expect(toResticSnapshotPath("/linux/foo\\bar")).toBe("/linux/foo\\bar");
+    expect(toResticSnapshotPath("\\\\server\\share\\dir\\")).toBe("//server/share/dir");
+    expect(toResticSnapshotPath("//server/share/dir/")).toBe("//server/share/dir");
+    expect(toResticSnapshotPath("c:\\Users\\Alice\\")).toBe("/C/Users/Alice");
   });
 });

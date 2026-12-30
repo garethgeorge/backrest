@@ -2,6 +2,8 @@ package auth
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,5 +165,41 @@ func TestCreateJWTSessionDuration(t *testing.T) {
 				t.Errorf("token expires at %v, want %v after login", expiry, tt.want)
 			}
 		})
+	}
+}
+
+func TestCreatePasswordRejectsEmpty(t *testing.T) {
+	if _, err := CreatePassword(""); !errors.Is(err, ErrEmptyPassword) {
+		t.Fatalf("CreatePassword(\"\") error = %v, want ErrEmptyPassword", err)
+	}
+}
+
+func TestVerifyJWTRejectsUnexpectedAlg(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	a := NewAuthenticator(key, &config.MemoryStore{
+		Config: &v1.Config{Auth: &v1.Auth{Users: []*v1.User{{Name: "alice"}}}},
+	})
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS512, &jwt.RegisteredClaims{
+		Subject:   "alice",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	})
+	signed, err := tok.SignedString(key)
+	if err != nil {
+		t.Fatalf("SignedString: %v", err)
+	}
+	if _, err := a.VerifyJWT(signed); err == nil {
+		t.Fatal("VerifyJWT accepted HS512 token, want error")
+	}
+}
+
+func TestRequireAuthenticationBlocksUnauthedOptions(t *testing.T) {
+	a := NewAuthenticator([]byte("0123456789abcdef0123456789abcdef"), &config.MemoryStore{
+		Config: &v1.Config{Auth: &v1.Auth{Users: []*v1.User{{Name: "admin"}}}},
+	})
+	handler := RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }), a)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodOptions, "/metrics", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthed OPTIONS: status=%d, want 401", rec.Code)
 	}
 }

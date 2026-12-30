@@ -12,16 +12,18 @@ import {
   connectError,
   Code,
 } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { DockerPlanConfigSchema } from "../../../gen/ts/v1/config_pb";
 import {
-  DockerContainerSchema,
-  DockerMount_AccessMode,
   DoRepoTaskRequest_Task,
-  ListDockerContainersResponseSchema,
   RuntimeStateSchema,
 } from "../../../gen/ts/v1/service_pb";
+import {
+  DockerContainerSchema,
+  DockerMount_AccessMode,
+  ListDockerContainersResponseSchema,
+} from "../../../gen/ts/v1/uiservice_pb";
 import { formatTime } from "../../lib/formatting";
 import { resetDockerContainersStore } from "../containers/useDockerContainers";
 import { resetRuntimeStateStore } from "../../state/runtimeState";
@@ -220,7 +222,7 @@ describe("PlanView", () => {
   });
 
   it("renders DockerContainerBanner with container details and mounts when viewing a Docker plan", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -270,7 +272,7 @@ describe("PlanView", () => {
   });
 
   it("renders skipped ACCESS_NEEDS_MOUNT mounts in DockerContainerBanner while omitting read-only system paths", async () => {
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -456,5 +458,60 @@ describe("PlanView", () => {
       expect(screen.queryByText(expectedLabel)).not.toBeInTheDocument();
       expect(screen.queryByTestId("plan-resume")).not.toBeInTheDocument();
     });
+  });
+
+  it("shows pending repo banner linking to /repo/:id and disables Backup Now, Dry Run, Unlock, Run Command, and Pause when target repo is pending", async () => {
+    const pendingRepo = makeRepo({
+      id: "pending-repo",
+      guid: "",
+      uri: "sftp:nas:/backups",
+    });
+    const pendingPlan = makePlan({
+      id: "pending-plan",
+      repo: "pending-repo",
+      schedule: {
+        schedule: { case: "cron", value: "0 * * * *" },
+      },
+    });
+    const pendingConfig = makeConfig({
+      repos: [pendingRepo],
+      plans: [pendingPlan],
+    });
+
+    const { user } = renderWithProviders(<PlanView plan={pendingPlan} />, {
+      config: pendingConfig,
+    });
+
+    const banner = await screen.findByTestId("plan-repo-pending-banner");
+    expect(banner).toHaveTextContent(
+      m.plan_repo_pending_banner({ repo: "pending-repo" }),
+    );
+    const repoLink = screen.getByTestId("plan-repo-pending-link");
+    expect(repoLink).toHaveAttribute("href", "#/repo/pending-repo");
+    expect(
+      screen.getByText(m.repo_badge_pending_initialization()),
+    ).toBeInTheDocument();
+
+    // Primary Backup Now button is disabled.
+    const backupButton = screen.getByTestId("plan-backup-now");
+    expect(backupButton).toBeDisabled();
+
+    // Edit Plan remains usable.
+    expect(screen.getByTestId("plan-edit")).toBeEnabled();
+
+    // Menu items for Dry Run, Run Command, Unlock, and Pause are disabled.
+    await openMenu(user);
+    for (const label of [
+      m.op_type_dry_run_backup(),
+      m.op_type_run_command(),
+      m.repo_button_unlock(),
+      m.plan_action_pause_1h(),
+      m.plan_action_pause_6h(),
+      m.plan_action_pause_24h(),
+      m.plan_action_pause_7d(),
+    ]) {
+      const item = await screen.findByRole("menuitem", { name: label });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+    }
   });
 });

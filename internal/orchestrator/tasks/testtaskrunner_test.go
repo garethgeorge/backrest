@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
@@ -39,7 +40,10 @@ type scheduledTaskCall struct {
 	Priority int
 }
 
-var _ TaskRunner = &testTaskRunner{}
+var (
+	_ TaskRunner      = &testTaskRunner{}
+	_ ScheduleContext = &testTaskRunner{}
+)
 
 func newTestTaskRunner(_ testing.TB, config *v1.Config, oplog *oplog.OpLog) *testTaskRunner {
 	return &testTaskRunner{
@@ -50,6 +54,14 @@ func newTestTaskRunner(_ testing.TB, config *v1.Config, oplog *oplog.OpLog) *tes
 
 func (t *testTaskRunner) InstanceID() string {
 	return t.config.Instance
+}
+
+func (t *testTaskRunner) PlanPausedUntil(string) time.Time {
+	return time.Time{}
+}
+
+func (t *testTaskRunner) RescheduleAfter() time.Time {
+	return time.Time{}
 }
 
 func (t *testTaskRunner) GetOperation(id int64) (*v1.Operation, error) {

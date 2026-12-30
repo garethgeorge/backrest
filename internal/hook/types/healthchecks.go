@@ -10,7 +10,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
@@ -50,13 +49,13 @@ func buildHealthchecksPingURL(baseURL string, event v1.Hook_Condition) (string, 
 	return u.String(), nil
 }
 
-func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, runner tasks.TaskRunner, event v1.Hook_Condition) error {
+func (h healthchecksHandler) Execute(ctx context.Context, cmd *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
 	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionHealthchecks().GetTemplate(), hookutil.DefaultTemplate, vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := runner.Logger(ctx)
+	l := hookLogger(logger)
 	rawURL := cmd.GetActionHealthchecks().GetWebhookUrl()
 	baseURL, err := secret.Expand(rawURL)
 	if err != nil {

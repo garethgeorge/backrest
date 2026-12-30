@@ -203,12 +203,13 @@ func TranslateHostPath(hostPath string, inContainer bool, mappings []PathMapping
 			rel := strings.TrimPrefix(normHost, "/")
 			return joinDockerPath(dst, rel), true
 		}
-		if normHost == normSrc {
+		caseInsensitive := isWindowsStylePath(cleanHost) || isWindowsStylePath(src)
+		if normHost == normSrc || (caseInsensitive && strings.EqualFold(normHost, normSrc)) {
 			return dst, true
 		}
 		prefix := strings.TrimSuffix(normSrc, "/") + "/"
-		if strings.HasPrefix(normHost, prefix) {
-			rel := strings.TrimPrefix(normHost, prefix)
+		if strings.HasPrefix(normHost, prefix) || (caseInsensitive && len(normHost) >= len(prefix) && strings.EqualFold(normHost[:len(prefix)], prefix)) {
+			rel := normHost[len(prefix):]
 			return joinDockerPath(dst, rel), true
 		}
 	}

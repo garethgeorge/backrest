@@ -15,6 +15,7 @@ func OpSelectorToQuery(sel *v1.OpSelector) (oplog.Query, error) {
 
 	q := oplog.Query{
 		RepoGUID:              sel.RepoGuid,
+		RepoID:                sel.RepoId,
 		PlanID:                sel.PlanId,
 		SnapshotID:            sel.SnapshotId,
 		FlowID:                sel.FlowId,

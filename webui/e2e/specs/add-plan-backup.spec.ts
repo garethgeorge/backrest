@@ -76,7 +76,7 @@ test.describe('add plan and run first backup (CUJ3)', () => {
     await page.getByRole('tab', { name: 'List View' }).click();
 
     // A Backup operation row appears immediately once the trigger is accepted.
-    // NOTE: the plan carries the default hourly cron schedule, so the list also
+    // NOTE: the plan carries the default every-4h cron schedule, so the list also
     // holds a future-dated *scheduled* backup that stays "pending" — never scope
     // the success assertion with .first(), which would resolve to that row.
     // Instead wait for a Backup row that has reached success.

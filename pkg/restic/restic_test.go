@@ -27,9 +27,164 @@ func TestResticInit(t *testing.T) {
 
 	r := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=test"))
 
-	if err := r.Init(context.Background()); err != nil {
+	var outBuf bytes.Buffer
+	var logBuf bytes.Buffer
+	ctx := ContextWithLogger(context.Background(), &logBuf)
+	if err := r.Init(ctx, WithOutput(&outBuf)); err != nil {
 		t.Fatalf("failed to init repo: %v", err)
 	}
+	if outBuf.Len() != 0 {
+		t.Fatalf("expected empty WithOutput for clean restic JSON init, got: %q", outBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), `"message_type":"initialized"`) {
+		t.Fatalf("expected raw initialized JSON in context logger, got: %q", logBuf.String())
+	}
+}
+
+func TestResticExistsWrongPasswordExtractErrorDetails(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+
+	rGood := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=right-pw"))
+	if err := rGood.Init(context.Background()); err != nil {
+		t.Fatalf("failed to init repo: %v", err)
+	}
+
+	rWrong := NewRepo(helpers.ResticBinary(t), repo, WithFlags("--no-cache"), WithEnv("RESTIC_PASSWORD=wrong-pw"))
+	err := rWrong.Exists(context.Background())
+	if err == nil {
+		t.Fatal("expected Exists with wrong password to fail")
+	}
+	code, msg := ExtractErrorDetails(err)
+	if code != 12 {
+		t.Fatalf("ExtractErrorDetails() code = %d, want 12 (err=%v)", code, err)
+	}
+	if !strings.Contains(strings.ToLower(msg), "wrong password") {
+		t.Fatalf("ExtractErrorDetails() msg = %q, want wrong password", msg)
+	}
+	if strings.HasPrefix(msg, "Fatal:") {
+		t.Fatalf("expected Fatal: prefix stripped from msg, got %q", msg)
+	}
+}
+
+func TestResticInitJSONOutputAndErrorParsing(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX fake restic script test on windows")
+	}
+
+	writeFake := func(t *testing.T, script string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "restic")
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("initialized JSON produces empty output writer while unexpected warnings write to output", func(t *testing.T) {
+		t.Parallel()
+		fake := writeFake(t, `#!/bin/sh
+if [ "$1" = "cat" ]; then
+  exit 10
+fi
+if [ "$1" = "init" ]; then
+  echo "Warning: unexpected backend notice" >&2
+  echo '{"message_type":"initialized","id":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","repository":"/tmp/repo"}'
+  exit 0
+fi
+exit 1
+`)
+		var outBuf, logBuf bytes.Buffer
+		ctx := ContextWithLogger(context.Background(), &logBuf)
+		r := NewRepo(fake, "/tmp/repo", WithPrefixCommand("/bin/sh"))
+		if err := r.Init(ctx, WithOutput(&outBuf)); err != nil {
+			t.Fatalf("Init() failed: %v", err)
+		}
+		if outBuf.String() != "Warning: unexpected backend notice\n" {
+			t.Fatalf("WithOutput = %q, want warning only without JSON", outBuf.String())
+		}
+		if !strings.Contains(logBuf.String(), `"message_type":"initialized"`) {
+			t.Fatalf("expected raw JSON in context logger, got: %q", logBuf.String())
+		}
+	})
+
+	t.Run("JSON exit_error produces clean error without raw JSON and empty output writer", func(t *testing.T) {
+		t.Parallel()
+		fake := writeFake(t, `#!/bin/sh
+if [ "$1" = "cat" ]; then
+  exit 10
+fi
+if [ "$1" = "init" ]; then
+  echo '{"message_type":"exit_error","code":1,"message":"Fatal: Fatal: create repository at /bad failed: mkdir /bad: permission denied"}' >&2
+  exit 1
+fi
+exit 1
+`)
+		var outBuf, logBuf bytes.Buffer
+		ctx := ContextWithLogger(context.Background(), &logBuf)
+		r := NewRepo(fake, "/bad", WithPrefixCommand("/bin/sh"))
+		err := r.Init(ctx, WithOutput(&outBuf))
+		if err == nil {
+			t.Fatal("expected Init() error")
+		}
+		if outBuf.Len() != 0 {
+			t.Fatalf("expected empty WithOutput on pure exit_error JSON, got %q", outBuf.String())
+		}
+		if !strings.Contains(logBuf.String(), `"message_type":"exit_error"`) {
+			t.Fatalf("expected raw exit_error JSON in context logger, got %q", logBuf.String())
+		}
+		if strings.Contains(err.Error(), `"message_type"`) {
+			t.Fatalf("expected clean error without raw JSON, got %q", err.Error())
+		}
+		code, msg := ExtractErrorDetails(err)
+		if code != 1 {
+			t.Fatalf("ExtractErrorDetails() code = %d, want 1", code)
+		}
+		wantMsg := "create repository at /bad failed: mkdir /bad: permission denied"
+		if msg != wantMsg {
+			t.Fatalf("ExtractErrorDetails() msg = %q, want %q", msg, wantMsg)
+		}
+	})
+
+	t.Run("mixed SSH host-key line and JSON exit_error preserves host-key line and cleans JSON", func(t *testing.T) {
+		t.Parallel()
+		fake := writeFake(t, `#!/bin/sh
+if [ "$1" = "cat" ]; then
+  exit 10
+fi
+if [ "$1" = "init" ]; then
+  echo "Host key verification failed." >&2
+  echo '{"message_type":"exit_error","code":1,"message":"Fatal: unable to open repository at sftp:nas:/repo: unable to start the sftp session"}' >&2
+  exit 1
+fi
+exit 1
+`)
+		var outBuf, logBuf bytes.Buffer
+		ctx := ContextWithLogger(context.Background(), &logBuf)
+		r := NewRepo(fake, "sftp:nas:/repo", WithPrefixCommand("/bin/sh"))
+		err := r.Init(ctx, WithOutput(&outBuf))
+		if err == nil {
+			t.Fatal("expected Init() error")
+		}
+		if outBuf.String() != "Host key verification failed.\n" {
+			t.Fatalf("WithOutput = %q, want only non-JSON SSH line", outBuf.String())
+		}
+		if strings.Contains(err.Error(), `"message_type"`) {
+			t.Fatalf("expected clean error without raw JSON, got %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "Host key verification failed.") {
+			t.Fatalf("expected SSH host-key line preserved in err.Error() for isHostKeyError, got %q", err.Error())
+		}
+		code, msg := ExtractErrorDetails(err)
+		if code != 1 {
+			t.Fatalf("ExtractErrorDetails() code = %d, want 1", code)
+		}
+		wantMsg := "Host key verification failed.\nunable to open repository at sftp:nas:/repo: unable to start the sftp session"
+		if msg != wantMsg {
+			t.Fatalf("ExtractErrorDetails() msg = %q, want %q", msg, wantMsg)
+		}
+	})
 }
 
 func TestResticExists(t *testing.T) {
@@ -1339,5 +1494,30 @@ func TestListRecursive(t *testing.T) {
 	// the entry limit aborts the listing
 	if _, err := r.ListRecursive(context.Background(), snapshot.SnapshotId, "", 5); !errors.Is(err, ErrTooManyEntries) {
 		t.Errorf("expected ErrTooManyEntries with a limit of 5, got %v", err)
+	}
+}
+
+func TestProgressDeadlockStderrAndEnv(t *testing.T) {
+	t.Setenv("BACKREST_TEST_EXTRA_VAR", "expected-value")
+	if !slices.Contains(ResolveGenericOpts(WithPropagatedEnvVars("BACKREST_TEST_EXTRA_VAR")).ExtraEnv(), "BACKREST_TEST_EXTRA_VAR=expected-value") {
+		t.Fatal("expected extra env var to be propagated")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	flood := filepath.Join(t.TempDir(), "flood.txt")
+	if err := os.WriteFile(flood, bytes.Repeat([]byte("a"), 64*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`echo '{"message_type":"exit_error","code":1,"message":"fatal early error"}'; cat %q; exit 1`, flood)
+	if _, err := runCommandWithProgress[*BackupProgressEntry](ctx, NewRepo("/bin/sh", "/tmp/repo", WithEnviron()), []string{"-c", script}, nil, ErrBackupFailed); err == nil || !strings.Contains(err.Error(), "fatal early error") {
+		t.Fatalf("expected fatal early error without deadlock, got: %v", err)
+	}
+	var out any
+	err := NewRepo("/bin/sh", "/tmp/repo").executeWithJSONOutput(ctx, []string{"-c", `printf '{"pad":"%2000s"}\n' ""; echo "Fatal: backend failure" >&2; exit 1`}, &out)
+	if err == nil || !strings.Contains(err.Error(), "Fatal: backend failure") {
+		t.Fatalf("expected stderr preserved when stdout > 1000B, got: %v", err)
 	}
 }

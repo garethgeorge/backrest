@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -99,5 +100,34 @@ func TestLastTaskStatusKeepsOnlyLatest(t *testing.T) {
 	}
 	if got := value(t, r.lastTaskStatus.WithLabelValues("repo1", "plan1", "backup", "cancelled")); got != -1 {
 		t.Errorf("cancelled: want -1, got %v", got)
+	}
+}
+
+func TestRegistryConcurrentSyncAndRecord(t *testing.T) {
+	r, stop := newRegistry(), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				r.RecordTaskRun("repo-stale", "plan-stale", "backup", 1, TaskStatusSuccess)
+				r.RecordBackupSummary("repo-stale", "plan-stale", 10, 5, 0)
+				r.RecordRepoStats("repo-stale", 100, 200, 1)
+			}
+		}
+	})
+	syncKeep := func() {
+		r.SyncTaskSeries([]string{"repo-keep"}, []string{"plan-keep"}, nil, []TaskSeries{{"repo-keep", "plan-keep", "backup"}})
+	}
+	for range 200 {
+		syncKeep()
+	}
+	close(stop)
+	wg.Wait()
+	syncKeep()
+	if countSeries(r.backupAddedBytes) != 0 || countSeries(r.repoSnapshots) != 0 || countSeries(r.tasksRun) != len(preRegisteredStatuses) {
+		t.Fatalf("unexpected series counts: backup=%d repo=%d tasks=%d", countSeries(r.backupAddedBytes), countSeries(r.repoSnapshots), countSeries(r.tasksRun))
 	}
 }
