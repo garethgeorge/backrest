@@ -1,9 +1,12 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
 import { renderWithProviders } from "../../test/render";
+import { backrestService } from "../../api/client";
+import { alerts, formatErrorAlert } from "./Alerts";
+import { makeCapabilities } from "../../test/proto";
 
 // HooksFormList manages its own list state via Chakra's useControllableState:
 // when no `value` prop is passed it behaves uncontrolled (seeded from
@@ -192,6 +195,102 @@ describe("HooksFormList", () => {
     expect(
       screen.getByText("File: /run/secrets/gotify-token"),
     ).toBeInTheDocument();
+  });
+
+  it("tests a Discord hook and shows a success toast", async () => {
+    const successSpy = vi.spyOn(alerts, "success");
+    vi.mocked(backrestService.testHook).mockResolvedValue({} as any);
+    const initial: HookFields[] = [
+      {
+        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
+        actionDiscord: {
+          webhookUrl: "https://discord.com/api/webhooks/123/abc",
+          template: "{{ .Summary }}",
+        },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={vi.fn()} />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.hooks_form_list_test_hook() }),
+    );
+
+    await waitFor(() =>
+      expect(backrestService.testHook).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(successSpy).toHaveBeenCalledWith(m.hooks_form_list_test_success()),
+    );
+  });
+
+  it("shows an error toast when testing a Discord hook fails", async () => {
+    const errorSpy = vi.spyOn(alerts, "error");
+    const err = new Error("boom");
+    vi.mocked(backrestService.testHook).mockRejectedValue(err);
+    const initial: HookFields[] = [
+      {
+        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
+        actionDiscord: {
+          webhookUrl: "https://discord.com/api/webhooks/123/abc",
+          template: "{{ .Summary }}",
+        },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={vi.fn()} />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: m.hooks_form_list_test_hook() }),
+    );
+
+    await waitFor(() =>
+      expect(errorSpy).toHaveBeenCalledWith(
+        formatErrorAlert(err, m.hooks_form_list_test_error()),
+      ),
+    );
+  });
+
+  it("hides the test button when config is read-only", () => {
+    const initial: HookFields[] = [
+      {
+        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
+        actionDiscord: {
+          webhookUrl: "https://discord.com/api/webhooks/123/abc",
+          template: "{{ .Summary }}",
+        },
+      },
+    ];
+    renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={vi.fn()} />,
+      { capabilities: makeCapabilities({ configReadOnly: true }) },
+    );
+
+    expect(
+      screen.queryByRole("button", { name: m.hooks_form_list_test_hook() }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the test button on Docker and Command hooks", () => {
+    const initial: HookFields[] = [
+      {
+        conditions: ["CONDITION_SNAPSHOT_START"],
+        actionDocker: { action: "ACTION_STOP", containers: ["db"] },
+      },
+      {
+        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
+        actionCommand: { command: "echo hi" },
+      },
+    ];
+    renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={vi.fn()} />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: m.hooks_form_list_test_hook() }),
+    ).not.toBeInTheDocument();
   });
 
   it("preserves DockerHookBuilder draft mid-typing", async () => {

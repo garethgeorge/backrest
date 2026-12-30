@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path"
@@ -4571,6 +4574,22 @@ func TestExternalConfigCapabilitiesAndMutationGate(t *testing.T) {
 		if _, err := sut.handler.SetupSftp(ctx, connect.NewRequest(&v1.SetupSftpRequest{Host: "example.com"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Fatalf("SetupSftp: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
 		}
+		// TestHook executes a caller-supplied notification hook, so it is gated too.
+		var testHookRequests atomic.Int32
+		testHookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			testHookRequests.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer testHookSrv.Close()
+		if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+			Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: testHookSrv.URL}},
+		})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("TestHook: got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
+		}
+		if got := testHookRequests.Load(); got != 0 {
+			t.Fatalf("TestHook sent %d HTTP requests in external config mode, want 0", got)
+		}
 
 		// Wait for async InitializeTask to initialize r1 and activate p1.
 		if err := testutil.Retry(t, orchCtx, func() error {
@@ -4734,6 +4753,152 @@ func TestPausePlanValidationAndSummaryDashboard(t *testing.T) {
 	rs := resumedSummary.Msg.PlanSummaries[0]
 	if rs.NextBackupTimeMs >= pausedUntilMs {
 		t.Fatalf("expected resumed summary with earlier NextBackupTimeMs (< %d), got %+v", pausedUntilMs, rs)
+	}
+}
+
+func TestTestHook(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	// Discord success, template field access (.SnapshotStats, .SnapshotId, .Plan.Paths),
+	// and zero oplog / logstore side effects.
+	var discordBody struct {
+		Content string `json:"content"`
+	}
+	var discordHits atomic.Int32
+	discordSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		discordHits.Add(1)
+		if err := json.NewDecoder(r.Body).Decode(&discordBody); err != nil {
+			t.Errorf("decode discord request: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer discordSrv.Close()
+
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+		Action: &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{
+			WebhookUrl: discordSrv.URL,
+			Template:   "id={{ .SnapshotId }} data={{ .SnapshotStats.DataAdded }} paths={{ range .Plan.Paths }}{{ . }}{{ end }}",
+		}},
+	})); err != nil {
+		t.Fatalf("TestHook(discord): %v", err)
+	}
+	if got := discordHits.Load(); got != 1 {
+		t.Fatalf("discord webhook hits = %d, want 1", got)
+	}
+	if want := "id=00000000 data=0 paths=/test/path"; discordBody.Content != want {
+		t.Fatalf("discord content = %q, want %q", discordBody.Content, want)
+	}
+
+	var opCount int
+	if err := sut.oplog.Query(oplog.Query{}, func(*v1.Operation) error {
+		opCount++
+		return nil
+	}); err != nil {
+		t.Fatalf("oplog.Query: %v", err)
+	}
+	if opCount != 0 {
+		t.Fatalf("oplog entries = %d, want 0", opCount)
+	}
+
+	var logCount int
+	if err := sut.logStore.SelectAll(func(string, int64) {
+		logCount++
+	}); err != nil {
+		t.Fatalf("logStore.SelectAll: %v", err)
+	}
+	if logCount != 0 {
+		t.Fatalf("logStore entries = %d, want 0", logCount)
+	}
+
+	// Error condition populates .Error for templates.
+	discordBody.Content = ""
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
+		Action: &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{
+			WebhookUrl: discordSrv.URL,
+			Template:   "err={{ .Error }}",
+		}},
+	})); err != nil {
+		t.Fatalf("TestHook(discord error condition): %v", err)
+	}
+	if want := "err=test error"; discordBody.Content != want {
+		t.Fatalf("discord error-condition content = %q, want %q", discordBody.Content, want)
+	}
+
+	// HTTP 500 from webhook endpoint propagates as an error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer errSrv.Close()
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+		Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: errSrv.URL}},
+	})); err == nil {
+		t.Fatal("TestHook(discord 500): expected error, got nil")
+	}
+
+	// Healthchecks hook configured with an error condition must ping /log, never /fail.
+	var hcPath atomic.Value
+	hcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hcPath.Store(r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hcSrv.Close()
+	if _, err := sut.handler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
+		Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{
+			WebhookUrl: hcSrv.URL + "/ping",
+		}},
+	})); err != nil {
+		t.Fatalf("TestHook(healthchecks): %v", err)
+	}
+	if got, _ := hcPath.Load().(string); got != "/ping/log" {
+		t.Fatalf("healthchecks path = %q, want /ping/log", got)
+	}
+
+	// Disallowed hook types, nil action, nil hook, and CONDITION_UNKNOWN are rejected.
+	invalidCases := []struct {
+		name string
+		hook *v1.Hook
+	}{
+		{name: "nil hook", hook: nil},
+		{name: "nil action", hook: &v1.Hook{}},
+		{name: "docker", hook: &v1.Hook{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Containers: []string{"db"}}}}},
+		{name: "command", hook: &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}}}},
+		{name: "webhook", hook: &v1.Hook{Action: &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: discordSrv.URL}}}},
+		{name: "unknown condition", hook: &v1.Hook{
+			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
+			Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: discordSrv.URL}},
+		}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sut.handler.TestHook(ctx, connect.NewRequest(tc.hook)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatalf("TestHook(%s): got code %v (err=%v), want CodeInvalidArgument", tc.name, connect.CodeOf(err), err)
+			}
+		})
+	}
+
+	// Uninitialized orchestrator returns CodeFailedPrecondition.
+	noOrchHandler := NewBackrestHandler(
+		createConfigManager(&v1.Config{Modno: 1, Instance: "test"}),
+		syncapi.NewInMemoryPeerStateManager(),
+		nil,
+		nil,
+		nil,
+	)
+	if _, err := noOrchHandler.TestHook(ctx, connect.NewRequest(&v1.Hook{
+		Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+		Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: discordSrv.URL}},
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("TestHook(nil orchestrator): got code %v (err=%v), want CodeFailedPrecondition", connect.CodeOf(err), err)
 	}
 }
 

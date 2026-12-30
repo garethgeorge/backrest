@@ -67,6 +67,7 @@ export const backrestService = {
   getConfig: vi.fn(),
   pausePlan: vi.fn(async () => create(RuntimeStateSchema, {})),
   getRuntimeState: vi.fn(async () => create(RuntimeStateSchema, {})),
+  testHook: vi.fn(),
   setConfig: vi.fn(),
   setupSftp: vi.fn(),
   checkRepoExists: vi.fn(),

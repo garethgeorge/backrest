@@ -1771,6 +1771,118 @@ func TestConfigValidateAndOrchestratorBootContract(t *testing.T) {
 	}
 }
 
+func TestReadOnlyTaskRunner(t *testing.T) {
+	t.Parallel()
+
+	// InstanceID must not panic when config is nil.
+	nilCfgRunner := &taskRunnerImpl{}
+	if got := nilCfgRunner.InstanceID(); got != "" {
+		t.Fatalf("taskRunnerImpl(nil config).InstanceID() = %q, want empty", got)
+	}
+
+	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
+	if err != nil {
+		t.Fatalf("NewOpLog: %v", err)
+	}
+	ls, err := logstore.NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLogStore: %v", err)
+	}
+	t.Cleanup(func() { _ = ls.Close() })
+
+	var hookHits atomic.Int32
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hookHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hookSrv.Close()
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "ro-instance",
+		Repos: []*v1.Repo{
+			{
+				Id:       "repo1",
+				Guid:     cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:      t.TempDir(),
+				Password: "test",
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS},
+						Action:     &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: hookSrv.URL}},
+					},
+				},
+			},
+		},
+	}
+	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
+	orch, err := NewOrchestratorWithEngines(nil, cfgMgr, opLog, ls)
+	if err != nil {
+		t.Fatalf("NewOrchestratorWithEngines: %v", err)
+	}
+
+	task := &tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{TaskName: "test", TaskType: "test", TaskRepo: cfg.Repos[0]},
+		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}
+	runner := NewReadOnlyTaskRunner(orch, task)
+
+	if got := runner.InstanceID(); got != "ro-instance" {
+		t.Fatalf("InstanceID() = %q, want ro-instance", got)
+	}
+	if err := runner.CreateOperation(&v1.Operation{RepoId: "repo1"}); err != nil {
+		t.Fatalf("CreateOperation: %v", err)
+	}
+	if err := runner.UpdateOperation(&v1.Operation{Id: 1, RepoId: "repo1"}); err != nil {
+		t.Fatalf("UpdateOperation: %v", err)
+	}
+	if err := runner.DeleteOperation(1); err != nil {
+		t.Fatalf("DeleteOperation: %v", err)
+	}
+	if err := runner.ScheduleTask(task, tasks.TaskPriorityDefault); err != nil {
+		t.Fatalf("ScheduleTask: %v", err)
+	}
+	if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_SUCCESS}, tasks.HookVars{}); err != nil {
+		t.Fatalf("ExecuteHooks: %v", err)
+	}
+	if got := hookHits.Load(); got != 0 {
+		t.Fatalf("ExecuteHooks triggered %d HTTP requests, want 0", got)
+	}
+	if ro, err := runner.GetRepoOrchestrator("repo1"); err == nil || ro != nil {
+		t.Fatalf("GetRepoOrchestrator = (%v, %v), want (nil, non-nil error)", ro, err)
+	}
+	logID, w, err := runner.LogrefWriter()
+	if err != nil || logID != "" || w == nil {
+		t.Fatalf("LogrefWriter = (%q, %v, %v), want (\"\", non-nil writer, nil)", logID, w, err)
+	}
+	if _, err := w.Write([]byte("discarded")); err != nil {
+		t.Fatalf("LogrefWriter.Write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("LogrefWriter.Close: %v", err)
+	}
+
+	var opCount int
+	if err := opLog.Query(oplog.Query{}, func(*v1.Operation) error {
+		opCount++
+		return nil
+	}); err != nil {
+		t.Fatalf("opLog.Query: %v", err)
+	}
+	if opCount != 0 {
+		t.Fatalf("opLog entries = %d, want 0", opCount)
+	}
+	var logCount int
+	if err := ls.SelectAll(func(string, int64) {
+		logCount++
+	}); err != nil {
+		t.Fatalf("logStore.SelectAll: %v", err)
+	}
+	if logCount != 0 {
+		t.Fatalf("logStore entries = %d, want 0", logCount)
+	}
+}
+
 func copyDirForTest(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {

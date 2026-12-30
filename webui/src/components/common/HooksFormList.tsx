@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  HookSchema,
   Hook_ConditionSchema,
   Hook_Docker_ActionSchema,
   Hook_OnErrorSchema,
@@ -29,6 +30,7 @@ import {
   FiHash,
   FiRadio,
   FiBox,
+  FiPlay,
 } from "react-icons/fi";
 import {
   MenuTrigger,
@@ -43,6 +45,10 @@ import { Checkbox } from "../ui/checkbox";
 import { Link } from "../ui/link";
 import { EnumSelector, EnumOption } from "./EnumSelector";
 import { SecretRefHint } from "./SecretRefHint";
+import { backrestService } from "../../api/client";
+import { canMutateConfig, useCapabilities } from "../../app/provider";
+import { alerts, formatErrorAlert } from "./Alerts";
+import { fromJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 
 export interface DockerHookFields {
@@ -388,6 +394,16 @@ export const HooksFormList = ({
   );
 };
 
+const isTestableHook = (hook: HookFields): boolean =>
+  Boolean(
+    hook.actionDiscord ||
+      hook.actionGotify ||
+      hook.actionSlack ||
+      hook.actionShoutrrr ||
+      hook.actionHealthchecks ||
+      hook.actionTelegram,
+  );
+
 const HookItem = ({
   index,
   hook,
@@ -400,6 +416,24 @@ const HookItem = ({
   onChange: (h: HookFields) => void;
 }) => {
   const typeName = findHookTypeName(hook);
+  const [testing, setTesting] = useState(false);
+  // The server refuses TestHook when the config is read-only (external config mode)
+  // and only allows testing notification hooks.
+  const canTest = canMutateConfig(useCapabilities()) && isTestableHook(hook);
+
+  const handleTest = async () => {
+    if (testing) return;
+    setTesting(true);
+    try {
+      const hookProto = fromJson(HookSchema, hook as any, { ignoreUnknownFields: true });
+      await backrestService.testHook(hookProto);
+      alerts.success(m.hooks_form_list_test_success());
+    } catch (e: any) {
+      alerts.error(formatErrorAlert(e, m.hooks_form_list_test_error()));
+    } finally {
+      setTesting(false);
+    }
+  };
 
   // @ts-ignore
   const handleConditionChange = (value: string | string[]) => {
@@ -416,16 +450,33 @@ const HookItem = ({
           <Text fontWeight="bold">
             {m.hooks_form_list_hook()} {index + 1}: {typeName}
           </Text>
-          <IconButton
-            size="xs"
-            variant="ghost"
-            colorPalette="red"
-            onClick={onRemove}
-            aria-label={m.hooks_form_list_remove_hook()}
-            data-testid="hook-remove"
-          >
-            <FiTrash2 />
-          </IconButton>
+          <Flex align="center" gap={1}>
+            {canTest && (
+              <Tooltip content={m.hooks_form_list_test_hook()}>
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  colorPalette="blue"
+                  onClick={handleTest}
+                  aria-label={m.hooks_form_list_test_hook()}
+                  loading={testing}
+                  data-testid="hook-test"
+                >
+                  <FiPlay />
+                </IconButton>
+              </Tooltip>
+            )}
+            <IconButton
+              size="xs"
+              variant="ghost"
+              colorPalette="red"
+              onClick={onRemove}
+              aria-label={m.hooks_form_list_remove_hook()}
+              data-testid="hook-remove"
+            >
+              <FiTrash2 />
+            </IconButton>
+          </Flex>
         </Flex>
       </Card.Header>
       <Card.Body gap={3}>
