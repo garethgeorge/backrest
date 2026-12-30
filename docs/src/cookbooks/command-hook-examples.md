@@ -149,33 +149,62 @@ fi
 ### Filesystem Operations
 
 #### BTRFS Snapshot Management
-Use a **Scoped Command** hook (`actionScopedCommand`) to pair snapshot creation and cleanup as a single bracketed lifecycle hook. Backrest shares an ephemeral temp directory via `$BACKREST_HOOK_TMPDIR` (and <code v-pre>{{ .HookTmpDir }}</code>) between `enter_command` and `exit_command`, and guarantees `exit_command` only runs if `enter_command` succeeded.
+Use a **Command** hook (`actionCommand`) in **Paired enter / exit scripts** mode to guarantee snapshot cleanup runs only when snapshot creation succeeded.
 
-**Hook Type:** `actionScopedCommand`  
+**Hook Type:** `actionCommand`  
 **Trigger Scope:** `SCOPE_TASK_BACKUP` (bracketed — omit `edges`)  
 **Error Behavior:** `ON_ERROR_FATAL`
 
-**Enter Command (`enter_command`)**
+**Enter Command (`command`)**
 
 ```bash
 #!/bin/bash
 set -euo pipefail
-snap=/your-btrfs-filesystem/.backrest-snapshot
-btrfs subvolume snapshot -r /your-btrfs-filesystem "$snap"
-printf '%s\n' "$snap" > "$BACKREST_HOOK_TMPDIR/snapshot-path"
+btrfs subvolume snapshot -r /your-btrfs-filesystem /your-btrfs-filesystem/.backrest-snapshot
 ```
 
 **Exit Command (`exit_command`)**
 
 ```bash
 #!/bin/bash
-snap=$(cat "$BACKREST_HOOK_TMPDIR/snapshot-path")
-btrfs subvolume delete "$snap"
+btrfs subvolume delete /your-btrfs-filesystem/.backrest-snapshot
 ```
 
-::: tip Mount Boundaries
-If your hook mounts a filesystem inside `$BACKREST_HOOK_TMPDIR`, unmount it in `exit_command`. Backrest's automatic temp-directory cleanup refuses to cross filesystem boundaries or follow symlinks.
-:::
+#### Custom `rclone serve` Proxy (Background Command, Unix)
+Use a **Background Command** hook (`actionBackgroundCommand`) on `SCOPE_FLOW` to keep a helper daemon alive across the entire flow (backup, indexing, and forget). Write any byte to FD `$BACKREST_READY_FD` once the server is listening; Backrest sends `SIGTERM` (escalating to `SIGKILL` after `stop_timeout_seconds`) to its process group when the flow exits.
+
+**Hook Type:** `actionBackgroundCommand`  
+**Trigger Scope:** `SCOPE_FLOW` (bracketed — omit `edges`)  
+**Error Behavior:** `ON_ERROR_FATAL`
+
+```bash
+#!/bin/sh
+set -eu
+rclone serve restic remote:backups --addr 127.0.0.1:8000 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' TERM INT
+until curl -sf http://127.0.0.1:8000/ >/dev/null 2>&1; do
+  kill -0 "$SERVER_PID" 2>/dev/null || exit 1
+  sleep 0.2
+done
+echo >&"$BACKREST_READY_FD"
+wait "$SERVER_PID"
+```
+
+#### Mount & Unmount a Disk (Background Command, Unix)
+
+**Hook Type:** `actionBackgroundCommand`  
+**Trigger Scope:** `SCOPE_FLOW` (bracketed — omit `edges`)  
+**Error Behavior:** `ON_ERROR_FATAL`
+
+```bash
+#!/bin/sh
+set -eu
+mount /mnt/backup-disk
+trap 'umount /mnt/backup-disk; exit 0' TERM INT
+echo >&"$BACKREST_READY_FD"
+while :; do sleep 60 & wait $! || true; done
+```
 
 ## Windows Examples
 

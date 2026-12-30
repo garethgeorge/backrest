@@ -1882,7 +1882,7 @@ type Hook struct {
 	//	*Hook_ActionTelegram
 	//	*Hook_ActionDocker
 	//	*Hook_ActionDockerLifecycle
-	//	*Hook_ActionScopedCommand
+	//	*Hook_ActionBackgroundCommand
 	Action        isHook_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2037,10 +2037,10 @@ func (x *Hook) GetActionDockerLifecycle() *Hook_DockerLifecycle {
 	return nil
 }
 
-func (x *Hook) GetActionScopedCommand() *Hook_ScopedCommand {
+func (x *Hook) GetActionBackgroundCommand() *Hook_BackgroundCommand {
 	if x != nil {
-		if x, ok := x.Action.(*Hook_ActionScopedCommand); ok {
-			return x.ActionScopedCommand
+		if x, ok := x.Action.(*Hook_ActionBackgroundCommand); ok {
+			return x.ActionBackgroundCommand
 		}
 	}
 	return nil
@@ -2090,8 +2090,8 @@ type Hook_ActionDockerLifecycle struct {
 	ActionDockerLifecycle *Hook_DockerLifecycle `protobuf:"bytes,109,opt,name=action_docker_lifecycle,json=actionDockerLifecycle,proto3,oneof"`
 }
 
-type Hook_ActionScopedCommand struct {
-	ActionScopedCommand *Hook_ScopedCommand `protobuf:"bytes,110,opt,name=action_scoped_command,json=actionScopedCommand,proto3,oneof"`
+type Hook_ActionBackgroundCommand struct {
+	ActionBackgroundCommand *Hook_BackgroundCommand `protobuf:"bytes,110,opt,name=action_background_command,json=actionBackgroundCommand,proto3,oneof"`
 }
 
 func (*Hook_ActionCommand) isHook_Action() {}
@@ -2114,7 +2114,7 @@ func (*Hook_ActionDocker) isHook_Action() {}
 
 func (*Hook_ActionDockerLifecycle) isHook_Action() {}
 
-func (*Hook_ActionScopedCommand) isHook_Action() {}
+func (*Hook_ActionBackgroundCommand) isHook_Action() {}
 
 type Auth struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2607,6 +2607,7 @@ func (x *Hook_ScopeTrigger) GetEdges() []Hook_Edge {
 type Hook_Command struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Command       string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
+	ExitCommand   string                 `protobuf:"bytes,2,opt,name=exit_command,json=exitCommand,proto3" json:"exit_command,omitempty"` // Only valid with bracketed triggers (empty edges); runs on EDGE_EXIT if enter succeeded.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2644,6 +2645,13 @@ func (*Hook_Command) Descriptor() ([]byte, []int) {
 func (x *Hook_Command) GetCommand() string {
 	if x != nil {
 		return x.Command
+	}
+	return ""
+}
+
+func (x *Hook_Command) GetExitCommand() string {
+	if x != nil {
+		return x.ExitCommand
 	}
 	return ""
 }
@@ -3188,28 +3196,29 @@ func (x *Hook_DockerLifecycle) GetOnlyRestoreAffected() bool {
 	return false
 }
 
-type Hook_ScopedCommand struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EnterCommand  string                 `protobuf:"bytes,1,opt,name=enter_command,json=enterCommand,proto3" json:"enter_command,omitempty"` // Script executed on EDGE_ENTER.
-	ExitCommand   string                 `protobuf:"bytes,2,opt,name=exit_command,json=exitCommand,proto3" json:"exit_command,omitempty"`    // Script executed in LIFO order on EDGE_EXIT when enter succeeded.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+type Hook_BackgroundCommand struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Command             string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`                                                       // Long-lived script; signals readiness via BACKREST_READY_FD (Unix only).
+	ReadyTimeoutSeconds int32                  `protobuf:"varint,2,opt,name=ready_timeout_seconds,json=readyTimeoutSeconds,proto3" json:"ready_timeout_seconds,omitempty"` // Max seconds to wait for readiness (default 30s).
+	StopTimeoutSeconds  int32                  `protobuf:"varint,3,opt,name=stop_timeout_seconds,json=stopTimeoutSeconds,proto3" json:"stop_timeout_seconds,omitempty"`    // Graceful SIGTERM wait before SIGKILL (default 10s).
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
-func (x *Hook_ScopedCommand) Reset() {
-	*x = Hook_ScopedCommand{}
+func (x *Hook_BackgroundCommand) Reset() {
+	*x = Hook_BackgroundCommand{}
 	mi := &file_v1_config_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Hook_ScopedCommand) String() string {
+func (x *Hook_BackgroundCommand) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Hook_ScopedCommand) ProtoMessage() {}
+func (*Hook_BackgroundCommand) ProtoMessage() {}
 
-func (x *Hook_ScopedCommand) ProtoReflect() protoreflect.Message {
+func (x *Hook_BackgroundCommand) ProtoReflect() protoreflect.Message {
 	mi := &file_v1_config_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -3221,23 +3230,30 @@ func (x *Hook_ScopedCommand) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Hook_ScopedCommand.ProtoReflect.Descriptor instead.
-func (*Hook_ScopedCommand) Descriptor() ([]byte, []int) {
+// Deprecated: Use Hook_BackgroundCommand.ProtoReflect.Descriptor instead.
+func (*Hook_BackgroundCommand) Descriptor() ([]byte, []int) {
 	return file_v1_config_proto_rawDescGZIP(), []int{13, 11}
 }
 
-func (x *Hook_ScopedCommand) GetEnterCommand() string {
+func (x *Hook_BackgroundCommand) GetCommand() string {
 	if x != nil {
-		return x.EnterCommand
+		return x.Command
 	}
 	return ""
 }
 
-func (x *Hook_ScopedCommand) GetExitCommand() string {
+func (x *Hook_BackgroundCommand) GetReadyTimeoutSeconds() int32 {
 	if x != nil {
-		return x.ExitCommand
+		return x.ReadyTimeoutSeconds
 	}
-	return ""
+	return 0
+}
+
+func (x *Hook_BackgroundCommand) GetStopTimeoutSeconds() int32 {
+	if x != nil {
+		return x.StopTimeoutSeconds
+	}
+	return 0
 }
 
 var File_v1_config_proto protoreflect.FileDescriptor
@@ -3388,7 +3404,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\x8c\x1b\n" +
+	"\bschedule\"\xf8\x1b\n" +
 	"\x04Hook\x126\n" +
 	"\n" +
 	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionB\x02\x18\x01R\n" +
@@ -3404,13 +3420,14 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x13action_healthchecks\x18j \x01(\v2\x15.v1.Hook.HealthchecksH\x00R\x12actionHealthchecks\x12<\n" +
 	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x126\n" +
 	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerH\x00R\factionDocker\x12R\n" +
-	"\x17action_docker_lifecycle\x18m \x01(\v2\x18.v1.Hook.DockerLifecycleH\x00R\x15actionDockerLifecycle\x12L\n" +
-	"\x15action_scoped_command\x18n \x01(\v2\x16.v1.Hook.ScopedCommandH\x00R\x13actionScopedCommand\x1aY\n" +
+	"\x17action_docker_lifecycle\x18m \x01(\v2\x18.v1.Hook.DockerLifecycleH\x00R\x15actionDockerLifecycle\x12X\n" +
+	"\x19action_background_command\x18n \x01(\v2\x1a.v1.Hook.BackgroundCommandH\x00R\x17actionBackgroundCommand\x1aY\n" +
 	"\fScopeTrigger\x12$\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x0e.v1.Hook.ScopeR\x05scope\x12#\n" +
-	"\x05edges\x18\x02 \x03(\x0e2\r.v1.Hook.EdgeR\x05edges\x1a#\n" +
+	"\x05edges\x18\x02 \x03(\x0e2\r.v1.Hook.EdgeR\x05edges\x1aF\n" +
 	"\aCommand\x12\x18\n" +
-	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa9\x01\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x12!\n" +
+	"\fexit_command\x18\x02 \x01(\tR\vexitCommand\x1a\xa9\x01\n" +
 	"\aWebhook\x12'\n" +
 	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12/\n" +
@@ -3469,10 +3486,11 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x10MODE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15MODE_STOP_AND_RESTART\x10\x01\x12\x1a\n" +
 	"\x16MODE_PAUSE_AND_UNPAUSE\x10\x02\x12\x17\n" +
-	"\x13MODE_START_AND_STOP\x10\x03\x1aW\n" +
-	"\rScopedCommand\x12#\n" +
-	"\renter_command\x18\x01 \x01(\tR\fenterCommand\x12!\n" +
-	"\fexit_command\x18\x02 \x01(\tR\vexitCommand\"\xf5\x03\n" +
+	"\x13MODE_START_AND_STOP\x10\x03\x1a\x93\x01\n" +
+	"\x11BackgroundCommand\x12\x18\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x122\n" +
+	"\x15ready_timeout_seconds\x18\x02 \x01(\x05R\x13readyTimeoutSeconds\x120\n" +
+	"\x14stop_timeout_seconds\x18\x03 \x01(\x05R\x12stopTimeoutSeconds\"\xf5\x03\n" +
 	"\tCondition\x12\x15\n" +
 	"\x11CONDITION_UNKNOWN\x10\x00\x12\x17\n" +
 	"\x13CONDITION_ANY_ERROR\x10\x01\x12\x1c\n" +
@@ -3588,7 +3606,7 @@ var file_v1_config_proto_goTypes = []any{
 	(*Hook_Telegram)(nil),                      // 41: v1.Hook.Telegram
 	(*Hook_Docker)(nil),                        // 42: v1.Hook.Docker
 	(*Hook_DockerLifecycle)(nil),               // 43: v1.Hook.DockerLifecycle
-	(*Hook_ScopedCommand)(nil),                 // 44: v1.Hook.ScopedCommand
+	(*Hook_BackgroundCommand)(nil),             // 44: v1.Hook.BackgroundCommand
 	(*PrivateKey)(nil),                         // 45: v1.PrivateKey
 }
 var file_v1_config_proto_depIdxs = []int32{
@@ -3634,7 +3652,7 @@ var file_v1_config_proto_depIdxs = []int32{
 	41, // 39: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
 	42, // 40: v1.Hook.action_docker:type_name -> v1.Hook.Docker
 	43, // 41: v1.Hook.action_docker_lifecycle:type_name -> v1.Hook.DockerLifecycle
-	44, // 42: v1.Hook.action_scoped_command:type_name -> v1.Hook.ScopedCommand
+	44, // 42: v1.Hook.action_background_command:type_name -> v1.Hook.BackgroundCommand
 	27, // 43: v1.Auth.users:type_name -> v1.User
 	31, // 44: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
 	31, // 45: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
@@ -3684,7 +3702,7 @@ func file_v1_config_proto_init() {
 		(*Hook_ActionTelegram)(nil),
 		(*Hook_ActionDocker)(nil),
 		(*Hook_ActionDockerLifecycle)(nil),
-		(*Hook_ActionScopedCommand)(nil),
+		(*Hook_ActionBackgroundCommand)(nil),
 	}
 	file_v1_config_proto_msgTypes[15].OneofWrappers = []any{
 		(*User_PasswordBcrypt)(nil),

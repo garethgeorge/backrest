@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"runtime"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -14,6 +15,15 @@ import (
 func TestDefaultRegistryDescriptorsMatchSpec(t *testing.T) {
 	got := DefaultRegistry().Descriptors()
 	want := spec.BuiltinDescriptors()
+	if runtime.GOOS == "windows" {
+		filtered := want[:0]
+		for _, d := range want {
+			if d.ActionName != "actionBackgroundCommand" {
+				filtered = append(filtered, d)
+			}
+		}
+		want = filtered
+	}
 	if len(got) != len(want) {
 		t.Fatalf("Descriptors() len = %d, want %d", len(got), len(want))
 	}
@@ -29,7 +39,7 @@ type testStatefulHandler struct {
 }
 
 func (h *testStatefulHandler) Name() string                       { return h.name }
-func (h *testStatefulHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionScopedCommand{}) }
+func (h *testStatefulHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}) }
 func (h *testStatefulHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
 func (h *testStatefulHandler) Enter(context.Context, EdgeEvent, *v1.Hook) (int, error) {
 	return 42, nil
@@ -48,7 +58,7 @@ func TestRegistryCloneAndStatefulOverride(t *testing.T) {
 		t.Fatal("Clone returned same pointer")
 	}
 
-	hook := &v1.Hook{Action: &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "true"}}}
+	hook := &v1.Hook{Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}
 	override := &testStatefulHandler{name: "override"}
 	RegisterStateful(cloned, override)
 
@@ -64,8 +74,28 @@ func TestRegistryCloneAndStatefulOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("orig.GetScopedHandler: %v", err)
 	}
-	if hOrig.Name() != "scoped_command" {
-		t.Fatalf("orig handler mutated to %q, want scoped_command", hOrig.Name())
+	if hOrig.Name() != "background_command" {
+		t.Fatalf("orig handler mutated to %q, want background_command", hOrig.Name())
+	}
+}
+
+func TestRegistryDualCommandRegistrationAndOverride(t *testing.T) {
+	hook := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}}}
+	if _, err := DefaultRegistry().GetHandler(hook); err != nil {
+		t.Fatalf("expected stateless handler for actionCommand: %v", err)
+	}
+	if _, err := DefaultRegistry().GetScopedHandler(hook); err != nil {
+		t.Fatalf("expected scoped handler for actionCommand: %v", err)
+	}
+
+	r := DefaultRegistry().Clone()
+	cmdType := reflect.TypeOf(&v1.Hook_ActionCommand{})
+	RegisterStateful(r, &testStatefulHandlerWithType{name: "override-scoped", actionType: cmdType})
+	if _, err := r.GetHandler(hook); err == nil {
+		t.Fatal("RegisterScoped should remove existing stateless handler for same action type")
+	}
+	if _, err := r.GetScopedHandler(hook); err != nil {
+		t.Fatalf("expected scoped handler after override: %v", err)
 	}
 }
 

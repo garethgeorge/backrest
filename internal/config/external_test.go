@@ -108,7 +108,8 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 					"uri": "/mnt/backup",
 					"password": "pw",
 					"hooks": [
-						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionScopedCommand": {"enterCommand": "mount /mnt", "exitCommand": "umount /mnt"}}
+						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionCommand": {"command": "mount /mnt", "exitCommand": "umount /mnt"}},
+						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionBackgroundCommand": {"command": "rclone serve restic", "readyTimeoutSeconds": 15, "stopTimeoutSeconds": 5}}
 					]
 				}
 			],

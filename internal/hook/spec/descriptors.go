@@ -34,7 +34,7 @@ func notificationDescriptor(actionName string) *v1.HookTypeDescriptor {
 var builtinDescriptors = []*v1.HookTypeDescriptor{
 	{
 		ActionName:       "actionCommand",
-		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
+		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
 		AllowedScopes:    AllScopes,
 		DefaultRepoScope: v1.Hook_SCOPE_TASK_BACKUP,
 		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
@@ -42,11 +42,11 @@ var builtinDescriptors = []*v1.HookTypeDescriptor{
 		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_ENTER},
 	},
 	{
-		ActionName:       "actionScopedCommand",
+		ActionName:       "actionBackgroundCommand",
 		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
 		AllowedScopes:    ConcreteScopes,
 		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+		DefaultPlanScope: v1.Hook_SCOPE_FLOW,
 	},
 	notificationDescriptor("actionShoutrrr"),
 	notificationDescriptor("actionDiscord"),
@@ -105,8 +105,8 @@ func ActionName(h *v1.Hook) string {
 	switch h.Action.(type) {
 	case *v1.Hook_ActionCommand:
 		return "actionCommand"
-	case *v1.Hook_ActionScopedCommand:
-		return "actionScopedCommand"
+	case *v1.Hook_ActionBackgroundCommand:
+		return "actionBackgroundCommand"
 	case *v1.Hook_ActionWebhook:
 		return "actionWebhook"
 	case *v1.Hook_ActionDiscord:
@@ -136,7 +136,8 @@ func DescriptorForHook(h *v1.Hook) *v1.HookTypeDescriptor {
 }
 
 // EffectiveEdges returns the active edges for trigger on h, expanding default bracketed
-// edges for FLEXIBLE hooks (e.g. Healthchecks) when trigger.Edges is omitted.
+// edges for Healthchecks when trigger.Edges is omitted (not for actionCommand, where
+// omitted edges denote paired enter/exit bracket mode).
 func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
 	if trigger == nil {
 		return nil
@@ -144,10 +145,10 @@ func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
 	if len(trigger.Edges) > 0 {
 		return trigger.Edges
 	}
-	if d := descriptorByAction[ActionName(h)]; d != nil &&
-		d.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE &&
-		len(d.DefaultEdges) > 0 {
-		return slices.Clone(d.DefaultEdges)
+	if h.GetActionHealthchecks() != nil {
+		if d := descriptorByAction["actionHealthchecks"]; d != nil && len(d.DefaultEdges) > 0 {
+			return slices.Clone(d.DefaultEdges)
+		}
 	}
 	return nil
 }
@@ -191,10 +192,16 @@ func ValidateHook(h *v1.Hook) error {
 		if d.StopTimeoutSeconds < 0 {
 			return errors.New("action_docker_lifecycle.stop_timeout_seconds must be >= 0")
 		}
-	case *v1.Hook_ActionScopedCommand:
-		sc := a.ActionScopedCommand
-		if sc == nil || (strings.TrimSpace(sc.EnterCommand) == "" && strings.TrimSpace(sc.ExitCommand) == "") {
-			return errors.New("action_scoped_command requires enter_command or exit_command")
+	case *v1.Hook_ActionBackgroundCommand:
+		bg := a.ActionBackgroundCommand
+		if bg == nil || strings.TrimSpace(bg.Command) == "" {
+			return errors.New("action_background_command.command is required")
+		}
+		if bg.ReadyTimeoutSeconds < 0 {
+			return errors.New("action_background_command.ready_timeout_seconds must be >= 0")
+		}
+		if bg.StopTimeoutSeconds < 0 {
+			return errors.New("action_background_command.stop_timeout_seconds must be >= 0")
 		}
 	}
 
@@ -294,6 +301,14 @@ func ValidateHook(h *v1.Hook) error {
 	}
 	if desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE && hasBracketTrigger && hasExplicitTrigger {
 		return fmt.Errorf("%s cannot mix bracketed (empty edges) and explicit-edge triggers on the same hook", desc.ActionName)
+	}
+	if cmd := h.GetActionCommand(); cmd != nil {
+		if strings.TrimSpace(cmd.ExitCommand) != "" && (len(h.Conditions) > 0 || !hasBracketTrigger) {
+			return errors.New("action_command.exit_command is only valid with bracketed triggers (empty edges)")
+		}
+		if hasBracketTrigger && strings.TrimSpace(cmd.Command) == "" && strings.TrimSpace(cmd.ExitCommand) == "" {
+			return errors.New("action_command in bracket mode requires command or exit_command")
+		}
 	}
 
 	return nil

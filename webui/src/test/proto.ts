@@ -13,6 +13,7 @@ import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../lib/hookSpec";
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
+  HookTypeDescriptor,
 } from "../../gen/ts/v1/uiservice_pb";
 
 /** A configured instance: shouldShowSettings(makeConfig()) === false. */
@@ -57,12 +58,14 @@ export const makeCapabilities = ({
   resticVersion = "",
   rusticVersion = "",
   configReadOnly = false,
+  hookTypes = BUILTIN_HOOK_TYPE_DESCRIPTORS,
 }: {
   resticAvailable?: boolean;
   rusticAvailable?: boolean;
   resticVersion?: string;
   rusticVersion?: string;
   configReadOnly?: boolean;
+  hookTypes?: HookTypeDescriptor[];
 } = {}): CapabilitiesResponse =>
   create(CapabilitiesResponseSchema, {
     engines: [
@@ -78,7 +81,7 @@ export const makeCapabilities = ({
       },
     ],
     configReadOnly,
-    hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS,
+    hookTypes,
   });
 
 /**

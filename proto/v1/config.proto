@@ -324,11 +324,12 @@ message Hook {
     Telegram action_telegram = 107 [json_name="actionTelegram"];
     Docker action_docker = 108 [json_name="actionDocker"];
     DockerLifecycle action_docker_lifecycle = 109 [json_name="actionDockerLifecycle"];
-    ScopedCommand action_scoped_command = 110 [json_name="actionScopedCommand"];
+    BackgroundCommand action_background_command = 110 [json_name="actionBackgroundCommand"];
   }
 
   message Command {
     string command = 1 [json_name="command"];
+    string exit_command = 2 [json_name="exitCommand"]; // Only valid with bracketed triggers (empty edges); runs on EDGE_EXIT if enter succeeded.
   }
 
   message Webhook {
@@ -403,9 +404,10 @@ message Hook {
     bool only_restore_affected = 4 [json_name="onlyRestoreAffected"]; // When true, exit only restores containers actually affected on enter.
   }
 
-  message ScopedCommand {
-    string enter_command = 1 [json_name="enterCommand"]; // Script executed on EDGE_ENTER.
-    string exit_command = 2 [json_name="exitCommand"]; // Script executed in LIFO order on EDGE_EXIT when enter succeeded.
+  message BackgroundCommand {
+    string command = 1 [json_name="command"]; // Long-lived script; signals readiness via BACKREST_READY_FD (Unix only).
+    int32 ready_timeout_seconds = 2 [json_name="readyTimeoutSeconds"]; // Max seconds to wait for readiness (default 30s).
+    int32 stop_timeout_seconds = 3 [json_name="stopTimeoutSeconds"]; // Graceful SIGTERM wait before SIGKILL (default 10s).
   }
 }
 

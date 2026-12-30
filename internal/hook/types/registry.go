@@ -63,6 +63,9 @@ type EdgeEvent struct {
 	Vars              tasks.HookVars
 	Logger            *zap.Logger
 	LegacyDockerState *LegacyDockerFlowState
+	// LiveCtx is set only for LiveLogScopedHandler hooks and stays open across
+	// the scope until cancelled or Exit completes.
+	LiveCtx context.Context
 }
 
 // Handler executes a stateless point-in-time hook on matching edges.
@@ -84,6 +87,14 @@ type ScopedHandler interface {
 	Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (ExitFunc, error)
 }
 
+// LiveLogScopedHandler is implemented by ScopedHandlers whose work continues
+// running asynchronously between Enter and Exit so ScopeStack keeps a single
+// OperationRunHook and its live log writer open until Exit finishes.
+type LiveLogScopedHandler interface {
+	ScopedHandler
+	KeepOpOpenUntilExit() bool
+}
+
 // StatefulHandler pairs Enter and Exit around a scope using concrete private state S.
 type StatefulHandler[S any] interface {
 	Name() string
@@ -93,6 +104,13 @@ type StatefulHandler[S any] interface {
 	Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, state S) error
 }
 
+// DualHandler supports both explicit-edge stateless execution and bracketed
+// enter/exit lifecycle execution for the same hook action type.
+type DualHandler[S any] interface {
+	Handler
+	StatefulHandler[S]
+}
+
 type statefulAdapter[S any] struct {
 	h StatefulHandler[S]
 }
@@ -100,6 +118,13 @@ type statefulAdapter[S any] struct {
 func (a *statefulAdapter[S]) Name() string                       { return a.h.Name() }
 func (a *statefulAdapter[S]) ActionType() reflect.Type           { return a.h.ActionType() }
 func (a *statefulAdapter[S]) Descriptor() *v1.HookTypeDescriptor { return a.h.Descriptor() }
+
+func (a *statefulAdapter[S]) KeepOpOpenUntilExit() bool {
+	if live, ok := a.h.(interface{ KeepOpOpenUntilExit() bool }); ok {
+		return live.KeepOpOpenUntilExit()
+	}
+	return false
+}
 
 func (a *statefulAdapter[S]) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (ExitFunc, error) {
 	state, err := a.h.Enter(ctx, ev, hook)
@@ -114,6 +139,14 @@ func (a *statefulAdapter[S]) Enter(ctx context.Context, ev EdgeEvent, hook *v1.H
 // RegisterStateful registers h by erasing its state type S into a ScopedHandler.
 func RegisterStateful[S any](r *HandlerRegistry, h StatefulHandler[S]) {
 	r.RegisterScoped(&statefulAdapter[S]{h: h})
+}
+
+// RegisterDual registers h for both explicit-edge execution and paired
+// bracketed enter/exit execution.
+func RegisterDual[S any](r *HandlerRegistry, h DualHandler[S]) {
+	at := h.ActionType()
+	r.actionHandlers[at] = h
+	r.scopedHandlers[at] = &statefulAdapter[S]{h: h}
 }
 
 var defaultRegistry = &HandlerRegistry{

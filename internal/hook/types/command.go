@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/google/shlex"
-	"go.uber.org/zap"
 )
 
 type commandExecFunc func(ctx context.Context, args []string, extraEnv []string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -48,58 +46,84 @@ func (commandHandler) Descriptor() *v1.HookTypeDescriptor {
 }
 
 func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error {
-	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars, nil)
+	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
 }
 
-func (h commandHandler) executeScript(ctx context.Context, rawTemplate string, vars tasks.HookVars, extraEnv []string) error {
-	goos := h.targetOS()
+func (h commandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (struct{}, error) {
+	script := hook.GetActionCommand().GetCommand()
+	if strings.TrimSpace(script) == "" {
+		return struct{}{}, nil
+	}
+	return struct{}{}, h.executeScript(ctx, script, ev.Vars)
+}
 
+func (h commandHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, _ struct{}) error {
+	script := hook.GetActionCommand().GetExitCommand()
+	if strings.TrimSpace(script) == "" {
+		return nil
+	}
+	return h.executeScript(ctx, script, ev.Vars)
+}
+
+func prepareCommandExec(rawTemplate string, vars tasks.HookVars, goos string) (execArgs []string, command string, stdin io.Reader, cleanup func(), err error) {
 	initialIsPS := initialShellIsPowerShell(rawTemplate, goos)
 	command, shell, err := renderAndParseCommand(rawTemplate, vars, goos, initialIsPS)
 	if err != nil {
-		return err
+		return nil, "", nil, nil, err
 	}
 
 	if _, actualIsPS := isPowerShellShell(shell); actualIsPS != initialIsPS {
 		command, shell, err = renderAndParseCommand(rawTemplate, vars, goos, actualIsPS)
 		if err != nil {
-			return err
+			return nil, "", nil, nil, err
 		}
 	}
 
-	writer := logging.WriterFromContext(ctx)
-	if writer == nil {
-		writer = io.Discard
-	}
-
-	execArgs := shell
-	var stdin io.Reader = strings.NewReader(command)
-
+	execArgs = shell
+	stdin = strings.NewReader(command)
 	if psIdx, ok := isPowerShellShell(shell); ok {
 		if psArgs, useTempFile := preparePowerShellArgs(shell, psIdx); useTempFile {
 			tmpPath, err := writePowerShellTempFile(command)
 			if err != nil {
-				return err
+				return nil, "", nil, nil, err
 			}
-			defer os.Remove(tmpPath)
-
+			cleanup = func() { _ = os.Remove(tmpPath) }
 			execArgs = append(psArgs, "-File", tmpPath)
 			stdin = nil
 		}
 	}
+	return execArgs, command, stdin, cleanup, nil
+}
 
+func openCommandLogWriters(ctx context.Context, execArgs []string, command string) (*ioutil.LinePrefixer, io.Writer) {
+	writer := logging.WriterFromContext(ctx)
+	if writer == nil {
+		writer = io.Discard
+	}
 	scriptWriter := &ioutil.LinePrefixer{W: writer, Prefix: []byte("[script] ")}
 	fmt.Fprintf(scriptWriter, "%v\n%v\n", execArgs, command)
 	scriptWriter.Close()
 	outputWriter := &ioutil.LinePrefixer{W: writer, Prefix: []byte("[output] ")}
+	return outputWriter, &ioutil.SynchronizedWriter{W: outputWriter}
+}
+
+func (h commandHandler) executeScript(ctx context.Context, rawTemplate string, vars tasks.HookVars) error {
+	execArgs, command, stdin, cleanup, err := prepareCommandExec(rawTemplate, vars, h.targetOS())
+	if err != nil {
+		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	outputWriter, stdout := openCommandLogWriters(ctx, execArgs, command)
 	defer outputWriter.Close()
 
-	stdout := &ioutil.SynchronizedWriter{W: outputWriter}
 	runCmd := h.runCmd
 	if runCmd == nil {
 		runCmd = runOSCommand
 	}
-	return runCmd(ctx, execArgs, extraEnv, stdin, stdout, stdout)
+	return runCmd(ctx, execArgs, nil, stdin, stdout, stdout)
 }
 
 func runOSCommand(ctx context.Context, args []string, extraEnv []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -340,161 +364,6 @@ func wrapVarsForShell(vars interface{}, isPS bool) interface{} {
 	}
 }
 
-type scopedCommandState struct {
-	TempDir string
-}
-
-// scopedCommandHandler runs paired enter_command and exit_command scripts sharing
-// an ephemeral BACKREST_HOOK_TMPDIR directory deleted on Enter error or on Exit.
-type scopedCommandHandler struct {
-	commandHandler
-}
-
-func (scopedCommandHandler) Name() string             { return "scoped_command" }
-func (scopedCommandHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionScopedCommand{}) }
-func (scopedCommandHandler) Descriptor() *v1.HookTypeDescriptor {
-	return spec.DescriptorForAction("actionScopedCommand")
-}
-
-func (h scopedCommandHandler) runWithTmpDir(ctx context.Context, script string, vars tasks.HookVars, tmpDir string) error {
-	var extraEnv []string
-	if tmpDir != "" {
-		vars.HookTmpDir = tmpDir
-		extraEnv = []string{"BACKREST_HOOK_TMPDIR=" + tmpDir}
-	}
-	return h.executeScript(ctx, script, vars, extraEnv)
-}
-
-// removeTempDirSameFS removes root without crossing filesystem/mount boundaries
-// or following symlinks, preventing data loss if a hook leaves a mountpoint
-// active inside BACKREST_HOOK_TMPDIR.
-func removeTempDirSameFS(root string, logger *zap.Logger) {
-	if root == "" {
-		return
-	}
-	skipped, err := removeTempDirSameFSWithDev(root, fileDeviceID)
-	l := hookLogger(logger)
-	for _, p := range skipped {
-		l.Warn("skipping BACKREST_HOOK_TMPDIR entry on a different filesystem during cleanup", zap.String("path", p))
-	}
-	if err != nil {
-		l.Warn("failed to clean up BACKREST_HOOK_TMPDIR", zap.String("path", root), zap.Error(err))
-	}
-}
-
-func removeTempDirSameFSWithDev(root string, devID func(os.FileInfo) (uint64, bool)) ([]string, error) {
-	rootInfo, err := os.Lstat(root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if !rootInfo.IsDir() {
-		return nil, os.Remove(root)
-	}
-	rootDev, hasRootDev := devID(rootInfo)
-	var skipped []string
-	var firstErr error
-	recordErr := func(e error) {
-		if e != nil && firstErr == nil {
-			firstErr = e
-		}
-	}
-
-	var walk func(dir string, isRoot bool) bool
-	walk = func(dir string, isRoot bool) bool {
-		if !isRoot && hasRootDev {
-			info, err := os.Lstat(dir)
-			if err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					recordErr(err)
-					return true
-				}
-				return false
-			}
-			if dev, ok := devID(info); ok && dev != rootDev {
-				skipped = append(skipped, dir)
-				return true
-			}
-		}
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				recordErr(err)
-				return true
-			}
-			return false
-		}
-
-		kept := false
-		for _, entry := range entries {
-			child := filepath.Join(dir, entry.Name())
-			info, err := os.Lstat(child)
-			if err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					recordErr(err)
-					kept = true
-				}
-				continue
-			}
-			if info.IsDir() {
-				if walk(child, false) {
-					kept = true
-				}
-				continue
-			}
-			if err := os.Remove(child); err != nil && !errors.Is(err, os.ErrNotExist) {
-				recordErr(err)
-				kept = true
-			}
-		}
-		if kept {
-			return true
-		}
-		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			recordErr(err)
-			return true
-		}
-		return false
-	}
-
-	walk(root, true)
-	return skipped, firstErr
-}
-
-func (h scopedCommandHandler) Enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (scopedCommandState, error) {
-	sc := hook.GetActionScopedCommand()
-	if sc == nil {
-		return scopedCommandState{}, nil
-	}
-	tmpDir, err := os.MkdirTemp("", "backrest-hook-*")
-	if err != nil {
-		return scopedCommandState{}, fmt.Errorf("create BACKREST_HOOK_TMPDIR: %w", err)
-	}
-	if strings.TrimSpace(sc.EnterCommand) == "" {
-		return scopedCommandState{TempDir: tmpDir}, nil
-	}
-	if err := h.runWithTmpDir(ctx, sc.EnterCommand, ev.Vars, tmpDir); err != nil {
-		removeTempDirSameFS(tmpDir, ev.Logger)
-		return scopedCommandState{}, err
-	}
-	return scopedCommandState{TempDir: tmpDir}, nil
-}
-
-func (h scopedCommandHandler) Exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, st scopedCommandState) error {
-	if st.TempDir != "" {
-		defer removeTempDirSameFS(st.TempDir, ev.Logger)
-	}
-	sc := hook.GetActionScopedCommand()
-	if sc == nil || strings.TrimSpace(sc.ExitCommand) == "" {
-		return nil
-	}
-	return h.runWithTmpDir(ctx, sc.ExitCommand, ev.Vars, st.TempDir)
-}
-
 func init() {
-	DefaultRegistry().RegisterHandler(&commandHandler{})
-	RegisterStateful(DefaultRegistry(), &scopedCommandHandler{})
+	RegisterDual(DefaultRegistry(), &commandHandler{})
 }

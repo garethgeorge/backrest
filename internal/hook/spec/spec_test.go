@@ -165,18 +165,119 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "scoped command requires at least one script",
+			name: "command explicit edges valid",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
+			},
+		},
+		{
+			name: "command bracket mode valid",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "  "}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "mount /mnt", ExitCommand: "umount /mnt"}},
+			},
+		},
+		{
+			name: "command rejects exit_command with explicit edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
 			},
 			wantErr: true,
 		},
 		{
-			name: "scoped command valid",
+			name: "command rejects exit_command with legacy conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "command rejects exit_command with unknown condition or empty triggers",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_UNKNOWN},
+				Action:     &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "command rejects exit_command without triggers",
+			hook: &v1.Hook{
+				Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "command bracket mode requires at least one script",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-				Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "mount /mnt", ExitCommand: "umount /mnt"}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "  ", ExitCommand: ""}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "command rejects SCOPE_TASK in bracket mode",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command requires command",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "  "}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects negative ready timeout",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic", ReadyTimeoutSeconds: -1}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects negative stop timeout",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic", StopTimeoutSeconds: -1}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects explicit edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects legacy conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action:     &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command rejects SCOPE_TASK",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "background command valid",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "rclone serve restic", ReadyTimeoutSeconds: 15, StopTimeoutSeconds: 5}},
 			},
 		},
 		{

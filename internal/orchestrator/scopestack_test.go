@@ -20,6 +20,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type recordingDualHandler struct {
+	name    string
+	onEnter func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook) (string, error)
+	onExit  func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook, state string) error
+	onExec  func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook) error
+}
+
+func (h *recordingDualHandler) Name() string                       { return h.name }
+func (h *recordingDualHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
+func (h *recordingDualHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
+func (h *recordingDualHandler) Enter(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook) (string, error) {
+	return h.onEnter(ctx, ev, hk)
+}
+func (h *recordingDualHandler) Exit(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook, st string) error {
+	return h.onExit(ctx, ev, hk, st)
+}
+func (h *recordingDualHandler) Execute(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook) error {
+	if h.onExec != nil {
+		return h.onExec(ctx, ev, hk)
+	}
+	return nil
+}
+
+type recordingLiveScopedHandler struct {
+	onEnter func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook) (string, error)
+	onExit  func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook, state string) error
+}
+
+func (h *recordingLiveScopedHandler) Name() string                       { return "background_command" }
+func (h *recordingLiveScopedHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionBackgroundCommand{}) }
+func (h *recordingLiveScopedHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
+func (h *recordingLiveScopedHandler) KeepOpOpenUntilExit() bool          { return true }
+func (h *recordingLiveScopedHandler) Enter(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook) (string, error) {
+	return h.onEnter(ctx, ev, hk)
+}
+func (h *recordingLiveScopedHandler) Exit(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook, st string) error {
+	return h.onExit(ctx, ev, hk, st)
+}
+
 type recordingScopedHandler struct {
 	name    string
 	onEnter func(ctx context.Context, ev types.EdgeEvent, h *v1.Hook) (string, error)
@@ -27,7 +66,7 @@ type recordingScopedHandler struct {
 }
 
 func (h *recordingScopedHandler) Name() string                       { return h.name }
-func (h *recordingScopedHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionScopedCommand{}) }
+func (h *recordingScopedHandler) ActionType() reflect.Type           { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
 func (h *recordingScopedHandler) Descriptor() *v1.HookTypeDescriptor { return nil }
 func (h *recordingScopedHandler) Enter(ctx context.Context, ev types.EdgeEvent, hk *v1.Hook) (string, error) {
 	return h.onEnter(ctx, ev, hk)
@@ -98,10 +137,10 @@ func TestScopeStackPartialEnterLIFOUnwind(t *testing.T) {
 			var statelessExitEdges []v1.Hook_Edge
 
 			reg := types.DefaultRegistry().Clone()
-			types.RegisterStateful(reg, &recordingScopedHandler{
-				name: "scoped",
+			types.RegisterDual(reg, &recordingDualHandler{
+				name: "cmd",
 				onEnter: func(_ context.Context, _ types.EdgeEvent, hk *v1.Hook) (string, error) {
-					id := hk.GetActionScopedCommand().GetEnterCommand()
+					id := hk.GetActionCommand().GetCommand()
 					mu.Lock()
 					seq = append(seq, "enter:"+id)
 					mu.Unlock()
@@ -116,10 +155,7 @@ func TestScopeStackPartialEnterLIFOUnwind(t *testing.T) {
 					mu.Unlock()
 					return nil
 				},
-			})
-			reg.RegisterHandler(&recordingStatelessHandler{
-				name: "cmd",
-				fn: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+				onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 					mu.Lock()
 					statelessExitEdges = append(statelessExitEdges, ev.Edge)
 					mu.Unlock()
@@ -131,17 +167,17 @@ func TestScopeStackPartialEnterLIFOUnwind(t *testing.T) {
 			plan := makeTestPlan("plan1", repo.Id)
 			plan.Hooks = []*v1.Hook{
 				{
-					Triggers:            []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-					Action:              &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "h1"}},
+					Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+					Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "h1"}},
 				},
 				{
-					Triggers:            []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-					Action:              &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "h2"}},
+					Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+					Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "h2"}},
 				},
 				{
-					Triggers:            []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-					OnError:             tc.secondOnError,
-					Action:              &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "fail"}},
+					Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+					OnError:  tc.secondOnError,
+					Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "fail"}},
 				},
 				{
 					Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}}},
@@ -182,10 +218,10 @@ func TestScopeFramePopIdempotentAndResilientUnwind(t *testing.T) {
 	var exitCtxErrs []error
 	var seenErrMsg string
 	reg := types.DefaultRegistry().Clone()
-	types.RegisterStateful(reg, &recordingScopedHandler{
-		name: "scoped",
+	types.RegisterDual(reg, &recordingDualHandler{
+		name: "cmd",
 		onEnter: func(_ context.Context, _ types.EdgeEvent, hk *v1.Hook) (string, error) {
-			return hk.GetActionScopedCommand().GetEnterCommand(), nil
+			return hk.GetActionCommand().GetCommand(), nil
 		},
 		onExit: func(ctx context.Context, _ types.EdgeEvent, _ *v1.Hook, id string) error {
 			exitOrder = append(exitOrder, id)
@@ -195,10 +231,7 @@ func TestScopeFramePopIdempotentAndResilientUnwind(t *testing.T) {
 			}
 			return nil
 		},
-	})
-	reg.RegisterHandler(&recordingStatelessHandler{
-		name: "notify",
-		fn: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+		onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 			if ev.Edge == v1.Hook_EDGE_EXIT_ERROR {
 				seenErrMsg = ev.Vars.Error
 			}
@@ -211,12 +244,12 @@ func TestScopeFramePopIdempotentAndResilientUnwind(t *testing.T) {
 	plan.Hooks = []*v1.Hook{
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-			Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "first"}},
+			Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "first"}},
 		},
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
 			OnError:  v1.Hook_ON_ERROR_RETRY_1MINUTE,
-			Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "second"}},
+			Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "second"}},
 		},
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}}},
@@ -367,18 +400,15 @@ func TestScopeStackPushDeadlineAndTeardownReplacesCancelErr(t *testing.T) {
 		t.Parallel()
 		var seenErr string
 		reg := types.DefaultRegistry().Clone()
-		types.RegisterStateful(reg, &recordingScopedHandler{
-			name: "scoped",
+		types.RegisterDual(reg, &recordingDualHandler{
+			name: "cmd",
 			onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
 				return "x", nil
 			},
 			onExit: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
 				return errors.New("unmount busy")
 			},
-		})
-		reg.RegisterHandler(&recordingStatelessHandler{
-			name: "cmd",
-			fn: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
+			onExec: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) error {
 				if ev.Edge == v1.Hook_EDGE_EXIT_ERROR {
 					seenErr = ev.Vars.Error
 				}
@@ -391,7 +421,7 @@ func TestScopeStackPushDeadlineAndTeardownReplacesCancelErr(t *testing.T) {
 			{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
 				OnError:  v1.Hook_ON_ERROR_FATAL,
-				Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "mount"}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "mount"}},
 			},
 			{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}}},
@@ -407,5 +437,131 @@ func TestScopeStackPushDeadlineAndTeardownReplacesCancelErr(t *testing.T) {
 		cancel()
 		require.ErrorContains(t, frame.Pop(ctx, tasks.ScopeResult{Status: tasks.ScopeStatusCancelled, Err: context.Canceled}), "unmount busy")
 		assert.Contains(t, seenErr, "unmount busy")
+	})
+}
+
+func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
+	t.Parallel()
+
+	collectHookOps := func(t *testing.T, opLog *oplog.OpLog) []*v1.Operation {
+		t.Helper()
+		var ops []*v1.Operation
+		require.NoError(t, opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+			if op.GetOperationRunHook() != nil {
+				ops = append(ops, op)
+			}
+			return nil
+		}))
+		return ops
+	}
+
+	t.Run("keeps single OperationRunHook INPROGRESS until Pop succeeds", func(t *testing.T) {
+		t.Parallel()
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterStateful(reg, &recordingLiveScopedHandler{
+			onEnter: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) (string, error) {
+				assert.NotNil(t, ev.LiveCtx)
+				return "bg-1", nil
+			},
+			onExit: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook, st string) error {
+				assert.Equal(t, "bg-1", st)
+				return nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "serve"}},
+			},
+		}
+		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+		stack := newScopeStack(orch)
+		frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
+		require.NoError(t, err)
+
+		ops := collectHookOps(t, opLog)
+		require.Len(t, ops, 1)
+		assert.Equal(t, v1.OperationStatus_STATUS_INPROGRESS, ops[0].Status)
+
+		require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+		opsAfter := collectHookOps(t, opLog)
+		require.Len(t, opsAfter, 1)
+		assert.Equal(t, v1.OperationStatus_STATUS_SUCCESS, opsAfter[0].Status)
+	})
+
+	t.Run("marks single OperationRunHook ERROR on Enter failure or Exit crash", func(t *testing.T) {
+		t.Parallel()
+		for _, failOnEnter := range []bool{true, false} {
+			reg := types.DefaultRegistry().Clone()
+			types.RegisterStateful(reg, &recordingLiveScopedHandler{
+				onEnter: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook) (string, error) {
+					if failOnEnter {
+						return "", errors.New("ready failed")
+					}
+					return "bg-err", nil
+				},
+				onExit: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+					return errors.New("crashed mid-scope")
+				},
+			})
+			repo := makeTestRepo(t, "repo1")
+			plan := makeTestPlan("plan1", repo.Id)
+			plan.Hooks = []*v1.Hook{
+				{
+					Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+					OnError:  v1.Hook_ON_ERROR_FATAL,
+					Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "serve"}},
+				},
+			}
+			orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+			stack := newScopeStack(orch)
+			frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
+			if failOnEnter {
+				require.ErrorContains(t, err, "ready failed")
+				assert.Nil(t, frame)
+			} else {
+				require.NoError(t, err)
+				require.ErrorContains(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}), "crashed mid-scope")
+			}
+			ops := collectHookOps(t, opLog)
+			require.Len(t, ops, 1)
+			assert.Equal(t, v1.OperationStatus_STATUS_ERROR, ops[0].Status)
+		}
+	})
+
+	t.Run("mid-scope CancelOperation marks live OperationRunHook USER_CANCELLED", func(t *testing.T) {
+		t.Parallel()
+		reg := types.DefaultRegistry().Clone()
+		types.RegisterStateful(reg, &recordingLiveScopedHandler{
+			onEnter: func(_ context.Context, ev types.EdgeEvent, _ *v1.Hook) (string, error) {
+				return "bg-cancel", nil
+			},
+			onExit: func(_ context.Context, _ types.EdgeEvent, _ *v1.Hook, _ string) error {
+				return nil
+			},
+		})
+		repo := makeTestRepo(t, "repo1")
+		plan := makeTestPlan("plan1", repo.Id)
+		plan.Hooks = []*v1.Hook{
+			{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "serve"}},
+			},
+		}
+		orch, opLog := newScopeTestOrch(t, repo, plan, reg)
+		stack := newScopeStack(orch)
+		frame, err := stack.Push(context.Background(), scopeSpec{Scope: v1.Hook_SCOPE_FLOW, TaskName: "backup", RepoID: repo.Id, FallbackRepo: repo, PlanID: plan.Id})
+		require.NoError(t, err)
+
+		ops := collectHookOps(t, opLog)
+		require.Len(t, ops, 1)
+		require.NoError(t, orch.CancelOperation(ops[0].Id, v1.OperationStatus_STATUS_USER_CANCELLED))
+		require.NoError(t, frame.Pop(context.Background(), tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}))
+
+		opsAfter := collectHookOps(t, opLog)
+		require.Len(t, opsAfter, 1)
+		assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, opsAfter[0].Status)
 	})
 }

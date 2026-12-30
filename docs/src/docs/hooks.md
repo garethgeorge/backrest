@@ -30,11 +30,14 @@ Outcome edges are mutually exclusive: an unchanged backup emits `EDGE_EXIT_SKIPP
 ### Trigger Modes & Legacy `conditions`
 
 Each hook type advertises its allowed scopes, edges, and trigger mode via `BackrestUI.GetCapabilities`:
-- **Edges (`TRIGGER_MODE_EDGES`)**: Notification hooks and `actionCommand` require explicit `edges` on every trigger.
-- **Bracket (`TRIGGER_MODE_BRACKET`)**: Paired lifecycle hooks (`actionDockerLifecycle`, `actionScopedCommand`) omit `edges` and run automatically on `EDGE_ENTER` and `EDGE_EXIT` for a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope; `SCOPE_FLOW` and task scopes cannot be combined on the same bracketed hook).
-- **Flexible (`TRIGGER_MODE_FLEXIBLE`)**: `actionHealthchecks` accepts either explicit `edges` or omitted `edges` on a concrete scope (which expands to all lifecycle edges automatically; `SCOPE_TASK` still requires explicit edges, and bracketed and explicit triggers cannot be mixed on the same hook).
+- **Edges (`TRIGGER_MODE_EDGES`)**: Notification hooks require explicit `edges` on every trigger.
+- **Bracket (`TRIGGER_MODE_BRACKET`)**: Paired lifecycle hooks (`actionDockerLifecycle`, `actionBackgroundCommand`) omit `edges` and run automatically on `EDGE_ENTER` and `EDGE_EXIT` for a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope; `SCOPE_FLOW` and task scopes cannot be combined on the same bracketed hook).
+- **Flexible (`TRIGGER_MODE_FLEXIBLE`)**:
+  - `actionCommand` runs either on explicit `edges` (`command` only) or in bracketed paired enter/exit mode (omitting `edges` on a concrete scope, running `command` on `EDGE_ENTER` and `exit_command` on `EDGE_EXIT` in LIFO order if enter succeeded).
+  - `actionHealthchecks` accepts either explicit `edges` or omitted `edges` on a concrete scope (which expands to all lifecycle edges automatically).
+  - For both, `SCOPE_TASK` still requires explicit edges, and bracketed and explicit triggers cannot be mixed on the same hook.
 
-The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, `CONDITION_CHECK_*`, `CONDITION_FORGET_*`, `CONDITION_ANY_ERROR`) remains readable for declarative external configs and legacy clients, but cannot be set alongside `triggers` on the same hook (and cannot be used with `actionDockerLifecycle` or `actionScopedCommand`).
+The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, `CONDITION_CHECK_*`, `CONDITION_FORGET_*`, `CONDITION_ANY_ERROR`) remains readable for declarative external configs and legacy clients, but cannot be set alongside `triggers` on the same hook (and cannot be used with `actionDockerLifecycle`, `actionBackgroundCommand`, or `actionCommand.exit_command`).
 
 ### Config Migration (v8) & Multihost Sync
 
@@ -45,7 +48,7 @@ On startup, config migration v8 updates mutable `config.json` files:
 Declarative `--external-config` files are not migrated in place, so legacy `conditions` remain supported indefinitely there.
 
 ::: warning Multihost Sync Upgrade Order
-Older Backrest peers unmarshaling config updates with `protojson` silently ignore unknown fields (`triggers`, `actionDockerLifecycle`, `actionScopedCommand`). Upgrade sync clients before pushing v8 configs from a newer server.
+Older Backrest peers unmarshaling config updates with `protojson` silently ignore unknown fields (`triggers`, `actionDockerLifecycle`, `actionBackgroundCommand`). Upgrade sync clients before pushing v8 configs from a newer server.
 :::
 
 ## Notification Services
@@ -59,17 +62,17 @@ Backrest supports multiple notification services for hook delivery:
 | Gotify   | Send notifications via Gotify server   | [Gotify Documentation](https://github.com/gotify/server)                                            |
 | Shoutrrr | Multi-provider notification service, including [email](#email-notifications-smtp) | [Shoutrrr Documentation](https://shoutrrr.nickfedor.com/latest/services/overview/) |
 | Healthchecks | Ping Healthchecks.io monitoring URLs | [Healthchecks API](https://healthchecks.io/docs/http_api/)                                          |
-| Command  | Execute custom commands                | See [command cookbook](../cookbooks/command-hook-examples)                                       |
-| Scoped Command | Paired enter/exit commands sharing `$BACKREST_HOOK_TMPDIR` | See [Scoped Command Hooks](#scoped-command-hooks) |
+| Command  | Execute custom commands (explicit edges or paired enter/exit) | See [command cookbook](../cookbooks/command-hook-examples) |
+| Background Command | Long-lived process across a scope using `$BACKREST_READY_FD` (Unix only) | See [Background Command Hooks](#background-command-hooks) |
 | Docker Lifecycle | Paired Stop/Restart, Pause/Unpause, or Start/Stop for Docker containers | See [Docker Backups](./docker-backups#container-lifecycle-hooks) |
 
-### Scoped Command Hooks
+### Background Command Hooks
 
-The `Scoped Command` hook type (`actionScopedCommand`) pairs an `enter_command` and an `exit_command` as a single bracketed lifecycle hook on a concrete scope (`SCOPE_FLOW` or a `SCOPE_TASK_*` scope, omitting `edges`):
+The `Background Command` hook type (`actionBackgroundCommand`) runs a single long-lived script across a concrete scope (`SCOPE_FLOW` or a `SCOPE_TASK_*` scope, omitting `edges`) on Unix platforms (Linux, macOS, FreeBSD). It is hidden from `BackrestUI.GetCapabilities` and rejected at runtime on Windows because readiness signaling uses inherited Unix pipe file descriptors.
 
-- **Shared ephemeral directory (`BACKREST_HOOK_TMPDIR`)**: Before running `enter_command`, Backrest creates a fresh temporary directory and passes its path via the `BACKREST_HOOK_TMPDIR` environment variable and the <code v-pre>{{ .HookTmpDir }}</code> template variable. `exit_command` receives the same directory path, and Backrest cleans it up afterward using a mount-boundary-safe, symlink-safe removal that refuses to descend into mounted filesystems.
-- **No persistence across restarts**: Scoped command state and `BACKREST_HOOK_TMPDIR` are strictly ephemeral in memory and are not persisted for crash recovery.
-- **Guaranteed exit pairing**: If `enter_command` succeeds, `exit_command` runs on scope exit (in reverse/LIFO order relative to other bracketed hooks on that scope). If `enter_command` fails, the temporary directory is cleaned up immediately and `exit_command` is not run.
+- **Readiness via `BACKREST_READY_FD`**: Backrest creates an OS pipe, passes the write end as FD 3 to the child process, and sets `BACKREST_READY_FD=3`. Once your setup is ready (for example after mounting a disk or waiting for a local server port), write any byte to it (e.g. `echo >&"$BACKREST_READY_FD"`). Backrest blocks `EDGE_ENTER` up to `ready_timeout_seconds` (default 30s), fails immediately if the process exits or closes the FD before writing, and drains any extra bytes so multi-byte writes never trigger `SIGPIPE` or block on inherited grandchild FDs.
+- **Process-group shutdown**: On `EDGE_EXIT` (in LIFO order relative to other bracketed hooks), Backrest sends `SIGTERM` to the entire process group (`-pid`), waits up to `stop_timeout_seconds` (default 10s), and escalates to `SIGKILL` if the group does not exit in time. Exit code `0` or signal termination from `SIGTERM`/`SIGINT` (`143`/`130`) is treated as a clean stop; crashing unexpectedly before `EDGE_EXIT` reports an error.
+- **Live operation log**: Backrest keeps a single `OperationRunHook` in `STATUS_INPROGRESS` for the duration of the scope so stdout/stderr streams live into the Operation Tree until shutdown completes.
 
 ### Docker Lifecycle Hooks
 
@@ -129,7 +132,7 @@ If the mail cannot be sent, the hook operation is shown as failed in the operati
 
 ## Error Handling
 
-Command and scoped command hooks support specific error behaviors that determine how Backrest responds to hook failures:
+Command, Background Command, and Docker Lifecycle hooks support specific error behaviors that determine how Backrest responds to hook failures:
 
 - `ON_ERROR_IGNORE`: Continue execution despite hook failure
 - `ON_ERROR_CANCEL`: Stop the operation without triggering error handlers
@@ -146,7 +149,6 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `Scope`         | `v1.Hook_Scope`              | The triggering scope        | <code v-pre>{{ .ScopeName .Scope }}</code>           |
 | `Edge`          | `v1.Hook_Edge`               | The triggering edge         | <code v-pre>{{ .EdgeName .Edge }}</code>             |
 | `Event`         | `v1.Hook_Condition`          | Legacy condition equivalent, if any | <code v-pre>{{ .EventName .Event }}</code>   |
-| `HookTmpDir`    | `string`                     | Ephemeral temp dir for `actionScopedCommand` hooks (`$BACKREST_HOOK_TMPDIR`) | <code v-pre>{{ .HookTmpDir }}</code> |
 | `Task`          | `string`                     | Task name                   | <code v-pre>{{ .Task }}</code>                     |
 | `Repo`          | `v1.Repo`                    | Repository information      | <code v-pre>{{ .Repo.Id }}</code>                  |
 | `Plan`          | `v1.Plan`                    | Plan information            | <code v-pre>{{ .Plan.Id }}</code>                  |

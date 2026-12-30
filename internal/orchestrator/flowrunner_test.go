@@ -65,7 +65,7 @@ func TestFlowScopeVsBackupScopeLifetimeAndIsolation(t *testing.T) {
 	types.RegisterStateful(reg, &recordingScopedHandler{
 		name: "scoped",
 		onEnter: func(_ context.Context, ev types.EdgeEvent, hk *v1.Hook) (string, error) {
-			id := hk.GetActionScopedCommand().GetEnterCommand()
+			id := hk.GetActionCommand().GetCommand()
 			mu.Lock()
 			events = append(events, "enter:"+id)
 			mu.Unlock()
@@ -90,15 +90,15 @@ func TestFlowScopeVsBackupScopeLifetimeAndIsolation(t *testing.T) {
 	plan1.Hooks = []*v1.Hook{
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-			Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "flow"}},
+			Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "flow"}},
 		},
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
-			Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "backup"}},
+			Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "backup"}},
 		},
 		{
 			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_FORGET}},
-			Action:   &v1.Hook_ActionScopedCommand{ActionScopedCommand: &v1.Hook_ScopedCommand{EnterCommand: "forget"}},
+			Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "forget"}},
 		},
 	}
 

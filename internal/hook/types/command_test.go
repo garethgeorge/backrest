@@ -858,172 +858,44 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 	})
 }
 
-func TestScopedCommandHandler_TempDirLifecycle(t *testing.T) {
+func TestCommandHandler_PairedEnterExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping POSIX sh test on windows")
 	}
 
-	t.Run("creates BACKREST_HOOK_TMPDIR, shares across enter/exit, removes on exit", func(t *testing.T) {
-		outFile := filepath.Join(t.TempDir(), "exit-read.txt")
-		hook := &v1.Hook{
-			Action: &v1.Hook_ActionScopedCommand{
-				ActionScopedCommand: &v1.Hook_ScopedCommand{
-					EnterCommand: `test "$BACKREST_HOOK_TMPDIR" = "{{ .HookTmpDir }}" && printf "hello-state" > "$BACKREST_HOOK_TMPDIR/state.txt"`,
-					ExitCommand:  fmt.Sprintf(`test "$BACKREST_HOOK_TMPDIR" = "{{ .HookTmpDir }}" && cat "$BACKREST_HOOK_TMPDIR/state.txt" > %q`, outFile),
-				},
+	logFile := filepath.Join(t.TempDir(), "seq.txt")
+	hook := &v1.Hook{
+		Action: &v1.Hook_ActionCommand{
+			ActionCommand: &v1.Hook_Command{
+				Command:     fmt.Sprintf(`echo enter >> %q`, logFile),
+				ExitCommand: fmt.Sprintf(`echo exit >> %q`, logFile),
 			},
-		}
-
-		h := scopedCommandHandler{}
-		st, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, hook)
-		if err != nil {
-			t.Fatalf("Enter: %v", err)
-		}
-		if st.TempDir == "" {
-			t.Fatal("expected non-empty TempDir")
-		}
-		if _, statErr := os.Stat(st.TempDir); statErr != nil {
-			t.Fatalf("expected TempDir to exist between Enter and Exit: %v", statErr)
-		}
-
-		if err := h.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, hook, st); err != nil {
-			t.Fatalf("Exit: %v", err)
-		}
-		got, err := os.ReadFile(outFile)
-		if err != nil {
-			t.Fatalf("read exit output: %v", err)
-		}
-		if string(got) != "hello-state" {
-			t.Fatalf("exit read %q, want hello-state", string(got))
-		}
-		if _, statErr := os.Stat(st.TempDir); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("expected TempDir %q to be deleted after Exit, err=%v", st.TempDir, statErr)
-		}
-	})
-
-	t.Run("removes BACKREST_HOOK_TMPDIR on enter error", func(t *testing.T) {
-		dirFile := filepath.Join(t.TempDir(), "tmpdir.txt")
-		hook := &v1.Hook{
-			Action: &v1.Hook_ActionScopedCommand{
-				ActionScopedCommand: &v1.Hook_ScopedCommand{
-					EnterCommand: fmt.Sprintf(`printf "%%s" "$BACKREST_HOOK_TMPDIR" > %q && exit 1`, dirFile),
-				},
-			},
-		}
-		h := scopedCommandHandler{}
-		if _, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, hook); err == nil {
-			t.Fatal("expected Enter error")
-		}
-		raw, err := os.ReadFile(dirFile)
-		if err != nil {
-			t.Fatalf("read dirFile: %v", err)
-		}
-		if _, statErr := os.Stat(string(raw)); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("expected TempDir %q removed on Enter error, err=%v", string(raw), statErr)
-		}
-	})
-
-	t.Run("empty enter or exit command and exit error still clean up tmpdir", func(t *testing.T) {
-		// Empty enter, failing exit.
-		hookExitFail := &v1.Hook{
-			Action: &v1.Hook_ActionScopedCommand{
-				ActionScopedCommand: &v1.Hook_ScopedCommand{
-					ExitCommand: "exit 2",
-				},
-			},
-		}
-		h := scopedCommandHandler{}
-		st, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, hookExitFail)
-		if err != nil {
-			t.Fatalf("Enter(empty): %v", err)
-		}
-		if st.TempDir == "" {
-			t.Fatal("expected TempDir even when enter_command is empty")
-		}
-		if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, hookExitFail, st); err == nil {
-			t.Fatal("expected Exit error")
-		}
-		if _, statErr := os.Stat(st.TempDir); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("expected TempDir %q removed after failing Exit, err=%v", st.TempDir, statErr)
-		}
-
-		// Non-empty enter, empty exit.
-		hookEnterOnly := &v1.Hook{
-			Action: &v1.Hook_ActionScopedCommand{
-				ActionScopedCommand: &v1.Hook_ScopedCommand{
-					EnterCommand: "true",
-				},
-			},
-		}
-		st2, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, hookEnterOnly)
-		if err != nil {
-			t.Fatalf("Enter(enter-only): %v", err)
-		}
-		if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, hookEnterOnly, st2); err != nil {
-			t.Fatalf("Exit(empty): %v", err)
-		}
-		if _, statErr := os.Stat(st2.TempDir); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("expected TempDir %q removed after empty Exit, err=%v", st2.TempDir, statErr)
-		}
-	})
-}
-
-func TestRemoveTempDirSameFSRespectsMountBoundariesAndSymlinks(t *testing.T) {
-	root := t.TempDir()
-	mountDir := filepath.Join(root, "mnt")
-	mountFile := filepath.Join(mountDir, "important.bak")
-	siblingDir := filepath.Join(root, "scratch")
-	siblingFile := filepath.Join(siblingDir, "tmp.txt")
-	outsideDir := t.TempDir()
-	outsideFile := filepath.Join(outsideDir, "outside.txt")
-	symlinkPath := filepath.Join(root, "link-to-outside")
-
-	for _, dir := range []string{mountDir, siblingDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for path, data := range map[string]string{
-		mountFile:   "do-not-delete",
-		siblingFile: "ok-to-delete",
-		outsideFile: "outside-safe",
-	} {
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(outsideDir, symlinkPath); err != nil {
-		t.Fatal(err)
+		},
 	}
 
-	absMount, err := filepath.Abs(mountDir)
+	h := commandHandler{}
+	st, err := h.Enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, hook)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Enter: %v", err)
 	}
-	devID := func(info os.FileInfo) (uint64, bool) {
-		if info.Name() == filepath.Base(absMount) && info.IsDir() {
-			return 2, true
-		}
-		return 1, true
+	if err := h.Exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, hook, st); err != nil {
+		t.Fatalf("Exit: %v", err)
+	}
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read logFile: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "enter\nexit" {
+		t.Fatalf("sequence = %q, want enter\\nexit", got)
 	}
 
-	skipped, err := removeTempDirSameFSWithDev(root, devID)
+	// Empty enter / exit scripts are clean no-ops.
+	emptyBoth := &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}}}
+	st2, err := h.Enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyBoth)
 	if err != nil {
-		t.Fatalf("removeTempDirSameFSWithDev: %v", err)
+		t.Fatalf("Enter(empty): %v", err)
 	}
-	if !slices.Equal(skipped, []string{mountDir}) {
-		t.Fatalf("skipped = %v, want [%s]", skipped, mountDir)
-	}
-	if _, err := os.Stat(mountFile); err != nil {
-		t.Fatalf("file inside mount boundary must be preserved: %v", err)
-	}
-	if _, err := os.Stat(siblingDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("same-fs sibling dir should be deleted, err=%v", err)
-	}
-	if _, err := os.Lstat(symlinkPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("symlink itself should be removed, err=%v", err)
-	}
-	if _, err := os.Stat(outsideFile); err != nil {
-		t.Fatalf("symlink target contents must be preserved: %v", err)
+	if err := h.Exit(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, emptyBoth, st2); err != nil {
+		t.Fatalf("Exit(empty): %v", err)
 	}
 }

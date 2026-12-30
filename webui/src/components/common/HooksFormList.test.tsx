@@ -1,8 +1,10 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS } from "../../lib/hookSpec";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
+import { makeCapabilities } from "../../test/proto";
 import { renderWithProviders } from "../../test/render";
 
 const openAddHookMenu = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -65,7 +67,7 @@ describe("HooksFormList", () => {
     expect(screen.getByText("Hook 1: Slack")).toBeInTheDocument();
   });
 
-  it("supports BRACKET mode for DockerLifecycle and ScopedCommand", async () => {
+  it("supports BRACKET mode for DockerLifecycle and BackgroundCommand", async () => {
     const onChange = vi.fn();
     const { user } = renderWithProviders(
       <HooksFormList context="repo" onChange={onChange} />,
@@ -97,15 +99,111 @@ describe("HooksFormList", () => {
     await openAddHookMenu(user);
     await user.click(
       await screen.findByRole("menuitem", {
-        name: m.hooks_scoped_command_label(),
+        name: m.hooks_background_command_label(),
       }),
     );
+    expect(onChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({ actionDockerLifecycle: expect.anything() }),
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionBackgroundCommand: {
+          command: "",
+          readyTimeoutSeconds: 30,
+          stopTimeoutSeconds: 10,
+        },
+      },
+    ]);
     expect(
-      screen.getByTestId("hook-scoped-command-fields"),
+      screen.getByTestId("hook-background-command-fields"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(m.hooks_scoped_command_tmpdir_hint()),
+      screen.getByText(m.hooks_background_command_hint()),
     ).toBeInTheDocument();
+  });
+
+  it("toggles Command hook between explicit edges and paired enter/exit scripts", async () => {
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={onChange} />,
+    );
+
+    await openAddHookMenu(user);
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    );
+    expect(screen.queryByTestId("hook-command-exit")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("hook-command-paired-mode"));
+    const pairedHook = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(pairedHook[0].triggers).toEqual([{ scope: "SCOPE_TASK_BACKUP" }]);
+    expect(screen.getByTestId("hook-command-exit")).toBeInTheDocument();
+
+    await user.type(screen.getByTestId("hook-command-exit"), "umount /mnt");
+    const withExit = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(withExit[0].actionCommand?.exitCommand).toBe("umount /mnt");
+
+    await user.click(screen.getByTestId("hook-command-paired-mode"));
+    const backToEdges = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(backToEdges[0].triggers).toEqual([
+      { scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] },
+    ]);
+    expect(backToEdges[0].actionCommand?.exitCommand).toBeUndefined();
+    expect(screen.queryByTestId("hook-command-exit")).not.toBeInTheDocument();
+  });
+
+  it("hides Background Command from Add Hook menu when server capabilities omit it and keeps existing ones in BRACKET mode", async () => {
+    const existing: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionBackgroundCommand: { command: "echo >&3" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList context="repo" defaultValue={existing} />,
+      {
+        capabilities: makeCapabilities({
+          hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS.filter(
+            (d) => d.actionName !== "actionBackgroundCommand",
+          ),
+        }),
+      },
+    );
+
+    expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    await openAddHookMenu(user);
+    expect(
+      screen.queryByRole("menuitem", {
+        name: m.hooks_background_command_label(),
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("preserves paired enter/exit Command mode when deleting an earlier explicit-edge Command hook", async () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "echo edge" },
+      },
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionCommand: { command: "mount /mnt", exitCommand: "umount /mnt" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList context="repo" defaultValue={initial} />,
+    );
+
+    const removeButtons = screen.getAllByTestId("hook-remove");
+    await user.click(removeButtons[0]);
+
+    expect(screen.getByTestId("hook-command-exit")).toHaveValue("umount /mnt");
   });
 
   it("supports FLEXIBLE Healthchecks default bracket mode and custom edges toggle", async () => {
@@ -297,7 +395,7 @@ describe("HooksFormList", () => {
     expect(moveDownButtons[1]).toBeDisabled();
     await user.click(moveDownButtons[0]);
     const reordered = onChange.mock.calls.at(-1)![0] as HookFields[];
-    expect(reordered.map((h) => h.actionCommand.command)).toEqual([
+    expect(reordered.map((h) => h.actionCommand?.command)).toEqual([
       "second",
       "first",
     ]);
@@ -307,7 +405,7 @@ describe("HooksFormList", () => {
     });
     await user.click(removeButtons[0]);
     const afterRemove = onChange.mock.calls.at(-1)![0] as HookFields[];
-    expect(afterRemove.map((h) => h.actionCommand.command)).toEqual(["first"]);
+    expect(afterRemove.map((h) => h.actionCommand?.command)).toEqual(["first"]);
   });
 
   it("displays env and file secret reference hints on hook secret fields", () => {

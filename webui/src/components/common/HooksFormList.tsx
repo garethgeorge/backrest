@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Hook_Docker_ActionSchema,
   Hook_DockerLifecycle_ModeSchema,
@@ -57,6 +57,7 @@ import {
   defaultTriggersForDescriptor,
   filterScopeNamesForContext,
   getHookTypeDescriptor,
+  getHookTypeDescriptors,
   hookEdgeName,
   type HookEditorContext,
   type ScopeTriggerFields,
@@ -80,17 +81,23 @@ export interface DockerLifecycleHookFields {
   onlyRestoreAffected?: boolean;
 }
 
-export interface ScopedCommandHookFields {
-  enterCommand?: string;
+export interface CommandHookFields {
+  command?: string;
   exitCommand?: string;
+}
+
+export interface BackgroundCommandHookFields {
+  command?: string;
+  readyTimeoutSeconds?: number;
+  stopTimeoutSeconds?: number;
 }
 
 export interface HookFields {
   conditions?: string[];
   triggers?: ScopeTriggerFields[];
   onError?: string;
-  actionCommand?: any;
-  actionScopedCommand?: ScopedCommandHookFields;
+  actionCommand?: CommandHookFields;
+  actionBackgroundCommand?: BackgroundCommandHookFields;
   actionGotify?: any;
   actionDiscord?: any;
   actionWebhook?: any;
@@ -261,23 +268,27 @@ const DockerContainerListInput = ({
   );
 };
 
-const DockerStopTimeoutInput = ({
+const SecondsTimeoutInput = ({
+  label,
   value,
+  defaultValue,
   onChange,
   testId,
 }: {
+  label: string;
   value?: number;
-  onChange: (stopTimeoutSeconds: number) => void;
+  defaultValue: number;
+  onChange: (seconds: number) => void;
   testId: string;
 }) => (
-  <Field label={m.hooks_docker_stop_timeout_label()}>
+  <Field label={label}>
     <Input
       type="number"
       min={0}
-      value={value ?? 10}
+      value={value ?? defaultValue}
       onChange={(e) => {
         const parsed = parseInt(e.target.value, 10);
-        onChange(Number.isNaN(parsed) ? 10 : Math.max(0, parsed));
+        onChange(Number.isNaN(parsed) ? defaultValue : Math.max(0, parsed));
       }}
       size="sm"
       data-testid={testId}
@@ -337,8 +348,10 @@ const DockerHookBuilder = ({
       />
 
       {action === "ACTION_STOP" && (
-        <DockerStopTimeoutInput
+        <SecondsTimeoutInput
+          label={m.hooks_docker_stop_timeout_label()}
           value={dockerHook.stopTimeoutSeconds}
+          defaultValue={10}
           onChange={(stopTimeoutSeconds) => updateDocker({ stopTimeoutSeconds })}
           testId="hook-docker-timeout"
         />
@@ -408,8 +421,10 @@ const DockerLifecycleHookBuilder = ({
       />
 
       {showsTimeout && (
-        <DockerStopTimeoutInput
+        <SecondsTimeoutInput
+          label={m.hooks_docker_stop_timeout_label()}
           value={lifecycle.stopTimeoutSeconds}
+          defaultValue={10}
           onChange={(stopTimeoutSeconds) =>
             updateLifecycle({ stopTimeoutSeconds })
           }
@@ -461,44 +476,66 @@ export const HooksFormList = ({
     defaultValue,
     onChange,
   });
+  const nextRowKeyRef = useRef(0);
+  const rowKeysRef = useRef<number[]>([]);
+  const hookList = hooks || [];
+  while (rowKeysRef.current.length < hookList.length) {
+    rowKeysRef.current.push(nextRowKeyRef.current++);
+  }
+  if (rowKeysRef.current.length > hookList.length) {
+    rowKeysRef.current = rowKeysRef.current.slice(0, hookList.length);
+  }
 
   const addHook = (template: HookFields, oneofKey: string) => {
     const desc = getHookTypeDescriptor(caps, oneofKey);
     const cloned = JSON.parse(JSON.stringify(template)) as HookFields;
     cloned.triggers = defaultTriggersForDescriptor(desc, context);
     delete cloned.conditions;
-    setHooks([...(hooks || []), cloned]);
+    rowKeysRef.current = [...rowKeysRef.current, nextRowKeyRef.current++];
+    setHooks([...hookList, cloned]);
   };
 
   const removeHook = (index: number) => {
-    const newHooks = [...(hooks || [])];
+    const newHooks = [...hookList];
     newHooks.splice(index, 1);
+    const newKeys = [...rowKeysRef.current];
+    newKeys.splice(index, 1);
+    rowKeysRef.current = newKeys;
     setHooks(newHooks);
   };
 
   const updateHook = (index: number, newHook: HookFields) => {
-    const newHooks = [...(hooks || [])];
+    const newHooks = [...hookList];
     newHooks[index] = newHook;
     setHooks(newHooks);
   };
 
   const moveHook = (index: number, delta: number) => {
-    const list = [...(hooks || [])];
+    const list = [...hookList];
     const target = index + delta;
     if (target < 0 || target >= list.length) return;
     [list[index], list[target]] = [list[target], list[index]];
+    const keys = [...rowKeysRef.current];
+    [keys[index], keys[target]] = [keys[target], keys[index]];
+    rowKeysRef.current = keys;
     setHooks(list);
   };
 
-  const addMenuTypes = getHookTypes().filter((t) => !t.hiddenFromAddMenu);
+  const availableActions = new Set(
+    getHookTypeDescriptors(caps).map((d) => d.actionName),
+  );
+  const addMenuTypes = getHookTypes().filter(
+    (t) =>
+      !t.hiddenFromAddMenu && availableActions.has(t.oneofKey as string),
+  );
 
   return (
     <Stack gap={4} width="full">
-      {(hooks || []).map((hook, index) => (
+      {hookList.map((hook, index) => (
         <HookItem
-          key={index}
+          key={rowKeysRef.current[index]}
           index={index}
-          total={(hooks || []).length}
+          total={hookList.length}
           hook={hook}
           context={context}
           onMoveUp={() => moveHook(index, -1)}
@@ -716,26 +753,20 @@ const HookTriggersEditor = ({
   hook,
   actionKey,
   context,
+  customEdgesMode,
+  setCustomEdgesMode,
   onChange,
 }: {
   hook: HookFields;
   actionKey: string;
   context?: HookEditorContext;
+  customEdgesMode: boolean;
+  setCustomEdgesMode: (v: boolean) => void;
   onChange: (h: HookFields) => void;
 }) => {
   const caps = useCapabilities();
   const desc = getHookTypeDescriptor(caps, actionKey);
   const triggers = effectiveTriggers(hook);
-
-  const [customEdgesMode, setCustomEdgesMode] = useState(() =>
-    isExplicitTriggerSet(triggers),
-  );
-  useEffect(() => {
-    setCustomEdgesMode(isExplicitTriggerSet(triggers));
-    // Reset only when switching to a different hook action type so clearing
-    // the last edge mid-edit does not unmount the custom-edges editor.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionKey]);
 
   const allowedScopes = filterScopeNamesForContext(
     desc?.allowedScopes ?? ALL_HOOK_SCOPES,
@@ -764,6 +795,7 @@ const HookTriggersEditor = ({
   }
 
   if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE) {
+    const isCommand = actionKey === "actionCommand";
     const isCustomEdges = customEdgesMode || isExplicitTriggerSet(triggers);
     const bracketScopes = allowedScopes.filter((s) => s !== "SCOPE_TASK");
     const firstBracketScope =
@@ -771,31 +803,59 @@ const HookTriggersEditor = ({
         ? triggers[0].scope
         : (bracketScopes[0] ?? "SCOPE_FLOW");
 
+    const switchToExplicitEdges = () => {
+      setCustomEdgesMode(true);
+      const nextHook = withTriggers(hook, [
+        { scope: firstBracketScope, edges: [...defaultEdges] },
+      ]);
+      if (isCommand && nextHook.actionCommand?.exitCommand !== undefined) {
+        const nextCmd = { ...nextHook.actionCommand };
+        delete nextCmd.exitCommand;
+        nextHook.actionCommand = nextCmd;
+      }
+      onChange(nextHook);
+    };
+
+    const switchToBracketMode = () => {
+      setCustomEdgesMode(false);
+      onChange(withTriggers(hook, [{ scope: firstBracketScope }]));
+    };
+
     return (
       <Stack gap={2} width="full" data-testid="hook-triggers-flexible">
         <Flex align="center" justify="space-between" gap={2} wrap="wrap">
           <Text fontSize="sm" fontWeight="medium">
             {m.hooks_field_triggers()}
           </Text>
-          <Checkbox
-            checked={isCustomEdges}
-            onCheckedChange={(details) => {
-              if (details.checked === true) {
-                setCustomEdgesMode(true);
-                onChange(
-                  withTriggers(hook, [
-                    { scope: firstBracketScope, edges: [...defaultEdges] },
-                  ]),
-                );
-              } else {
-                setCustomEdgesMode(false);
-                onChange(withTriggers(hook, [{ scope: firstBracketScope }]));
-              }
-            }}
-            data-testid="hook-custom-edges"
-          >
-            <Text fontSize="xs">{m.hooks_trigger_custom_edges()}</Text>
-          </Checkbox>
+          {isCommand ? (
+            <Checkbox
+              checked={!isCustomEdges}
+              onCheckedChange={(details) => {
+                if (details.checked === true) {
+                  switchToBracketMode();
+                } else {
+                  switchToExplicitEdges();
+                }
+              }}
+              data-testid="hook-command-paired-mode"
+            >
+              <Text fontSize="xs">{m.hooks_command_paired_mode()}</Text>
+            </Checkbox>
+          ) : (
+            <Checkbox
+              checked={isCustomEdges}
+              onCheckedChange={(details) => {
+                if (details.checked === true) {
+                  switchToExplicitEdges();
+                } else {
+                  switchToBracketMode();
+                }
+              }}
+              data-testid="hook-custom-edges"
+            >
+              <Text fontSize="xs">{m.hooks_trigger_custom_edges()}</Text>
+            </Checkbox>
+          )}
         </Flex>
 
         {isCustomEdges ? (
@@ -810,7 +870,11 @@ const HookTriggersEditor = ({
           <SingleScopeTriggerEditor
             scopes={bracketScopes}
             value={triggers[0]?.scope || firstBracketScope}
-            hint={m.hooks_trigger_flexible_default_hint()}
+            hint={
+              isCommand
+                ? m.hooks_command_paired_hint()
+                : m.hooks_trigger_flexible_default_hint()
+            }
             onSelect={(nextScope) =>
               onChange(withTriggers(hook, [{ scope: nextScope }]))
             }
@@ -858,6 +922,20 @@ const HookItem = ({
   const hookType = findHookType(hook);
   const actionKey = (hookType?.oneofKey as string) ?? "";
   const typeName = hookType?.name ?? "Unknown";
+  const triggers = effectiveTriggers(hook);
+  const [customEdgesMode, setCustomEdgesMode] = useState(() =>
+    isExplicitTriggerSet(triggers),
+  );
+  useEffect(() => {
+    setCustomEdgesMode(isExplicitTriggerSet(triggers));
+    // Reset only when switching to a different hook action type so clearing
+    // the last edge mid-edit does not unmount the custom-edges editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionKey]);
+  const isCommandPaired =
+    actionKey === "actionCommand" &&
+    !customEdgesMode &&
+    !isExplicitTriggerSet(triggers);
 
   return (
     <Card.Root size="sm" variant="outline" width="full">
@@ -905,10 +983,17 @@ const HookItem = ({
           hook={hook}
           actionKey={actionKey}
           context={context}
+          customEdgesMode={customEdgesMode}
+          setCustomEdgesMode={setCustomEdgesMode}
           onChange={onChange}
         />
 
-        <HookBuilder hookType={hookType} hook={hook} onChange={onChange} />
+        <HookBuilder
+          hookType={hookType}
+          hook={hook}
+          isCommandPaired={isCommandPaired}
+          onChange={onChange}
+        />
       </Card.Body>
     </Card.Root>
   );
@@ -922,9 +1007,11 @@ interface HookTypeDef {
   hiddenFromAddMenu?: boolean;
   component: ({
     hook,
+    isCommandPaired,
     onChange,
   }: {
     hook: HookFields;
+    isCommandPaired?: boolean;
     onChange: (h: HookFields) => void;
   }) => React.ReactNode;
 }
@@ -939,72 +1026,102 @@ const getHookTypes = (): HookTypeDef[] => [
       },
     },
     oneofKey: "actionCommand",
-    component: ({ hook, onChange }) => {
-      const updateCommand = (val: string) => {
+    component: ({ hook, isCommandPaired, onChange }) => {
+      const cmd = hook.actionCommand ?? {};
+      const updateCommand = (patch: Partial<CommandHookFields>) => {
         onChange(
           updateHookAction(hook, {
-            actionCommand: { ...hook.actionCommand, command: val },
+            actionCommand: { ...cmd, ...patch },
           }),
         );
       };
       return (
         <Stack gap={3}>
-          <Field label={m.hooks_field_script()}>
+          <Field
+            label={
+              isCommandPaired
+                ? m.hooks_command_enter_label()
+                : m.hooks_field_script()
+            }
+          >
             <Textarea
               fontFamily="monospace"
-              value={hook.actionCommand?.command || ""}
-              onChange={(e) => updateCommand(e.target.value)}
+              value={cmd.command || ""}
+              onChange={(e) => updateCommand({ command: e.target.value })}
               size="sm"
               data-testid="hook-command"
             />
           </Field>
+          {isCommandPaired && (
+            <Field label={m.hooks_command_exit_label()}>
+              <Textarea
+                fontFamily="monospace"
+                value={cmd.exitCommand || ""}
+                onChange={(e) => updateCommand({ exitCommand: e.target.value })}
+                size="sm"
+                data-testid="hook-command-exit"
+              />
+            </Field>
+          )}
           <ItemOnErrorSelector hook={hook} onChange={onChange} />
         </Stack>
       );
     },
   },
   {
-    name: m.hooks_scoped_command_label(),
+    name: m.hooks_background_command_label(),
     icon: <FiLayers size={14} />,
     template: {
-      actionScopedCommand: {
-        enterCommand: "",
-        exitCommand: "",
+      actionBackgroundCommand: {
+        command: "",
+        readyTimeoutSeconds: 30,
+        stopTimeoutSeconds: 10,
       },
     },
-    oneofKey: "actionScopedCommand",
+    oneofKey: "actionBackgroundCommand",
     component: ({ hook, onChange }) => {
-      const sc = hook.actionScopedCommand ?? {};
-      const updateScoped = (patch: Partial<ScopedCommandHookFields>) => {
+      const bg = hook.actionBackgroundCommand ?? {};
+      const updateBg = (patch: Partial<BackgroundCommandHookFields>) => {
         onChange(
           updateHookAction(hook, {
-            actionScopedCommand: { ...sc, ...patch },
+            actionBackgroundCommand: { ...bg, ...patch },
           }),
         );
       };
       return (
-        <Stack gap={3} data-testid="hook-scoped-command-fields">
+        <Stack gap={3} data-testid="hook-background-command-fields">
           <Text fontSize="xs" color="fg.muted">
-            {m.hooks_scoped_command_tmpdir_hint()}
+            {m.hooks_background_command_hint()}
           </Text>
-          <Field label={m.hooks_scoped_command_enter_label()}>
+          <Field label={m.hooks_field_script()}>
             <Textarea
               fontFamily="monospace"
-              value={sc.enterCommand || ""}
-              onChange={(e) => updateScoped({ enterCommand: e.target.value })}
+              value={bg.command || ""}
+              onChange={(e) => updateBg({ command: e.target.value })}
               size="sm"
-              data-testid="hook-scoped-enter-command"
+              data-testid="hook-background-command"
             />
           </Field>
-          <Field label={m.hooks_scoped_command_exit_label()}>
-            <Textarea
-              fontFamily="monospace"
-              value={sc.exitCommand || ""}
-              onChange={(e) => updateScoped({ exitCommand: e.target.value })}
-              size="sm"
-              data-testid="hook-scoped-exit-command"
+          <SimpleGrid columns={{ base: 1, sm: 2 }} gap={3}>
+            <SecondsTimeoutInput
+              label={m.hooks_background_command_ready_timeout_label()}
+              value={bg.readyTimeoutSeconds}
+              defaultValue={30}
+              onChange={(readyTimeoutSeconds) =>
+                updateBg({ readyTimeoutSeconds })
+              }
+              testId="hook-background-ready-timeout"
             />
-          </Field>
+            <SecondsTimeoutInput
+              label={m.hooks_background_command_stop_timeout_label()}
+              value={bg.stopTimeoutSeconds}
+              defaultValue={10}
+              onChange={(stopTimeoutSeconds) =>
+                updateBg({ stopTimeoutSeconds })
+              }
+              testId="hook-background-stop-timeout"
+            />
+          </SimpleGrid>
           <ItemOnErrorSelector hook={hook} onChange={onChange} />
         </Stack>
       );
@@ -1367,16 +1484,18 @@ const findHookType = (field: HookFields): HookTypeDef | undefined => {
 const HookBuilder = ({
   hookType,
   hook,
+  isCommandPaired,
   onChange,
 }: {
   hookType: HookTypeDef | undefined;
   hook: HookFields;
+  isCommandPaired?: boolean;
   onChange: (h: HookFields) => void;
 }) => {
   if (!hook || !hookType) {
     return <Text>{m.hooks_form_list_unknown_hook_type()}</Text>;
   }
-  return hookType.component({ hook, onChange });
+  return hookType.component({ hook, isCommandPaired, onChange });
 };
 
 const ItemOnErrorSelector = ({

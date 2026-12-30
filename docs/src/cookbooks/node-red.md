@@ -65,7 +65,7 @@ Some things are best backed up while they're stopped, such as a database or a co
 
 **Flow to import:** [hooks.json](/node-red-flows/hooks.json)
 
-Import the flow, put what has to happen in the **Stop the service** and **Start the service again** function nodes (or replace them with an exec node, a Docker node or a Home Assistant service call), and deploy. Then edit the plan in Backrest, click **Add Hook**, choose **Command** (or use a single **Scoped Command** hook bracketed on `SCOPE_TASK_BACKUP` / `SCOPE_FLOW`) and add these two hooks. Replace `NODE-RED-HOST` with the address Backrest can reach Node-RED at. If Backrest runs in Docker, that's the host's IP address or a shared Docker network, not `localhost`.
+Import the flow, put what has to happen in the **Stop the service** and **Start the service again** function nodes (or replace them with an exec node, a Docker node or a Home Assistant service call), and deploy. Then edit the plan in Backrest, click **Add Hook**, choose **Command** (either two edge hooks or one Command hook in **Paired enter / exit scripts** mode on `SCOPE_TASK_BACKUP` / `SCOPE_FLOW`) and add these two hooks. Replace `NODE-RED-HOST` with the address Backrest can reach Node-RED at. If Backrest runs in Docker, that's the host's IP address or a shared Docker network, not `localhost`.
 
 **Hook 1, before the backup**
 

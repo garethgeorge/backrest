@@ -66,7 +66,7 @@ const notificationDesc = (actionName: string): HookTypeDescriptor =>
 export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
   create(HookTypeDescriptorSchema, {
     actionName: "actionCommand",
-    triggerMode: HookTypeDescriptor_TriggerMode.EDGES,
+    triggerMode: HookTypeDescriptor_TriggerMode.FLEXIBLE,
     allowedScopes: ALL_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.TASK_BACKUP,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
@@ -74,11 +74,11 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     defaultEdges: [Hook_Edge.ENTER],
   }),
   create(HookTypeDescriptorSchema, {
-    actionName: "actionScopedCommand",
+    actionName: "actionBackgroundCommand",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
     allowedScopes: CONCRETE_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.FLOW,
-    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    defaultPlanScope: Hook_Scope.FLOW,
   }),
   notificationDesc("actionShoutrrr"),
   notificationDesc("actionDiscord"),
@@ -131,7 +131,8 @@ export const getHookTypeDescriptor = (
   caps: CapabilitiesResponse | null,
   actionName: string,
 ): HookTypeDescriptor | undefined =>
-  getHookTypeDescriptors(caps).find((d) => d.actionName === actionName);
+  getHookTypeDescriptors(caps).find((d) => d.actionName === actionName) ??
+  BUILTIN_HOOK_TYPE_DESCRIPTORS.find((d) => d.actionName === actionName);
 
 export const filterScopeNamesForContext = (
   scopes: Hook_Scope[],
@@ -236,7 +237,8 @@ export const defaultTriggersForDescriptor = (
     : (allowed[0] ?? "SCOPE_FLOW");
   if (
     desc.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET ||
-    desc.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE
+    (desc.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE &&
+      desc.actionName === "actionHealthchecks")
   ) {
     return [{ scope: chosenScope }];
   }

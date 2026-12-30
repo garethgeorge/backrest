@@ -57,18 +57,27 @@ func NewRunHookTask(
 		},
 		Do: func(ctx context.Context, st tasks.ScheduledTask, taskRunner tasks.TaskRunner) error {
 			if err := run(ctx, taskRunner); err != nil {
-				err = ApplyHookErrorPolicy(hook.GetOnError(), err)
-				if ctx.Err() != nil {
-					var retryErr *HookErrorRetry
-					if errors.As(err, &retryErr) {
-						return &HookErrorRequestCancel{Err: retryErr.Err}
-					}
-				}
-				return err
+				return ApplyErrorPolicyForContext(ctx, hook.GetOnError(), err)
 			}
 			return nil
 		},
 	}
+}
+
+// ApplyErrorPolicyForContext applies onError and downgrades HookErrorRetry to
+// HookErrorRequestCancel when ctx is already cancelled or expired.
+func ApplyErrorPolicyForContext(ctx context.Context, onError v1.Hook_OnError, err error) error {
+	if err == nil {
+		return nil
+	}
+	err = ApplyHookErrorPolicy(onError, err)
+	if ctx != nil && ctx.Err() != nil {
+		var retryErr *HookErrorRetry
+		if errors.As(err, &retryErr) {
+			return &HookErrorRequestCancel{Err: retryErr.Err}
+		}
+	}
+	return err
 }
 
 // ApplyHookErrorPolicy wraps err according to onError.
