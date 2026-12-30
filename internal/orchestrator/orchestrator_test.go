@@ -304,12 +304,12 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 
 	delay := 30 * time.Second
 	before := time.Now()
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	})
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 
 	stored, err := opLog.Get(op.Id)
 	if err != nil {
@@ -529,7 +529,6 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 
 	st, err := orch.CreateUnscheduledTask(
 		tasks.NewOneoffForgetSnapshotTask(repo1, "plan1", 1, time.Now(), "deadbeef"),
-		tasks.TaskPriorityInteractive,
 		time.Now(),
 	)
 	if err != nil {
@@ -1909,22 +1908,8 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 			t.Fatal("expected failed OperationInitialize in oplog")
 		}
 
-		var updateMu sync.Mutex
-		var sawBackfillNotification bool
-		sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-			if event != oplog.OPERATION_UPDATED {
-				return
-			}
-			updateMu.Lock()
-			defer updateMu.Unlock()
-			for _, op := range ops {
-				if op.Id == failedID && op.RepoGuid != "" {
-					sawBackfillNotification = true
-				}
-			}
-		})
-		opLog.Subscribe(oplog.SelectAll, &sub)
-		t.Cleanup(func() { _ = opLog.Unsubscribe(&sub) })
+		sub := opLog.Subscribe()
+		t.Cleanup(func() { opLog.Unsubscribe(sub) })
 
 		ctx := startTestOrchestrator(t, orch)
 
@@ -1954,10 +1939,18 @@ func TestAutoInitializeRecordsOperationAndBackfillsGuid(t *testing.T) {
 			return nil
 		})
 
-		updateMu.Lock()
-		gotNotification := sawBackfillNotification
-		updateMu.Unlock()
-		if !gotNotification {
+		var sawBackfillNotification bool
+		for _, ev := range sub.Drain() {
+			if ev.Event != oplog.OPERATION_UPDATED {
+				continue
+			}
+			for _, op := range ev.Ops {
+				if op.Id == failedID && op.RepoGuid != "" {
+					sawBackfillNotification = true
+				}
+			}
+		}
+		if !sawBackfillNotification {
 			t.Fatal("expected live OPERATION_UPDATED notification when backfilling RepoGuid on failed init op")
 		}
 	})

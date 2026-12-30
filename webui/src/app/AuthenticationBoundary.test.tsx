@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as m from "../paraglide/messages";
 import { AuthenticationBoundary } from "./App";
 import { renderWithProviders } from "../test/render";
-import { backrestService } from "../api/client";
+import { backrestService, backrestUIService } from "../api/client";
 import {
   connectError,
   Code,
@@ -68,7 +68,7 @@ describe("AuthenticationBoundary", () => {
   it("does not auto-open the settings modal when configReadOnly is true", async () => {
     const config = makeFirstRunConfig();
     vi.mocked(backrestService.getConfig).mockResolvedValue(config);
-    vi.mocked(backrestService.getCapabilities).mockResolvedValue(
+    vi.mocked(backrestUIService.getCapabilities).mockResolvedValue(
       makeCapabilities({ configReadOnly: true }),
     );
 

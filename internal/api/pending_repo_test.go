@@ -428,21 +428,8 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 
 		// Subscribe to oplog events to verify InitializeRepo actually created an
 		// OperationInitialize row and cleaned it up on failure.
-		var sawAdded, sawDeleted bool
-		sub := func(ops []*v1.Operation, ev oplog.OperationEvent) {
-			for _, op := range ops {
-				if op.RepoId == "unsaved-fail-repo" && op.GetOperationInitialize() != nil {
-					if ev == oplog.OPERATION_ADDED {
-						sawAdded = true
-					}
-					if ev == oplog.OPERATION_DELETED {
-						sawDeleted = true
-					}
-				}
-			}
-		}
-		sut.oplog.Subscribe(oplog.SelectAll, &sub)
-		defer sut.oplog.Unsubscribe(&sub)
+		sub := sut.oplog.Subscribe()
+		defer sut.oplog.Unsubscribe(sub)
 
 		// Create a directory with no `config` file (so restic Exists() immediately
 		// returns ErrRepoNotFound) but with a regular file blocking `data` (so
@@ -472,6 +459,19 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 		}
 		if code := connect.CodeOf(err); code == connect.CodeInvalidArgument || code == connect.CodeFailedPrecondition {
 			t.Fatalf("expected non-validation/non-precondition error code so UI can offer save-as-pending, got %v (err=%v)", code, err)
+		}
+		var sawAdded, sawDeleted bool
+		for _, ev := range sub.Drain() {
+			for _, op := range ev.Ops {
+				if op.RepoId == "unsaved-fail-repo" && op.GetOperationInitialize() != nil {
+					if ev.Event == oplog.OPERATION_ADDED {
+						sawAdded = true
+					}
+					if ev.Event == oplog.OPERATION_DELETED {
+						sawDeleted = true
+					}
+				}
+			}
 		}
 		if !sawAdded || !sawDeleted {
 			t.Fatalf("expected OperationInitialize to be created during Init and deleted on failure (sawAdded=%v sawDeleted=%v)", sawAdded, sawDeleted)
@@ -781,7 +781,7 @@ func TestPendingRepo_GetOperationsClearHistoryAndRemoveRepoIsolation(t *testing.
 	}
 
 	// Verify GetSummaryDashboard still works cleanly with empty/remaining config.
-	if _, err := sut.handler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{})); err != nil {
+	if _, err := sut.uiHandler.GetSummaryDashboard(ctx, connect.NewRequest(&emptypb.Empty{})); err != nil {
 		t.Fatalf("GetSummaryDashboard: %v", err)
 	}
 }

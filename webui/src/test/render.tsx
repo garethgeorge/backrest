@@ -6,7 +6,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { vi, type Mock } from "vitest";
 import { Config } from "../../gen/ts/v1/config_pb";
-import { CapabilitiesResponse } from "../../gen/ts/v1/service_pb";
+import { CapabilitiesResponse } from "../../gen/ts/v1/uiservice_pb";
 import { Toaster, toaster } from "../components/ui/toaster";
 import { ModalContextProvider } from "../components/common/ModalManager";
 import { CapabilitiesContext, ConfigContext } from "../app/provider";

@@ -42,9 +42,15 @@ type BackupPathResolver interface {
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 }
 
-// PlanPauseProvider is optionally implemented by a TaskRunner to report active in-memory plan pauses.
-type PlanPauseProvider interface {
+// ScheduleContext is the read-only context passed to Task.Next when computing a
+// task's next run time. Keeping it narrow ensures Next cannot mutate
+// orchestrator state or re-enter locks held by the scheduler.
+type ScheduleContext interface {
+	InstanceID() string
+	GetRepo(repoID string) (*v1.Repo, error)
+	GetPlan(planID string) (*v1.Plan, error)
 	PlanPausedUntil(planID string) time.Time
+	QueryOperations(oplog.Query, func(*v1.Operation) error) error
 }
 
 var NeverScheduledTask = ScheduledTask{}
@@ -125,10 +131,6 @@ type TaskRunner interface {
 	LogrefWriter() (id string, w io.WriteCloser, err error)
 }
 
-type TaskExecutor interface {
-	RunTask(ctx context.Context, st ScheduledTask) error
-}
-
 // ScheduledTask is a task that is scheduled to run at a specific time.
 type ScheduledTask struct {
 	Task  Task          // the task to run
@@ -149,14 +151,14 @@ func (s ScheduledTask) Less(other ScheduledTask) bool {
 
 // Task is a task that can be scheduled to run at a specific time.
 type Task interface {
-	Name() string                                                       // human readable name for this task.
-	Type() string                                                       // simple string 'type' for this task.
-	Next(now time.Time, runner TaskRunner) (ScheduledTask, error)       // returns the next scheduled task.
-	Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error // run the task.
-	PlanID() string                                                     // the ID of the plan this task is associated with.
-	RepoID() string                                                     // the ID of the repo this task is associated with.
-	Repo() *v1.Repo                                                     // the repo this task is associated with.
-	RequiresPlanInConfig() bool                                         // whether the task requires its PlanID to remain configured.
+	Name() string                                                        // human readable name for this task.
+	Type() string                                                        // simple string 'type' for this task.
+	Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error)     // returns the next scheduled task.
+	Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error  // run the task.
+	PlanID() string                                                      // the ID of the plan this task is associated with.
+	RepoID() string                                                      // the ID of the repo this task is associated with.
+	Repo() *v1.Repo                                                      // the repo this task is associated with.
+	RequiresPlanInConfig() bool                                          // whether the task requires its PlanID to remain configured.
 }
 
 type BaseTask struct {
@@ -206,7 +208,7 @@ type GenericOneoffTask struct {
 	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
 }
 
-func (o *GenericOneoffTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (o *GenericOneoffTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if o.DidSchedule {
 		return NeverScheduledTask, nil
 	}

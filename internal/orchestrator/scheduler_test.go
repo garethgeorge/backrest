@@ -55,11 +55,9 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 			t.Fatalf("ScheduleDefaultTasks: %v", err)
 		}
 		reschedule := func(k managedTaskKey) error {
-			orch.schedMu.Lock()
-			discarded, err := orch.rescheduleManagedLocked(k)
-			orch.schedMu.Unlock()
-			notifyDiscardedTasks(discarded)
-			return err
+			orch.mu.Lock()
+			defer orch.mu.Unlock()
+			return orch.rescheduleManagedLocked(k)
 		}
 		return orch, opLog, setNow, reschedule
 	}
@@ -117,9 +115,9 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 		if err := reschedule(managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "does-not-exist"}); err != nil {
 			t.Fatalf("rescheduleManaged(absent): %v", err)
 		}
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		delete(orch.managed, plan1Key)
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 
 		if err := reschedule(plan1Key); err != nil {
 			t.Fatalf("rescheduleManaged(removed): %v", err)
@@ -237,11 +235,11 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		Task:     opManagedTask,
 		Priority: tasks.TaskPriorityInteractive,
 	}
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.reconcileManagedLocked([]managedTaskSpec{spec})
-	orch.schedMu.Unlock()
-	if err := orch.resyncClock(); err != nil {
-		t.Fatalf("resyncClock: %v", err)
+	orch.mu.Unlock()
+	if err := orch.rescheduleOnClockJump(); err != nil {
+		t.Fatalf("rescheduleOnClockJump: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -259,19 +257,8 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 	}
 
 	// Track any STATUS_PENDING op inserted after shutdown begins.
-	var addedPendingAfterCancel atomic.Int32
-	sub := oplog.Subscription(func(ops []*v1.Operation, event oplog.OperationEvent) {
-		if event != oplog.OPERATION_ADDED {
-			return
-		}
-		for _, op := range ops {
-			if op.Status == v1.OperationStatus_STATUS_PENDING {
-				addedPendingAfterCancel.Add(1)
-			}
-		}
-	})
-	opLog.Subscribe(oplog.SelectAll, &sub)
-	defer func() { _ = opLog.Unsubscribe(&sub) }()
+	sub := opLog.Subscribe()
+	defer opLog.Unsubscribe(sub)
 
 	// Cancel RunLoop context while the managed task is actively running, then let it finish.
 	cancel()
@@ -283,8 +270,19 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		t.Fatal("timed out waiting for RunLoop shutdown")
 	}
 
-	if got := addedPendingAfterCancel.Load(); got != 0 {
-		t.Fatalf("expected 0 STATUS_PENDING ops added during shutdown, got %d", got)
+	var addedPendingAfterCancel int
+	for _, ev := range sub.Drain() {
+		if ev.Event != oplog.OPERATION_ADDED {
+			continue
+		}
+		for _, op := range ev.Ops {
+			if op.Status == v1.OperationStatus_STATUS_PENDING {
+				addedPendingAfterCancel++
+			}
+		}
+	}
+	if addedPendingAfterCancel != 0 {
+		t.Fatalf("expected 0 STATUS_PENDING ops added during shutdown, got %d", addedPendingAfterCancel)
 	}
 }
 
@@ -302,8 +300,8 @@ func (t *opProducingTask) RequiresPlanInConfig() bool { return t.inner.RequiresP
 func (t *opProducingTask) Run(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
 	return t.inner.Run(ctx, st, runner)
 }
-func (t *opProducingTask) Next(now time.Time, runner tasks.TaskRunner) (tasks.ScheduledTask, error) {
-	st, err := t.inner.Next(now, runner)
+func (t *opProducingTask) Next(now time.Time, sctx tasks.ScheduleContext) (tasks.ScheduledTask, error) {
+	st, err := t.inner.Next(now, sctx)
 	if err != nil || st.Eq(tasks.NeverScheduledTask) {
 		return st, err
 	}
@@ -377,9 +375,9 @@ func TestSyncMetricSeriesSkippedWhenStoppedOrError(t *testing.T) {
 			Repos:    []*v1.Repo{repo1},
 		}
 		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		orch.stopped = true
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 
 		stoppedRepo := makeTestRepo(t, "metrics-stopped-never-sync")
 		stoppedCfg := &v1.Config{
@@ -476,11 +474,11 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 		return scheduledEntry{}
 	}
 
-	// Anchor startup clock deterministically via resyncClock before GC has run.
+	// Anchor startup clock deterministically via rescheduleOnClockJump before GC has run.
 	startupTime := time.Date(2026, 6, 1, 11, 58, 0, 0, time.UTC)
 	orch.now = func() time.Time { return startupTime }
-	if err := orch.resyncClock(); err != nil {
-		t.Fatalf("resyncClock(startup): %v", err)
+	if err := orch.rescheduleOnClockJump(); err != nil {
+		t.Fatalf("rescheduleOnClockJump(startup): %v", err)
 	}
 	initialGC := findGC()
 	if want := startupTime.Add(time.Second); !initialGC.RunAt.Equal(want) {
@@ -658,10 +656,10 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("DisplayMessage = %q, want user cancellation note", stored.DisplayMessage)
 	}
 
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, stillActive := orch.activeOps[opID]
 	_, unknownLeaked := orch.activeOps[999999]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if stillActive || unknownLeaked {
 		t.Fatalf("expected opID %d and unknown opID removed from activeOps (stillActive=%v unknownLeaked=%v)", opID, stillActive, unknownLeaked)
 	}
@@ -797,12 +795,12 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 			orch.queue.Remove(stale)
 
 			// Supersede the managed runID and optionally record a pending cancel.
-			orch.schedMu.Lock()
+			orch.mu.Lock()
 			orch.managed[stale.managedKey].runID = stale.runID + 10
 			if tc.pendingStatus != v1.OperationStatus_STATUS_UNKNOWN {
 				orch.activeOps[stale.Op.GetId()] = &activeOp{cancelStatus: tc.pendingStatus, fromQueue: true}
 			}
-			orch.schedMu.Unlock()
+			orch.mu.Unlock()
 
 			retryErr := &tasks.TaskRetryError{
 				Err:     errors.New("transient"),
@@ -842,17 +840,17 @@ func TestReconcileManagedTombstones(t *testing.T) {
 		}
 
 		plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		m := orch.managed[plan1Key]
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 		if m == nil || m.spec.Task != nil || m.runID != running.runID {
 			t.Fatalf("expected tombstone with runID=%d, got %+v", running.runID, m)
 		}
 
 		orch.handleCompletion(context.Background(), &running, nil)
-		orch.schedMu.Lock()
+		orch.mu.Lock()
 		_, stillPresent := orch.managed[plan1Key]
-		orch.schedMu.Unlock()
+		orch.mu.Unlock()
 		if stillPresent {
 			t.Fatal("expected tombstone to be deleted after in-flight run completed")
 		}
@@ -901,18 +899,18 @@ func TestShutdownQueueTombstonesAndUnscheduledActiveOps(t *testing.T) {
 	}
 
 	// Simulate an active unscheduled RunTask entry in activeOps (fromQueue: false).
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	orch.activeOps[777] = &activeOp{fromQueue: false}
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 
 	// Call shutdownQueue with a non-cancelled ctx to exercise the cause fallback.
 	orch.shutdownQueue(context.Background())
 
 	plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
-	orch.schedMu.Lock()
+	orch.mu.Lock()
 	_, tombstonePresent := orch.managed[plan1Key]
 	_, unscheduledPreserved := orch.activeOps[777]
-	orch.schedMu.Unlock()
+	orch.mu.Unlock()
 	if tombstonePresent {
 		t.Fatal("expected shutdownQueue to delete tombstones")
 	}
@@ -977,6 +975,53 @@ func TestScheduledEntryLess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpLogSubscriberReenteringOrchestratorDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	repo1 := makeTestRepo(t, "repo1")
+	plan1 := makeTestPlan("plan1", repo1.Id)
+	orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+		Instance: "inst1",
+		Repos:    []*v1.Repo{repo1},
+		Plans:    []*v1.Plan{plan1},
+	})
+
+	sub := opLog.Subscribe()
+	var sawRepo atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range sub.Events() {
+			if r, err := orch.GetRepo(repo1.Id); err == nil && r.Id == repo1.Id {
+				sawRepo.Store(true)
+			}
+			_ = orch.RuntimeState()
+		}
+	}()
+
+	// ScheduleTask holds o.mu across OpLog.Add; the subscriber goroutine
+	// re-enters Orchestrator (acquiring o.mu) and must not deadlock.
+	opID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
+		BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "reentry test", TaskRepo: repo1, TaskPlanID: plan1.Id},
+		RunAt:    time.Now().Add(time.Hour),
+		ProtoOp:  &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}},
+		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	}, tasks.TaskPriorityInteractive)
+	if err != nil || opID == 0 {
+		t.Fatalf("ScheduleTask: id=%d err=%v", opID, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !sawRepo.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for OpLog subscriber to re-enter Orchestrator")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	opLog.Unsubscribe(sub)
+	<-done
 }
 
 func TestRunLoopDeclinedRetryWrapsCallbackErrorAsCancelled(t *testing.T) {

@@ -7,11 +7,11 @@ import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "./AddPlanModal";
 import { renderWithProviders } from "../../test/render";
 import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
-import type { CapabilitiesResponse } from "../../../gen/ts/v1/service_pb";
+import type { CapabilitiesResponse } from "../../../gen/ts/v1/uiservice_pb";
 import type { Config, Plan } from "../../../gen/ts/v1/config_pb";
 
 // --- Harness -----------------------------------------------------------------
@@ -112,7 +112,7 @@ describe("AddPlanModal", () => {
   beforeEach(() => {
     // The paths field uses URIAutocomplete which calls pathAutocomplete while
     // typing; give it a resolving stub so keystrokes don't throw.
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, {}),
     );
   });
@@ -337,7 +337,7 @@ describe("AddPlanModal", () => {
   });
 
   it("enables path autocompletion on Excludes and Case-insensitive Excludes inputs", async () => {
-    vi.mocked(backrestService.pathAutocomplete).mockImplementation(
+    vi.mocked(backrestUIService.pathAutocomplete).mockImplementation(
       async (req: any) => {
         if (req?.value === "/var/") {
           return create(StringListSchema, { values: ["log", "cache"] });
@@ -369,11 +369,10 @@ describe("AddPlanModal", () => {
     );
     const excludesInput = within(excludesGroup).getByRole("combobox");
     excludesInput.focus();
-    await user.paste("/var");
-    await waitFor(() => expect(excludesInput).toHaveValue("/var"));
-    await user.paste("/");
+    await user.paste("/var/");
+    await waitFor(() => expect(excludesInput).toHaveValue("/var/"));
     await waitFor(() =>
-      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+      expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/var/",
       }),
     );
@@ -390,11 +389,10 @@ describe("AddPlanModal", () => {
     );
     const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
     iexcludesInput.focus();
-    await user.paste("/tmp");
-    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp"));
-    await user.paste("/");
+    await user.paste("/tmp/");
+    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp/"));
     await waitFor(() =>
-      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+      expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/tmp/",
       }),
     );

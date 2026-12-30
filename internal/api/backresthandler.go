@@ -66,7 +66,7 @@ var _ v1connect.BackrestHandler = &BackrestHandler{}
 // HandlerOption configures optional dependencies on a BackrestHandler.
 type HandlerOption func(*BackrestHandler)
 
-// WithDockerProvider attaches a DockerProvider used by ListDockerContainers and GetStateEvents.
+// WithDockerProvider attaches a DockerProvider used by GetStateEvents.
 func WithDockerProvider(p DockerProvider) HandlerOption {
 	return func(s *BackrestHandler) {
 		s.dockerProvider = p
@@ -101,18 +101,6 @@ func mapConfigError(err error) error {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	return err
-}
-
-// GetCapabilities implements v1.Backrest.GetCapabilities.
-func (s *BackrestHandler) GetCapabilities(ctx context.Context, req *connect.Request[emptypb.Empty]) (*connect.Response[v1.CapabilitiesResponse], error) {
-	var resp *v1.CapabilitiesResponse
-	if s.orchestrator != nil {
-		resp = s.orchestrator.Capabilities()
-	} else {
-		resp = repo.NewEngineRegistry().Capabilities()
-	}
-	resp.ConfigReadOnly = config.IsReadOnly(s.config)
-	return connect.NewResponse(resp), nil
 }
 
 // GetConfig implements GET /v1/config
@@ -678,64 +666,11 @@ func (s *BackrestHandler) ListSnapshotFiles(ctx context.Context, req *connect.Re
 
 // GetOperationEvents implements GET /v1/events/operations
 func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.Request[emptypb.Empty], resp *connect.ServerStream[v1.OperationEvent]) error {
-	errChan := make(chan error, 1)
-	events := make(chan *v1.OperationEvent, 100)
-
 	timer := time.NewTicker(60 * time.Second)
 	defer timer.Stop()
 
-	callback := func(ops []*v1.Operation, eventType oplog.OperationEvent) {
-		var event *v1.OperationEvent
-		switch eventType {
-		case oplog.OPERATION_ADDED:
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_CreatedOperations{
-					CreatedOperations: &v1.OperationList{
-						Operations: ops,
-					},
-				},
-			}
-		case oplog.OPERATION_UPDATED:
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_UpdatedOperations{
-					UpdatedOperations: &v1.OperationList{
-						Operations: ops,
-					},
-				},
-			}
-		case oplog.OPERATION_DELETED:
-			ids := make([]int64, len(ops))
-			for i, o := range ops {
-				ids[i] = o.Id
-			}
-
-			event = &v1.OperationEvent{
-				Event: &v1.OperationEvent_DeletedOperations{
-					DeletedOperations: &types.Int64List{
-						Values: ids,
-					},
-				},
-			}
-		default:
-			zap.L().Error("Unknown event type")
-		}
-
-		select {
-		case events <- event:
-		default:
-			select {
-			case errChan <- errors.New("event buffer overflow, closing stream for client retry and catchup"):
-			default:
-			}
-		}
-	}
-
-	s.oplog.Subscribe(oplog.SelectAll, &callback)
-	defer func() {
-		if err := s.oplog.Unsubscribe(&callback); err != nil {
-			zap.L().Error("failed to unsubscribe from oplog", zap.Error(err))
-		}
-	}()
+	sub := s.oplog.SubscribeWithLimit(100)
+	defer s.oplog.Unsubscribe(sub)
 
 	for {
 		select {
@@ -745,13 +680,53 @@ func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.R
 			}); err != nil {
 				return err
 			}
-		case err := <-errChan:
-			return err
 		case <-ctx.Done():
 			return nil
-		case event := <-events:
-			if err := resp.Send(event); err != nil {
-				return err
+		case _, ok := <-sub.Ready():
+			for _, opEv := range sub.Drain() {
+				var event *v1.OperationEvent
+				switch opEv.Event {
+				case oplog.OPERATION_ADDED:
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_CreatedOperations{
+							CreatedOperations: &v1.OperationList{
+								Operations: opEv.Ops,
+							},
+						},
+					}
+				case oplog.OPERATION_UPDATED:
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_UpdatedOperations{
+							UpdatedOperations: &v1.OperationList{
+								Operations: opEv.Ops,
+							},
+						},
+					}
+				case oplog.OPERATION_DELETED:
+					ids := make([]int64, len(opEv.Ops))
+					for i, o := range opEv.Ops {
+						ids[i] = o.Id
+					}
+					event = &v1.OperationEvent{
+						Event: &v1.OperationEvent_DeletedOperations{
+							DeletedOperations: &types.Int64List{
+								Values: ids,
+							},
+						},
+					}
+				default:
+					zap.L().Error("Unknown event type")
+					continue
+				}
+				if err := resp.Send(event); err != nil {
+					return err
+				}
+			}
+			if !ok {
+				if sub.Overflowed() {
+					return errors.New("event buffer overflow, closing stream for client retry and catchup")
+				}
+				return nil
 			}
 		}
 	}
@@ -995,7 +970,7 @@ func (s *BackrestHandler) RunCommand(ctx context.Context, req *connect.Request[v
 	}
 
 	task := tasks.NewOneoffRunCommandTask(repo, tasks.PlanForSystemTasks, flowID, time.Now(), req.Msg.Command)
-	st, err := s.orchestrator.CreateUnscheduledTask(task, tasks.TaskPriorityInteractive, time.Now())
+	st, err := s.orchestrator.CreateUnscheduledTask(task, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create task: %w", err)
 	}
@@ -1121,54 +1096,6 @@ func (s *BackrestHandler) GetLogs(ctx context.Context, req *connect.Request[v1.L
 
 }
 
-func (s *BackrestHandler) GetDownloadURL(ctx context.Context, req *connect.Request[v1.GetDownloadURLRequest]) (*connect.Response[types.StringValue], error) {
-	op, err := s.oplog.Get(req.Msg.OpId)
-	if err != nil {
-		if errors.Is(err, oplog.ErrNotExist) {
-			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err))
-		}
-		return nil, fmt.Errorf("failed to get operation %v: %w", req.Msg.OpId, err)
-	}
-
-	var opType string
-	switch op.Op.(type) {
-	case *v1.Operation_OperationIndexSnapshot:
-		opType = "snapshot"
-	case *v1.Operation_OperationRestore:
-		opType = "restore"
-	default:
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("operation %v is not a restore or snapshot operation", req.Msg.OpId))
-	}
-
-	token, err := signDownloadToken(DownloadTokenPayload{
-		OpID:     op.Id,
-		Type:     opType,
-		FilePath: req.Msg.FilePath,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate token: %w", err)
-	}
-	return connect.NewResponse(&types.StringValue{
-		Value: fmt.Sprintf("./download/%s/", token),
-	}), nil
-}
-
-func (s *BackrestHandler) PathAutocomplete(ctx context.Context, path *connect.Request[types.StringValue]) (*connect.Response[types.StringList], error) {
-	ents, err := os.ReadDir(path.Msg.Value)
-	if errors.Is(err, os.ErrNotExist) {
-		return connect.NewResponse(&types.StringList{}), nil
-	} else if err != nil {
-		return nil, err
-	}
-
-	var paths []string
-	for _, ent := range ents {
-		paths = append(paths, ent.Name())
-	}
-
-	return connect.NewResponse(&types.StringList{Values: paths}), nil
-}
-
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {
 	for _, perm := range req.Msg.Permissions {
 		if perm.Type == v1.Multihost_Permission_PERMISSION_UNKNOWN {
@@ -1233,15 +1160,6 @@ func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect
 	return connect.NewResponse(&v1.GeneratePairingTokenResponse{
 		Token: tokenStr,
 	}), nil
-}
-
-func (s *BackrestHandler) ListDockerContainers(ctx context.Context, req *connect.Request[v1.ListDockerContainersRequest]) (*connect.Response[v1.ListDockerContainersResponse], error) {
-	if s.dockerProvider == nil {
-		return connect.NewResponse(&v1.ListDockerContainersResponse{
-			Available: false,
-		}), nil
-	}
-	return connect.NewResponse(s.dockerProvider.ListContainers(ctx, req.Msg.GetForceRefresh())), nil
 }
 
 const maxPlanPauseDuration = 30 * 24 * time.Hour

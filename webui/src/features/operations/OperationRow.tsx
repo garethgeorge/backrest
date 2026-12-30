@@ -42,7 +42,7 @@ import {
   normalizeSnapshotId,
 } from "../../lib/formatting";
 import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { useShowModal } from "../../components/common/ModalManager";
 import { alerts } from "../../components/common/Alerts";
 import {
@@ -668,7 +668,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
             variant="outline"
             size="sm"
             onClick={() => {
-              backrestService
+              backrestUIService
                 .getDownloadURL({ opId: operation.id!, filePath: "" })
                 .then((resp) => {
                   window.open(resp.value, "_blank");

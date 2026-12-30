@@ -583,4 +583,99 @@ func TestExecuteHooksCancellation(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("nil config returns error instead of panicking", func(t *testing.T) {
+		t.Parallel()
+		repo1 := makeTestRepo(t, "repo1")
+		bare := &Orchestrator{}
+		runner := newTaskRunnerImpl(bare, tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true), nil)
+		if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_ERROR}, tasks.HookVars{}); err == nil {
+			t.Fatal("expected error from ExecuteHooks when config is nil")
+		}
+	})
+}
+
+func TestLockedScheduleContext(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("reads config, repo fallback, plan, pause, and oplog under held o.mu", func(t *testing.T) {
+		t.Parallel()
+		repo1 := makeTestRepo(t, "repo1")
+		removedRepo := makeTestRepo(t, "removed-repo")
+		plan1 := makeTestPlan("plan1", repo1.Id)
+		orch, _, opLog := newTestOrchestratorWithOpLog(t, &v1.Config{
+			Version:  migrations.CurrentVersion,
+			Instance: "inst1",
+			Repos:    []*v1.Repo{repo1},
+			Plans:    []*v1.Plan{plan1},
+		})
+		orch.now = func() time.Time { return fixedNow }
+		if _, err := orch.PausePlan("plan1", 2*time.Hour); err != nil {
+			t.Fatalf("PausePlan: %v", err)
+		}
+		if err := opLog.Add(&v1.Operation{
+			InstanceId:      "inst1",
+			RepoId:          repo1.Id,
+			RepoGuid:        repo1.Guid,
+			PlanId:          plan1.Id,
+			Status:          v1.OperationStatus_STATUS_SUCCESS,
+			UnixTimeStartMs: fixedNow.UnixMilli(),
+			Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		}); err != nil {
+			t.Fatalf("opLog.Add: %v", err)
+		}
+
+		orch.mu.Lock()
+		defer orch.mu.Unlock()
+
+		sctx := lockedScheduleContext{o: orch, t: tasks.NewCheckTask(removedRepo, tasks.PlanForSystemTasks, true)}
+		if got := sctx.InstanceID(); got != "inst1" {
+			t.Fatalf("InstanceID() = %q, want inst1", got)
+		}
+		if got, err := sctx.GetRepo(repo1.Id); err != nil || got.Guid != repo1.Guid {
+			t.Fatalf("GetRepo(%q) = (%+v, %v)", repo1.Id, got, err)
+		}
+		if got, err := sctx.GetRepo(removedRepo.Id); err != nil || got.Guid != removedRepo.Guid {
+			t.Fatalf("GetRepo fallback(%q) = (%+v, %v)", removedRepo.Id, got, err)
+		}
+		if _, err := sctx.GetRepo("unknown"); !errors.Is(err, ErrRepoNotFound) {
+			t.Fatalf("GetRepo(unknown) err = %v, want ErrRepoNotFound", err)
+		}
+		if got, err := sctx.GetPlan(plan1.Id); err != nil || got.Id != plan1.Id {
+			t.Fatalf("GetPlan(%q) = (%+v, %v)", plan1.Id, got, err)
+		}
+		if _, err := sctx.GetPlan("unknown"); !errors.Is(err, ErrPlanNotFound) {
+			t.Fatalf("GetPlan(unknown) err = %v, want ErrPlanNotFound", err)
+		}
+		if got := sctx.PlanPausedUntil(plan1.Id); !got.Equal(fixedNow.Add(2 * time.Hour)) {
+			t.Fatalf("PlanPausedUntil = %v, want %v", got, fixedNow.Add(2*time.Hour))
+		}
+		var queried int
+		if err := sctx.QueryOperations(oplog.SelectAll, func(*v1.Operation) error {
+			queried++
+			return nil
+		}); err != nil || queried == 0 {
+			t.Fatalf("QueryOperations = (%d ops, %v), want >=1", queried, err)
+		}
+	})
+
+	t.Run("nil config and nil OpLog degrade cleanly without panicking", func(t *testing.T) {
+		t.Parallel()
+		bare := &Orchestrator{}
+		bare.mu.Lock()
+		defer bare.mu.Unlock()
+
+		sctx := lockedScheduleContext{o: bare, t: tasks.NewCollectGarbageTask(nil)}
+		if got := sctx.InstanceID(); got != "" {
+			t.Fatalf("InstanceID() = %q, want empty", got)
+		}
+		if err := sctx.QueryOperations(oplog.SelectAll, func(*v1.Operation) error {
+			t.Fatal("callback should not be invoked when OpLog is nil")
+			return nil
+		}); err != nil {
+			t.Fatalf("QueryOperations(nil OpLog) = %v, want nil", err)
+		}
+	})
 }

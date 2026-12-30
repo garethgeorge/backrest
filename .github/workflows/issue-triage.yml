@@ -1,0 +1,170 @@
+name: Issue Triage
+
+permissions:
+  issues: write
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  clear-needs-triage:
+    if: >-
+      github.event_name == 'issues' &&
+      contains(fromJSON('["needs-info","confirmed","bug","enhancement","documentation","duplicate","wontfix","question","planned"]'), github.event.label.name) &&
+      contains(github.event.issue.labels.*.name, 'needs-triage')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'needs-triage',
+              });
+            } catch (err) {
+              if (err.status !== 404) throw err;
+            }
+
+  retriage-on-author-reply:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      contains(github.event.issue.labels.*.name, 'needs-info') &&
+      github.event.comment.user.login == github.event.issue.user.login &&
+      !endsWith(github.event.comment.user.login, '[bot]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            try {
+              await github.rest.issues.removeLabel({
+                owner,
+                repo,
+                issue_number,
+                name: 'needs-info',
+              });
+            } catch (err) {
+              if (err.status !== 404) throw err;
+            }
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number,
+              labels: ['needs-triage'],
+            });
+
+  close-unanswered-needs-info:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const NUDGE_DAYS = 30;
+            const CLOSE_DAYS = 45;
+            const MAX_ACTIONS_PER_RUN = 30;
+            const REMINDER_MARKER = '<!-- backrest-needs-info-reminder -->';
+            const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+            const { owner, repo } = context.repo;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: 'needs-info',
+              per_page: 100,
+            });
+
+            let actionsTaken = 0;
+            const now = Date.now();
+
+            for (const issue of issues) {
+              if (actionsTaken >= MAX_ACTIONS_PER_RUN) break;
+              if (issue.pull_request) continue;
+
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                owner,
+                repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+
+              let labeledAt = null;
+              for (const event of events) {
+                if (event.event === 'labeled' && event.label && event.label.name === 'needs-info') {
+                  const ts = new Date(event.created_at);
+                  if (!labeledAt || ts > labeledAt) {
+                    labeledAt = ts;
+                  }
+                }
+              }
+              if (!labeledAt) {
+                labeledAt = new Date(issue.updated_at);
+              }
+
+              const ageDays = (now - labeledAt.getTime()) / MS_PER_DAY;
+
+              if (ageDays >= CLOSE_DAYS) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body:
+                    'Closing this issue for now because it has been waiting for more information for over 45 days. ' +
+                    'If you are still running into this, please reply with the requested details and we can reopen it.',
+                });
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: 'not_planned',
+                });
+                core.info(`Closed #${issue.number} (${ageDays.toFixed(1)}d since needs-info)`);
+                actionsTaken++;
+              } else if (ageDays >= NUDGE_DAYS) {
+                const comments = await github.paginate(github.rest.issues.listComments, {
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  since: labeledAt.toISOString(),
+                  per_page: 100,
+                });
+                const alreadyReminded = comments.some(
+                  (c) => typeof c.body === 'string' && c.body.includes(REMINDER_MARKER)
+                );
+                if (!alreadyReminded) {
+                  const daysRemaining = Math.max(1, Math.ceil(CLOSE_DAYS - ageDays));
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    body:
+                      `${REMINDER_MARKER}\n` +
+                      'Friendly nudge — this issue is still waiting for the requested details to help investigate. ' +
+                      `If we don't hear back, it will be automatically closed in ~${daysRemaining} days (you can always reply later to reopen).`,
+                  });
+                  core.info(`Reminded #${issue.number} (${ageDays.toFixed(1)}d since needs-info)`);
+                  actionsTaken++;
+                }
+              }
+            }
+
+            core.info(`Finished issue-triage sweep. Actions taken: ${actionsTaken}`);

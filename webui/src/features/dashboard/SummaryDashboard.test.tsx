@@ -12,8 +12,8 @@ import {
   SummaryDashboardResponseSchema,
   SummaryDashboardResponse_DayStatusBucket,
   SummaryDashboardResponse_DayStatusBucketSchema,
-} from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+} from "../../../gen/ts/v1/uiservice_pb";
+import { backrestService, backrestUIService } from "../../api/client";
 import { makeEventStream } from "../../test/mocks/client";
 import * as m from "../../paraglide/messages";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -52,7 +52,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -127,7 +127,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -171,7 +171,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -227,7 +227,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -314,7 +314,7 @@ describe("SummaryDashboard", () => {
       }),
     );
 
-    vi.mocked(backrestService.getSummaryDashboard)
+    vi.mocked(backrestUIService.getSummaryDashboard)
       .mockResolvedValueOnce(
         create(SummaryDashboardResponseSchema, {
           configPath: "/etc/backrest/config.json",
@@ -400,7 +400,7 @@ describe("SummaryDashboard", () => {
     );
 
     await waitFor(() =>
-      expect(backrestService.getSummaryDashboard).toHaveBeenCalledTimes(2),
+      expect(backrestUIService.getSummaryDashboard).toHaveBeenCalledTimes(2),
     );
     expect(
       (await screen.findAllByText(m.dashboard_state_label_ok())).length,
@@ -420,7 +420,7 @@ describe("SummaryDashboard", () => {
       plans: [makePlan({ id: "pending-plan", repo: "pending-repo" })],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -531,7 +531,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -605,7 +605,7 @@ describe("SummaryDashboard", () => {
       plans: [],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -659,7 +659,7 @@ describe("SummaryDashboard", () => {
       plans: [makePlan({ id: "pruned-plan", repo: "pruned-repo" })],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -749,7 +749,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -843,7 +843,7 @@ describe("SummaryDashboard", () => {
       plans: [makePlan({ id: "warn-plan", repo: "warn-repo" })],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",
@@ -899,7 +899,7 @@ describe("SummaryDashboard", () => {
       ],
     });
 
-    vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+    vi.mocked(backrestUIService.getSummaryDashboard).mockResolvedValue(
       create(SummaryDashboardResponseSchema, {
         configPath: "/etc/backrest/config.json",
         dataPath: "/var/lib/backrest",

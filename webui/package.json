@@ -39,13 +39,9 @@
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-icons": "^5.5.0",
-    "react-js-cron": "^6.0.2",
     "react-router": "^8.1.0",
     "react-virtualized": "^10.0.2",
     "recharts": "^3.9.0"
-  },
-  "@parcel/resolver-default": {
-    "packageExports": true
   },
   "devDependencies": {
     "@google/generative-ai": "^0.24.1",

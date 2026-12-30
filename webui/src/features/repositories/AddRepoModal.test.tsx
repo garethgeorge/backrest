@@ -24,6 +24,7 @@ import {
   cryptoRandomPassword,
   getMissingSchemeEnvVarsHint,
   hasLocalPasswordConfig,
+  isPendingSaveEligibleError,
 } from "./AddRepoModal";
 import {
   applySftpConfigToFlags,
@@ -34,7 +35,7 @@ import {
   parseSftpUri,
 } from "./sftpFlags";
 import { renderWithProviders } from "../../test/render";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import {
   makeCapabilities,
@@ -80,7 +81,7 @@ describe("AddRepoModal", () => {
     mockBuildCfg.isWindows = false;
     // pathAutocomplete is called by the URIAutocomplete on every keystroke; it
     // must return a thenable StringList or the input handler throws.
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(
@@ -1077,6 +1078,37 @@ describe("hasLocalPasswordConfig", () => {
   });
 });
 
+describe("isPendingSaveEligibleError", () => {
+  it("returns false for every non-pending ConnectError code", () => {
+    const nonEligibleCodes = [
+      Code.InvalidArgument,
+      Code.FailedPrecondition,
+      Code.Unavailable,
+      Code.Unauthenticated,
+      Code.PermissionDenied,
+      Code.Canceled,
+    ];
+    for (const code of nonEligibleCodes) {
+      expect(isPendingSaveEligibleError(connectError(code))).toBe(false);
+    }
+  });
+
+  it("returns false for non-ConnectError values", () => {
+    expect(isPendingSaveEligibleError(new Error("boom"))).toBe(false);
+    expect(isPendingSaveEligibleError("boom")).toBe(false);
+    expect(isPendingSaveEligibleError(null)).toBe(false);
+    expect(isPendingSaveEligibleError(undefined)).toBe(false);
+  });
+
+  it("returns true for eligible ConnectError codes", () => {
+    expect(isPendingSaveEligibleError(connectError(Code.Unknown))).toBe(true);
+    expect(isPendingSaveEligibleError(connectError(Code.Internal))).toBe(true);
+    expect(
+      isPendingSaveEligibleError(connectError(Code.DeadlineExceeded)),
+    ).toBe(true);
+  });
+});
+
 describe("SFTP helpers", () => {
   it("parseSftpUri handles scp-style, URL-style, and IPv6 URIs", () => {
     expect(parseSftpUri("sftp:user@host:/repo")).toEqual({
@@ -1249,7 +1281,7 @@ describe("SFTP helpers", () => {
 describe("AddRepoModal SFTP behavior", () => {
   beforeEach(() => {
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(
@@ -1687,7 +1719,7 @@ const RepoModalHarness = ({
 describe("AddRepoModal pending repo creation and editing", () => {
   beforeEach(() => {
     mockBuildCfg.isWindows = false;
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, { values: [] }),
     );
     vi.mocked(backrestService.listSnapshots).mockResolvedValue(
@@ -1856,99 +1888,79 @@ describe("AddRepoModal pending repo creation and editing", () => {
     expect(submitBtn).not.toHaveAttribute("title");
   });
 
-  it("does NOT switch Submit to 'Save Anyway (Pending)' for non-eligible RPC codes, client validation errors, onSaveOverride, or initialized repos", async () => {
-    const nonEligibleCodes = [
-      Code.InvalidArgument,
-      Code.FailedPrecondition,
-      Code.Unavailable,
-      Code.Unauthenticated,
-      Code.PermissionDenied,
-    ];
+  it("does NOT switch Submit to 'Save Anyway (Pending)' for a non-eligible RPC error", async () => {
+    vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
+      connectError(Code.InvalidArgument, "rejected-invalid-argument"),
+    );
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
 
-    for (const code of nonEligibleCodes) {
-      vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
-        connectError(code, `rejected-${code}`),
-      );
-      const { user, unmount } = renderWithProviders(
-        <AddRepoModal template={null} />,
-        { config: makeConfig() },
-      );
+    await fillCreateForm(user, {
+      id: "r1",
+      uri: "/tmp/r1",
+      password: "secret",
+    });
+    const submitBtn = screen.getByTestId("add-repo-submit");
+    await user.click(submitBtn);
 
-      await fillCreateForm(user, {
-        id: "r1",
-        uri: "/tmp/r1",
-        password: "secret",
-      });
-      const submitBtn = screen.getByTestId("add-repo-submit");
-      await user.click(submitBtn);
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
+    expect(submitBtn).not.toHaveAttribute("title");
+    expect(
+      screen.queryByTestId("add-repo-init-error"),
+    ).not.toBeInTheDocument();
+  });
 
-      await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
-      expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
-      expect(submitBtn).not.toHaveAttribute("title");
-      expect(
-        screen.queryByTestId("add-repo-init-error"),
-      ).not.toBeInTheDocument();
-      unmount();
-      vi.mocked(backrestService.addRepo).mockClear();
-    }
+  it("does NOT switch Submit to 'Save Anyway (Pending)' on client-side validation error", async () => {
+    const { user } = renderWithProviders(<AddRepoModal template={null} />, {
+      config: makeConfig(),
+    });
+    const submitBtn = await screen.findByTestId("add-repo-submit");
+    await user.click(submitBtn);
+    expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
+    expect(submitBtn).not.toHaveAttribute("title");
+  });
 
-    // Client-side validation error (blank form) must keep Submit normal.
-    {
-      const { user, unmount } = renderWithProviders(
-        <AddRepoModal template={null} />,
-        { config: makeConfig() },
-      );
-      const submitBtn = await screen.findByTestId("add-repo-submit");
-      await user.click(submitBtn);
-      expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
-      expect(submitBtn).not.toHaveAttribute("title");
-      unmount();
-    }
+  it("does NOT switch Submit to 'Save Anyway (Pending)' when onSaveOverride rejects", async () => {
+    const onSaveOverride = vi
+      .fn()
+      .mockRejectedValue(connectError(Code.Unknown, "remote failure"));
+    const { user } = renderWithProviders(
+      <AddRepoModal template={null} onSaveOverride={onSaveOverride} />,
+      { config: makeConfig() },
+    );
+    await fillCreateForm(user, {
+      id: "remote-r",
+      uri: "/tmp/r",
+      password: "secret",
+    });
+    const submitBtn = screen.getByTestId("add-repo-submit");
+    await user.click(submitBtn);
+    await waitFor(() => expect(onSaveOverride).toHaveBeenCalled());
+    expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
+    expect(submitBtn).not.toHaveAttribute("title");
+  });
 
-    // onSaveOverride rejection must keep Submit normal.
-    {
-      const onSaveOverride = vi
-        .fn()
-        .mockRejectedValue(connectError(Code.Unknown, "remote failure"));
-      const { user, unmount } = renderWithProviders(
-        <AddRepoModal template={null} onSaveOverride={onSaveOverride} />,
-        { config: makeConfig() },
-      );
-      await fillCreateForm(user, {
-        id: "remote-r",
-        uri: "/tmp/r",
-        password: "secret",
-      });
-      const submitBtn = screen.getByTestId("add-repo-submit");
-      await user.click(submitBtn);
-      await waitFor(() => expect(onSaveOverride).toHaveBeenCalled());
-      expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
-      expect(submitBtn).not.toHaveAttribute("title");
-      unmount();
-    }
-
-    // Already-initialized repo edit must keep Submit normal.
-    {
-      const initialized = makeRepo({
-        id: "active-repo",
-        guid: "a".repeat(64),
-        uri: "/tmp/active",
-        password: "pw",
-      });
-      vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
-        connectError(Code.Unknown, "failed to access repo at new URI"),
-      );
-      const { user, unmount } = renderWithProviders(
-        <AddRepoModal template={initialized} />,
-        { config: makeConfig({ repos: [initialized] }) },
-      );
-      const submitBtn = await screen.findByTestId("add-repo-submit");
-      await user.click(submitBtn);
-      await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
-      expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
-      expect(submitBtn).not.toHaveAttribute("title");
-      unmount();
-    }
+  it("does NOT switch Submit to 'Save Anyway (Pending)' when editing an already-initialized repo", async () => {
+    const initialized = makeRepo({
+      id: "active-repo",
+      guid: "a".repeat(64),
+      uri: "/tmp/active",
+      password: "pw",
+    });
+    vi.mocked(backrestService.addRepo).mockRejectedValueOnce(
+      connectError(Code.Unknown, "failed to access repo at new URI"),
+    );
+    const { user } = renderWithProviders(
+      <AddRepoModal template={initialized} />,
+      { config: makeConfig({ repos: [initialized] }) },
+    );
+    const submitBtn = await screen.findByTestId("add-repo-submit");
+    await user.click(submitBtn);
+    await waitFor(() => expect(backrestService.addRepo).toHaveBeenCalled());
+    expect(submitBtn).toHaveTextContent(m.add_plan_modal_button_submit());
+    expect(submitBtn).not.toHaveAttribute("title");
   });
 
   it("allows editing password (with Generate) and engine on a pending repo, suppresses URI-change warning and test not-found error", async () => {
