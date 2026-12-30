@@ -23,6 +23,7 @@ import {
   formatRestoreTargetPath,
 } from "../../lib/formatting";
 import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import { Checkbox } from "../../components/ui/checkbox";
 import { backrestService, backrestUIService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
