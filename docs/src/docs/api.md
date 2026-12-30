@@ -32,7 +32,7 @@ curl -X POST 'localhost:9898/v1.Backrest/Backup' --data '{"value": "ID_OF_NEXT_P
 
 ### UI Capabilities
 
-The internal `BackrestUI.GetCapabilities` endpoint also returns `hookTypes` (`HookTypeDescriptor` entries advertising each hook action's `triggerMode`, `allowedScopes`, default repo/plan scopes, `allowedEdges`, and `defaultEdges`).
+The internal `BackrestUI.GetCapabilities` endpoint also returns `hookTypes` (`HookTypeDescriptor` entries advertising each hook action's `triggerMode`, `allowedScopes`, default repo/plan scopes, and `defaultEdges`).
 
 ### Operations API 
 

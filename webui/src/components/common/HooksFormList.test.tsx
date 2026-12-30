@@ -201,7 +201,7 @@ describe("HooksFormList", () => {
     expect(screen.getByTestId("hook-command-exit")).toHaveValue("umount /mnt");
   });
 
-  it("supports FLEXIBLE Healthchecks default bracket mode and custom edges toggle", async () => {
+  it("renders Healthchecks in bracket-only mode without custom edges toggle", async () => {
     const onChange = vi.fn();
     const { user } = renderWithProviders(
       <HooksFormList context="plan" onChange={onChange} />,
@@ -217,17 +217,8 @@ describe("HooksFormList", () => {
         actionHealthchecks: { webhookUrl: "", template: "{{ .Summary }}" },
       },
     ]);
-    expect(screen.getByTestId("hook-triggers-flexible")).toBeInTheDocument();
-
-    // Toggle custom edges on -> emits explicit edges.
-    await user.click(screen.getByTestId("hook-custom-edges"));
-    const afterCustom = onChange.mock.calls.at(-1)![0] as HookFields[];
-    expect(afterCustom[0].triggers![0].edges!.length).toBeGreaterThan(0);
-
-    // Toggle custom edges off -> returns to bracket mode.
-    await user.click(screen.getByTestId("hook-custom-edges"));
-    const afterDefault = onChange.mock.calls.at(-1)![0] as HookFields[];
-    expect(afterDefault[0].triggers).toEqual([{ scope: "SCOPE_TASK_BACKUP" }]);
+    expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    expect(screen.queryByTestId("hook-custom-edges")).not.toBeInTheDocument();
   });
 
   it("filters prune/check scopes on plan context but keeps them on repo context", async () => {
@@ -296,12 +287,12 @@ describe("HooksFormList", () => {
     expect(emitted[0].triggers![1].edges).toEqual(["EDGE_ENTER"]);
   });
 
-  it("keeps Healthchecks custom-edges editor mounted when clearing the last edge", async () => {
+  it("keeps Command custom-edges editor mounted when clearing the last edge", async () => {
     const onChange = vi.fn();
     const initial: HookFields[] = [
       {
         triggers: [{ scope: "SCOPE_TASK", edges: ["EDGE_EXIT_ERROR"] }],
-        actionHealthchecks: { webhookUrl: "", template: "{{ .Summary }}" },
+        actionCommand: { command: "echo hi" },
       },
     ];
     const user = pointerFreeUser();
@@ -319,7 +310,7 @@ describe("HooksFormList", () => {
     const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
     expect(emitted[0].triggers).toEqual([{ scope: "SCOPE_TASK", edges: [] }]);
 
-    // Adding a trigger row in Healthchecks custom-edges mode populates defaultEdges instead of [].
+    // Adding a trigger row in Command custom-edges mode populates defaultEdges instead of [].
     await user.click(screen.getByTestId("hook-trigger-add"));
     const afterAdd = onChange.mock.calls.at(-1)![0] as HookFields[];
     expect(afterAdd[0].triggers![1].edges!.length).toBeGreaterThan(0);

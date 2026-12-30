@@ -11,7 +11,7 @@ import {
   RepoSchema,
   Repo_Engine,
 } from "../../gen/ts/v1/config_pb";
-import { ALL_HOOK_EDGES, ALL_HOOK_SCOPES } from "../lib/hookSpec";
+import { ALL_HOOK_SCOPES } from "../lib/hookSpec";
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
@@ -36,7 +36,6 @@ const notificationDesc = (actionName: string): HookTypeDescriptor =>
     allowedScopes: ALL_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.TASK,
     defaultPlanScope: Hook_Scope.TASK,
-    allowedEdges: ALL_HOOK_EDGES,
     defaultEdges: [Hook_Edge.EXIT_ERROR],
   });
 
@@ -47,7 +46,6 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     allowedScopes: ALL_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.TASK_BACKUP,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
-    allowedEdges: ALL_HOOK_EDGES,
     defaultEdges: [Hook_Edge.ENTER],
   }),
   create(HookTypeDescriptorSchema, {
@@ -63,12 +61,10 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
   notificationDesc("actionSlack"),
   create(HookTypeDescriptorSchema, {
     actionName: "actionHealthchecks",
-    triggerMode: HookTypeDescriptor_TriggerMode.FLEXIBLE,
-    allowedScopes: ALL_HOOK_SCOPES,
+    triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
+    allowedScopes: CONCRETE_HOOK_SCOPES,
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
-    allowedEdges: ALL_HOOK_EDGES,
-    defaultEdges: ALL_HOOK_EDGES,
   }),
   notificationDesc("actionTelegram"),
   create(HookTypeDescriptorSchema, {

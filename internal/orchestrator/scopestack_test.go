@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
@@ -564,4 +566,57 @@ func TestScopeStackLiveLogBackgroundCommand(t *testing.T) {
 		require.Len(t, opsAfter, 1)
 		assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, opsAfter[0].Status)
 	})
+}
+
+func TestScopeStackBracketHealthchecks(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	repo := makeTestRepo(t, "repo1")
+	plan := makeTestPlan("plan1", repo.Id)
+	plan.Hooks = []*v1.Hook{
+		{
+			Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+			Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/hc"}},
+		},
+	}
+	orch, _ := newScopeTestOrch(t, repo, plan, types.DefaultRegistry().Clone())
+
+	for _, tc := range []struct {
+		name string
+		res  tasks.ScopeResult
+		want []string
+	}{
+		{"success", tasks.ScopeResult{Status: tasks.ScopeStatusSuccess}, []string{"/hc/start", "/hc"}},
+		{"warning", tasks.ScopeResult{Status: tasks.ScopeStatusWarning, Warning: "warn"}, []string{"/hc/start", "/hc"}},
+		{"error", tasks.ScopeResult{Status: tasks.ScopeStatusError, Err: errors.New("boom")}, []string{"/hc/start", "/hc/fail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			paths = nil
+			mu.Unlock()
+			stack := newScopeStack(orch)
+			frame, err := stack.Push(context.Background(), scopeSpec{
+				Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+				TaskName:     "backup",
+				RepoID:       repo.Id,
+				FallbackRepo: repo,
+				PlanID:       plan.Id,
+			})
+			require.NoError(t, err)
+			require.NoError(t, frame.Pop(context.Background(), tc.res))
+			mu.Lock()
+			got := append([]string(nil), paths...)
+			mu.Unlock()
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

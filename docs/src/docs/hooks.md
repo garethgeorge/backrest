@@ -24,20 +24,19 @@ Hooks are triggered by `triggers` entries, each pairing a **Scope** with one or 
 - `EDGE_EXIT_ERROR`: Fired when leaving a scope with an error outcome.
 
 ::: info Skipped Backup Edge (`--skip-if-unchanged`)
-Outcome edges are mutually exclusive: an unchanged backup emits `EDGE_EXIT_SKIPPED` (and `EDGE_EXIT`), **not** `EDGE_EXIT_SUCCESS`. If an existing v7 Healthchecks hook explicitly listed `CONDITION_SNAPSHOT_SUCCESS` without `CONDITION_SNAPSHOT_SKIPPED`, add `EDGE_EXIT_SKIPPED` (or switch to default bracketed mode by omitting `edges`) so skipped backups continue to ping the check as up.
+Outcome edges are mutually exclusive: an unchanged backup emits `EDGE_EXIT_SKIPPED` (and `EDGE_EXIT`), **not** `EDGE_EXIT_SUCCESS`. Healthchecks hooks run in bracketed mode and automatically handle `EDGE_EXIT_SKIPPED` by pinging the base URL as up.
 :::
 
 ### Trigger Modes & Legacy `conditions`
 
-Each hook type advertises its allowed scopes, edges, and trigger mode via `BackrestUI.GetCapabilities`:
+Each hook type advertises its allowed scopes, default edges, and trigger mode via `BackrestUI.GetCapabilities`:
 - **Edges (`TRIGGER_MODE_EDGES`)**: Notification hooks require explicit `edges` on every trigger.
-- **Bracket (`TRIGGER_MODE_BRACKET`)**: Paired lifecycle hooks (`actionDockerLifecycle`, `actionBackgroundCommand`) omit `edges` and run automatically on `EDGE_ENTER` and `EDGE_EXIT` for a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope; `SCOPE_FLOW` and task scopes cannot be combined on the same bracketed hook).
+- **Bracket (`TRIGGER_MODE_BRACKET`)**: Lifecycle hooks (`actionDockerLifecycle`, `actionBackgroundCommand`, `actionHealthchecks`) omit `edges` and bind to a single concrete scope (`SCOPE_FLOW` or one `SCOPE_TASK_*` scope; `SCOPE_FLOW` and task scopes cannot be combined on the same bracketed hook).
 - **Flexible (`TRIGGER_MODE_FLEXIBLE`)**:
   - `actionCommand` runs either on explicit `edges` (`command` only) or in bracketed paired enter/exit mode (omitting `edges` on a concrete scope, running `command` on `EDGE_ENTER` and `exit_command` on `EDGE_EXIT` in LIFO order if enter succeeded).
-  - `actionHealthchecks` accepts either explicit `edges` or omitted `edges` on a concrete scope (which expands to all lifecycle edges automatically).
-  - For both, `SCOPE_TASK` still requires explicit edges, and bracketed and explicit triggers cannot be mixed on the same hook.
+  - `SCOPE_TASK` requires explicit edges, and bracketed and explicit triggers cannot be mixed on the same hook.
 
-The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, `CONDITION_CHECK_*`, `CONDITION_FORGET_*`, `CONDITION_ANY_ERROR`) remains readable for declarative external configs and legacy clients, but cannot be set alongside `triggers` on the same hook (and cannot be used with `actionDockerLifecycle`, `actionBackgroundCommand`, or `actionCommand.exit_command`).
+The deprecated `conditions` field (`CONDITION_SNAPSHOT_*`, `CONDITION_PRUNE_*`, `CONDITION_CHECK_*`, `CONDITION_FORGET_*`, `CONDITION_ANY_ERROR`) remains readable for declarative external configs and legacy clients, but cannot be set alongside `triggers` on the same hook (and cannot be used with `actionDockerLifecycle`, `actionBackgroundCommand`, `actionHealthchecks`, or `actionCommand.exit_command`).
 
 ### Config Migration (v8) & Multihost Sync
 
@@ -101,11 +100,7 @@ Enter the **plain ping URL** (for example, `https://hc-ping.com/<uuid>`) without
 - **Error edge (`/fail`)**: `EDGE_EXIT_ERROR` (and any unknown edge) — appends `/fail` to mark the check **down**.
 - **Exit edge (`/log`)**: `EDGE_EXIT` — appends `/log` to attach an informational log entry without changing the check's up/down status.
 
-Because Healthchecks uses `TRIGGER_MODE_FLEXIBLE`, omitting `edges` on a concrete scope (such as `SCOPE_FLOW` or `SCOPE_TASK_BACKUP`) subscribes to all edges automatically. If you configure explicit edges instead:
-
-::: tip Recommended Edges
-For monitoring backups, include `EDGE_ENTER`, `EDGE_EXIT_SUCCESS`, `EDGE_EXIT_SKIPPED` (if using `--skip-if-unchanged`), and `EDGE_EXIT_ERROR` rather than `EDGE_EXIT` alone. Because `EDGE_EXIT` maps to `/log`, using it by itself logs the backup summary without ever marking the check as up.
-:::
+Healthchecks always uses `TRIGGER_MODE_BRACKET` on a single concrete scope (such as `SCOPE_FLOW` or `SCOPE_TASK_BACKUP`), omitting `edges` so all lifecycle edges above are handled automatically. Warnings (`EDGE_EXIT_WARNING`) and skipped backups (`EDGE_EXIT_SKIPPED`) ping the base URL as up with the details in the POST body; only errors (`EDGE_EXIT_ERROR`) ping `/fail`.
 
 Backrest sends the formatted template summary as the HTTP POST body in plain text, which Healthchecks.io captures as the "ping payload". This is particularly useful for reading error messages or backup statistics directly from the Healthchecks.io dashboard.
 

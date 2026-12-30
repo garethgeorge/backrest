@@ -481,25 +481,24 @@ const SingleScopeTriggerEditor = ({
 const EdgeTriggerRows = ({
   triggers,
   allowedScopes,
-  allowedEdges,
   defaultEdges,
   onChange,
 }: {
   triggers: ScopeTriggerFields[];
   allowedScopes: string[];
-  allowedEdges: string[];
   defaultEdges: string[];
   onChange: (next: ScopeTriggerFields[]) => void;
 }) => {
+  const edgeNames = toEdgeNames(ALL_HOOK_EDGES);
   const fallbackEdges =
-    defaultEdges.length > 0 ? defaultEdges : allowedEdges.slice(0, 1);
+    defaultEdges.length > 0 ? defaultEdges : edgeNames.slice(0, 1);
   const rows =
     triggers.length > 0
       ? triggers
       : [{ scope: allowedScopes[0] ?? "SCOPE_TASK", edges: fallbackEdges }];
   const usedScopes = new Set(rows.map((r) => r.scope));
   const unusedScopes = allowedScopes.filter((s) => !usedScopes.has(s));
-  const edgeOptions = toEdgeOptions(allowedEdges);
+  const edgeOptions = toEdgeOptions(edgeNames);
 
   const updateRow = (idx: number, patch: Partial<ScopeTriggerFields>) => {
     const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
@@ -623,9 +622,6 @@ const HookTriggersEditor = ({
     desc?.allowedScopes ?? ALL_HOOK_SCOPES,
     context,
   );
-  const allowedEdges = toEdgeNames(
-    desc && desc.allowedEdges.length > 0 ? desc.allowedEdges : ALL_HOOK_EDGES,
-  );
   const defaultEdges = toEdgeNames(
     desc && desc.defaultEdges.length > 0 ? desc.defaultEdges : ALL_HOOK_EDGES,
   );
@@ -656,7 +652,6 @@ const HookTriggersEditor = ({
   }
 
   if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE) {
-    const isCommand = actionKey === "actionCommand";
     const isCustomEdges = customEdgesMode || isExplicitTriggerSet(triggers);
     const bracketScopes = allowedScopes.filter((s) => s !== "SCOPE_TASK");
     const firstBracketScope =
@@ -670,7 +665,7 @@ const HookTriggersEditor = ({
         ...hook,
         triggers: [{ scope: firstBracketScope, edges: [...defaultEdges] }],
       };
-      if (isCommand && nextHook.actionCommand?.exitCommand !== undefined) {
+      if (nextHook.actionCommand?.exitCommand !== undefined) {
         const nextCmd = { ...nextHook.actionCommand };
         delete nextCmd.exitCommand;
         nextHook.actionCommand = nextCmd;
@@ -689,42 +684,25 @@ const HookTriggersEditor = ({
           <Text fontSize="sm" fontWeight="medium">
             {m.hooks_field_triggers()}
           </Text>
-          {isCommand ? (
-            <Checkbox
-              checked={!isCustomEdges}
-              onCheckedChange={(details) => {
-                if (details.checked === true) {
-                  switchToBracketMode();
-                } else {
-                  switchToExplicitEdges();
-                }
-              }}
-              data-testid="hook-command-paired-mode"
-            >
-              <Text fontSize="xs">{m.hooks_command_paired_mode()}</Text>
-            </Checkbox>
-          ) : (
-            <Checkbox
-              checked={isCustomEdges}
-              onCheckedChange={(details) => {
-                if (details.checked === true) {
-                  switchToExplicitEdges();
-                } else {
-                  switchToBracketMode();
-                }
-              }}
-              data-testid="hook-custom-edges"
-            >
-              <Text fontSize="xs">{m.hooks_trigger_custom_edges()}</Text>
-            </Checkbox>
-          )}
+          <Checkbox
+            checked={!isCustomEdges}
+            onCheckedChange={(details) => {
+              if (details.checked === true) {
+                switchToBracketMode();
+              } else {
+                switchToExplicitEdges();
+              }
+            }}
+            data-testid="hook-command-paired-mode"
+          >
+            <Text fontSize="xs">{m.hooks_command_paired_mode()}</Text>
+          </Checkbox>
         </Flex>
 
         {isCustomEdges ? (
           <EdgeTriggerRows
             triggers={triggers}
             allowedScopes={allowedScopes}
-            allowedEdges={allowedEdges}
             defaultEdges={defaultEdges}
             onChange={(next) => onChange({ ...hook, triggers: next })}
           />
@@ -732,11 +710,7 @@ const HookTriggersEditor = ({
           <SingleScopeTriggerEditor
             scopes={bracketScopes}
             value={triggers[0]?.scope || firstBracketScope}
-            hint={
-              isCommand
-                ? m.hooks_command_paired_hint()
-                : m.hooks_trigger_flexible_default_hint()
-            }
+            hint={m.hooks_command_paired_hint()}
             onSelect={(nextScope) =>
               onChange({ ...hook, triggers: [{ scope: nextScope }] })
             }
@@ -754,7 +728,6 @@ const HookTriggersEditor = ({
       <EdgeTriggerRows
         triggers={triggers}
         allowedScopes={allowedScopes}
-        allowedEdges={allowedEdges}
         defaultEdges={defaultEdges}
         onChange={(next) => onChange({ ...hook, triggers: next })}
       />

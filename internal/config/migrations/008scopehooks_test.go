@@ -36,6 +36,14 @@ func TestMigration008ScopeHooks(t *testing.T) {
 						},
 						Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc.example/id"}},
 					},
+					{
+						Conditions: []v1.Hook_Condition{
+							v1.Hook_CONDITION_SNAPSHOT_START,
+							v1.Hook_CONDITION_SNAPSHOT_SUCCESS,
+							v1.Hook_CONDITION_SNAPSHOT_ERROR,
+						},
+						Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc.example/backup-only"}},
+					},
 					// Repo-level paired docker hook with non-lifecycle trigger scope defaults to SCOPE_FLOW.
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_START},
@@ -169,24 +177,27 @@ func TestMigration008ScopeHooks(t *testing.T) {
 		t.Fatalf("Version = %d, want %d", cfg.Version, CurrentVersion)
 	}
 
-	// Repo hooks: discord, healthchecks, paired docker lifecycle on SCOPE_FLOW, empty hook.
+	// Repo hooks: discord, multi-scope healthchecks (collapsed to SCOPE_FLOW), single-scope healthchecks (preserved SCOPE_TASK_BACKUP), paired docker lifecycle on SCOPE_FLOW, empty hook.
 	repoHooks := cfg.Repos[1].Hooks
-	if len(repoHooks) != 4 {
-		t.Fatalf("repo hooks len = %d, want 4: %+v", len(repoHooks), repoHooks)
+	if len(repoHooks) != 5 {
+		t.Fatalf("repo hooks len = %d, want 5: %+v", len(repoHooks), repoHooks)
 	}
 	if len(repoHooks[0].Conditions) != 0 || len(repoHooks[0].Triggers) != 3 {
 		t.Fatalf("unexpected discord hook: %+v", repoHooks[0])
 	}
-	if len(repoHooks[1].Conditions) != 0 || len(repoHooks[1].Triggers) != 2 {
-		t.Fatalf("unexpected healthchecks hook: %+v", repoHooks[1])
+	if hc := repoHooks[1]; len(hc.Conditions) != 0 || len(hc.Triggers) != 1 || hc.Triggers[0].Scope != v1.Hook_SCOPE_FLOW || len(hc.Triggers[0].Edges) != 0 {
+		t.Fatalf("unexpected multi-scope healthchecks hook: %+v", hc)
 	}
-	repoDL := repoHooks[2].GetActionDockerLifecycle()
+	if hcSingle := repoHooks[2]; len(hcSingle.Conditions) != 0 || len(hcSingle.Triggers) != 1 || hcSingle.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(hcSingle.Triggers[0].Edges) != 0 {
+		t.Fatalf("unexpected single-scope healthchecks hook: %+v", hcSingle)
+	}
+	repoDL := repoHooks[3].GetActionDockerLifecycle()
 	if repoDL == nil || repoDL.Mode != v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART ||
 		repoDL.StopTimeoutSeconds != 15 || !repoDL.OnlyRestoreAffected ||
 		!slices.Equal(repoDL.Containers, []string{"/db"}) ||
-		repoHooks[2].OnError != v1.Hook_ON_ERROR_FATAL ||
-		len(repoHooks[2].Triggers) != 1 || repoHooks[2].Triggers[0].Scope != v1.Hook_SCOPE_FLOW || len(repoHooks[2].Triggers[0].Edges) != 0 {
-		t.Fatalf("unexpected repo docker lifecycle hook: %+v", repoHooks[2])
+		repoHooks[3].OnError != v1.Hook_ON_ERROR_FATAL ||
+		len(repoHooks[3].Triggers) != 1 || repoHooks[3].Triggers[0].Scope != v1.Hook_SCOPE_FLOW || len(repoHooks[3].Triggers[0].Edges) != 0 {
+		t.Fatalf("unexpected repo docker lifecycle hook: %+v", repoHooks[3])
 	}
 
 	// Both adjacent DockerPlanControls presets collapsed; other hooks converted uniformly.

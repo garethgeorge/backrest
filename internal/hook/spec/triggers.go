@@ -27,16 +27,6 @@ var ConcreteScopes = []v1.Hook_Scope{
 	v1.Hook_SCOPE_TASK_RESTORE,
 }
 
-// AllEdges lists every defined non-unspecified hook edge in lifecycle order.
-var AllEdges = []v1.Hook_Edge{
-	v1.Hook_EDGE_ENTER,
-	v1.Hook_EDGE_EXIT_SUCCESS,
-	v1.Hook_EDGE_EXIT_WARNING,
-	v1.Hook_EDGE_EXIT_SKIPPED,
-	v1.Hook_EDGE_EXIT_ERROR,
-	v1.Hook_EDGE_EXIT,
-}
-
 type triggerPair struct {
 	scope v1.Hook_Scope
 	edge  v1.Hook_Edge

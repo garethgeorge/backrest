@@ -39,7 +39,9 @@ func migrateHooks(hooks []*v1.Hook, owner string, defaultScope v1.Hook_Scope) []
 		}
 		d := h.GetActionDocker()
 		if h == nil || d == nil {
-			if h != nil && len(h.Triggers) == 0 && len(h.Conditions) > 0 {
+			if h != nil && h.GetActionHealthchecks() != nil {
+				migrateHealthchecksHook(h, owner, i, defaultScope)
+			} else if h != nil && len(h.Triggers) == 0 && len(h.Conditions) > 0 {
 				h.Triggers = spec.ConditionsToTriggers(h.Conditions)
 				h.Conditions = nil
 			}
@@ -128,4 +130,41 @@ func dockerLifecycleScope(h *v1.Hook, defaultScope v1.Hook_Scope) v1.Hook_Scope 
 		}
 	}
 	return defaultScope
+}
+
+func migrateHealthchecksHook(h *v1.Hook, owner string, idx int, defaultScope v1.Hook_Scope) {
+	if len(h.Conditions) == 0 &&
+		len(h.Triggers) == 1 &&
+		h.Triggers[0] != nil &&
+		len(h.Triggers[0].Edges) == 0 &&
+		h.Triggers[0].Scope != v1.Hook_SCOPE_UNSPECIFIED &&
+		h.Triggers[0].Scope != v1.Hook_SCOPE_TASK {
+		return
+	}
+
+	triggers := spec.EffectiveTriggers(h)
+	var concrete []v1.Hook_Scope
+	hasWildcard := false
+	for _, trig := range triggers {
+		if trig == nil || trig.Scope == v1.Hook_SCOPE_UNSPECIFIED {
+			continue
+		}
+		if trig.Scope == v1.Hook_SCOPE_TASK {
+			hasWildcard = true
+			continue
+		}
+		if !slices.Contains(concrete, trig.Scope) {
+			concrete = append(concrete, trig.Scope)
+		}
+	}
+
+	scope := defaultScope
+	if !hasWildcard && len(concrete) == 1 {
+		scope = concrete[0]
+	} else if len(triggers) > 0 {
+		zap.S().Warnf("migration v8: collapsing healthchecks hook %s[%d] onto bracket scope %v", owner, idx, defaultScope)
+	}
+
+	h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
+	h.Conditions = nil
 }

@@ -718,7 +718,6 @@ type HookTypeDescriptor struct {
 	AllowedScopes    []Hook_Scope                   `protobuf:"varint,3,rep,packed,name=allowed_scopes,json=allowedScopes,proto3,enum=v1.Hook_Scope" json:"allowed_scopes,omitempty"`
 	DefaultRepoScope Hook_Scope                     `protobuf:"varint,4,opt,name=default_repo_scope,json=defaultRepoScope,proto3,enum=v1.Hook_Scope" json:"default_repo_scope,omitempty"`
 	DefaultPlanScope Hook_Scope                     `protobuf:"varint,5,opt,name=default_plan_scope,json=defaultPlanScope,proto3,enum=v1.Hook_Scope" json:"default_plan_scope,omitempty"`
-	AllowedEdges     []Hook_Edge                    `protobuf:"varint,6,rep,packed,name=allowed_edges,json=allowedEdges,proto3,enum=v1.Hook_Edge" json:"allowed_edges,omitempty"`
 	DefaultEdges     []Hook_Edge                    `protobuf:"varint,7,rep,packed,name=default_edges,json=defaultEdges,proto3,enum=v1.Hook_Edge" json:"default_edges,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
@@ -787,13 +786,6 @@ func (x *HookTypeDescriptor) GetDefaultPlanScope() Hook_Scope {
 		return x.DefaultPlanScope
 	}
 	return Hook_SCOPE_UNSPECIFIED
-}
-
-func (x *HookTypeDescriptor) GetAllowedEdges() []Hook_Edge {
-	if x != nil {
-		return x.AllowedEdges
-	}
-	return nil
 }
 
 func (x *HookTypeDescriptor) GetDefaultEdges() []Hook_Edge {
@@ -1366,7 +1358,7 @@ const file_v1_uiservice_proto_rawDesc = "" +
 	"\x0eACCESS_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rACCESS_DIRECT\x10\x01\x12\x16\n" +
 	"\x12ACCESS_NEEDS_MOUNT\x10\x02\x12\x16\n" +
-	"\x12ACCESS_UNAVAILABLE\x10\x03\"\x91\x04\n" +
+	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xdd\x03\n" +
 	"\x12HookTypeDescriptor\x12\x1f\n" +
 	"\vaction_name\x18\x01 \x01(\tR\n" +
 	"actionName\x12E\n" +
@@ -1374,7 +1366,6 @@ const file_v1_uiservice_proto_rawDesc = "" +
 	"\x0eallowed_scopes\x18\x03 \x03(\x0e2\x0e.v1.Hook.ScopeR\rallowedScopes\x12<\n" +
 	"\x12default_repo_scope\x18\x04 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultRepoScope\x12<\n" +
 	"\x12default_plan_scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultPlanScope\x122\n" +
-	"\rallowed_edges\x18\x06 \x03(\x0e2\r.v1.Hook.EdgeR\fallowedEdges\x122\n" +
 	"\rdefault_edges\x18\a \x03(\x0e2\r.v1.Hook.EdgeR\fdefaultEdges\"x\n" +
 	"\vTriggerMode\x12\x1c\n" +
 	"\x18TRIGGER_MODE_UNSPECIFIED\x10\x00\x12\x16\n" +
@@ -1452,33 +1443,32 @@ var file_v1_uiservice_proto_depIdxs = []int32{
 	18, // 7: v1.HookTypeDescriptor.allowed_scopes:type_name -> v1.Hook.Scope
 	18, // 8: v1.HookTypeDescriptor.default_repo_scope:type_name -> v1.Hook.Scope
 	18, // 9: v1.HookTypeDescriptor.default_plan_scope:type_name -> v1.Hook.Scope
-	19, // 10: v1.HookTypeDescriptor.allowed_edges:type_name -> v1.Hook.Edge
-	19, // 11: v1.HookTypeDescriptor.default_edges:type_name -> v1.Hook.Edge
-	16, // 12: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
-	10, // 13: v1.CapabilitiesResponse.hook_types:type_name -> v1.HookTypeDescriptor
-	13, // 14: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
-	14, // 15: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
-	20, // 16: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
-	15, // 17: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
-	20, // 18: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
-	21, // 19: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
-	22, // 20: v1.BackrestUI.PathAutocomplete:input_type -> types.StringValue
-	23, // 21: v1.BackrestUI.GetSummaryDashboard:input_type -> google.protobuf.Empty
-	2,  // 22: v1.BackrestUI.PreviewSchedule:input_type -> v1.PreviewScheduleRequest
-	6,  // 23: v1.BackrestUI.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
-	5,  // 24: v1.BackrestUI.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
-	23, // 25: v1.BackrestUI.GetCapabilities:input_type -> google.protobuf.Empty
-	24, // 26: v1.BackrestUI.PathAutocomplete:output_type -> types.StringList
-	4,  // 27: v1.BackrestUI.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
-	3,  // 28: v1.BackrestUI.PreviewSchedule:output_type -> v1.PreviewScheduleResponse
-	7,  // 29: v1.BackrestUI.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
-	22, // 30: v1.BackrestUI.GetDownloadURL:output_type -> types.StringValue
-	11, // 31: v1.BackrestUI.GetCapabilities:output_type -> v1.CapabilitiesResponse
-	26, // [26:32] is the sub-list for method output_type
-	20, // [20:26] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	19, // 10: v1.HookTypeDescriptor.default_edges:type_name -> v1.Hook.Edge
+	16, // 11: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
+	10, // 12: v1.CapabilitiesResponse.hook_types:type_name -> v1.HookTypeDescriptor
+	13, // 13: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
+	14, // 14: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
+	20, // 15: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
+	15, // 16: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
+	20, // 17: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
+	21, // 18: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
+	22, // 19: v1.BackrestUI.PathAutocomplete:input_type -> types.StringValue
+	23, // 20: v1.BackrestUI.GetSummaryDashboard:input_type -> google.protobuf.Empty
+	2,  // 21: v1.BackrestUI.PreviewSchedule:input_type -> v1.PreviewScheduleRequest
+	6,  // 22: v1.BackrestUI.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
+	5,  // 23: v1.BackrestUI.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
+	23, // 24: v1.BackrestUI.GetCapabilities:input_type -> google.protobuf.Empty
+	24, // 25: v1.BackrestUI.PathAutocomplete:output_type -> types.StringList
+	4,  // 26: v1.BackrestUI.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
+	3,  // 27: v1.BackrestUI.PreviewSchedule:output_type -> v1.PreviewScheduleResponse
+	7,  // 28: v1.BackrestUI.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
+	22, // 29: v1.BackrestUI.GetDownloadURL:output_type -> types.StringValue
+	11, // 30: v1.BackrestUI.GetCapabilities:output_type -> v1.CapabilitiesResponse
+	25, // [25:31] is the sub-list for method output_type
+	19, // [19:25] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_v1_uiservice_proto_init() }

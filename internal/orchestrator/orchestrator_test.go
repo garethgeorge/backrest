@@ -440,9 +440,9 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch r.URL.Path {
-		case "/old/start":
+		case "/old":
 			hitOld.Add(1)
-		case "/new/start":
+		case "/new":
 			hitNew.Add(1)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -461,8 +461,8 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/old"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/old"},
 						},
 					},
 				},
@@ -476,7 +476,7 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 
 	// Update orchestrator config AFTER stack creation; Push snapshots live config.
 	newCfg := proto.Clone(cfg).(*v1.Config)
-	newCfg.Repos[0].Hooks[0].GetActionHealthchecks().WebhookUrl = srv.URL + "/new"
+	newCfg.Repos[0].Hooks[0].GetActionDiscord().WebhookUrl = srv.URL + "/new"
 	newCfg.Modno++
 	if err := cfgMgr.Update(newCfg); err != nil {
 		t.Fatalf("cfgMgr.Update: %v", err)

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,16 @@ func newTestOrchestratorWithRestic(t *testing.T, resticBin string, cfg *v1.Confi
 	return orch, opLog
 }
 
+func decodeHookBody(raw []byte) string {
+	var payload struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &payload); err == nil && payload.Content != "" {
+		return payload.Content
+	}
+	return string(raw)
+}
+
 func newHookCaptureServer(t *testing.T) (*httptest.Server, *[]recordedHookPing, *sync.Mutex) {
 	t.Helper()
 	var mu sync.Mutex
@@ -62,7 +73,7 @@ func newHookCaptureServer(t *testing.T) (*httptest.Server, *[]recordedHookPing, 
 		mu.Lock()
 		pings = append(pings, recordedHookPing{
 			Path: r.URL.Path,
-			Body: string(body),
+			Body: decodeHookBody(body),
 		})
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
@@ -125,32 +136,32 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/repo-any-error",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/repo-check-error",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/repo-prune-error",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_FORGET_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/repo-forget-error",
 							},
 						},
@@ -169,8 +180,8 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-combined",
 							},
 						},
@@ -181,16 +192,16 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 							v1.Hook_CONDITION_SNAPSHOT_ERROR,
 							v1.Hook_CONDITION_SNAPSHOT_END,
 						},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-multi",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-end",
 							},
 						},
@@ -225,14 +236,13 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		got := snapshotPings(pings, mu)
 		// Plan start hook ran (/start), multi-condition hook matched error once (/fail, not /log),
 		// standalone end hook ran (/log) with error body, and repo ANY_ERROR hook ran (/fail).
-		assert.Equal(t, 1, countByPath(got, "/plan-combined/start"))
-		assert.Equal(t, 1, countByPath(got, "/plan-multi/fail"))
-		assert.Equal(t, 0, countByPath(got, "/plan-multi/log"))
-		assert.Equal(t, 1, countByPath(got, "/plan-end/log"))
-		assert.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/plan-combined"))
+		assert.Equal(t, 1, countByPath(got, "/plan-multi"))
+		assert.Equal(t, 1, countByPath(got, "/plan-end"))
+		assert.Equal(t, 1, countByPath(got, "/repo-any-error"))
 
 		for _, ping := range got {
-			if strings.HasSuffix(ping.Path, "/fail") || ping.Path == "/plan-end/log" {
+			if ping.Path != "/plan-combined" {
 				assert.Contains(t, ping.Body, "Task: "+tasks.NewOneoffBackupTask(repoProto, planProto, time.Now(), false).Name())
 				assert.Contains(t, ping.Body, "Error: auto unlock repo")
 			}
@@ -261,8 +271,8 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(pings, mu)
-		assert.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
-		assert.Equal(t, 1, countByPath(got, "/repo-check-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/repo-any-error"))
+		assert.Equal(t, 1, countByPath(got, "/repo-check-error"))
 		for _, ping := range got {
 			assert.Contains(t, ping.Body, "Task: check for repo")
 			assert.Contains(t, ping.Body, "Error: auto unlock repo")
@@ -278,8 +288,8 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(pings, mu)
-		assert.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
-		assert.Equal(t, 1, countByPath(got, "/repo-prune-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/repo-any-error"))
+		assert.Equal(t, 1, countByPath(got, "/repo-prune-error"))
 		for _, ping := range got {
 			assert.Contains(t, ping.Body, "Task: prune repo")
 			assert.Contains(t, ping.Body, "Error: auto unlock repo")
@@ -295,8 +305,8 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(pings, mu)
-		assert.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
-		assert.Equal(t, 1, countByPath(got, "/repo-forget-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/repo-any-error"))
+		assert.Equal(t, 1, countByPath(got, "/repo-forget-error"))
 		for _, ping := range got {
 			assert.Contains(t, ping.Body, "Task: scheduled forget for repo")
 			assert.Contains(t, ping.Body, "Error: auto unlock repo")
@@ -312,9 +322,9 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(pings, mu)
-		assert.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
-		assert.Equal(t, 1, countByPath(got, "/repo-forget-error/fail"))
-		assert.Equal(t, 1, countByPath(got, "/plan-multi/fail"))
+		assert.Equal(t, 1, countByPath(got, "/repo-any-error"))
+		assert.Equal(t, 1, countByPath(got, "/repo-forget-error"))
+		assert.Equal(t, 1, countByPath(got, "/plan-multi"))
 	})
 
 	t.Run("stats and index snapshots trigger repo any error hook on inaccessible repo", func(t *testing.T) {
@@ -326,14 +336,14 @@ func TestOrchestratorInaccessibleRepoErrorHooks(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(pings, mu)
-		require.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
+		require.Equal(t, 1, countByPath(got, "/repo-any-error"))
 		assert.Contains(t, got[0].Body, "Task: stats for repo")
 
 		resetPings(pings, mu)
 		_, err = runTask(tasks.NewOneoffIndexSnapshotsTask(repoProto, time.Now()))
 		require.Error(t, err)
 		got = snapshotPings(pings, mu)
-		require.Equal(t, 1, countByPath(got, "/repo-any-error/fail"))
+		require.Equal(t, 1, countByPath(got, "/repo-any-error"))
 		assert.Contains(t, got[0].Body, "Task: index snapshots for repo")
 	})
 }
@@ -380,8 +390,8 @@ exit 1
 							v1.Hook_CONDITION_ANY_ERROR,
 							v1.Hook_CONDITION_UNKNOWN,
 						},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-only",
 							},
 						},
@@ -420,7 +430,7 @@ exit 1
 
 	got := snapshotPings(pings, mu)
 	require.Len(t, got, 1)
-	assert.Equal(t, "/plan-only/fail", got[0].Path)
+	assert.Equal(t, "/plan-only", got[0].Path)
 	assert.Contains(t, got[0].Body, "403 Forbidden")
 	assert.Contains(t, got[0].Body, `Task: backup for plan "daily"`)
 	assert.Contains(t, got[0].Body, "Repo: infomaniak-kdrive")
@@ -449,8 +459,8 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/repo-err",
 							},
 						},
@@ -466,16 +476,16 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-snap-err",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/plan-snap-end",
 							},
 						},
@@ -493,10 +503,10 @@ func TestOrchestratorInvalidRepoOrchestratorConfigTriggersHooks(t *testing.T) {
 	require.Error(t, err)
 
 	got := snapshotPings(pings, mu)
-	assert.Equal(t, 1, countByPath(got, "/repo-err/fail"))
-	assert.Equal(t, 1, countByPath(got, "/plan-snap-err/fail"))
+	assert.Equal(t, 1, countByPath(got, "/repo-err"))
+	assert.Equal(t, 1, countByPath(got, "/plan-snap-err"))
 	// SCOPE_TASK_BACKUP enters before GetRepoOrchestrator, so EDGE_EXIT pairs cleanly with EDGE_ENTER on failure.
-	assert.Equal(t, 1, countByPath(got, "/plan-snap-end/log"))
+	assert.Equal(t, 1, countByPath(got, "/plan-snap-end"))
 }
 
 func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
@@ -507,7 +517,7 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		pings = append(pings, recordedHookPing{Path: r.URL.Path, Body: string(body)})
+		pings = append(pings, recordedHookPing{Path: r.URL.Path, Body: decodeHookBody(body)})
 		mu.Unlock()
 		if strings.HasPrefix(r.URL.Path, "/failing-start") {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -537,16 +547,16 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 						OnError:    v1.Hook_ON_ERROR_CANCEL,
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/failing-start",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/any-error",
 							},
 						},
@@ -561,16 +571,16 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 						OnError:    v1.Hook_ON_ERROR_FATAL,
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/failing-start",
 							},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{
 								WebhookUrl: srv.URL + "/any-error",
 							},
 						},
@@ -594,8 +604,8 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, storedOp.Status)
 
 		got := snapshotPings(&pings, &mu)
-		assert.Equal(t, 1, countByPath(got, "/failing-start/start"))
-		assert.Equal(t, 0, countByPath(got, "/any-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/failing-start"))
+		assert.Equal(t, 0, countByPath(got, "/any-error"))
 	})
 
 	t.Run("ON_ERROR_FATAL triggers error handlers", func(t *testing.T) {
@@ -610,8 +620,8 @@ func TestOrchestratorStartHookOnErrorCancelVsFatal(t *testing.T) {
 		assert.Equal(t, v1.OperationStatus_STATUS_ERROR, storedOp.Status)
 
 		got := snapshotPings(&pings, &mu)
-		assert.Equal(t, 1, countByPath(got, "/failing-start/start"))
-		assert.Equal(t, 1, countByPath(got, "/any-error/fail"))
+		assert.Equal(t, 1, countByPath(got, "/failing-start"))
+		assert.Equal(t, 1, countByPath(got, "/any-error"))
 	})
 }
 
@@ -661,26 +671,26 @@ esac
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-start"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/snap-start"},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-err"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/snap-err"},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/any-err"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/any-err"},
 						},
 					},
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/snap-end"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/snap-end"},
 						},
 					},
 				},
@@ -712,10 +722,10 @@ esac
 	assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, storedOp.Status)
 
 	got := snapshotPings(pings, mu)
-	assert.Equal(t, 1, countByPath(got, "/snap-start/start"))
-	assert.Equal(t, 1, countByPath(got, "/snap-end/log"))
-	assert.Equal(t, 0, countByPath(got, "/snap-err/fail"))
-	assert.Equal(t, 0, countByPath(got, "/any-err/fail"))
+	assert.Equal(t, 1, countByPath(got, "/snap-start"))
+	assert.Equal(t, 1, countByPath(got, "/snap-end"))
+	assert.Equal(t, 0, countByPath(got, "/snap-err"))
+	assert.Equal(t, 0, countByPath(got, "/any-err"))
 }
 
 func TestOrchestratorPostCompletionRetryHookDoesNotRerunBackup(t *testing.T) {
@@ -772,8 +782,8 @@ esac
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
 						OnError:    v1.Hook_ON_ERROR_RETRY_1MINUTE,
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/end"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/end"},
 						},
 					},
 				},

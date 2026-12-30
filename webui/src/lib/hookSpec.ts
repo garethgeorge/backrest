@@ -89,11 +89,7 @@ export const defaultTriggersForDescriptor = (
   const chosenScope = allowed.includes(scope)
     ? scope
     : (allowed[0] ?? "SCOPE_FLOW");
-  if (
-    desc.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET ||
-    (desc.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE &&
-      desc.actionName === "actionHealthchecks")
-  ) {
+  if (desc.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET) {
     return [{ scope: chosenScope }];
   }
   const edges = desc.defaultEdges

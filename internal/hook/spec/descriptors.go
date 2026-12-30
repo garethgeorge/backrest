@@ -26,7 +26,6 @@ func notificationDescriptor(actionName string) *v1.HookTypeDescriptor {
 		AllowedScopes:    AllScopes,
 		DefaultRepoScope: v1.Hook_SCOPE_TASK,
 		DefaultPlanScope: v1.Hook_SCOPE_TASK,
-		AllowedEdges:     AllEdges,
 		DefaultEdges:     defaultErrorEdges,
 	}
 }
@@ -38,7 +37,6 @@ var builtinDescriptors = []*v1.HookTypeDescriptor{
 		AllowedScopes:    AllScopes,
 		DefaultRepoScope: v1.Hook_SCOPE_TASK_BACKUP,
 		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
-		AllowedEdges:     AllEdges,
 		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_ENTER},
 	},
 	{
@@ -54,12 +52,10 @@ var builtinDescriptors = []*v1.HookTypeDescriptor{
 	notificationDescriptor("actionSlack"),
 	{
 		ActionName:       "actionHealthchecks",
-		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
-		AllowedScopes:    AllScopes,
+		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
+		AllowedScopes:    ConcreteScopes,
 		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
 		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
-		AllowedEdges:     AllEdges,
-		DefaultEdges:     AllEdges,
 	},
 	notificationDescriptor("actionTelegram"),
 	{
@@ -115,9 +111,18 @@ func DescriptorForHook(h *v1.Hook) *v1.HookTypeDescriptor {
 	return DescriptorForAction(ActionJSONName(h))
 }
 
-// EffectiveEdges returns the active edges for trigger on h, expanding default bracketed
-// edges for Healthchecks when trigger.Edges is omitted (not for actionCommand, where
-// omitted edges denote paired enter/exit bracket mode).
+var healthchecksEdges = []v1.Hook_Edge{
+	v1.Hook_EDGE_ENTER,
+	v1.Hook_EDGE_EXIT_SUCCESS,
+	v1.Hook_EDGE_EXIT_WARNING,
+	v1.Hook_EDGE_EXIT_SKIPPED,
+	v1.Hook_EDGE_EXIT_ERROR,
+	v1.Hook_EDGE_EXIT,
+}
+
+// EffectiveEdges returns the active edges for trigger on h, expanding bracketed
+// Healthchecks triggers to all lifecycle edges (not actionCommand, where omitted
+// edges denote paired enter/exit bracket mode).
 func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
 	if trigger == nil {
 		return nil
@@ -126,9 +131,7 @@ func EffectiveEdges(h *v1.Hook, trigger *v1.Hook_ScopeTrigger) []v1.Hook_Edge {
 		return trigger.Edges
 	}
 	if h.GetActionHealthchecks() != nil {
-		if d := descriptorByAction["actionHealthchecks"]; d != nil && len(d.DefaultEdges) > 0 {
-			return slices.Clone(d.DefaultEdges)
-		}
+		return slices.Clone(healthchecksEdges)
 	}
 	return nil
 }
@@ -162,6 +165,9 @@ func ValidateHook(h *v1.Hook) error {
 	}
 	if h.GetActionDocker() != nil {
 		return errors.New("legacy action_docker is no longer supported; use action_docker_lifecycle instead")
+	}
+	if _, ok := v1.Hook_OnError_name[int32(h.OnError)]; !ok {
+		return fmt.Errorf("unknown on_error policy %v", h.OnError)
 	}
 
 	if len(h.Conditions) > 0 && len(h.Triggers) > 0 {

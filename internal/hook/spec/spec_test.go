@@ -261,28 +261,36 @@ func TestValidateHook(t *testing.T) {
 			},
 		},
 		{
-			name: "healthchecks allows empty edges bracket mode",
+			name: "unknown on_error rejected",
+			hook: &v1.Hook{
+				OnError: v1.Hook_OnError(999),
+			},
+			wantErr: true,
+		},
+		{
+			name: "healthchecks allows empty edges on concrete scope",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
 				Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
 			},
 		},
 		{
-			name: "healthchecks allows explicit edges",
+			name: "healthchecks allows SCOPE_TASK_BACKUP with empty edges",
+			hook: &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+				Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
+			},
+		},
+		{
+			name: "healthchecks rejects explicit edges",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT_ERROR}}},
 				Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
 			},
+			wantErr: true,
 		},
 		{
-			name: "healthchecks allows SCOPE_TASK with explicit edges",
-			hook: &v1.Hook{
-				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}}},
-				Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
-			},
-		},
-		{
-			name: "healthchecks rejects SCOPE_TASK in bracket mode",
+			name: "healthchecks rejects SCOPE_TASK",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
 				Action:   &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
@@ -290,11 +298,19 @@ func TestValidateHook(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "healthchecks rejects mixed bracket and explicit triggers",
+			name: "healthchecks rejects legacy conditions",
+			hook: &v1.Hook{
+				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				Action:     &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "healthchecks rejects multiple triggers",
 			hook: &v1.Hook{
 				Triggers: []*v1.Hook_ScopeTrigger{
 					{Scope: v1.Hook_SCOPE_FLOW},
-					{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR}},
+					{Scope: v1.Hook_SCOPE_TASK_BACKUP},
 				},
 				Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}},
 			},
@@ -380,8 +396,8 @@ func TestEffectiveEdges(t *testing.T) {
 		Action: &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{}},
 	}
 	got := EffectiveEdges(hcHook, &v1.Hook_ScopeTrigger{Scope: v1.Hook_SCOPE_FLOW})
-	if !slices.Equal(got, AllEdges) {
-		t.Fatalf("healthchecks default edges = %v, want %v", got, AllEdges)
+	if !slices.Equal(got, healthchecksEdges) {
+		t.Fatalf("healthchecks default edges = %v, want %v", got, healthchecksEdges)
 	}
 	// Mutating returned slice must not affect subsequent calls.
 	got[0] = v1.Hook_EDGE_UNSPECIFIED
