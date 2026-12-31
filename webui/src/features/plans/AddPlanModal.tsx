@@ -9,7 +9,6 @@ import {
   SelectTrigger,
   SelectValueText,
   Text as CText,
-  Code,
 } from "@chakra-ui/react";
 import {
   AccordionItem,
@@ -22,6 +21,7 @@ import { useShowModal } from "../../components/common/ModalManager";
 import {
   ConfigSchema,
   PlanSchema,
+  Repo_Engine,
   RetentionPolicySchema,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
@@ -32,9 +32,10 @@ import {
   FiClock,
   FiArchive,
   FiSliders,
+  FiZap,
 } from "react-icons/fi";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
-import { getAtPath, namePattern, setAtPath } from "../../lib/util";
+import { flagPattern, getAtPath, namePattern, setAtPath } from "../../lib/util";
 import { isSubHourlyCron } from "../../lib/cronUtil";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import {
@@ -55,7 +56,13 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
+import {
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { DynamicList } from "../../components/common/DynamicList";
+import { HighlightedCode } from "../../components/common/HighlightedField";
+import { backupFlagAutocompleteProvider } from "../../lib/autocompleteProviders";
 import {
   ReadOnlyFieldset,
   TwoPaneModal,
@@ -110,7 +117,11 @@ const buildInitialPlanFormData = (
   existingPlanIds: string[],
 ) => {
   if (template) {
-    return toJson(PlanSchema, template, { alwaysEmitImplicit: true }) as any;
+    const data = toJson(PlanSchema, template, {
+      alwaysEmitImplicit: true,
+    }) as any;
+    data.hooks = normalizeLoadedHooks(data.hooks);
+    return data;
   }
   const base = toJson(PlanSchema, planDefaults, {
     alwaysEmitImplicit: true,
@@ -138,6 +149,7 @@ export const AddPlanModal = ({
   onSaveOverride?: (plan: Plan) => Promise<void>;
 }) => {
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const showModal = useShowModal();
   const [config, setConfig] = useConfig();
   const capabilities = useCapabilities();
@@ -217,6 +229,7 @@ export const AddPlanModal = ({
     selectedRepo.forgetPolicy.schedule.schedule.case !== "disabled";
 
   useEffect(() => {
+    setSubmitted(false);
     setFormData(
       buildInitialPlanFormData(
         template,
@@ -264,6 +277,7 @@ export const AddPlanModal = ({
   };
 
   const handleOk = async () => {
+    setSubmitted(true);
     setConfirmLoading(true);
     try {
       if (!formData.id?.trim()) {
@@ -280,7 +294,7 @@ export const AddPlanModal = ({
       }
       if (
         formData.backup_flags &&
-        formData.backup_flags.some((f: string) => !/^\-\-?.*$/.test(f))
+        formData.backup_flags.some((f: string) => !flagPattern.test(f.trim()))
       ) {
         throw new Error(m.add_plan_modal_validation_flag_pattern());
       }
@@ -296,6 +310,7 @@ export const AddPlanModal = ({
       );
 
       if (
+        !repoHasScheduledForget &&
         isSubHourly &&
         formData.retention?.policyTimeBucketed &&
         !(formData.retention.policyTimeBucketed.keepLastN > 1)
@@ -341,6 +356,10 @@ export const AddPlanModal = ({
             docker: syncedDocker,
           };
         }
+      }
+
+      if (hasEmptyEdgeTriggers(submissionData.hooks, capabilities)) {
+        throw new Error(m.hooks_trigger_edges_required());
       }
 
       const plan = fromJson(PlanSchema, submissionData, {
@@ -423,11 +442,24 @@ export const AddPlanModal = ({
     </SelectItem>
   );
 
+  const planHookCount = (getField(["hooks"]) as unknown[] | undefined)?.length ?? 0;
+
   const sections: SectionDef[] = [
     { id: "details", label: m.op_row_details(), icon: <FiFileText size={14} /> },
     { id: "scope", label: m.add_plan_modal_scope(), icon: <FiFolder size={14} /> },
     { id: "schedule", label: m.add_plan_modal_schedule(), icon: <FiClock size={14} /> },
     { id: "retention", label: m.add_plan_modal_retention(), icon: <FiArchive size={14} /> },
+    {
+      id: "hooks",
+      label: m.add_repo_modal_hooks(),
+      icon: <FiZap size={14} />,
+      badge:
+        planHookCount > 0 ? (
+          <StatusPill size="xs" tone="neutral">
+            {planHookCount}
+          </StatusPill>
+        ) : undefined,
+    },
     { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
 
@@ -523,12 +555,13 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_repository()}
               helperText={m.add_plan_modal_field_repository_tooltip()}
               required
-              invalid={!getField(["repo"]) && confirmLoading}
+              invalid={submitted && !getField(["repo"])}
+              errorText={submitted && !getField(["repo"]) ? m.add_plan_modal_validation_repository_required() : undefined}
             >
               <SelectRoot
                 collection={repoOptions}
                 size="sm"
-                value={[getField(["repo"])]}
+                value={getField(["repo"]) ? [getField(["repo"])] : []}
                 onValueChange={(e: any) => updateField(["repo"], e.value[0])}
                 disabled={!!template}
                 width="full"
@@ -623,7 +656,7 @@ export const AddPlanModal = ({
                 items={getField(["paths"]) || []}
                 onUpdate={(items: string[]) => updateField(["paths"], items)}
                 required
-                autocompleteType="uri"
+                autocomplete="path"
                 placeholder={m.add_plan_modal_field_paths()}
                 testId="add-plan-path"
               />
@@ -633,7 +666,8 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_excludes()}
               items={getField(["excludes"]) || []}
               onUpdate={(items: string[]) => updateField(["excludes"], items)}
-              autocompleteType="uri"
+              autocomplete="path"
+              highlightMode="glob"
               tooltip={
                 <>
                   {m.add_plan_modal_field_excludes_tooltip_prefix()}{" "}
@@ -654,7 +688,8 @@ export const AddPlanModal = ({
               label={m.add_plan_modal_field_iexcludes()}
               items={getField(["iexcludes"]) || []}
               onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
-              autocompleteType="uri"
+              autocomplete="path"
+              highlightMode="glob"
               tooltip={
                 <>
                   {m.add_plan_modal_field_iexcludes_tooltip_prefix()}{" "}
@@ -709,13 +744,63 @@ export const AddPlanModal = ({
           )}
         </SectionCard>
       </TwoPaneSection>
+      </ReadOnlyFieldset>
 
+      {/* Hooks Section (outside outer ReadOnlyFieldset so expand/options toggles stay interactive) */}
+      <TwoPaneSection id="hooks">
+        <SectionCard
+          icon={<FiZap size={16} />}
+          title={m.add_repo_modal_hooks()}
+          description={m.add_repo_modal_run_commands_or_send_notifications_on_operation_events()}
+        >
+          <Stack gap={4}>
+            {isDockerPlan && (
+              <ReadOnlyFieldset disabled={isExternalReadOnly}>
+                <DockerHookPresets
+                  containerNames={(
+                    (getField(["docker", "containers"]) ?? []) as {
+                      containerName: string;
+                    }[]
+                  )
+                    .map((t) => normalizeContainerName(t.containerName))
+                    .filter(Boolean)}
+                  hooks={getField(["hooks"]) || []}
+                  onChange={(v) => updateField(["hooks"], v)}
+                />
+              </ReadOnlyFieldset>
+            )}
+
+            <Stack gap={1.5} width="full">
+              <CText fontSize="xs" color="fg.muted">
+                {hooksListTooltipText}
+              </CText>
+              <HooksFormList
+                key={template?.id ?? "__new__"}
+                context="plan"
+                readOnly={isExternalReadOnly}
+                inheritedRepoHookCount={
+                  selectedRepo?.hooks?.length
+                    ? {
+                        repoId: selectedRepo.id,
+                        count: selectedRepo.hooks.length,
+                      }
+                    : undefined
+                }
+                value={getField(["hooks"])}
+                onChange={(v: any) => updateField(["hooks"], v)}
+              />
+            </Stack>
+          </Stack>
+        </SectionCard>
+      </TwoPaneSection>
+
+      <ReadOnlyFieldset disabled={isExternalReadOnly}>
       {/* Advanced Section */}
       <TwoPaneSection id="advanced">
         <SectionCard
           icon={<FiSliders size={16} />}
           title={m.add_plan_modal_advanced()}
-          description={m.add_plan_modal_extra_flags_and_notification_hooks()}
+          description={m.add_plan_modal_extra_flags_desc()}
         >
           <Stack gap={4}>
             <DynamicList
@@ -726,38 +811,16 @@ export const AddPlanModal = ({
               }
               tooltip={m.add_plan_modal_field_backup_flags_tooltip()}
               placeholder="--flag"
-              autocompleteType="flag"
+              autocomplete={
+                selectedRepo?.engine === Repo_Engine.RUSTIC
+                  ? undefined
+                  : backupFlagAutocompleteProvider
+              }
+              highlightMode="flag"
             />
-
-            {isDockerPlan && (
-              <DockerHookPresets
-                containerNames={(
-                  (getField(["docker", "containers"]) ?? []) as {
-                    containerName: string;
-                  }[]
-                )
-                  .map((t) => normalizeContainerName(t.containerName))
-                  .filter(Boolean)}
-                hooks={getField(["hooks"]) || []}
-                onChange={(v) => updateField(["hooks"], v)}
-              />
-            )}
-
-            <Stack gap={1.5} width="full">
-              <CText fontSize="sm" fontWeight="medium">
-                {m.add_repo_modal_hooks()}
-              </CText>
-              <CText fontSize="xs" color="fg.muted">
-                {hooksListTooltipText}
-              </CText>
-              <HooksFormList
-                value={getField(["hooks"])}
-                onChange={(v: any) => updateField(["hooks"], v)}
-              />
-            </Stack>
-            </Stack>
-          </SectionCard>
-        </TwoPaneSection>
+          </Stack>
+        </SectionCard>
+      </TwoPaneSection>
       </ReadOnlyFieldset>
 
       {/* JSON Preview */}
@@ -769,16 +832,13 @@ export const AddPlanModal = ({
             </CText>
           </AccordionItemTrigger>
           <AccordionItemContent>
-            <Code
-              display="block"
-              whiteSpace="pre"
-              overflowX="auto"
+            <HighlightedCode
+              code={JSON.stringify(formData, null, 2)}
+              language="json"
               p={2}
               borderRadius="md"
               fontSize="xs"
-            >
-              {JSON.stringify(formData, null, 2)}
-            </Code>
+            />
           </AccordionItemContent>
         </AccordionItem>
       </AccordionRoot>

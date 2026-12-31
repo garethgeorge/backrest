@@ -349,6 +349,50 @@ func isSFTPStartupError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "unable to start the sftp session")
 }
 
+func validateRepoTransition(oldRepo, newRepo *v1.Repo, skipInit bool) error {
+	if oldRepo == nil || oldRepo.Guid == "" {
+		return nil
+	}
+	if skipInit {
+		return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot skip initialization for already-initialized repo %q", newRepo.Id))
+	}
+	if repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo) {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
+	}
+	return nil
+}
+
+func (s *BackrestHandler) resolveRepoGUID(ctx context.Context, c *v1.Config, oldRepo, newRepo *v1.Repo) (string, error) {
+	r, err := s.newRepoOrchestrator(c, newRepo)
+	if err != nil {
+		return "", err
+	}
+	if err := repo.ValidateRepoPassword(newRepo); err != nil {
+		return "", connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+	}
+	isURIChange := oldRepo != nil && oldRepo.Uri != newRepo.Uri && oldRepo.Guid != ""
+	var guid string
+	if s.orchestrator != nil {
+		guid, err = s.orchestrator.EnsureRepoInitialized(ctx, newRepo, !isURIChange, oldRepo == nil)
+	} else if err = r.Exists(ctx); errors.Is(err, restic.ErrRepoNotFound) && !isURIChange {
+		err = r.Init(ctx, nil)
+	}
+	if s.orchestrator == nil && err == nil {
+		guid, err = r.RepoGUID()
+	}
+	if err != nil && isURIChange && errors.Is(err, restic.ErrRepoNotFound) {
+		return "", connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepo.Guid, err))
+	}
+	if err != nil && isURIChange {
+		return "", fmt.Errorf("failed to access repo at new URI %q: %w", newRepo.Uri, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize repo %q: %w", newRepo.Id, err)
+	}
+	zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
+	return guid, validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, guid)
+}
+
 // AddRepo implements POST /v1/config/repo, it includes validation that the repo can be initialized.
 func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.AddRepoRequest]) (*connect.Response[v1.Config], error) {
 	if req.Msg.GetRepo() == nil {
@@ -358,54 +402,42 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	newRepo.AutoInitialize = false
 	skipInit := req.Msg.GetSkipInit()
 
-	// Pre-check write policy before running slow subprocess/network I/O.
+	// Single candidate config clone for write-policy check, validation, and I/O.
 	currentCfg, err := s.config.Get()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
-	candidate := proto.Clone(currentCfg).(*v1.Config)
-	if idx := slices.IndexFunc(candidate.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
-		candidate.Repos[idx] = newRepo
-	} else {
-		candidate.Repos = append(candidate.Repos, newRepo)
-	}
-	candidate.Modno++
-	if err := config.CheckWrite(s.config, currentCfg, candidate); err != nil {
-		return nil, mapConfigError(err)
-	}
-
-	// Perform validation and (unless skip_init is set) slow restic I/O against a
-	// candidate config BEFORE committing any config mutation. This avoids
-	// clobbering concurrent updates during the I/O window: the actual config
-	// mutation is applied atomically via s.config.Transform below.
 	c, oldRepoPre, err := s.prepareCandidateConfigWithRepo(currentCfg, newRepo)
 	if err != nil {
 		return nil, err
 	}
-
-	if skipInit && oldRepoPre != nil && oldRepoPre.Guid != "" {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot skip initialization for already-initialized repo %q", newRepo.Id))
+	c.Modno++
+	if err := config.CheckWrite(s.config, currentCfg, c); err != nil {
+		return nil, mapConfigError(err)
 	}
 
-	if oldRepoPre != nil && oldRepoPre.Guid != "" && repo.EngineFromProto(oldRepoPre) != repo.EngineFromProto(newRepo) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
+	if err := validateRepoTransition(oldRepoPre, newRepo, skipInit); err != nil {
+		return nil, err
 	}
-
 	if err := s.checkEngineAvailable(newRepo); err != nil {
 		return nil, err
 	}
 
 	// Pre-validate static config fields before running restic init so invalid
 	// configs neither create an orphaned repository nor persist as pending.
-	validationCfg := proto.Clone(c).(*v1.Config)
-	if idx := slices.IndexFunc(validationCfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
-		if skipInit || validationCfg.Repos[idx].Guid == "" {
-			validationCfg.Repos[idx].Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+	if idx := slices.IndexFunc(c.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
+		vRepo := proto.Clone(newRepo).(*v1.Repo)
+		if skipInit || vRepo.Guid == "" {
+			vRepo.Guid = cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
 		}
-		validationCfg.Repos[idx].AutoInitialize = false
-	}
-	if err := config.ValidateConfig(validationCfg); err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+		c.Repos[idx] = vRepo
+		err = config.ValidateConfig(c)
+		if vi := slices.Index(c.Repos, vRepo); vi != -1 {
+			c.Repos[vi] = newRepo
+		}
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
+		}
 	}
 
 	if err := repo.ValidateRepoPasswordSyntax(newRepo); err != nil {
@@ -415,70 +447,34 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	if skipInit {
 		newRepo.Guid = ""
 	} else {
-		// Instantiate the repo orchestrator (expanding secrets and validating
-		// engine-specific flags/config) before probing or initializing the repo.
-		r, err := s.newRepoOrchestrator(c, newRepo)
+		guid, err := s.resolveRepoGUID(ctx, c, oldRepoPre, newRepo)
 		if err != nil {
 			return nil, err
 		}
-		if err := repo.ValidateRepoPassword(newRepo); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("validation error: %w", err))
-		}
-
-		// When changing the URI of an already-initialized repo, verify an existing
-		// restic repository is reachable at the new URI rather than running Init
-		// (which would silently create a brand-new empty repo at a typoed/unmounted path).
-		isURIChange := oldRepoPre != nil && oldRepoPre.Uri != newRepo.Uri && oldRepoPre.Guid != ""
-		var guid string
-		if s.orchestrator != nil {
-			guid, err = s.orchestrator.EnsureRepoInitialized(ctx, newRepo, !isURIChange, oldRepoPre == nil)
-		} else {
-			if err = r.Exists(ctx); errors.Is(err, restic.ErrRepoNotFound) && !isURIChange {
-				err = r.Init(ctx, nil)
-			}
-			if err == nil {
-				guid, err = r.RepoGUID()
-			}
-		}
-		if err != nil {
-			if isURIChange {
-				if errors.Is(err, restic.ErrRepoNotFound) {
-					return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot update URI for repo %q: no existing restic repository found at %q (expected repo GUID %s): %w", newRepo.Id, newRepo.Uri, oldRepoPre.Guid, err))
-				}
-				return nil, fmt.Errorf("failed to access repo at new URI %q: %w", newRepo.Uri, err)
-			}
-			return nil, fmt.Errorf("failed to initialize repo %q: %w", newRepo.Id, err)
-		}
-		zap.S().Debugf("GUID for repo %q is %q from restic", newRepo.Id, guid)
-
-		if err := validateRepoGUIDOnURIChange(oldRepoPre, newRepo.Uri, guid); err != nil {
-			return nil, err
-		}
-
 		newRepo.Guid = guid
 	}
 
 	newRepo.AutoInitialize = false
 
-	// Commit the config mutation atomically. Re-upsert the repo into the CURRENT
-	// config (not the pre-I/O snapshot) so a concurrent update during restic I/O
-	// is preserved, and re-check GUID/engine invariants against concurrent
-	// initialization by background InitializeTask.
+	// Commit atomically, rejecting concurrent creation/removal or invalid transitions.
 	zap.L().Debug("updating config")
 	if err := s.config.Transform(func(cfg *v1.Config) (*v1.Config, error) {
 		if idx := slices.IndexFunc(cfg.Repos, func(x *v1.Repo) bool { return x.Id == newRepo.Id }); idx != -1 {
-			oldRepo := cfg.Repos[idx]
-			if skipInit && oldRepo.Guid != "" {
-				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("cannot skip initialization for already-initialized repo %q", newRepo.Id))
+			if oldRepoPre == nil {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repo %q was concurrently created; please retry", newRepo.Id))
 			}
-			if oldRepo.Guid != "" && repo.EngineFromProto(oldRepo) != repo.EngineFromProto(newRepo) {
-				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cannot change engine for existing repo %q", newRepo.Id))
+			oldRepo := cfg.Repos[idx]
+			if err := validateRepoTransition(oldRepo, newRepo, skipInit); err != nil {
+				return nil, err
 			}
 			if err := validateRepoGUIDOnURIChange(oldRepo, newRepo.Uri, newRepo.Guid); err != nil {
 				return nil, err
 			}
 			cfg.Repos[idx] = newRepo
 		} else {
+			if oldRepoPre != nil {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repo %q was concurrently removed; please retry", newRepo.Id))
+			}
 			cfg.Repos = append(cfg.Repos, newRepo)
 		}
 		cfg.Modno++
@@ -540,6 +536,14 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 		return nil, fmt.Errorf("failed to update config: %w", mapConfigError(err))
 	}
 
+	if s.orchestrator != nil {
+		defer func() {
+			if err := s.orchestrator.RefreshConfig(); err != nil {
+				zap.S().Errorf("orchestrator failed to apply config after RemoveRepo: %v", err)
+			}
+		}()
+	}
+
 	// Query for all operations for the repo
 	q := oplog.Query{}.SetInstanceID(instanceID).SetRepoID(req.Msg.RepoId)
 	var opIDs []int64
@@ -550,18 +554,10 @@ func (s *BackrestHandler) RemoveRepo(ctx context.Context, req *connect.Request[v
 		return nil, fmt.Errorf("failed to get operations for repo: %w", err)
 	}
 
-	// Delete operations referencing the repo from the oplog in batches
-	for len(opIDs) > 0 {
-		batchSize := min(256, len(opIDs))
-		if err := s.oplog.Delete(opIDs[:batchSize]...); err != nil {
+	// Delete operations referencing the repo from the oplog atomically.
+	if len(opIDs) > 0 {
+		if err := s.oplog.Delete(opIDs...); err != nil {
 			return nil, fmt.Errorf("failed to delete operations: %w", err)
-		}
-		opIDs = opIDs[batchSize:]
-	}
-
-	if s.orchestrator != nil {
-		if err := s.orchestrator.RefreshConfig(); err != nil {
-			zap.S().Errorf("orchestrator failed to apply config after RemoveRepo: %v", err)
 		}
 	}
 
@@ -827,7 +823,7 @@ func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.Fo
 	return connect.NewResponse(&v1.ScheduleTaskResponse{OperationId: id}), nil
 }
 
-func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1.DoRepoTaskRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
+func (s *BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1.DoRepoTaskRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -846,8 +842,8 @@ func (s BackrestHandler) DoRepoTask(ctx context.Context, req *connect.Request[v1
 		task = tasks.NewPruneTask(repo, tasks.PlanForSystemTasks, true)
 		priority |= tasks.TaskPriorityPrune
 	case v1.DoRepoTaskRequest_TASK_FORGET:
-		if repo.GetForgetPolicy() == nil {
-			return nil, fmt.Errorf("repo %q has no forget policy configured", req.Msg.RepoId)
+		if !protoutil.ScheduleEnabled(repo.GetForgetPolicy().GetSchedule()) || repo.GetForgetPolicy().GetRetention() == nil {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("repo %q has no enabled forget policy configured", req.Msg.RepoId))
 		}
 		task = tasks.NewScheduledForgetTask(repo, tasks.PlanForSystemTasks, true)
 		priority |= tasks.TaskPriorityForget
@@ -1019,81 +1015,82 @@ func (s *BackrestHandler) GetLogs(ctx context.Context, req *connect.Request[v1.L
 	r, err := s.logStore.Open(req.Msg.Ref)
 	if err != nil {
 		if errors.Is(err, logstore.ErrLogNotFound) {
-			resp.Send(&types.BytesValue{
+			return resp.Send(&types.BytesValue{
 				Value: []byte(fmt.Sprintf("file associated with log %v not found, it may have expired.", req.Msg.GetRef())),
 			})
-			return nil
 		}
 		return fmt.Errorf("get log data %v: %w", req.Msg.GetRef(), err)
 	}
-	go func() {
-		<-ctx.Done()
-		r.Close()
-	}()
+	return streamLogReader(ctx, r, func(b []byte) error { return resp.Send(&types.BytesValue{Value: b}) })
+}
 
-	var errChan = make(chan error, 1)
-	var sendChan = make(chan []byte, 1)
-	var buffer bytes.Buffer
-	var bufferMu sync.Mutex
-
-	go func() {
-		data := make([]byte, 4*1024)
-		for {
-			n, err := r.Read(data)
-			if n == 0 {
-				break
-			} else if err != nil && err != io.EOF {
-				errChan <- fmt.Errorf("failed to read log data: %w", err)
-				close(errChan)
-				break
+func streamLogReader(ctx context.Context, r io.ReadCloser, send func([]byte) error) error {
+	type logRead struct {
+		data []byte
+		err  error
+	}
+	done, readCh := make(chan struct{}), make(chan logRead, 1)
+	closeReader := sync.OnceFunc(func() { _ = r.Close() })
+	stopCancel := context.AfterFunc(ctx, closeReader)
+	var wg sync.WaitGroup
+	defer func() { stopCancel(); close(done); closeReader(); wg.Wait() }()
+	wg.Go(func() {
+		defer close(readCh)
+		for buf := make([]byte, 4*1024); ; {
+			n, err := r.Read(buf)
+			if n == 0 && err == nil {
+				continue
 			}
-			bufferMu.Lock()
-			buffer.Write(data[:n])
-			if buffer.Len() > 128*1024 {
-				sendChan <- bytes.Clone(buffer.Bytes())
-				buffer.Reset()
+			select {
+			case readCh <- logRead{bytes.Clone(buf[:n]), err}:
+			case <-done:
+				return
 			}
-			bufferMu.Unlock()
+			if err != nil {
+				return
+			}
 		}
-
-		if buffer.Len() > 0 {
-			bufferMu.Lock()
-			sendChan <- bytes.Clone(buffer.Bytes())
-			buffer.Reset()
-			bufferMu.Unlock()
+	})
+	var pending bytes.Buffer
+	flush := func() error {
+		if pending.Len() == 0 {
+			return nil
 		}
-		close(sendChan)
-	}()
-
+		err := send(bytes.Clone(pending.Bytes()))
+		pending.Reset()
+		return err
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case data, ok := <-sendChan:
-			if !ok {
-				return nil
-			}
-			if err := resp.Send(&types.BytesValue{Value: data}); err != nil {
+		case <-ticker.C:
+			if err := flush(); err != nil {
 				return err
 			}
-		case err := <-errChan:
-			return err
-		case <-ticker.C:
-			bufferMu.Lock()
-			if buffer.Len() > 0 {
-				if err := resp.Send(&types.BytesValue{Value: bytes.Clone(buffer.Bytes())}); err != nil {
-					bufferMu.Unlock()
+		case res, ok := <-readCh:
+			if !ok || res.err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				pending.Write(res.data)
+				if err := flush(); err != nil {
 					return err
 				}
-				buffer.Reset()
+				if res.err != nil && !errors.Is(res.err, io.EOF) {
+					return fmt.Errorf("failed to read log data: %w", res.err)
+				}
+				return nil
 			}
-			bufferMu.Unlock()
+			if pending.Write(res.data); pending.Len() > 128*1024 {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
 		}
 	}
-
 }
 
 func (s *BackrestHandler) GeneratePairingToken(ctx context.Context, req *connect.Request[v1.GeneratePairingTokenRequest]) (*connect.Response[v1.GeneratePairingTokenResponse], error) {

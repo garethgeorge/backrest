@@ -99,6 +99,83 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts legacy conditions on non-docker hooks and new triggers with paired actions", func(t *testing.T) {
+		p := writeTempJSON(t, `{
+			"instance": "prod-host",
+			"repos": [
+				{
+					"id": "r1",
+					"uri": "/mnt/backup",
+					"password": "pw",
+					"hooks": [
+						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionCommand": {"command": "mount /mnt", "exitCommand": "umount /mnt"}},
+						{"triggers": [{"scope": "SCOPE_FLOW"}], "actionBackgroundCommand": {"command": "rclone serve restic", "readyTimeoutSeconds": 15, "stopTimeoutSeconds": 5}}
+					]
+				}
+			],
+			"plans": [
+				{
+					"id": "hooks-plan",
+					"repo": "r1",
+					"paths": ["/data"],
+					"hooks": [
+						{"conditions": ["CONDITION_SNAPSHOT_START"], "actionCommand": {"command": "echo start"}},
+						{"conditions": ["CONDITION_SNAPSHOT_START", "CONDITION_SNAPSHOT_SUCCESS"], "actionHealthchecks": {"webhookUrl": "https://hc.example/id"}},
+						{"triggers": [{"scope": "SCOPE_TASK_BACKUP"}], "onError": "ON_ERROR_FATAL", "actionDockerLifecycle": {"mode": "MODE_PAUSE_AND_UNPAUSE", "containers": ["/redis"]}}
+					]
+				}
+			]
+		}`)
+
+		cfg, err := LoadExternalConfig(p)
+		if err != nil {
+			t.Fatalf("LoadExternalConfig() unexpected error: %v", err)
+		}
+		reconciled, err := ReconcileExternalConfig(nil, cfg)
+		if err != nil {
+			t.Fatalf("ReconcileExternalConfig() unexpected error: %v", err)
+		}
+		if len(reconciled.Plans[0].Hooks) != 3 {
+			t.Fatalf("expected 3 hooks preserved, got %d", len(reconciled.Plans[0].Hooks))
+		}
+		if h0 := reconciled.Plans[0].Hooks[0]; len(h0.Conditions) != 0 || len(h0.Triggers) != 1 || h0.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(h0.Triggers[0].Edges) != 1 || h0.Triggers[0].Edges[0] != v1.Hook_EDGE_ENTER {
+			t.Fatalf("expected legacy conditions normalized to triggers in memory, got %+v", h0)
+		}
+		if h1 := reconciled.Plans[0].Hooks[1]; len(h1.Conditions) != 0 || len(h1.Triggers) != 1 || h1.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(h1.Triggers[0].Edges) != 0 {
+			t.Fatalf("expected single-scope healthchecks conditions collapsed to bracket trigger, got %+v", h1)
+		}
+		if got := reconciled.Plans[0].Hooks[2].GetActionDockerLifecycle().GetContainers(); len(got) != 1 || got[0] != "redis" {
+			t.Fatalf("expected normalized lifecycle docker container [redis], got %v", got)
+		}
+	})
+
+	t.Run("ExternalConfigStore over v7 sparse config normalizes external legacy conditions in memory", func(t *testing.T) {
+		cfgPath := writeTempJSON(t, `{"version": 7, "modno": 1}`)
+		extPath := writeTempJSON(t, `{
+			"instance": "prod-host",
+			"repos": [{"id": "r1", "uri": "/mnt/backup", "guid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+			"plans": [{
+				"id": "p1",
+				"repo": "r1",
+				"paths": ["/data"],
+				"hooks": [
+					{"conditions": ["CONDITION_SNAPSHOT_START"], "actionCommand": {"command": "echo start"}}
+				]
+			}]
+		}`)
+
+		mgr := &ConfigManager{
+			Store: NewExternalConfigStore(&JsonFileStore{Path: cfgPath}, extPath),
+		}
+		got, err := mgr.Get()
+		if err != nil {
+			t.Fatalf("mgr.Get() unexpected error: %v", err)
+		}
+		if len(got.Plans[0].Hooks) != 1 || len(got.Plans[0].Hooks[0].Conditions) != 0 || len(got.Plans[0].Hooks[0].Triggers) != 1 {
+			t.Fatalf("expected external legacy conditions normalized to triggers, got %+v", got.Plans[0].Hooks)
+		}
+	})
+
 	tests := []struct {
 		name            string
 		json            string
@@ -150,6 +227,12 @@ func TestLoadExternalConfigValidation(t *testing.T) {
 			name:            "rejects missing instance at reconcile",
 			json:            `{"repos": []}`,
 			errContains:     "instance ID",
+			failAtReconcile: true,
+		},
+		{
+			name:            "rejects legacy actionDocker at reconcile",
+			json:            `{"instance": "prod", "repos": [{"id": "r1", "uri": "/tmp/r", "hooks": [{"conditions": ["CONDITION_SNAPSHOT_START"], "actionDocker": {"action": "ACTION_STOP"}}]}]}`,
+			errContains:     "legacy action_docker is no longer supported",
 			failAtReconcile: true,
 		},
 		{
@@ -858,6 +941,8 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			name:   "rejects direct externalConfigState mutation",
 			mutate: func(c *v1.Config) { c.ExternalConfigState = &v1.ExternalConfigState{RepoUriHashes: map[string]string{"x": "y"}} },
 		},
+		{name: "rejects direct version mutation", mutate: func(c *v1.Config) { c.Version = 1 }},
+		{name: "rejects duplicate identity key", mutate: func(c *v1.Config) { c.Repos[1] = proto.Clone(c.Repos[0]).(*v1.Repo) }},
 		{
 			name: "rejects replacing identity once initialized",
 			mutate: func(c *v1.Config) {
@@ -907,4 +992,20 @@ func TestExternalConfigStoreWriteGates(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("allows reordered identity-keyed lists", func(t *testing.T) {
+		_, mgr := setup(t)
+		newGUID := strings.Repeat("d", 64)
+		err := mgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			c.Repos[0], c.Repos[1] = c.Repos[1], c.Repos[0]
+			FindRepo(c, "repo-unpinned").Guid = newGUID
+			d := FindPlan(c, "plan-docker").Docker
+			d.Containers[0], d.Containers[1] = d.Containers[1], d.Containers[0]
+			c.Modno++
+			return c, nil
+		})
+		if got, _ := mgr.Get(); err != nil || FindRepo(got, "repo-unpinned").Guid != newGUID {
+			t.Fatalf("err=%v guid=%q, want %q", err, FindRepo(got, "repo-unpinned").GetGuid(), newGUID)
+		}
+	})
 }

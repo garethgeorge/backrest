@@ -440,9 +440,9 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch r.URL.Path {
-		case "/old/start":
+		case "/old":
 			hitOld.Add(1)
-		case "/new/start":
+		case "/new":
 			hitNew.Add(1)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -461,8 +461,8 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 				Hooks: []*v1.Hook{
 					{
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START},
-						Action: &v1.Hook_ActionHealthchecks{
-							ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/old"},
+						Action: &v1.Hook_ActionDiscord{
+							ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/old"},
 						},
 					},
 				},
@@ -472,11 +472,11 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 	orch, cfgMgr, _ := newTestOrchestratorWithOpLog(t, cfg)
 
 	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
-	runner := newTaskRunnerImpl(orch, task, nil)
+	stack := newScopeStack(orch, context.Background())
 
-	// Update orchestrator config AFTER runner was created.
+	// Update orchestrator config AFTER stack creation; Push snapshots live config.
 	newCfg := proto.Clone(cfg).(*v1.Config)
-	newCfg.Repos[0].Hooks[0].GetActionHealthchecks().WebhookUrl = srv.URL + "/new"
+	newCfg.Repos[0].Hooks[0].GetActionDiscord().WebhookUrl = srv.URL + "/new"
 	newCfg.Modno++
 	if err := cfgMgr.Update(newCfg); err != nil {
 		t.Fatalf("cfgMgr.Update: %v", err)
@@ -485,11 +485,81 @@ func TestTaskRunnerExecuteHooksUsesLiveConfig(t *testing.T) {
 		t.Fatalf("RefreshConfig: %v", err)
 	}
 
-	if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START}, tasks.HookVars{}); err != nil {
-		t.Fatalf("ExecuteHooks: %v", err)
+	frame, err := stack.Push(context.Background(), scopeSpec{
+		Scope:        v1.Hook_SCOPE_TASK_CHECK,
+		TaskName:     task.Name(),
+		RepoID:       task.RepoID(),
+		FallbackRepo: task.Repo(),
+		PlanID:       task.PlanID(),
+	})
+	if err != nil {
+		t.Fatalf("stack.Push: %v", err)
+	}
+	if err := frame.Pop(context.Background(), tasks.ScopeResult{}); err != nil {
+		t.Fatalf("frame.Pop: %v", err)
 	}
 	if hitOld.Load() != 0 || hitNew.Load() != 1 {
 		t.Fatalf("expected live config hook (/new) to run once and /old 0 times; got old=%d new=%d", hitOld.Load(), hitNew.Load())
+	}
+}
+
+func TestTaskRunnerExecuteHooksSetsInstance(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- string(body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := &v1.Config{
+		Version:  migrations.CurrentVersion,
+		Instance: "inst1",
+		Repos: []*v1.Repo{
+			{
+				Id:   "repo1",
+				Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits),
+				Uri:  t.TempDir(),
+				Hooks: []*v1.Hook{
+					{
+						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START},
+						Action: &v1.Hook_ActionHealthchecks{
+							ActionHealthchecks: &v1.Hook_Healthchecks{
+								WebhookUrl: srv.URL,
+								Template:   "instance={{ .Instance.Id }} repo={{ .Repo.Id }}",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+	task := tasks.NewCheckTask(cfg.Repos[0], tasks.PlanForSystemTasks, true)
+	stack := newScopeStack(orch, context.Background())
+
+	frame, err := stack.Push(context.Background(), scopeSpec{
+		Scope:        v1.Hook_SCOPE_TASK_CHECK,
+		TaskName:     task.Name(),
+		RepoID:       task.RepoID(),
+		FallbackRepo: task.Repo(),
+		PlanID:       task.PlanID(),
+	})
+	if err != nil {
+		t.Fatalf("stack.Push: %v", err)
+	}
+	if err := frame.Pop(context.Background(), tasks.ScopeResult{}); err != nil {
+		t.Fatalf("frame.Pop: %v", err)
+	}
+	select {
+	case body := <-bodies:
+		if want := "instance=inst1 repo=repo1"; body != want {
+			t.Errorf("hook body = %q, want %q", body, want)
+		}
+	default:
+		t.Fatal("expected the hook to run")
 	}
 }
 
@@ -513,7 +583,7 @@ func TestForgetSnapshotRunTaskDeletesOpWithoutError(t *testing.T) {
 	}
 
 	fakeRestic := filepath.Join(t.TempDir(), "restic")
-	script := "#!/bin/sh\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"snapshots\" ]; then echo '[]'; fi\nexit 0\n"
 	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

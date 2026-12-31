@@ -12,6 +12,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/internal/config"
+	hooktypes "github.com/garethgeorge/backrest/internal/hook/types"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator"
 	"github.com/garethgeorge/backrest/internal/orchestrator/repo"
@@ -127,6 +128,7 @@ func (s *BackrestUIHandler) GetCapabilities(ctx context.Context, req *connect.Re
 		resp = s.orchestrator.Capabilities()
 	} else {
 		resp = repo.NewEngineRegistry().Capabilities()
+		resp.HookTypes = hooktypes.DefaultRegistry().Descriptors()
 	}
 	resp.ConfigReadOnly = config.IsReadOnly(s.config)
 	return connect.NewResponse(resp), nil

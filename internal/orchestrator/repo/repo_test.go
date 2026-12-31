@@ -1468,3 +1468,17 @@ func TestForwardResticLogsFlushesBeforeReturn(t *testing.T) {
 		}
 	}
 }
+
+func TestResticRestoreSpec(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ in, spec, inc string }{
+		{"", "snap1", ""}, {"/", "snap1", ""}, {"///", "snap1", ""}, {`\`, "snap1", ""},
+		{"/foo/bar", "snap1:/foo", "/bar"}, {"/foo/bar/", "snap1:/foo", "/bar"},
+		{"/foo/bar///", "snap1:/foo", "/bar"}, {"/foo/", "snap1:/", "/foo"},
+		{`C:\foo\bar\`, "snap1:C:/foo", "/bar"},
+	} {
+		if gs, gi := resticRestoreSpec("snap1", tc.in); gs != tc.spec || gi != tc.inc {
+			t.Fatalf("resticRestoreSpec(%q) = (%q, %q), want (%q, %q)", tc.in, gs, gi, tc.spec, tc.inc)
+		}
+	}
+}

@@ -44,7 +44,7 @@ To keep secrets out of immutable Nix store paths or GitOps repositories, Backres
 - `${VAR}` reads the environment variable `VAR` from the Backrest process environment.
 - `${file:/path/to/secret}` reads UTF-8 secret contents from a file (up to 1 MiB) and trims trailing `\r` / `\n`.
 - `${file:${CREDENTIALS_DIRECTORY}/repo-pw}` expands `${VAR}` references inside the file path (compatible with systemd `LoadCredential`).
-- `$${` escapes a literal `${` without expanding.
+- `$${` escapes a literal `${` without expanding; runs of `$` immediately before `{` escape in pairs (`$$` → `$`), so `$$${VAR}` expands to a literal `$` followed by `${VAR}` and `$$$${VAR}` produces a literal `$${VAR}` (standalone `$` or `$$` not followed by `{` are untouched).
 
 Unresolved or unreadable secret references fail repo validation/execution (or offline validation when syntax is invalid). Secret values are redacted from logs and error messages.
 
@@ -131,7 +131,12 @@ Backrest provides a declarative NixOS module in its flake (`nixosModules.default
           # Any other config.proto Repo fields (e.g. hooks, flags, forgetPolicy) pass through directly:
           hooks = [
             {
-              conditions = [ "CONDITION_ANY_ERROR" ];
+              triggers = [
+                {
+                  scope = "SCOPE_TASK";
+                  edges = [ "EDGE_EXIT_ERROR" ];
+                }
+              ];
               actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
             }
           ];

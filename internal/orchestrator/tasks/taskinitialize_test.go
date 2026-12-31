@@ -127,7 +127,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetOutputLogref())
-		assert.Empty(t, runner.hookCalls)
 
 		stored, err := runner.GetOperation(st.Op.Id)
 		require.NoError(t, err)
@@ -161,7 +160,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, 10*time.Millisecond, retryErr.Backoff(1))
 		assert.Equal(t, 0, resolvedCalls)
 		assert.Equal(t, "", st.Op.RepoGuid)
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("Exists succeeds with empty RepoGUID returns TaskRetryError", func(t *testing.T) {
@@ -178,7 +176,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		var retryErr *TaskRetryError
 		require.ErrorAs(t, err, &retryErr)
 		assert.Contains(t, retryErr.Err.Error(), "empty guid")
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("onResolved error returns TaskRetryError and reverts op RepoGuid", func(t *testing.T) {
@@ -203,7 +200,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, "/srv/existing", st.Op.GetOperationInitialize().GetRepositoryUri())
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Contains(t, st.Op.GetOperationInitialize().GetErrorMessage(), "disk full")
-		assert.Empty(t, runner.hookCalls)
 
 		stored, getErr := runner.GetOperation(st.Op.Id)
 		require.NoError(t, getErr)
@@ -235,7 +231,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetRepositoryId())
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
-		assert.Empty(t, runner.hookCalls)
 
 		stored, getErr := runner.GetOperation(st.Op.Id)
 		require.NoError(t, getErr)
@@ -275,7 +270,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, 1, fake.existsCalls)
 		assert.Equal(t, 0, fake.initCalls)
 		assert.Equal(t, 0, resolvedCalls)
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("ErrRepoNotFound with allowInit=true initializes repo with output logref and calls onResolved", func(t *testing.T) {
@@ -309,7 +303,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Equal(t, "test-logref", st.Op.GetOperationInitialize().GetOutputLogref())
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("ErrRepoNotFound with allowInit=true Init failure returns TaskRetryError and preserves output logref", func(t *testing.T) {
@@ -337,7 +330,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Contains(t, st.Op.GetOperationInitialize().GetErrorMessage(), "permission denied")
 		assert.Equal(t, "test-logref", st.Op.GetOperationInitialize().GetOutputLogref())
 		assert.Equal(t, "", st.Op.RepoGuid)
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("JSON exit_error populates structured ErrorCode and ErrorMessage with empty OutputLogref", func(t *testing.T) {
@@ -391,7 +383,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		var retryErr *TaskRetryError
 		require.ErrorAs(t, err, &retryErr)
 		assert.Contains(t, retryErr.Err.Error(), "empty guid")
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("non-ErrRepoNotFound probe error never calls Init even when allowInit=true", func(t *testing.T) {
@@ -414,7 +405,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.ErrorIs(t, retryErr.Err, wrongPasswordErr)
 		assert.Equal(t, 1, fake.existsCalls)
 		assert.Equal(t, 0, fake.initCalls)
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("GetRepoOrchestrator error returns TaskRetryError and skips hooks", func(t *testing.T) {
@@ -429,7 +419,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		err := task.Run(context.Background(), st, runner)
 		var retryErr *TaskRetryError
 		require.ErrorAs(t, err, &retryErr)
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("context cancellation returns ctx.Err without TaskRetryError", func(t *testing.T) {
@@ -454,7 +443,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.False(t, errors.As(err, &retryErr), "cancelled context must not wrap in TaskRetryError")
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
-		assert.Empty(t, runner.hookCalls)
 	})
 
 	t.Run("already cancelled context exits immediately without probing", func(t *testing.T) {
@@ -475,7 +463,6 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		var retryErr *TaskRetryError
 		assert.False(t, errors.As(err, &retryErr))
 		assert.Equal(t, 0, fake.existsCalls)
-		assert.Empty(t, runner.hookCalls)
 	})
 }
 
@@ -500,7 +487,6 @@ func TestPendingInitializeTaskAttemptTimeoutReturnsRetryError(t *testing.T) {
 		require.ErrorAs(t, err, &retryErr)
 		assert.ErrorIs(t, retryErr.Err, context.DeadlineExceeded)
 		assert.Equal(t, initializeTimeout, time.Since(start))
-		assert.Empty(t, runner.hookCalls)
 	})
 }
 
@@ -522,5 +508,33 @@ func TestPendingInitializeTaskSkipsNotifyErrorOnRetryWithNonEmptyGUID(t *testing
 	var retryErr *TaskRetryError
 	require.ErrorAs(t, err, &retryErr)
 	assert.Equal(t, "placeholder-guid", st.Op.GetRepoGuid())
-	assert.Empty(t, runner.hookCalls, "retry backoff must not trigger NotifyError hooks even when RepoGuid is non-empty")
+	assert.Equal(t, ScopeStatusRetrying, ClassifyScopeError(context.Background(), err))
+}
+
+func TestPendingInitializeTaskSeparateExistsAndInitTimeouts(t *testing.T) {
+	t.Parallel()
+	wait := func(ctx context.Context, d time.Duration, res error) error {
+		select {
+		case <-time.After(d):
+			return res
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	repo := &v1.Repo{Id: "repo1", Uri: "sftp:slow:/backups"}
+	for i, delay := range []time.Duration{20 * time.Second, 2 * initializeTimeout} {
+		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{repoGUID: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", onExists: func(ctx context.Context) error { return wait(ctx, 25*time.Second, restic.ErrRepoNotFound) }, onInit: func(ctx context.Context, _ io.Writer) error { return wait(ctx, delay, nil) }})
+		synctest.Test(t, func(t *testing.T) {
+			start, task := time.Now(), NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute, nil)
+			err := task.Run(t.Context(), nextAndCreate(t, task, runner), runner)
+			if i == 1 {
+				assert.IsType(t, &TaskRetryError{}, err)
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Equal(t, 25*time.Second+initializeTimeout, time.Since(start))
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 45*time.Second, time.Since(start))
+			}
+		})
+	}
 }

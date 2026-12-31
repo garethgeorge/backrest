@@ -50,11 +50,13 @@ export const OperationListView = ({
 
   useEffect(() => {
     setPage(1);
-    if (!req) return;
+    if (!req) {
+      setOperations([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const logState = new OplogState(
-      (op) => !shouldHideStatus(op.status) && (!filter || filter(op)),
-    );
+    const logState = new OplogState((op) => !shouldHideStatus(op.status));
 
     logState.subscribe((ids, flowIDs, event) => {
       const ops = logState.getAll();
@@ -78,20 +80,28 @@ export const OperationListView = ({
   let operationsForDisplay: Operation[] = [];
 
   // Local variable to hold the source operations
-  let sourceOperations = operations;
+  let sourceOperations = filter ? operations.filter(filter) : operations;
   if (useOperations) {
     sourceOperations = [...useOperations];
   }
 
   if (!displayHooksInline) {
+    const parentIds = new Set<bigint>();
+    for (const op of sourceOperations) {
+      if (op.op.case !== "operationRunHook") {
+        parentIds.add(op.id);
+      }
+    }
     operationsForDisplay = sourceOperations.filter((op) => {
       if (op.op.case === "operationRunHook") {
         const parentOp = op.op.value.parentOp;
-        if (!hookExecutionsForOperation.has(parentOp)) {
-          hookExecutionsForOperation.set(parentOp, []);
+        if (parentIds.has(parentOp)) {
+          if (!hookExecutionsForOperation.has(parentOp)) {
+            hookExecutionsForOperation.set(parentOp, []);
+          }
+          hookExecutionsForOperation.get(parentOp)!.push(op);
+          return false;
         }
-        hookExecutionsForOperation.get(parentOp)!.push(op);
-        return false;
       }
       return true;
     });

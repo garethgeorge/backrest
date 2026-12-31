@@ -67,46 +67,42 @@ func nextAndCreate(t *testing.T, task Task, runner *testTaskRunner) ScheduledTas
 	return st
 }
 
-func hookContains(calls []hookCall, cond v1.Hook_Condition) bool {
-	for _, c := range calls {
-		for _, e := range c.Events {
-			if e == cond {
-				return true
-			}
+func assertFlowSteps(t *testing.T, runner *testTaskRunner, wantSteps []string) {
+	t.Helper()
+	if wantSteps != nil {
+		var got []string
+		for _, s := range runner.flowSteps {
+			got = append(got, s.Type())
 		}
+		assert.Equal(t, wantSteps, got)
+	} else {
+		assert.Empty(t, runner.flowSteps)
 	}
-	return false
 }
 
 // --- PruneTask tests ---
 
 func TestPruneTaskRun(t *testing.T) {
 	tests := []struct {
-		name          string
-		fake          *fakeRepoOrchestrator
-		wantErr       bool
-		wantHooks     []v1.Hook_Condition
-		wantScheduled int
-		scheduledType string
+		name      string
+		fake      *fakeRepoOrchestrator
+		wantErr   bool
+		wantSteps []string
 	}{
 		{
-			name:          "success",
-			fake:          &fakeRepoOrchestrator{},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_START, v1.Hook_CONDITION_PRUNE_SUCCESS},
-			wantScheduled: 1,
-			scheduledType: "stats",
+			name:      "success",
+			fake:      &fakeRepoOrchestrator{},
+			wantSteps: []string{"stats"},
 		},
 		{
-			name:      "prune error",
-			fake:      &fakeRepoOrchestrator{pruneErr: fmt.Errorf("prune failed")},
-			wantErr:   true,
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_START, v1.Hook_CONDITION_PRUNE_ERROR, v1.Hook_CONDITION_ANY_ERROR},
+			name:    "prune error",
+			fake:    &fakeRepoOrchestrator{pruneErr: fmt.Errorf("prune failed")},
+			wantErr: true,
 		},
 		{
-			name:      "unlock error",
-			fake:      &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
-			wantErr:   true,
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_PRUNE_ERROR, v1.Hook_CONDITION_ANY_ERROR},
+			name:    "unlock error",
+			fake:    &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
+			wantErr: true,
 		},
 	}
 
@@ -126,14 +122,7 @@ func TestPruneTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
-
-			assert.Len(t, runner.scheduledTasks, tc.wantScheduled)
-			if tc.scheduledType != "" && len(runner.scheduledTasks) > 0 {
-				assert.Equal(t, tc.scheduledType, runner.scheduledTasks[0].Task.Type())
-			}
+			assertFlowSteps(t, runner, tc.wantSteps)
 		})
 	}
 }
@@ -142,28 +131,13 @@ func TestPruneTaskRun(t *testing.T) {
 
 func TestCheckTaskRun(t *testing.T) {
 	tests := []struct {
-		name      string
-		fake      *fakeRepoOrchestrator
-		wantErr   bool
-		wantHooks []v1.Hook_Condition
+		name    string
+		fake    *fakeRepoOrchestrator
+		wantErr bool
 	}{
-		{
-			name:      "success",
-			fake:      &fakeRepoOrchestrator{},
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START, v1.Hook_CONDITION_CHECK_SUCCESS},
-		},
-		{
-			name:      "check error",
-			fake:      &fakeRepoOrchestrator{checkErr: fmt.Errorf("check failed")},
-			wantErr:   true,
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_START, v1.Hook_CONDITION_CHECK_ERROR, v1.Hook_CONDITION_ANY_ERROR},
-		},
-		{
-			name:      "unlock error",
-			fake:      &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
-			wantErr:   true,
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_ERROR, v1.Hook_CONDITION_ANY_ERROR},
-		},
+		{name: "success", fake: &fakeRepoOrchestrator{}},
+		{name: "check error", fake: &fakeRepoOrchestrator{checkErr: fmt.Errorf("check failed")}, wantErr: true},
+		{name: "unlock error", fake: &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")}, wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -182,9 +156,7 @@ func TestCheckTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -197,24 +169,10 @@ func TestUnlockTaskRun(t *testing.T) {
 		fake       *fakeRepoOrchestrator
 		wantErr    bool
 		wantLogref string
-		wantHooks  []v1.Hook_Condition
 	}{
-		{
-			name:       "success without output omits logref",
-			fake:       &fakeRepoOrchestrator{},
-			wantLogref: "",
-		},
-		{
-			name:       "success with output records logref",
-			fake:       &fakeRepoOrchestrator{unlockOutput: "removed 1 lock\n"},
-			wantLogref: "test-logref",
-		},
-		{
-			name:      "unlock error",
-			fake:      &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
-			wantErr:   true,
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_ANY_ERROR},
-		},
+		{name: "success without output omits logref", fake: &fakeRepoOrchestrator{}, wantLogref: ""},
+		{name: "success with output records logref", fake: &fakeRepoOrchestrator{unlockOutput: "removed 1 lock\n"}, wantLogref: "test-logref"},
+		{name: "unlock error", fake: &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")}, wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -235,10 +193,7 @@ func TestUnlockTaskRun(t *testing.T) {
 				require.NotNil(t, unlockOp)
 				assert.Equal(t, tc.wantLogref, unlockOp.OutputLogref)
 			}
-
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -376,9 +331,7 @@ func TestInitializeTaskRun(t *testing.T) {
 				assert.Equal(t, "", initOp.GetErrorMessage())
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -438,9 +391,8 @@ func TestBackupTaskRun(t *testing.T) {
 		repo          *v1.Repo
 		plan          *v1.Plan
 		wantErr       bool
-		wantHooks     []v1.Hook_Condition
-		wantNotHooks  []v1.Hook_Condition
-		wantScheduled []string // expected scheduled task types
+		wantStatus    ScopeStatus
+		wantScheduled []string // expected flow step task types in order
 	}{
 		{
 			name: "successful backup with retention",
@@ -458,8 +410,8 @@ func TestBackupTaskRun(t *testing.T) {
 					Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
 				},
 			},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_SUCCESS, v1.Hook_CONDITION_SNAPSHOT_END},
-			wantScheduled: []string{"forget", "index_snapshots"},
+			wantStatus:    ScopeStatusSuccess,
+			wantScheduled: []string{"index_snapshots", "forget"},
 		},
 		{
 			name: "successful backup no retention",
@@ -474,7 +426,7 @@ func TestBackupTaskRun(t *testing.T) {
 				Id:   "plan1",
 				Repo: "repo1",
 			},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_SUCCESS, v1.Hook_CONDITION_SNAPSHOT_END},
+			wantStatus:    ScopeStatusSuccess,
 			wantScheduled: []string{"index_snapshots"},
 		},
 		{
@@ -493,7 +445,7 @@ func TestBackupTaskRun(t *testing.T) {
 					Policy: &v1.RetentionPolicy_PolicyKeepAll{PolicyKeepAll: true},
 				},
 			},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_SUCCESS, v1.Hook_CONDITION_SNAPSHOT_END},
+			wantStatus:    ScopeStatusSuccess,
 			wantScheduled: []string{"index_snapshots"},
 		},
 		{
@@ -519,6 +471,7 @@ func TestBackupTaskRun(t *testing.T) {
 					Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
 				},
 			},
+			wantStatus:    ScopeStatusSuccess,
 			wantScheduled: []string{"index_snapshots"}, // no forget
 		},
 		{
@@ -526,24 +479,12 @@ func TestBackupTaskRun(t *testing.T) {
 			fake:    &fakeRepoOrchestrator{backupErr: fmt.Errorf("backup failed")},
 			plan:    &v1.Plan{Id: "plan1", Repo: "repo1"},
 			wantErr: true,
-			wantHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_SNAPSHOT_START,
-				v1.Hook_CONDITION_SNAPSHOT_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-				v1.Hook_CONDITION_SNAPSHOT_END,
-			},
 		},
 		{
 			name:    "unlock error",
 			fake:    &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
 			plan:    &v1.Plan{Id: "plan1", Repo: "repo1"},
 			wantErr: true,
-			wantHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_SNAPSHOT_START,
-				v1.Hook_CONDITION_SNAPSHOT_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-				v1.Hook_CONDITION_SNAPSHOT_END,
-			},
 		},
 		{
 			name:   "dry run backup",
@@ -554,8 +495,8 @@ func TestBackupTaskRun(t *testing.T) {
 					SnapshotId:  testSnapshotID,
 				},
 			},
-			plan:          &v1.Plan{Id: "plan1", Repo: "repo1"},
-			wantScheduled: nil,
+			plan:       &v1.Plan{Id: "plan1", Repo: "repo1"},
+			wantStatus: ScopeStatusSuccess,
 		},
 		{
 			name: "skip if unchanged",
@@ -565,9 +506,8 @@ func TestBackupTaskRun(t *testing.T) {
 					SnapshotId:  "", // empty = no changes
 				},
 			},
-			plan:          &v1.Plan{Id: "plan1", Repo: "repo1"},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_SKIPPED, v1.Hook_CONDITION_SNAPSHOT_END},
-			wantScheduled: nil,
+			plan:       &v1.Plan{Id: "plan1", Repo: "repo1"},
+			wantStatus: ScopeStatusSkipped,
 		},
 	}
 
@@ -588,22 +528,11 @@ func TestBackupTaskRun(t *testing.T) {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
+				res, _ := runner.mergedOutcome()
+				assert.Equal(t, tc.wantStatus, res.Status)
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
-			for _, cond := range tc.wantNotHooks {
-				assert.False(t, hookContains(runner.hookCalls, cond), "unexpected hook %v", cond)
-			}
-
-			var scheduledTypes []string
-			for _, s := range runner.scheduledTasks {
-				scheduledTypes = append(scheduledTypes, s.Task.Type())
-			}
-			if tc.wantScheduled != nil {
-				assert.Equal(t, tc.wantScheduled, scheduledTypes)
-			}
+			assertFlowSteps(t, runner, tc.wantScheduled)
 		})
 	}
 }
@@ -646,9 +575,8 @@ func TestForgetSnapshotTaskRun(t *testing.T) {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				// On success, the task schedules an index snapshots task
-				require.Len(t, runner.scheduledTasks, 1)
-				assert.Equal(t, "index_snapshots", runner.scheduledTasks[0].Task.Type())
+				// On success, the task adds an index snapshots flow step.
+				assertFlowSteps(t, runner, []string{"index_snapshots"})
 			}
 		})
 	}
@@ -688,8 +616,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 		force         bool
 		fake          *fakeRepoOrchestrator
 		wantErr       bool
-		wantHooks     []v1.Hook_Condition
-		wantNotHooks  []v1.Hook_Condition
 		wantScheduled int
 		wantKeepAllOp bool
 	}{
@@ -698,7 +624,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			repo:          defaultRepo(),
 			force:         true,
 			fake:          &fakeRepoOrchestrator{},
-			wantHooks:     []v1.Hook_Condition{v1.Hook_CONDITION_FORGET_START, v1.Hook_CONDITION_FORGET_SUCCESS},
 			wantScheduled: 1, // stats task
 		},
 		{
@@ -707,11 +632,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			force:   true,
 			fake:    &fakeRepoOrchestrator{forgetErr: fmt.Errorf("forget failed")},
 			wantErr: true,
-			wantHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_START,
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-			},
 		},
 		{
 			name:    "unlock error",
@@ -719,10 +639,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			force:   true,
 			fake:    &fakeRepoOrchestrator{unlockErr: fmt.Errorf("unlock failed")},
 			wantErr: true,
-			wantHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-			},
 		},
 		{
 			name:  "keep-all retention scheduled run is clean no-op",
@@ -731,12 +647,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			fake: &fakeRepoOrchestrator{
 				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
 				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
-			},
-			wantNotHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_START,
-				v1.Hook_CONDITION_FORGET_SUCCESS,
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
 			},
 			wantScheduled: 0,
 			wantKeepAllOp: true,
@@ -748,12 +658,6 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 			fake: &fakeRepoOrchestrator{
 				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
 				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
-			},
-			wantNotHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_START,
-				v1.Hook_CONDITION_FORGET_SUCCESS,
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
 			},
 			wantScheduled: 0,
 			wantKeepAllOp: true,
@@ -776,21 +680,19 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
-			for _, cond := range tc.wantNotHooks {
-				assert.False(t, hookContains(runner.hookCalls, cond), "unexpected hook %v", cond)
-			}
-
 			if tc.wantKeepAllOp {
 				forgetOp := st.Op.GetOperationForget()
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
+				assert.Empty(t, runner.flowSteps)
+			} else {
+				var wantSteps []string
+				if tc.wantScheduled > 0 {
+					wantSteps = []string{"stats"}
+				}
+				assertFlowSteps(t, runner, wantSteps)
 			}
-
-			assert.Len(t, runner.scheduledTasks, tc.wantScheduled)
 		})
 	}
 }
@@ -799,21 +701,18 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 
 func TestOneoffForgetTaskRun(t *testing.T) {
 	tests := []struct {
-		name         string
-		retention    *v1.RetentionPolicy
-		fake         *fakeRepoOrchestrator
-		wantErr      bool
-		wantHooks    []v1.Hook_Condition
-		wantNotHooks []v1.Hook_Condition
-		wantKeepAll  bool
+		name        string
+		retention   *v1.RetentionPolicy
+		fake        *fakeRepoOrchestrator
+		wantErr     bool
+		wantKeepAll bool
 	}{
 		{
 			name: "success",
 			retention: &v1.RetentionPolicy{
 				Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 5},
 			},
-			fake:      &fakeRepoOrchestrator{},
-			wantHooks: []v1.Hook_Condition{v1.Hook_CONDITION_FORGET_START, v1.Hook_CONDITION_FORGET_SUCCESS},
+			fake: &fakeRepoOrchestrator{},
 		},
 		{
 			name: "keep-all retention is clean no-op",
@@ -824,12 +723,6 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 				unlockErr: fmt.Errorf("unlock should not be called for keep-all"),
 				forgetErr: fmt.Errorf("forget should not be called for keep-all"),
 			},
-			wantNotHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_START,
-				v1.Hook_CONDITION_FORGET_SUCCESS,
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-			},
 			wantKeepAll: true,
 		},
 		{
@@ -839,11 +732,6 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 				forgetErr: fmt.Errorf("forget called with nil retention policy"),
 			},
 			wantErr: true,
-			wantHooks: []v1.Hook_Condition{
-				v1.Hook_CONDITION_FORGET_START,
-				v1.Hook_CONDITION_FORGET_ERROR,
-				v1.Hook_CONDITION_ANY_ERROR,
-			},
 		},
 	}
 
@@ -868,18 +756,13 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			for _, cond := range tc.wantHooks {
-				assert.True(t, hookContains(runner.hookCalls, cond), "expected hook %v", cond)
-			}
-			for _, cond := range tc.wantNotHooks {
-				assert.False(t, hookContains(runner.hookCalls, cond), "unexpected hook %v", cond)
-			}
-
 			if tc.wantKeepAll {
 				forgetOp := st.Op.GetOperationForget()
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
+			} else {
+				assertFlowSteps(t, runner, nil)
 			}
 		})
 	}
@@ -1303,17 +1186,6 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 			},
 		}
 		runner := setupTestRunner(t, cfg, fake)
-		runner.onExecuteHooks = func(ctx context.Context, conds []v1.Hook_Condition, vars HookVars) error {
-			for _, c := range conds {
-				if c == v1.Hook_CONDITION_SNAPSHOT_START {
-					events = append(events, "hook_start")
-				}
-				if c == v1.Hook_CONDITION_SNAPSHOT_END {
-					events = append(events, "hook_end")
-				}
-			}
-			return nil
-		}
 		runner.backupPathResolver = &fakeBackupPathResolver{
 			resolveFn: func(ctx context.Context, p *v1.Plan) ([]string, []string, error) {
 				events = append(events, "resolve")
@@ -1326,7 +1198,7 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		require.NoError(t, task.Run(context.Background(), st, runner))
 		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
 		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
-		assert.Equal(t, []string{"hook_start", "resolve", "backup", "hook_end"}, events)
+		assert.Equal(t, []string{"resolve", "backup"}, events)
 	})
 
 	t.Run("resolver error fails backup before repo.Backup", func(t *testing.T) {
@@ -1356,9 +1228,7 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		assert.False(t, backupCalled)
 	})
 
-	t.Run("resolver warnings mark operation WARNING and fire warning hook", func(t *testing.T) {
-		var seenConditions []v1.Hook_Condition
-		var seenVarsError string
+	t.Run("resolver warnings mark operation WARNING and report warning outcome", func(t *testing.T) {
 		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
 		plan := &v1.Plan{
 			Id:   "docker-plan",
@@ -1377,13 +1247,6 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 			},
 		}
 		runner := setupTestRunner(t, cfg, fake)
-		runner.onExecuteHooks = func(ctx context.Context, conds []v1.Hook_Condition, vars HookVars) error {
-			seenConditions = append(seenConditions, conds...)
-			if vars.Error != "" {
-				seenVarsError = vars.Error
-			}
-			return nil
-		}
 		runner.backupPathResolver = &fakeBackupPathResolver{
 			resolveFn: func(ctx context.Context, p *v1.Plan) ([]string, []string, error) {
 				return []string{"/srv/pg/data"}, []string{"Skipped vol-only:/data — Path /var/lib/docker/volumes/vol/_data is not readable"}, nil
@@ -1396,9 +1259,44 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 
 		assert.Equal(t, v1.OperationStatus_STATUS_WARNING, st.Op.Status)
 		assert.Contains(t, st.Op.DisplayMessage, "Skipped vol-only:/data")
-		assert.Contains(t, seenVarsError, "Skipped vol-only:/data")
-		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)
-		assert.Contains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_END)
-		assert.NotContains(t, seenConditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
+		res, _ := runner.mergedOutcome()
+		assert.Equal(t, ScopeStatusWarning, res.Status)
+		assert.Contains(t, res.Warning, "Skipped vol-only:/data")
 	})
+}
+
+func TestBackupTaskPartialBackupEdgeCases(t *testing.T) {
+	t.Parallel()
+	progress := make([]*restic.BackupProgressEntry, 25)
+	for i := range progress {
+		progress[i] = &restic.BackupProgressEntry{MessageType: "error", Item: fmt.Sprintf("/data/file-%d", i), Error: map[string]any{"message": "denied"}}
+	}
+	for _, tc := range []struct{ dryRun bool; snapID, wantSub string }{{true, testSnapshotID, "Dry run backup"}, {false, "", "No snapshot added"}} {
+		repo, plan := &v1.Repo{Id: "repo1", Guid: "guid1"}, &v1.Plan{Id: "plan1", Repo: "repo1"}
+		runner := setupTestRunner(t, newTestConfig(repo, plan), &fakeRepoOrchestrator{backupProgress: progress, backupResult: &restic.BackupProgressEntry{MessageType: "summary", SnapshotId: tc.snapID}, backupErr: restic.ErrPartialBackup})
+		task := NewOneoffBackupTask(repo, plan, time.Now(), tc.dryRun)
+		st := nextAndCreate(t, task, runner)
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Len(t, st.Op.GetOperationBackup().GetErrors(), maxBackupErrorHistoryLength)
+		res, _ := runner.mergedOutcome()
+		assert.Contains(t, res.Warning, "25 files")
+		assert.Contains(t, st.Op.DisplayMessage, "Partial backup")
+		assert.Contains(t, st.Op.DisplayMessage, tc.wantSub)
+	}
+}
+
+func TestUseLegacyCompatMode(t *testing.T) {
+	t.Parallel()
+	r := &v1.Repo{Id: "repo1", Guid: "guid1"}
+	runner := setupTestRunner(t, newTestConfig(r), &fakeRepoOrchestrator{})
+	for i, tags := range [][]string{{"plan:plan1"}, {"plan:plan1", "created-by:instA"}} {
+		id := makeSnapshotID(i + 1)
+		require.NoError(t, runner.CreateOperation(&v1.Operation{RepoId: r.Id, RepoGuid: r.Guid, PlanId: "plan1", Status: v1.OperationStatus_STATUS_SUCCESS, UnixTimeStartMs: 1000, SnapshotId: id, Op: &v1.Operation_OperationIndexSnapshot{OperationIndexSnapshot: &v1.OperationIndexSnapshot{Snapshot: &v1.ResticSnapshot{Id: id, Tags: tags}}}}))
+	}
+	l := runner.Logger(context.Background())
+	for inst, want := range map[string]bool{"instB": false, "instA": true} {
+		ok, err := UseLegacyCompatMode(l, runner, r.Guid, "plan1", inst)
+		require.NoError(t, err)
+		assert.Equal(t, want, ok)
+	}
 }

@@ -9,6 +9,7 @@ import { PreviewScheduleResponseSchema } from "../../../gen/ts/v1/uiservice_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import * as m from "../../paraglide/messages";
 import {
+  isScheduleEnabled,
   ScheduleDefaultsDaily,
   ScheduleDefaultsInfrequent,
   ScheduleFormItem,
@@ -584,6 +585,10 @@ describe("ScheduleFormItem", () => {
 
     await user.click(screen.getByDisplayValue("0 2 * * 1-5"));
     const popdown = await screen.findByRole("dialog");
+    // Wait for @zag-js/dismissable's deferred rAF focusin listener before tabbing out.
+    await new Promise((r) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))),
+    );
     const doneBtn = within(popdown).getByRole("button", {
       name: m.cron_builder_done(),
     });
@@ -773,5 +778,34 @@ describe("ScheduleFormItem", () => {
     );
     expect(popdown!.contains(activeAlert)).toBe(true);
     expect(activeAlert).toHaveAttribute("role", "alert");
+  });
+
+  it("keeps interval inputs mounted on clear/zero and detects enabled schedules", async () => {
+    expect(isScheduleEnabled(undefined)).toBe(false);
+    expect(isScheduleEnabled({ clock: "CLOCK_LOCAL" })).toBe(false);
+    expect(isScheduleEnabled({ disabled: true, cron: "0 2 * * *" })).toBe(false);
+    expect(isScheduleEnabled({ cron: "0 2 * * *" })).toBe(true);
+    expect(isScheduleEnabled({ maxFrequencyHours: 0 })).toBe(false);
+    expect(isScheduleEnabled({ maxFrequencyDays: 1 })).toBe(true);
+
+    for (const [modeKey, label] of [
+      ["maxFrequencyDays", m.add_plan_modal_schedule_interval_in_days()],
+      ["maxFrequencyHours", m.add_plan_modal_schedule_interval_in_hours()],
+    ] as const) {
+      const onChange = vi.fn();
+      const { user, unmount } = renderWithProviders(
+        <Harness onChange={onChange} defaults={ScheduleDefaultsDaily} initial={{ clock: "CLOCK_LOCAL", [modeKey]: 5 }} />,
+      );
+      const input = screen.getByRole("spinbutton", { name: label });
+      await user.clear(input);
+      expect(input).toBeInTheDocument();
+      expect(onChange.mock.calls.some(([c]) => Number.isNaN(c[modeKey]))).toBe(false);
+      await user.type(input, "0");
+      expect(input).toBeInTheDocument();
+      await user.clear(input);
+      await user.type(input, "12");
+      expect(onChange).toHaveBeenLastCalledWith({ clock: "CLOCK_LOCAL", [modeKey]: 12 });
+      unmount();
+    }
   });
 });

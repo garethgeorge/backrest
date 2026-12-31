@@ -4,7 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Repo_Engine, Schedule } from "./config_pb";
+import type { Hook_Edge, Hook_Scope, Repo_Engine, Schedule } from "./config_pb";
 import { file_v1_config } from "./config_pb";
 import type { OperationStatus } from "./operations_pb";
 import { file_v1_operations } from "./operations_pb";
@@ -18,7 +18,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file v1/uiservice.proto.
  */
 export const file_v1_uiservice: GenFile = /*@__PURE__*/
-  fileDesc("ChJ2MS91aXNlcnZpY2UucHJvdG8SAnYxIkcKFlByZXZpZXdTY2hlZHVsZVJlcXVlc3QSHgoIc2NoZWR1bGUYASABKAsyDC52MS5TY2hlZHVsZRINCgVjb3VudBgCIAEoBSJSChdQcmV2aWV3U2NoZWR1bGVSZXNwb25zZRINCgV2YWxpZBgBIAEoCBINCgVlcnJvchgCIAEoCRIZChFuZXh0X3J1bl90aW1lc19tcxgDIAMoAyKKCAoYU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlEjwKDnJlcG9fc3VtbWFyaWVzGAEgAygLMiQudjEuU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlLlN1bW1hcnkSPAoOcGxhbl9zdW1tYXJpZXMYAiADKAsyJC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuU3VtbWFyeRITCgtjb25maWdfcGF0aBgKIAEoCRIRCglkYXRhX3BhdGgYCyABKAka0gMKB1N1bW1hcnkSCgoCaWQYASABKAkSHQoVYmFja3Vwc19mYWlsZWRfMzBkYXlzGAIgASgDEiMKG2JhY2t1cHNfd2FybmluZ19sYXN0XzMwZGF5cxgDIAEoAxIjChtiYWNrdXBzX3N1Y2Nlc3NfbGFzdF8zMGRheXMYBCABKAMSIQoZYnl0ZXNfc2Nhbm5lZF9sYXN0XzMwZGF5cxgFIAEoAxIfChdieXRlc19hZGRlZF9sYXN0XzMwZGF5cxgGIAEoAxIXCg90b3RhbF9zbmFwc2hvdHMYByABKAMSGQoRYnl0ZXNfc2Nhbm5lZF9hdmcYCCABKAMSFwoPYnl0ZXNfYWRkZWRfYXZnGAkgASgDEhsKE25leHRfYmFja3VwX3RpbWVfbXMYCiABKAMSQAoOcmVjZW50X2JhY2t1cHMYCyABKAsyKC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuQmFja3VwQ2hhcnQSFwoPcHJvdGVjdGVkX2J5dGVzGAwgASgDEkkKE2hpc3RvcnlfbGFzdF8zMGRheXMYDSADKAsyLC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuRGF5U3RhdHVzQnVja2V0GoMBCgtCYWNrdXBDaGFydBIPCgdmbG93X2lkGAEgAygDEhQKDHRpbWVzdGFtcF9tcxgCIAMoAxITCgtkdXJhdGlvbl9tcxgDIAMoAxIjCgZzdGF0dXMYBCADKA4yEy52MS5PcGVyYXRpb25TdGF0dXMSEwoLYnl0ZXNfYWRkZWQYBSADKAMaqAEKD0RheVN0YXR1c0J1Y2tldBIUCgx0aW1lc3RhbXBfbXMYASABKAMSEwoLYnl0ZXNfYWRkZWQYAiABKAMSFQoNYnl0ZXNfc2Nhbm5lZBgDIAEoAxJCCg1zdGF0dXNfY291bnRzGAQgAygLMisudjEuU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlLlN0YXR1c0FuZENvdW50Eg8KB292ZXJkdWUYBSABKAgaRAoOU3RhdHVzQW5kQ291bnQSDQoFY291bnQYASABKAMSIwoGc3RhdHVzGAIgASgOMhMudjEuT3BlcmF0aW9uU3RhdHVzIjkKFUdldERvd25sb2FkVVJMUmVxdWVzdBINCgVvcF9pZBgBIAEoAxIRCglmaWxlX3BhdGgYAiABKAkiNAobTGlzdERvY2tlckNvbnRhaW5lcnNSZXF1ZXN0EhUKDWZvcmNlX3JlZnJlc2gYASABKAgingEKHExpc3REb2NrZXJDb250YWluZXJzUmVzcG9uc2USEQoJYXZhaWxhYmxlGAEgASgIEg0KBWVycm9yGAIgASgJEhYKDnNlcnZlcl92ZXJzaW9uGAMgASgJEicKCmNvbnRhaW5lcnMYBCADKAsyEy52MS5Eb2NrZXJDb250YWluZXISGwoTbGFzdF9zeW5jZWRfdW5peF9tcxgFIAEoAyLTAQoPRG9ja2VyQ29udGFpbmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFaW1hZ2UYAyABKAkSDQoFc3RhdGUYBCABKAkSDgoGc3RhdHVzGAUgASgJEhcKD2NvbXBvc2VfcHJvamVjdBgGIAEoCRIXCg9jb21wb3NlX3NlcnZpY2UYByABKAkSEwoLaXNfZGF0YWJhc2UYCCABKAgSHwoGbW91bnRzGAkgAygLMg8udjEuRG9ja2VyTW91bnQSEAoIcGxhbl9pZHMYCiADKAkixQIKC0RvY2tlck1vdW50EgwKBHR5cGUYASABKAkSDAoEbmFtZRgCIAEoCRIOCgZzb3VyY2UYAyABKAkSEwoLZGVzdGluYXRpb24YBCABKAkSCgoCcncYBSABKAgSLwoLYWNjZXNzX21vZGUYBiABKA4yGi52MS5Eb2NrZXJNb3VudC5BY2Nlc3NNb2RlEhUKDXJlc29sdmVkX3BhdGgYByABKAkSEwoLcmVjb21tZW5kZWQYCCABKAgSEwoLc2tpcF9yZWFzb24YCSABKAkSEgoKbW91bnRfaGludBgKIAEoCSJjCgpBY2Nlc3NNb2RlEhIKDkFDQ0VTU19VTktOT1dOEAASEQoNQUNDRVNTX0RJUkVDVBABEhYKEkFDQ0VTU19ORUVEU19NT1VOVBACEhYKEkFDQ0VTU19VTkFWQUlMQUJMRRADIrkBChRDYXBhYmlsaXRpZXNSZXNwb25zZRI0CgdlbmdpbmVzGAEgAygLMiMudjEuQ2FwYWJpbGl0aWVzUmVzcG9uc2UuRW5naW5lSW5mbxIYChBjb25maWdfcmVhZF9vbmx5GAIgASgIGlEKCkVuZ2luZUluZm8SHwoGZW5naW5lGAEgASgOMg8udjEuUmVwby5FbmdpbmUSEQoJYXZhaWxhYmxlGAIgASgIEg8KB3ZlcnNpb24YAyABKAkyzQMKCkJhY2tyZXN0VUkSOwoQUGF0aEF1dG9jb21wbGV0ZRISLnR5cGVzLlN0cmluZ1ZhbHVlGhEudHlwZXMuU3RyaW5nTGlzdCIAEk0KE0dldFN1bW1hcnlEYXNoYm9hcmQSFi5nb29nbGUucHJvdG9idWYuRW1wdHkaHC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UiABJMCg9QcmV2aWV3U2NoZWR1bGUSGi52MS5QcmV2aWV3U2NoZWR1bGVSZXF1ZXN0GhsudjEuUHJldmlld1NjaGVkdWxlUmVzcG9uc2UiABJbChRMaXN0RG9ja2VyQ29udGFpbmVycxIfLnYxLkxpc3REb2NrZXJDb250YWluZXJzUmVxdWVzdBogLnYxLkxpc3REb2NrZXJDb250YWluZXJzUmVzcG9uc2UiABJBCg5HZXREb3dubG9hZFVSTBIZLnYxLkdldERvd25sb2FkVVJMUmVxdWVzdBoSLnR5cGVzLlN0cmluZ1ZhbHVlIgASRQoPR2V0Q2FwYWJpbGl0aWVzEhYuZ29vZ2xlLnByb3RvYnVmLkVtcHR5GhgudjEuQ2FwYWJpbGl0aWVzUmVzcG9uc2UiAEIsWipnaXRodWIuY29tL2dhcmV0aGdlb3JnZS9iYWNrcmVzdC9nZW4vZ28vdjFiBnByb3RvMw", [file_v1_config, file_v1_operations, file_types_value, file_google_protobuf_empty]);
+  fileDesc("ChJ2MS91aXNlcnZpY2UucHJvdG8SAnYxIkcKFlByZXZpZXdTY2hlZHVsZVJlcXVlc3QSHgoIc2NoZWR1bGUYASABKAsyDC52MS5TY2hlZHVsZRINCgVjb3VudBgCIAEoBSJSChdQcmV2aWV3U2NoZWR1bGVSZXNwb25zZRINCgV2YWxpZBgBIAEoCBINCgVlcnJvchgCIAEoCRIZChFuZXh0X3J1bl90aW1lc19tcxgDIAMoAyKKCAoYU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlEjwKDnJlcG9fc3VtbWFyaWVzGAEgAygLMiQudjEuU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlLlN1bW1hcnkSPAoOcGxhbl9zdW1tYXJpZXMYAiADKAsyJC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuU3VtbWFyeRITCgtjb25maWdfcGF0aBgKIAEoCRIRCglkYXRhX3BhdGgYCyABKAka0gMKB1N1bW1hcnkSCgoCaWQYASABKAkSHQoVYmFja3Vwc19mYWlsZWRfMzBkYXlzGAIgASgDEiMKG2JhY2t1cHNfd2FybmluZ19sYXN0XzMwZGF5cxgDIAEoAxIjChtiYWNrdXBzX3N1Y2Nlc3NfbGFzdF8zMGRheXMYBCABKAMSIQoZYnl0ZXNfc2Nhbm5lZF9sYXN0XzMwZGF5cxgFIAEoAxIfChdieXRlc19hZGRlZF9sYXN0XzMwZGF5cxgGIAEoAxIXCg90b3RhbF9zbmFwc2hvdHMYByABKAMSGQoRYnl0ZXNfc2Nhbm5lZF9hdmcYCCABKAMSFwoPYnl0ZXNfYWRkZWRfYXZnGAkgASgDEhsKE25leHRfYmFja3VwX3RpbWVfbXMYCiABKAMSQAoOcmVjZW50X2JhY2t1cHMYCyABKAsyKC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuQmFja3VwQ2hhcnQSFwoPcHJvdGVjdGVkX2J5dGVzGAwgASgDEkkKE2hpc3RvcnlfbGFzdF8zMGRheXMYDSADKAsyLC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UuRGF5U3RhdHVzQnVja2V0GoMBCgtCYWNrdXBDaGFydBIPCgdmbG93X2lkGAEgAygDEhQKDHRpbWVzdGFtcF9tcxgCIAMoAxITCgtkdXJhdGlvbl9tcxgDIAMoAxIjCgZzdGF0dXMYBCADKA4yEy52MS5PcGVyYXRpb25TdGF0dXMSEwoLYnl0ZXNfYWRkZWQYBSADKAMaqAEKD0RheVN0YXR1c0J1Y2tldBIUCgx0aW1lc3RhbXBfbXMYASABKAMSEwoLYnl0ZXNfYWRkZWQYAiABKAMSFQoNYnl0ZXNfc2Nhbm5lZBgDIAEoAxJCCg1zdGF0dXNfY291bnRzGAQgAygLMisudjEuU3VtbWFyeURhc2hib2FyZFJlc3BvbnNlLlN0YXR1c0FuZENvdW50Eg8KB292ZXJkdWUYBSABKAgaRAoOU3RhdHVzQW5kQ291bnQSDQoFY291bnQYASABKAMSIwoGc3RhdHVzGAIgASgOMhMudjEuT3BlcmF0aW9uU3RhdHVzIjkKFUdldERvd25sb2FkVVJMUmVxdWVzdBINCgVvcF9pZBgBIAEoAxIRCglmaWxlX3BhdGgYAiABKAkiNAobTGlzdERvY2tlckNvbnRhaW5lcnNSZXF1ZXN0EhUKDWZvcmNlX3JlZnJlc2gYASABKAgingEKHExpc3REb2NrZXJDb250YWluZXJzUmVzcG9uc2USEQoJYXZhaWxhYmxlGAEgASgIEg0KBWVycm9yGAIgASgJEhYKDnNlcnZlcl92ZXJzaW9uGAMgASgJEicKCmNvbnRhaW5lcnMYBCADKAsyEy52MS5Eb2NrZXJDb250YWluZXISGwoTbGFzdF9zeW5jZWRfdW5peF9tcxgFIAEoAyLTAQoPRG9ja2VyQ29udGFpbmVyEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFaW1hZ2UYAyABKAkSDQoFc3RhdGUYBCABKAkSDgoGc3RhdHVzGAUgASgJEhcKD2NvbXBvc2VfcHJvamVjdBgGIAEoCRIXCg9jb21wb3NlX3NlcnZpY2UYByABKAkSEwoLaXNfZGF0YWJhc2UYCCABKAgSHwoGbW91bnRzGAkgAygLMg8udjEuRG9ja2VyTW91bnQSEAoIcGxhbl9pZHMYCiADKAkixQIKC0RvY2tlck1vdW50EgwKBHR5cGUYASABKAkSDAoEbmFtZRgCIAEoCRIOCgZzb3VyY2UYAyABKAkSEwoLZGVzdGluYXRpb24YBCABKAkSCgoCcncYBSABKAgSLwoLYWNjZXNzX21vZGUYBiABKA4yGi52MS5Eb2NrZXJNb3VudC5BY2Nlc3NNb2RlEhUKDXJlc29sdmVkX3BhdGgYByABKAkSEwoLcmVjb21tZW5kZWQYCCABKAgSEwoLc2tpcF9yZWFzb24YCSABKAkSEgoKbW91bnRfaGludBgKIAEoCSJjCgpBY2Nlc3NNb2RlEhIKDkFDQ0VTU19VTktOT1dOEAASEQoNQUNDRVNTX0RJUkVDVBABEhYKEkFDQ0VTU19ORUVEU19NT1VOVBACEhYKEkFDQ0VTU19VTkFWQUlMQUJMRRADIpYDChJIb29rVHlwZURlc2NyaXB0b3ISEwoLYWN0aW9uX25hbWUYASABKAkSOAoMdHJpZ2dlcl9tb2RlGAIgASgOMiIudjEuSG9va1R5cGVEZXNjcmlwdG9yLlRyaWdnZXJNb2RlEiYKDmFsbG93ZWRfc2NvcGVzGAMgAygOMg4udjEuSG9vay5TY29wZRIqChJkZWZhdWx0X3JlcG9fc2NvcGUYBCABKA4yDi52MS5Ib29rLlNjb3BlEioKEmRlZmF1bHRfcGxhbl9zY29wZRgFIAEoDjIOLnYxLkhvb2suU2NvcGUSEQoJYXZhaWxhYmxlGAYgASgIEiQKDWRlZmF1bHRfZWRnZXMYByADKA4yDS52MS5Ib29rLkVkZ2UieAoLVHJpZ2dlck1vZGUSHAoYVFJJR0dFUl9NT0RFX1VOU1BFQ0lGSUVEEAASFgoSVFJJR0dFUl9NT0RFX0VER0VTEAESGAoUVFJJR0dFUl9NT0RFX0JSQUNLRVQQAhIZChVUUklHR0VSX01PREVfRkxFWElCTEUQAyLlAQoUQ2FwYWJpbGl0aWVzUmVzcG9uc2USNAoHZW5naW5lcxgBIAMoCzIjLnYxLkNhcGFiaWxpdGllc1Jlc3BvbnNlLkVuZ2luZUluZm8SGAoQY29uZmlnX3JlYWRfb25seRgCIAEoCBIqCgpob29rX3R5cGVzGAMgAygLMhYudjEuSG9va1R5cGVEZXNjcmlwdG9yGlEKCkVuZ2luZUluZm8SHwoGZW5naW5lGAEgASgOMg8udjEuUmVwby5FbmdpbmUSEQoJYXZhaWxhYmxlGAIgASgIEg8KB3ZlcnNpb24YAyABKAkyzQMKCkJhY2tyZXN0VUkSOwoQUGF0aEF1dG9jb21wbGV0ZRISLnR5cGVzLlN0cmluZ1ZhbHVlGhEudHlwZXMuU3RyaW5nTGlzdCIAEk0KE0dldFN1bW1hcnlEYXNoYm9hcmQSFi5nb29nbGUucHJvdG9idWYuRW1wdHkaHC52MS5TdW1tYXJ5RGFzaGJvYXJkUmVzcG9uc2UiABJMCg9QcmV2aWV3U2NoZWR1bGUSGi52MS5QcmV2aWV3U2NoZWR1bGVSZXF1ZXN0GhsudjEuUHJldmlld1NjaGVkdWxlUmVzcG9uc2UiABJbChRMaXN0RG9ja2VyQ29udGFpbmVycxIfLnYxLkxpc3REb2NrZXJDb250YWluZXJzUmVxdWVzdBogLnYxLkxpc3REb2NrZXJDb250YWluZXJzUmVzcG9uc2UiABJBCg5HZXREb3dubG9hZFVSTBIZLnYxLkdldERvd25sb2FkVVJMUmVxdWVzdBoSLnR5cGVzLlN0cmluZ1ZhbHVlIgASRQoPR2V0Q2FwYWJpbGl0aWVzEhYuZ29vZ2xlLnByb3RvYnVmLkVtcHR5GhgudjEuQ2FwYWJpbGl0aWVzUmVzcG9uc2UiAEIsWipnaXRodWIuY29tL2dhcmV0aGdlb3JnZS9iYWNrcmVzdC9nZW4vZ28vdjFiBnByb3RvMw", [file_v1_config, file_v1_operations, file_types_value, file_google_protobuf_empty]);
 
 /**
  * @generated from message v1.PreviewScheduleRequest
@@ -532,6 +532,84 @@ export const DockerMount_AccessModeSchema: GenEnum<DockerMount_AccessMode> = /*@
   enumDesc(file_v1_uiservice, 7, 0);
 
 /**
+ * @generated from message v1.HookTypeDescriptor
+ */
+export type HookTypeDescriptor = Message<"v1.HookTypeDescriptor"> & {
+  /**
+   * @generated from field: string action_name = 1;
+   */
+  actionName: string;
+
+  /**
+   * @generated from field: v1.HookTypeDescriptor.TriggerMode trigger_mode = 2;
+   */
+  triggerMode: HookTypeDescriptor_TriggerMode;
+
+  /**
+   * @generated from field: repeated v1.Hook.Scope allowed_scopes = 3;
+   */
+  allowedScopes: Hook_Scope[];
+
+  /**
+   * @generated from field: v1.Hook.Scope default_repo_scope = 4;
+   */
+  defaultRepoScope: Hook_Scope;
+
+  /**
+   * @generated from field: v1.Hook.Scope default_plan_scope = 5;
+   */
+  defaultPlanScope: Hook_Scope;
+
+  /**
+   * @generated from field: bool available = 6;
+   */
+  available: boolean;
+
+  /**
+   * @generated from field: repeated v1.Hook.Edge default_edges = 7;
+   */
+  defaultEdges: Hook_Edge[];
+};
+
+/**
+ * Describes the message v1.HookTypeDescriptor.
+ * Use `create(HookTypeDescriptorSchema)` to create a new message.
+ */
+export const HookTypeDescriptorSchema: GenMessage<HookTypeDescriptor> = /*@__PURE__*/
+  messageDesc(file_v1_uiservice, 8);
+
+/**
+ * @generated from enum v1.HookTypeDescriptor.TriggerMode
+ */
+export enum HookTypeDescriptor_TriggerMode {
+  /**
+   * @generated from enum value: TRIGGER_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: TRIGGER_MODE_EDGES = 1;
+   */
+  EDGES = 1,
+
+  /**
+   * @generated from enum value: TRIGGER_MODE_BRACKET = 2;
+   */
+  BRACKET = 2,
+
+  /**
+   * @generated from enum value: TRIGGER_MODE_FLEXIBLE = 3;
+   */
+  FLEXIBLE = 3,
+}
+
+/**
+ * Describes the enum v1.HookTypeDescriptor.TriggerMode.
+ */
+export const HookTypeDescriptor_TriggerModeSchema: GenEnum<HookTypeDescriptor_TriggerMode> = /*@__PURE__*/
+  enumDesc(file_v1_uiservice, 8, 0);
+
+/**
  * @generated from message v1.CapabilitiesResponse
  */
 export type CapabilitiesResponse = Message<"v1.CapabilitiesResponse"> & {
@@ -544,6 +622,11 @@ export type CapabilitiesResponse = Message<"v1.CapabilitiesResponse"> & {
    * @generated from field: bool config_read_only = 2;
    */
   configReadOnly: boolean;
+
+  /**
+   * @generated from field: repeated v1.HookTypeDescriptor hook_types = 3;
+   */
+  hookTypes: HookTypeDescriptor[];
 };
 
 /**
@@ -551,7 +634,7 @@ export type CapabilitiesResponse = Message<"v1.CapabilitiesResponse"> & {
  * Use `create(CapabilitiesResponseSchema)` to create a new message.
  */
 export const CapabilitiesResponseSchema: GenMessage<CapabilitiesResponse> = /*@__PURE__*/
-  messageDesc(file_v1_uiservice, 8);
+  messageDesc(file_v1_uiservice, 9);
 
 /**
  * @generated from message v1.CapabilitiesResponse.EngineInfo
@@ -578,7 +661,7 @@ export type CapabilitiesResponse_EngineInfo = Message<"v1.CapabilitiesResponse.E
  * Use `create(CapabilitiesResponse_EngineInfoSchema)` to create a new message.
  */
 export const CapabilitiesResponse_EngineInfoSchema: GenMessage<CapabilitiesResponse_EngineInfo> = /*@__PURE__*/
-  messageDesc(file_v1_uiservice, 8, 0);
+  messageDesc(file_v1_uiservice, 9, 0);
 
 /**
  * BackrestUI exposes endpoints that exclusively support the Backrest Web UI.

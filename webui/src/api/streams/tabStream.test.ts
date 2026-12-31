@@ -596,4 +596,31 @@ describe("tabStream", () => {
       vi.useRealTimers();
     }
   });
+
+  it("applies capped exponential backoff on consecutive failures", async () => {
+    vi.useFakeTimers();
+    let attempt = 0;
+    const connect = vi.fn((signal: AbortSignal) => (async function* () {
+      const n = ++attempt;
+      if (n <= 3) throw new Error(`fail-${n}`);
+      yield { id: n };
+      await openUntilAborted(signal);
+    })());
+    const stream = createTabStream<Msg>({ name: "t-exp-backoff", connect, backoffMs: 1_000 });
+    const sub = spySubscriber();
+    const dispose = stream.subscribe(sub);
+    try {
+      await flushMicrotasks();
+      expect(connect).toHaveBeenCalledTimes(1);
+      for (const [wait, expected] of [[999, 1], [1, 2], [1_500, 2], [500, 3], [3_500, 3], [500, 4]] as const) {
+        await vi.advanceTimersByTimeAsync(wait);
+        await flushMicrotasks();
+        expect(connect).toHaveBeenCalledTimes(expected);
+      }
+      expect(sub.onMessage).toHaveBeenCalledWith({ id: 4 });
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
 });

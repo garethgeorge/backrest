@@ -50,6 +50,9 @@ importers:
       next-themes:
         specifier: ^0.4.6
         version: 0.4.6(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      prism-code-editor:
+        specifier: ^5.4.1
+        version: 5.4.1
       process:
         specifier: ^0.11.10
         version: 0.11.10
@@ -2573,6 +2576,14 @@ packages:
   pretty-format@27.5.1:
     resolution: {integrity: sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ==}
     engines: {node: ^10.13.0 || ^12.13.0 || ^14.15.0 || >=15.0.0}
+
+  prism-code-editor@5.4.1:
+    resolution: {integrity: sha512-T+09RYUOu9GVBh+tCWfF7WOE/1oRpdjLhs4qzzYSMbA8uGFQMSLRhR/KkrIvXf5nqR1v0GOCElbHbC9CHIFnKg==}
+    peerDependencies:
+      emmet: ^2.0.0
+    peerDependenciesMeta:
+      emmet:
+        optional: true
 
   process@0.11.10:
     resolution: {integrity: sha512-cdGef/drWFoydD1JsMzuFf8100nZl+GT+yacc2bEced5f9Rjk4z+WtFUTBu9PhOi9j/jfmBPu0mMEY4wIdAF8A==}
@@ -5510,6 +5521,8 @@ snapshots:
       ansi-regex: 5.0.1
       ansi-styles: 5.2.0
       react-is: 17.0.2
+
+  prism-code-editor@5.4.1: {}
 
   process@0.11.10: {}
 

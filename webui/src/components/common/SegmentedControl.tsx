@@ -8,6 +8,7 @@ export interface SegmentedControlOption {
   label: React.ReactNode;
   tooltip?: React.ReactNode;
   disabled?: boolean;
+  testId?: string;
 }
 
 export interface SegmentedControlProps {
@@ -16,6 +17,7 @@ export interface SegmentedControlProps {
   onChange: (val: string) => void;
   size?: "xs" | "sm";
   fullWidth?: boolean;
+  testId?: string;
 }
 
 export const SegmentedControl: React.FC<SegmentedControlProps> = ({
@@ -24,6 +26,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
   onChange,
   size = "sm",
   fullWidth = false,
+  testId,
 }) => {
   return (
     <Box
@@ -37,6 +40,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
       borderColor="border"
       borderRadius="md"
       role="group"
+      data-testid={testId}
     >
       {options.map((opt) => {
         const active = value === opt.value;
@@ -48,6 +52,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
             variant="ghost"
             disabled={opt.disabled}
             aria-pressed={active}
+            data-testid={opt.testId}
             flex={fullWidth ? 1 : undefined}
             onClick={() => onChange(opt.value)}
             bg={active ? "bg.panel" : "transparent"}

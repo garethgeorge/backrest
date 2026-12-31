@@ -458,6 +458,131 @@ func (Hook_OnError) EnumDescriptor() ([]byte, []int) {
 	return file_v1_config_proto_rawDescGZIP(), []int{13, 1}
 }
 
+type Hook_Scope int32
+
+const (
+	Hook_SCOPE_UNSPECIFIED  Hook_Scope = 0
+	Hook_SCOPE_FLOW         Hook_Scope = 1
+	Hook_SCOPE_TASK         Hook_Scope = 2 // wildcard matching any bottom-level task
+	Hook_SCOPE_TASK_BACKUP  Hook_Scope = 10
+	Hook_SCOPE_TASK_FORGET  Hook_Scope = 11
+	Hook_SCOPE_TASK_PRUNE   Hook_Scope = 12
+	Hook_SCOPE_TASK_CHECK   Hook_Scope = 13
+	Hook_SCOPE_TASK_RESTORE Hook_Scope = 14
+)
+
+// Enum value maps for Hook_Scope.
+var (
+	Hook_Scope_name = map[int32]string{
+		0:  "SCOPE_UNSPECIFIED",
+		1:  "SCOPE_FLOW",
+		2:  "SCOPE_TASK",
+		10: "SCOPE_TASK_BACKUP",
+		11: "SCOPE_TASK_FORGET",
+		12: "SCOPE_TASK_PRUNE",
+		13: "SCOPE_TASK_CHECK",
+		14: "SCOPE_TASK_RESTORE",
+	}
+	Hook_Scope_value = map[string]int32{
+		"SCOPE_UNSPECIFIED":  0,
+		"SCOPE_FLOW":         1,
+		"SCOPE_TASK":         2,
+		"SCOPE_TASK_BACKUP":  10,
+		"SCOPE_TASK_FORGET":  11,
+		"SCOPE_TASK_PRUNE":   12,
+		"SCOPE_TASK_CHECK":   13,
+		"SCOPE_TASK_RESTORE": 14,
+	}
+)
+
+func (x Hook_Scope) Enum() *Hook_Scope {
+	p := new(Hook_Scope)
+	*p = x
+	return p
+}
+
+func (x Hook_Scope) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Hook_Scope) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[7].Descriptor()
+}
+
+func (Hook_Scope) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[7]
+}
+
+func (x Hook_Scope) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Hook_Scope.Descriptor instead.
+func (Hook_Scope) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 2}
+}
+
+type Hook_Edge int32
+
+const (
+	Hook_EDGE_UNSPECIFIED  Hook_Edge = 0
+	Hook_EDGE_ENTER        Hook_Edge = 1
+	Hook_EDGE_EXIT         Hook_Edge = 2 // unconditional exit (includes cancel)
+	Hook_EDGE_EXIT_SUCCESS Hook_Edge = 3
+	Hook_EDGE_EXIT_WARNING Hook_Edge = 4
+	Hook_EDGE_EXIT_ERROR   Hook_Edge = 5
+	Hook_EDGE_EXIT_SKIPPED Hook_Edge = 6
+)
+
+// Enum value maps for Hook_Edge.
+var (
+	Hook_Edge_name = map[int32]string{
+		0: "EDGE_UNSPECIFIED",
+		1: "EDGE_ENTER",
+		2: "EDGE_EXIT",
+		3: "EDGE_EXIT_SUCCESS",
+		4: "EDGE_EXIT_WARNING",
+		5: "EDGE_EXIT_ERROR",
+		6: "EDGE_EXIT_SKIPPED",
+	}
+	Hook_Edge_value = map[string]int32{
+		"EDGE_UNSPECIFIED":  0,
+		"EDGE_ENTER":        1,
+		"EDGE_EXIT":         2,
+		"EDGE_EXIT_SUCCESS": 3,
+		"EDGE_EXIT_WARNING": 4,
+		"EDGE_EXIT_ERROR":   5,
+		"EDGE_EXIT_SKIPPED": 6,
+	}
+)
+
+func (x Hook_Edge) Enum() *Hook_Edge {
+	p := new(Hook_Edge)
+	*p = x
+	return p
+}
+
+func (x Hook_Edge) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Hook_Edge) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[8].Descriptor()
+}
+
+func (Hook_Edge) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[8]
+}
+
+func (x Hook_Edge) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Hook_Edge.Descriptor instead.
+func (Hook_Edge) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 3}
+}
+
 type Hook_Webhook_Method int32
 
 const (
@@ -491,11 +616,11 @@ func (x Hook_Webhook_Method) String() string {
 }
 
 func (Hook_Webhook_Method) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[7].Descriptor()
+	return file_v1_config_proto_enumTypes[9].Descriptor()
 }
 
 func (Hook_Webhook_Method) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[7]
+	return &file_v1_config_proto_enumTypes[9]
 }
 
 func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
@@ -504,7 +629,7 @@ func (x Hook_Webhook_Method) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Hook_Webhook_Method.Descriptor instead.
 func (Hook_Webhook_Method) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 1, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 2, 0}
 }
 
 type Hook_Docker_Action int32
@@ -546,11 +671,11 @@ func (x Hook_Docker_Action) String() string {
 }
 
 func (Hook_Docker_Action) Descriptor() protoreflect.EnumDescriptor {
-	return file_v1_config_proto_enumTypes[8].Descriptor()
+	return file_v1_config_proto_enumTypes[10].Descriptor()
 }
 
 func (Hook_Docker_Action) Type() protoreflect.EnumType {
-	return &file_v1_config_proto_enumTypes[8]
+	return &file_v1_config_proto_enumTypes[10]
 }
 
 func (x Hook_Docker_Action) Number() protoreflect.EnumNumber {
@@ -559,7 +684,59 @@ func (x Hook_Docker_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Hook_Docker_Action.Descriptor instead.
 func (Hook_Docker_Action) EnumDescriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 8, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 9, 0}
+}
+
+type Hook_DockerLifecycle_Mode int32
+
+const (
+	Hook_DockerLifecycle_MODE_UNSPECIFIED       Hook_DockerLifecycle_Mode = 0
+	Hook_DockerLifecycle_MODE_STOP_AND_RESTART  Hook_DockerLifecycle_Mode = 1
+	Hook_DockerLifecycle_MODE_PAUSE_AND_UNPAUSE Hook_DockerLifecycle_Mode = 2
+	Hook_DockerLifecycle_MODE_START_AND_STOP    Hook_DockerLifecycle_Mode = 3 // e.g., repo sidecar/tunnel container on SCOPE_FLOW
+)
+
+// Enum value maps for Hook_DockerLifecycle_Mode.
+var (
+	Hook_DockerLifecycle_Mode_name = map[int32]string{
+		0: "MODE_UNSPECIFIED",
+		1: "MODE_STOP_AND_RESTART",
+		2: "MODE_PAUSE_AND_UNPAUSE",
+		3: "MODE_START_AND_STOP",
+	}
+	Hook_DockerLifecycle_Mode_value = map[string]int32{
+		"MODE_UNSPECIFIED":       0,
+		"MODE_STOP_AND_RESTART":  1,
+		"MODE_PAUSE_AND_UNPAUSE": 2,
+		"MODE_START_AND_STOP":    3,
+	}
+)
+
+func (x Hook_DockerLifecycle_Mode) Enum() *Hook_DockerLifecycle_Mode {
+	p := new(Hook_DockerLifecycle_Mode)
+	*p = x
+	return p
+}
+
+func (x Hook_DockerLifecycle_Mode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Hook_DockerLifecycle_Mode) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_config_proto_enumTypes[11].Descriptor()
+}
+
+func (Hook_DockerLifecycle_Mode) Type() protoreflect.EnumType {
+	return &file_v1_config_proto_enumTypes[11]
+}
+
+func (x Hook_DockerLifecycle_Mode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Hook_DockerLifecycle_Mode.Descriptor instead.
+func (Hook_DockerLifecycle_Mode) EnumDescriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 10, 0}
 }
 
 // Config is the top level config object for restic UI.
@@ -1685,9 +1862,14 @@ func (*Schedule_MaxFrequencyDays) isSchedule_Schedule() {}
 func (*Schedule_MaxFrequencyHours) isSchedule_Schedule() {}
 
 type Hook struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Conditions []Hook_Condition       `protobuf:"varint,1,rep,packed,name=conditions,proto3,enum=v1.Hook_Condition" json:"conditions,omitempty"`
-	OnError    Hook_OnError           `protobuf:"varint,2,opt,name=on_error,json=onError,proto3,enum=v1.Hook_OnError" json:"on_error,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Legacy conditions field. Kept readable for external declarative configs and
+	// older multihost peers; normalized via ScopeTrigger at load/runtime and migrated in v8.
+	//
+	// Deprecated: Marked as deprecated in v1/config.proto.
+	Conditions []Hook_Condition     `protobuf:"varint,1,rep,packed,name=conditions,proto3,enum=v1.Hook_Condition" json:"conditions,omitempty"`
+	OnError    Hook_OnError         `protobuf:"varint,2,opt,name=on_error,json=onError,proto3,enum=v1.Hook_OnError" json:"on_error,omitempty"`
+	Triggers   []*Hook_ScopeTrigger `protobuf:"bytes,3,rep,name=triggers,proto3" json:"triggers,omitempty"`
 	// Types that are valid to be assigned to Action:
 	//
 	//	*Hook_ActionCommand
@@ -1699,6 +1881,8 @@ type Hook struct {
 	//	*Hook_ActionHealthchecks
 	//	*Hook_ActionTelegram
 	//	*Hook_ActionDocker
+	//	*Hook_ActionDockerLifecycle
+	//	*Hook_ActionBackgroundCommand
 	Action        isHook_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1734,6 +1918,7 @@ func (*Hook) Descriptor() ([]byte, []int) {
 	return file_v1_config_proto_rawDescGZIP(), []int{13}
 }
 
+// Deprecated: Marked as deprecated in v1/config.proto.
 func (x *Hook) GetConditions() []Hook_Condition {
 	if x != nil {
 		return x.Conditions
@@ -1746,6 +1931,13 @@ func (x *Hook) GetOnError() Hook_OnError {
 		return x.OnError
 	}
 	return Hook_ON_ERROR_IGNORE
+}
+
+func (x *Hook) GetTriggers() []*Hook_ScopeTrigger {
+	if x != nil {
+		return x.Triggers
+	}
+	return nil
 }
 
 func (x *Hook) GetAction() isHook_Action {
@@ -1827,10 +2019,29 @@ func (x *Hook) GetActionTelegram() *Hook_Telegram {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in v1/config.proto.
 func (x *Hook) GetActionDocker() *Hook_Docker {
 	if x != nil {
 		if x, ok := x.Action.(*Hook_ActionDocker); ok {
 			return x.ActionDocker
+		}
+	}
+	return nil
+}
+
+func (x *Hook) GetActionDockerLifecycle() *Hook_DockerLifecycle {
+	if x != nil {
+		if x, ok := x.Action.(*Hook_ActionDockerLifecycle); ok {
+			return x.ActionDockerLifecycle
+		}
+	}
+	return nil
+}
+
+func (x *Hook) GetActionBackgroundCommand() *Hook_BackgroundCommand {
+	if x != nil {
+		if x, ok := x.Action.(*Hook_ActionBackgroundCommand); ok {
+			return x.ActionBackgroundCommand
 		}
 	}
 	return nil
@@ -1873,7 +2084,16 @@ type Hook_ActionTelegram struct {
 }
 
 type Hook_ActionDocker struct {
+	// Deprecated: Marked as deprecated in v1/config.proto.
 	ActionDocker *Hook_Docker `protobuf:"bytes,108,opt,name=action_docker,json=actionDocker,proto3,oneof"`
+}
+
+type Hook_ActionDockerLifecycle struct {
+	ActionDockerLifecycle *Hook_DockerLifecycle `protobuf:"bytes,109,opt,name=action_docker_lifecycle,json=actionDockerLifecycle,proto3,oneof"`
+}
+
+type Hook_ActionBackgroundCommand struct {
+	ActionBackgroundCommand *Hook_BackgroundCommand `protobuf:"bytes,110,opt,name=action_background_command,json=actionBackgroundCommand,proto3,oneof"`
 }
 
 func (*Hook_ActionCommand) isHook_Action() {}
@@ -1893,6 +2113,10 @@ func (*Hook_ActionHealthchecks) isHook_Action() {}
 func (*Hook_ActionTelegram) isHook_Action() {}
 
 func (*Hook_ActionDocker) isHook_Action() {}
+
+func (*Hook_ActionDockerLifecycle) isHook_Action() {}
+
+func (*Hook_ActionBackgroundCommand) isHook_Action() {}
 
 type Auth struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2328,16 +2552,71 @@ func (x *RetentionPolicy_TimeBucketedCounts) GetKeepLastN() int32 {
 	return 0
 }
 
+type Hook_ScopeTrigger struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Scope Hook_Scope             `protobuf:"varint,1,opt,name=scope,proto3,enum=v1.Hook_Scope" json:"scope,omitempty"`
+	// Empty = implied bracketed lifecycle edges for BRACKET hooks & default-mode FLEXIBLE hooks.
+	// Non-empty = fire only on these explicit edges of `scope`.
+	Edges         []Hook_Edge `protobuf:"varint,2,rep,packed,name=edges,proto3,enum=v1.Hook_Edge" json:"edges,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Hook_ScopeTrigger) Reset() {
+	*x = Hook_ScopeTrigger{}
+	mi := &file_v1_config_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Hook_ScopeTrigger) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Hook_ScopeTrigger) ProtoMessage() {}
+
+func (x *Hook_ScopeTrigger) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Hook_ScopeTrigger.ProtoReflect.Descriptor instead.
+func (*Hook_ScopeTrigger) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 0}
+}
+
+func (x *Hook_ScopeTrigger) GetScope() Hook_Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return Hook_SCOPE_UNSPECIFIED
+}
+
+func (x *Hook_ScopeTrigger) GetEdges() []Hook_Edge {
+	if x != nil {
+		return x.Edges
+	}
+	return nil
+}
+
 type Hook_Command struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Command       string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
+	ExitCommand   string                 `protobuf:"bytes,2,opt,name=exit_command,json=exitCommand,proto3" json:"exit_command,omitempty"` // Only valid with bracketed triggers (empty edges); runs on EDGE_EXIT if enter succeeded.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Hook_Command) Reset() {
 	*x = Hook_Command{}
-	mi := &file_v1_config_proto_msgTypes[21]
+	mi := &file_v1_config_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2349,7 +2628,7 @@ func (x *Hook_Command) String() string {
 func (*Hook_Command) ProtoMessage() {}
 
 func (x *Hook_Command) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[21]
+	mi := &file_v1_config_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2362,12 +2641,19 @@ func (x *Hook_Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Command.ProtoReflect.Descriptor instead.
 func (*Hook_Command) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 0}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 1}
 }
 
 func (x *Hook_Command) GetCommand() string {
 	if x != nil {
 		return x.Command
+	}
+	return ""
+}
+
+func (x *Hook_Command) GetExitCommand() string {
+	if x != nil {
+		return x.ExitCommand
 	}
 	return ""
 }
@@ -2383,7 +2669,7 @@ type Hook_Webhook struct {
 
 func (x *Hook_Webhook) Reset() {
 	*x = Hook_Webhook{}
-	mi := &file_v1_config_proto_msgTypes[22]
+	mi := &file_v1_config_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2395,7 +2681,7 @@ func (x *Hook_Webhook) String() string {
 func (*Hook_Webhook) ProtoMessage() {}
 
 func (x *Hook_Webhook) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[22]
+	mi := &file_v1_config_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2408,7 +2694,7 @@ func (x *Hook_Webhook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Webhook.ProtoReflect.Descriptor instead.
 func (*Hook_Webhook) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 1}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 2}
 }
 
 func (x *Hook_Webhook) GetWebhookUrl() string {
@@ -2442,7 +2728,7 @@ type Hook_Discord struct {
 
 func (x *Hook_Discord) Reset() {
 	*x = Hook_Discord{}
-	mi := &file_v1_config_proto_msgTypes[23]
+	mi := &file_v1_config_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2454,7 +2740,7 @@ func (x *Hook_Discord) String() string {
 func (*Hook_Discord) ProtoMessage() {}
 
 func (x *Hook_Discord) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[23]
+	mi := &file_v1_config_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2467,7 +2753,7 @@ func (x *Hook_Discord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Discord.ProtoReflect.Descriptor instead.
 func (*Hook_Discord) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 2}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 3}
 }
 
 func (x *Hook_Discord) GetWebhookUrl() string {
@@ -2497,7 +2783,7 @@ type Hook_Gotify struct {
 
 func (x *Hook_Gotify) Reset() {
 	*x = Hook_Gotify{}
-	mi := &file_v1_config_proto_msgTypes[24]
+	mi := &file_v1_config_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2509,7 +2795,7 @@ func (x *Hook_Gotify) String() string {
 func (*Hook_Gotify) ProtoMessage() {}
 
 func (x *Hook_Gotify) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[24]
+	mi := &file_v1_config_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2522,7 +2808,7 @@ func (x *Hook_Gotify) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Gotify.ProtoReflect.Descriptor instead.
 func (*Hook_Gotify) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 3}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 4}
 }
 
 func (x *Hook_Gotify) GetBaseUrl() string {
@@ -2570,7 +2856,7 @@ type Hook_Slack struct {
 
 func (x *Hook_Slack) Reset() {
 	*x = Hook_Slack{}
-	mi := &file_v1_config_proto_msgTypes[25]
+	mi := &file_v1_config_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2582,7 +2868,7 @@ func (x *Hook_Slack) String() string {
 func (*Hook_Slack) ProtoMessage() {}
 
 func (x *Hook_Slack) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[25]
+	mi := &file_v1_config_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2595,7 +2881,7 @@ func (x *Hook_Slack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Slack.ProtoReflect.Descriptor instead.
 func (*Hook_Slack) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 4}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 5}
 }
 
 func (x *Hook_Slack) GetWebhookUrl() string {
@@ -2622,7 +2908,7 @@ type Hook_Shoutrrr struct {
 
 func (x *Hook_Shoutrrr) Reset() {
 	*x = Hook_Shoutrrr{}
-	mi := &file_v1_config_proto_msgTypes[26]
+	mi := &file_v1_config_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2634,7 +2920,7 @@ func (x *Hook_Shoutrrr) String() string {
 func (*Hook_Shoutrrr) ProtoMessage() {}
 
 func (x *Hook_Shoutrrr) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[26]
+	mi := &file_v1_config_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2647,7 +2933,7 @@ func (x *Hook_Shoutrrr) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Shoutrrr.ProtoReflect.Descriptor instead.
 func (*Hook_Shoutrrr) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 5}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 6}
 }
 
 func (x *Hook_Shoutrrr) GetShoutrrrUrl() string {
@@ -2674,7 +2960,7 @@ type Hook_Healthchecks struct {
 
 func (x *Hook_Healthchecks) Reset() {
 	*x = Hook_Healthchecks{}
-	mi := &file_v1_config_proto_msgTypes[27]
+	mi := &file_v1_config_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2686,7 +2972,7 @@ func (x *Hook_Healthchecks) String() string {
 func (*Hook_Healthchecks) ProtoMessage() {}
 
 func (x *Hook_Healthchecks) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[27]
+	mi := &file_v1_config_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2699,7 +2985,7 @@ func (x *Hook_Healthchecks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Healthchecks.ProtoReflect.Descriptor instead.
 func (*Hook_Healthchecks) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 6}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 7}
 }
 
 func (x *Hook_Healthchecks) GetWebhookUrl() string {
@@ -2727,7 +3013,7 @@ type Hook_Telegram struct {
 
 func (x *Hook_Telegram) Reset() {
 	*x = Hook_Telegram{}
-	mi := &file_v1_config_proto_msgTypes[28]
+	mi := &file_v1_config_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2739,7 +3025,7 @@ func (x *Hook_Telegram) String() string {
 func (*Hook_Telegram) ProtoMessage() {}
 
 func (x *Hook_Telegram) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[28]
+	mi := &file_v1_config_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2752,7 +3038,7 @@ func (x *Hook_Telegram) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Telegram.ProtoReflect.Descriptor instead.
 func (*Hook_Telegram) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 7}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 8}
 }
 
 func (x *Hook_Telegram) GetBotToken() string {
@@ -2788,7 +3074,7 @@ type Hook_Docker struct {
 
 func (x *Hook_Docker) Reset() {
 	*x = Hook_Docker{}
-	mi := &file_v1_config_proto_msgTypes[29]
+	mi := &file_v1_config_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2800,7 +3086,7 @@ func (x *Hook_Docker) String() string {
 func (*Hook_Docker) ProtoMessage() {}
 
 func (x *Hook_Docker) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_config_proto_msgTypes[29]
+	mi := &file_v1_config_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2813,7 +3099,7 @@ func (x *Hook_Docker) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook_Docker.ProtoReflect.Descriptor instead.
 func (*Hook_Docker) Descriptor() ([]byte, []int) {
-	return file_v1_config_proto_rawDescGZIP(), []int{13, 8}
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 9}
 }
 
 func (x *Hook_Docker) GetAction() Hook_Docker_Action {
@@ -2842,6 +3128,134 @@ func (x *Hook_Docker) GetOnlyRestoreAffected() bool {
 		return x.OnlyRestoreAffected
 	}
 	return false
+}
+
+type Hook_DockerLifecycle struct {
+	state               protoimpl.MessageState    `protogen:"open.v1"`
+	Mode                Hook_DockerLifecycle_Mode `protobuf:"varint,1,opt,name=mode,proto3,enum=v1.Hook_DockerLifecycle_Mode" json:"mode,omitempty"`
+	Containers          []string                  `protobuf:"bytes,2,rep,name=containers,proto3" json:"containers,omitempty"`                                                 // Optional explicit container names; when empty on a Docker plan, targets all containers in plan.docker.containers.
+	StopTimeoutSeconds  int32                     `protobuf:"varint,3,opt,name=stop_timeout_seconds,json=stopTimeoutSeconds,proto3" json:"stop_timeout_seconds,omitempty"`    // Graceful stop timeout for stop/exit-stop (default 10s).
+	OnlyRestoreAffected bool                      `protobuf:"varint,4,opt,name=only_restore_affected,json=onlyRestoreAffected,proto3" json:"only_restore_affected,omitempty"` // When true, exit only restores containers actually affected on enter.
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *Hook_DockerLifecycle) Reset() {
+	*x = Hook_DockerLifecycle{}
+	mi := &file_v1_config_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Hook_DockerLifecycle) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Hook_DockerLifecycle) ProtoMessage() {}
+
+func (x *Hook_DockerLifecycle) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Hook_DockerLifecycle.ProtoReflect.Descriptor instead.
+func (*Hook_DockerLifecycle) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 10}
+}
+
+func (x *Hook_DockerLifecycle) GetMode() Hook_DockerLifecycle_Mode {
+	if x != nil {
+		return x.Mode
+	}
+	return Hook_DockerLifecycle_MODE_UNSPECIFIED
+}
+
+func (x *Hook_DockerLifecycle) GetContainers() []string {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *Hook_DockerLifecycle) GetStopTimeoutSeconds() int32 {
+	if x != nil {
+		return x.StopTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *Hook_DockerLifecycle) GetOnlyRestoreAffected() bool {
+	if x != nil {
+		return x.OnlyRestoreAffected
+	}
+	return false
+}
+
+type Hook_BackgroundCommand struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Command             string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`                                                       // Long-lived script; signals readiness via BACKREST_READY_FD (Unix only).
+	ReadyTimeoutSeconds int32                  `protobuf:"varint,2,opt,name=ready_timeout_seconds,json=readyTimeoutSeconds,proto3" json:"ready_timeout_seconds,omitempty"` // Max seconds to wait for readiness (default 30s).
+	StopTimeoutSeconds  int32                  `protobuf:"varint,3,opt,name=stop_timeout_seconds,json=stopTimeoutSeconds,proto3" json:"stop_timeout_seconds,omitempty"`    // Graceful SIGTERM wait before SIGKILL (default 10s).
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *Hook_BackgroundCommand) Reset() {
+	*x = Hook_BackgroundCommand{}
+	mi := &file_v1_config_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Hook_BackgroundCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Hook_BackgroundCommand) ProtoMessage() {}
+
+func (x *Hook_BackgroundCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_config_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Hook_BackgroundCommand.ProtoReflect.Descriptor instead.
+func (*Hook_BackgroundCommand) Descriptor() ([]byte, []int) {
+	return file_v1_config_proto_rawDescGZIP(), []int{13, 11}
+}
+
+func (x *Hook_BackgroundCommand) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *Hook_BackgroundCommand) GetReadyTimeoutSeconds() int32 {
+	if x != nil {
+		return x.ReadyTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *Hook_BackgroundCommand) GetStopTimeoutSeconds() int32 {
+	if x != nil {
+		return x.StopTimeoutSeconds
+	}
+	return 0
 }
 
 var File_v1_config_proto protoreflect.FileDescriptor
@@ -2992,12 +3406,13 @@ const file_v1_config_proto_rawDesc = "" +
 	"\tCLOCK_UTC\x10\x02\x12\x17\n" +
 	"\x13CLOCK_LAST_RUN_TIME\x10\x03B\n" +
 	"\n" +
-	"\bschedule\"\xf9\x12\n" +
-	"\x04Hook\x122\n" +
+	"\bschedule\"\xfc\x1b\n" +
+	"\x04Hook\x126\n" +
 	"\n" +
-	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionR\n" +
+	"conditions\x18\x01 \x03(\x0e2\x12.v1.Hook.ConditionB\x02\x18\x01R\n" +
 	"conditions\x12+\n" +
-	"\bon_error\x18\x02 \x01(\x0e2\x10.v1.Hook.OnErrorR\aonError\x129\n" +
+	"\bon_error\x18\x02 \x01(\x0e2\x10.v1.Hook.OnErrorR\aonError\x121\n" +
+	"\btriggers\x18\x03 \x03(\v2\x15.v1.Hook.ScopeTriggerR\btriggers\x129\n" +
 	"\x0eaction_command\x18d \x01(\v2\x10.v1.Hook.CommandH\x00R\ractionCommand\x129\n" +
 	"\x0eaction_webhook\x18e \x01(\v2\x10.v1.Hook.WebhookH\x00R\ractionWebhook\x129\n" +
 	"\x0eaction_discord\x18f \x01(\v2\x10.v1.Hook.DiscordH\x00R\ractionDiscord\x126\n" +
@@ -3005,10 +3420,16 @@ const file_v1_config_proto_rawDesc = "" +
 	"\faction_slack\x18h \x01(\v2\x0e.v1.Hook.SlackH\x00R\vactionSlack\x12<\n" +
 	"\x0faction_shoutrrr\x18i \x01(\v2\x11.v1.Hook.ShoutrrrH\x00R\x0eactionShoutrrr\x12H\n" +
 	"\x13action_healthchecks\x18j \x01(\v2\x15.v1.Hook.HealthchecksH\x00R\x12actionHealthchecks\x12<\n" +
-	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x126\n" +
-	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerH\x00R\factionDocker\x1a#\n" +
+	"\x0faction_telegram\x18k \x01(\v2\x11.v1.Hook.TelegramH\x00R\x0eactionTelegram\x12:\n" +
+	"\raction_docker\x18l \x01(\v2\x0f.v1.Hook.DockerB\x02\x18\x01H\x00R\factionDocker\x12R\n" +
+	"\x17action_docker_lifecycle\x18m \x01(\v2\x18.v1.Hook.DockerLifecycleH\x00R\x15actionDockerLifecycle\x12X\n" +
+	"\x19action_background_command\x18n \x01(\v2\x1a.v1.Hook.BackgroundCommandH\x00R\x17actionBackgroundCommand\x1aY\n" +
+	"\fScopeTrigger\x12$\n" +
+	"\x05scope\x18\x01 \x01(\x0e2\x0e.v1.Hook.ScopeR\x05scope\x12#\n" +
+	"\x05edges\x18\x02 \x03(\x0e2\r.v1.Hook.EdgeR\x05edges\x1aF\n" +
 	"\aCommand\x12\x18\n" +
-	"\acommand\x18\x01 \x01(\tR\acommand\x1a\xa9\x01\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x12!\n" +
+	"\fexit_command\x18\x02 \x01(\tR\vexitCommand\x1a\xa9\x01\n" +
 	"\aWebhook\x12'\n" +
 	"\vwebhook_url\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02 \x01R\n" +
 	"webhookUrl\x12/\n" +
@@ -3055,7 +3476,23 @@ const file_v1_config_proto_rawDesc = "" +
 	"\vACTION_STOP\x10\x01\x12\x10\n" +
 	"\fACTION_START\x10\x02\x12\x10\n" +
 	"\fACTION_PAUSE\x10\x03\x12\x12\n" +
-	"\x0eACTION_UNPAUSE\x10\x04\"\xf5\x03\n" +
+	"\x0eACTION_UNPAUSE\x10\x04\x1a\xb8\x02\n" +
+	"\x0fDockerLifecycle\x121\n" +
+	"\x04mode\x18\x01 \x01(\x0e2\x1d.v1.Hook.DockerLifecycle.ModeR\x04mode\x12\x1e\n" +
+	"\n" +
+	"containers\x18\x02 \x03(\tR\n" +
+	"containers\x120\n" +
+	"\x14stop_timeout_seconds\x18\x03 \x01(\x05R\x12stopTimeoutSeconds\x122\n" +
+	"\x15only_restore_affected\x18\x04 \x01(\bR\x13onlyRestoreAffected\"l\n" +
+	"\x04Mode\x12\x14\n" +
+	"\x10MODE_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15MODE_STOP_AND_RESTART\x10\x01\x12\x1a\n" +
+	"\x16MODE_PAUSE_AND_UNPAUSE\x10\x02\x12\x17\n" +
+	"\x13MODE_START_AND_STOP\x10\x03\x1a\x93\x01\n" +
+	"\x11BackgroundCommand\x12\x18\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x122\n" +
+	"\x15ready_timeout_seconds\x18\x02 \x01(\x05R\x13readyTimeoutSeconds\x120\n" +
+	"\x14stop_timeout_seconds\x18\x03 \x01(\x05R\x12stopTimeoutSeconds\"\xf5\x03\n" +
 	"\tCondition\x12\x15\n" +
 	"\x11CONDITION_UNKNOWN\x10\x00\x12\x17\n" +
 	"\x13CONDITION_ANY_ERROR\x10\x01\x12\x1c\n" +
@@ -3080,7 +3517,28 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x0eON_ERROR_FATAL\x10\x02\x12\x1a\n" +
 	"\x16ON_ERROR_RETRY_1MINUTE\x10d\x12\x1c\n" +
 	"\x18ON_ERROR_RETRY_10MINUTES\x10e\x12&\n" +
-	"\"ON_ERROR_RETRY_EXPONENTIAL_BACKOFF\x10gB\b\n" +
+	"\"ON_ERROR_RETRY_EXPONENTIAL_BACKOFF\x10g\"\xb0\x01\n" +
+	"\x05Scope\x12\x15\n" +
+	"\x11SCOPE_UNSPECIFIED\x10\x00\x12\x0e\n" +
+	"\n" +
+	"SCOPE_FLOW\x10\x01\x12\x0e\n" +
+	"\n" +
+	"SCOPE_TASK\x10\x02\x12\x15\n" +
+	"\x11SCOPE_TASK_BACKUP\x10\n" +
+	"\x12\x15\n" +
+	"\x11SCOPE_TASK_FORGET\x10\v\x12\x14\n" +
+	"\x10SCOPE_TASK_PRUNE\x10\f\x12\x14\n" +
+	"\x10SCOPE_TASK_CHECK\x10\r\x12\x16\n" +
+	"\x12SCOPE_TASK_RESTORE\x10\x0e\"\x95\x01\n" +
+	"\x04Edge\x12\x14\n" +
+	"\x10EDGE_UNSPECIFIED\x10\x00\x12\x0e\n" +
+	"\n" +
+	"EDGE_ENTER\x10\x01\x12\r\n" +
+	"\tEDGE_EXIT\x10\x02\x12\x15\n" +
+	"\x11EDGE_EXIT_SUCCESS\x10\x03\x12\x15\n" +
+	"\x11EDGE_EXIT_WARNING\x10\x04\x12\x13\n" +
+	"\x0fEDGE_EXIT_ERROR\x10\x05\x12\x15\n" +
+	"\x11EDGE_EXIT_SKIPPED\x10\x06B\b\n" +
 	"\x06action\"B\n" +
 	"\x04Auth\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x1e\n" +
@@ -3103,8 +3561,8 @@ func file_v1_config_proto_rawDescGZIP() []byte {
 	return file_v1_config_proto_rawDescData
 }
 
-var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
+var file_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_v1_config_proto_goTypes = []any{
 	(Multihost_Permission_Type)(0),             // 0: v1.Multihost.Permission.Type
 	(Repo_Engine)(0),                           // 1: v1.Repo.Engine
@@ -3113,92 +3571,104 @@ var file_v1_config_proto_goTypes = []any{
 	(Schedule_Clock)(0),                        // 4: v1.Schedule.Clock
 	(Hook_Condition)(0),                        // 5: v1.Hook.Condition
 	(Hook_OnError)(0),                          // 6: v1.Hook.OnError
-	(Hook_Webhook_Method)(0),                   // 7: v1.Hook.Webhook.Method
-	(Hook_Docker_Action)(0),                    // 8: v1.Hook.Docker.Action
-	(*Config)(nil),                             // 9: v1.Config
-	(*ExternalConfigState)(nil),                // 10: v1.ExternalConfigState
-	(*Multihost)(nil),                          // 11: v1.Multihost
-	(*Repo)(nil),                               // 12: v1.Repo
-	(*Plan)(nil),                               // 13: v1.Plan
-	(*DockerPlanConfig)(nil),                   // 14: v1.DockerPlanConfig
-	(*DockerContainerTarget)(nil),              // 15: v1.DockerContainerTarget
-	(*CommandPrefix)(nil),                      // 16: v1.CommandPrefix
-	(*RetentionPolicy)(nil),                    // 17: v1.RetentionPolicy
-	(*ForgetPolicy)(nil),                       // 18: v1.ForgetPolicy
-	(*PrunePolicy)(nil),                        // 19: v1.PrunePolicy
-	(*CheckPolicy)(nil),                        // 20: v1.CheckPolicy
-	(*Schedule)(nil),                           // 21: v1.Schedule
-	(*Hook)(nil),                               // 22: v1.Hook
-	(*Auth)(nil),                               // 23: v1.Auth
-	(*User)(nil),                               // 24: v1.User
-	nil,                                        // 25: v1.ExternalConfigState.RepoUriHashesEntry
-	(*Multihost_Peer)(nil),                     // 26: v1.Multihost.Peer
-	(*Multihost_PairingToken)(nil),             // 27: v1.Multihost.PairingToken
-	(*Multihost_Permission)(nil),               // 28: v1.Multihost.Permission
-	(*RetentionPolicy_TimeBucketedCounts)(nil), // 29: v1.RetentionPolicy.TimeBucketedCounts
-	(*Hook_Command)(nil),                       // 30: v1.Hook.Command
-	(*Hook_Webhook)(nil),                       // 31: v1.Hook.Webhook
-	(*Hook_Discord)(nil),                       // 32: v1.Hook.Discord
-	(*Hook_Gotify)(nil),                        // 33: v1.Hook.Gotify
-	(*Hook_Slack)(nil),                         // 34: v1.Hook.Slack
-	(*Hook_Shoutrrr)(nil),                      // 35: v1.Hook.Shoutrrr
-	(*Hook_Healthchecks)(nil),                  // 36: v1.Hook.Healthchecks
-	(*Hook_Telegram)(nil),                      // 37: v1.Hook.Telegram
-	(*Hook_Docker)(nil),                        // 38: v1.Hook.Docker
-	(*PrivateKey)(nil),                         // 39: v1.PrivateKey
+	(Hook_Scope)(0),                            // 7: v1.Hook.Scope
+	(Hook_Edge)(0),                             // 8: v1.Hook.Edge
+	(Hook_Webhook_Method)(0),                   // 9: v1.Hook.Webhook.Method
+	(Hook_Docker_Action)(0),                    // 10: v1.Hook.Docker.Action
+	(Hook_DockerLifecycle_Mode)(0),             // 11: v1.Hook.DockerLifecycle.Mode
+	(*Config)(nil),                             // 12: v1.Config
+	(*ExternalConfigState)(nil),                // 13: v1.ExternalConfigState
+	(*Multihost)(nil),                          // 14: v1.Multihost
+	(*Repo)(nil),                               // 15: v1.Repo
+	(*Plan)(nil),                               // 16: v1.Plan
+	(*DockerPlanConfig)(nil),                   // 17: v1.DockerPlanConfig
+	(*DockerContainerTarget)(nil),              // 18: v1.DockerContainerTarget
+	(*CommandPrefix)(nil),                      // 19: v1.CommandPrefix
+	(*RetentionPolicy)(nil),                    // 20: v1.RetentionPolicy
+	(*ForgetPolicy)(nil),                       // 21: v1.ForgetPolicy
+	(*PrunePolicy)(nil),                        // 22: v1.PrunePolicy
+	(*CheckPolicy)(nil),                        // 23: v1.CheckPolicy
+	(*Schedule)(nil),                           // 24: v1.Schedule
+	(*Hook)(nil),                               // 25: v1.Hook
+	(*Auth)(nil),                               // 26: v1.Auth
+	(*User)(nil),                               // 27: v1.User
+	nil,                                        // 28: v1.ExternalConfigState.RepoUriHashesEntry
+	(*Multihost_Peer)(nil),                     // 29: v1.Multihost.Peer
+	(*Multihost_PairingToken)(nil),             // 30: v1.Multihost.PairingToken
+	(*Multihost_Permission)(nil),               // 31: v1.Multihost.Permission
+	(*RetentionPolicy_TimeBucketedCounts)(nil), // 32: v1.RetentionPolicy.TimeBucketedCounts
+	(*Hook_ScopeTrigger)(nil),                  // 33: v1.Hook.ScopeTrigger
+	(*Hook_Command)(nil),                       // 34: v1.Hook.Command
+	(*Hook_Webhook)(nil),                       // 35: v1.Hook.Webhook
+	(*Hook_Discord)(nil),                       // 36: v1.Hook.Discord
+	(*Hook_Gotify)(nil),                        // 37: v1.Hook.Gotify
+	(*Hook_Slack)(nil),                         // 38: v1.Hook.Slack
+	(*Hook_Shoutrrr)(nil),                      // 39: v1.Hook.Shoutrrr
+	(*Hook_Healthchecks)(nil),                  // 40: v1.Hook.Healthchecks
+	(*Hook_Telegram)(nil),                      // 41: v1.Hook.Telegram
+	(*Hook_Docker)(nil),                        // 42: v1.Hook.Docker
+	(*Hook_DockerLifecycle)(nil),               // 43: v1.Hook.DockerLifecycle
+	(*Hook_BackgroundCommand)(nil),             // 44: v1.Hook.BackgroundCommand
+	(*PrivateKey)(nil),                         // 45: v1.PrivateKey
 }
 var file_v1_config_proto_depIdxs = []int32{
-	12, // 0: v1.Config.repos:type_name -> v1.Repo
-	13, // 1: v1.Config.plans:type_name -> v1.Plan
-	23, // 2: v1.Config.auth:type_name -> v1.Auth
-	11, // 3: v1.Config.multihost:type_name -> v1.Multihost
-	10, // 4: v1.Config.external_config_state:type_name -> v1.ExternalConfigState
-	25, // 5: v1.ExternalConfigState.repo_uri_hashes:type_name -> v1.ExternalConfigState.RepoUriHashesEntry
-	39, // 6: v1.Multihost.identity:type_name -> v1.PrivateKey
-	26, // 7: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
-	26, // 8: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
-	27, // 9: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
-	19, // 10: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
-	20, // 11: v1.Repo.check_policy:type_name -> v1.CheckPolicy
-	22, // 12: v1.Repo.hooks:type_name -> v1.Hook
-	16, // 13: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
-	18, // 14: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
+	15, // 0: v1.Config.repos:type_name -> v1.Repo
+	16, // 1: v1.Config.plans:type_name -> v1.Plan
+	26, // 2: v1.Config.auth:type_name -> v1.Auth
+	14, // 3: v1.Config.multihost:type_name -> v1.Multihost
+	13, // 4: v1.Config.external_config_state:type_name -> v1.ExternalConfigState
+	28, // 5: v1.ExternalConfigState.repo_uri_hashes:type_name -> v1.ExternalConfigState.RepoUriHashesEntry
+	45, // 6: v1.Multihost.identity:type_name -> v1.PrivateKey
+	29, // 7: v1.Multihost.known_hosts:type_name -> v1.Multihost.Peer
+	29, // 8: v1.Multihost.authorized_clients:type_name -> v1.Multihost.Peer
+	30, // 9: v1.Multihost.pairing_tokens:type_name -> v1.Multihost.PairingToken
+	22, // 10: v1.Repo.prune_policy:type_name -> v1.PrunePolicy
+	23, // 11: v1.Repo.check_policy:type_name -> v1.CheckPolicy
+	25, // 12: v1.Repo.hooks:type_name -> v1.Hook
+	19, // 13: v1.Repo.command_prefix:type_name -> v1.CommandPrefix
+	21, // 14: v1.Repo.forget_policy:type_name -> v1.ForgetPolicy
 	1,  // 15: v1.Repo.engine:type_name -> v1.Repo.Engine
-	21, // 16: v1.Plan.schedule:type_name -> v1.Schedule
-	17, // 17: v1.Plan.retention:type_name -> v1.RetentionPolicy
-	22, // 18: v1.Plan.hooks:type_name -> v1.Hook
-	14, // 19: v1.Plan.docker:type_name -> v1.DockerPlanConfig
-	15, // 20: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
+	24, // 16: v1.Plan.schedule:type_name -> v1.Schedule
+	20, // 17: v1.Plan.retention:type_name -> v1.RetentionPolicy
+	25, // 18: v1.Plan.hooks:type_name -> v1.Hook
+	17, // 19: v1.Plan.docker:type_name -> v1.DockerPlanConfig
+	18, // 20: v1.DockerPlanConfig.containers:type_name -> v1.DockerContainerTarget
 	2,  // 21: v1.CommandPrefix.io_nice:type_name -> v1.CommandPrefix.IONiceLevel
 	3,  // 22: v1.CommandPrefix.cpu_nice:type_name -> v1.CommandPrefix.CPUNiceLevel
-	29, // 23: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
-	21, // 24: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
-	17, // 25: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
-	21, // 26: v1.PrunePolicy.schedule:type_name -> v1.Schedule
-	21, // 27: v1.CheckPolicy.schedule:type_name -> v1.Schedule
+	32, // 23: v1.RetentionPolicy.policy_time_bucketed:type_name -> v1.RetentionPolicy.TimeBucketedCounts
+	24, // 24: v1.ForgetPolicy.schedule:type_name -> v1.Schedule
+	20, // 25: v1.ForgetPolicy.retention:type_name -> v1.RetentionPolicy
+	24, // 26: v1.PrunePolicy.schedule:type_name -> v1.Schedule
+	24, // 27: v1.CheckPolicy.schedule:type_name -> v1.Schedule
 	4,  // 28: v1.Schedule.clock:type_name -> v1.Schedule.Clock
 	5,  // 29: v1.Hook.conditions:type_name -> v1.Hook.Condition
 	6,  // 30: v1.Hook.on_error:type_name -> v1.Hook.OnError
-	30, // 31: v1.Hook.action_command:type_name -> v1.Hook.Command
-	31, // 32: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
-	32, // 33: v1.Hook.action_discord:type_name -> v1.Hook.Discord
-	33, // 34: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
-	34, // 35: v1.Hook.action_slack:type_name -> v1.Hook.Slack
-	35, // 36: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
-	36, // 37: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
-	37, // 38: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
-	38, // 39: v1.Hook.action_docker:type_name -> v1.Hook.Docker
-	24, // 40: v1.Auth.users:type_name -> v1.User
-	28, // 41: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
-	28, // 42: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
-	0,  // 43: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
-	7,  // 44: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
-	8,  // 45: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
-	46, // [46:46] is the sub-list for method output_type
-	46, // [46:46] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	33, // 31: v1.Hook.triggers:type_name -> v1.Hook.ScopeTrigger
+	34, // 32: v1.Hook.action_command:type_name -> v1.Hook.Command
+	35, // 33: v1.Hook.action_webhook:type_name -> v1.Hook.Webhook
+	36, // 34: v1.Hook.action_discord:type_name -> v1.Hook.Discord
+	37, // 35: v1.Hook.action_gotify:type_name -> v1.Hook.Gotify
+	38, // 36: v1.Hook.action_slack:type_name -> v1.Hook.Slack
+	39, // 37: v1.Hook.action_shoutrrr:type_name -> v1.Hook.Shoutrrr
+	40, // 38: v1.Hook.action_healthchecks:type_name -> v1.Hook.Healthchecks
+	41, // 39: v1.Hook.action_telegram:type_name -> v1.Hook.Telegram
+	42, // 40: v1.Hook.action_docker:type_name -> v1.Hook.Docker
+	43, // 41: v1.Hook.action_docker_lifecycle:type_name -> v1.Hook.DockerLifecycle
+	44, // 42: v1.Hook.action_background_command:type_name -> v1.Hook.BackgroundCommand
+	27, // 43: v1.Auth.users:type_name -> v1.User
+	31, // 44: v1.Multihost.Peer.permissions:type_name -> v1.Multihost.Permission
+	31, // 45: v1.Multihost.PairingToken.permissions:type_name -> v1.Multihost.Permission
+	0,  // 46: v1.Multihost.Permission.type:type_name -> v1.Multihost.Permission.Type
+	7,  // 47: v1.Hook.ScopeTrigger.scope:type_name -> v1.Hook.Scope
+	8,  // 48: v1.Hook.ScopeTrigger.edges:type_name -> v1.Hook.Edge
+	9,  // 49: v1.Hook.Webhook.method:type_name -> v1.Hook.Webhook.Method
+	10, // 50: v1.Hook.Docker.action:type_name -> v1.Hook.Docker.Action
+	11, // 51: v1.Hook.DockerLifecycle.mode:type_name -> v1.Hook.DockerLifecycle.Mode
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_v1_config_proto_init() }
@@ -3233,6 +3703,8 @@ func file_v1_config_proto_init() {
 		(*Hook_ActionHealthchecks)(nil),
 		(*Hook_ActionTelegram)(nil),
 		(*Hook_ActionDocker)(nil),
+		(*Hook_ActionDockerLifecycle)(nil),
+		(*Hook_ActionBackgroundCommand)(nil),
 	}
 	file_v1_config_proto_msgTypes[15].OneofWrappers = []any{
 		(*User_PasswordBcrypt)(nil),
@@ -3242,8 +3714,8 @@ func file_v1_config_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_config_proto_rawDesc), len(file_v1_config_proto_rawDesc)),
-			NumEnums:      9,
-			NumMessages:   30,
+			NumEnums:      12,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

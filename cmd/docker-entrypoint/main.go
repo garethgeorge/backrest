@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 )
@@ -68,15 +67,8 @@ func main() {
 	args := os.Args[2:]
 	os.Stderr.WriteString("Running command: " + subcommand + " " + fmt.Sprint(args) + "\n")
 
-	cmd := exec.Command(subcommand, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-
-	if err := cmd.Run(); err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
-			os.Exit(exitError.ExitCode())
-		}
-		panic(err)
+	if err := execCommand(subcommand, args); err != nil {
+		fmt.Fprintf(os.Stderr, "Error running command %q: %v\n", subcommand, err)
+		os.Exit(1)
 	}
 }

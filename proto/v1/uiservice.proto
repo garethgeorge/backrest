@@ -138,6 +138,22 @@ message DockerMount {
   string mount_hint = 10;
 }
 
+message HookTypeDescriptor {
+  enum TriggerMode {
+    TRIGGER_MODE_UNSPECIFIED = 0;
+    TRIGGER_MODE_EDGES = 1;
+    TRIGGER_MODE_BRACKET = 2;
+    TRIGGER_MODE_FLEXIBLE = 3;
+  }
+  string action_name = 1;
+  TriggerMode trigger_mode = 2;
+  repeated Hook.Scope allowed_scopes = 3;
+  Hook.Scope default_repo_scope = 4;
+  Hook.Scope default_plan_scope = 5;
+  bool available = 6;
+  repeated Hook.Edge default_edges = 7;
+}
+
 message CapabilitiesResponse {
   message EngineInfo {
     Repo.Engine engine = 1;
@@ -146,4 +162,5 @@ message CapabilitiesResponse {
   }
   repeated EngineInfo engines = 1;
   bool config_read_only = 2;
+  repeated HookTypeDescriptor hook_types = 3;
 }

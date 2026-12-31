@@ -75,6 +75,58 @@ func (DockerMount_AccessMode) EnumDescriptor() ([]byte, []int) {
 	return file_v1_uiservice_proto_rawDescGZIP(), []int{7, 0}
 }
 
+type HookTypeDescriptor_TriggerMode int32
+
+const (
+	HookTypeDescriptor_TRIGGER_MODE_UNSPECIFIED HookTypeDescriptor_TriggerMode = 0
+	HookTypeDescriptor_TRIGGER_MODE_EDGES       HookTypeDescriptor_TriggerMode = 1
+	HookTypeDescriptor_TRIGGER_MODE_BRACKET     HookTypeDescriptor_TriggerMode = 2
+	HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE    HookTypeDescriptor_TriggerMode = 3
+)
+
+// Enum value maps for HookTypeDescriptor_TriggerMode.
+var (
+	HookTypeDescriptor_TriggerMode_name = map[int32]string{
+		0: "TRIGGER_MODE_UNSPECIFIED",
+		1: "TRIGGER_MODE_EDGES",
+		2: "TRIGGER_MODE_BRACKET",
+		3: "TRIGGER_MODE_FLEXIBLE",
+	}
+	HookTypeDescriptor_TriggerMode_value = map[string]int32{
+		"TRIGGER_MODE_UNSPECIFIED": 0,
+		"TRIGGER_MODE_EDGES":       1,
+		"TRIGGER_MODE_BRACKET":     2,
+		"TRIGGER_MODE_FLEXIBLE":    3,
+	}
+)
+
+func (x HookTypeDescriptor_TriggerMode) Enum() *HookTypeDescriptor_TriggerMode {
+	p := new(HookTypeDescriptor_TriggerMode)
+	*p = x
+	return p
+}
+
+func (x HookTypeDescriptor_TriggerMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (HookTypeDescriptor_TriggerMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_v1_uiservice_proto_enumTypes[1].Descriptor()
+}
+
+func (HookTypeDescriptor_TriggerMode) Type() protoreflect.EnumType {
+	return &file_v1_uiservice_proto_enumTypes[1]
+}
+
+func (x HookTypeDescriptor_TriggerMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use HookTypeDescriptor_TriggerMode.Descriptor instead.
+func (HookTypeDescriptor_TriggerMode) EnumDescriptor() ([]byte, []int) {
+	return file_v1_uiservice_proto_rawDescGZIP(), []int{8, 0}
+}
+
 type PreviewScheduleRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Schedule      *Schedule              `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
@@ -659,17 +711,110 @@ func (x *DockerMount) GetMountHint() string {
 	return ""
 }
 
+type HookTypeDescriptor struct {
+	state            protoimpl.MessageState         `protogen:"open.v1"`
+	ActionName       string                         `protobuf:"bytes,1,opt,name=action_name,json=actionName,proto3" json:"action_name,omitempty"`
+	TriggerMode      HookTypeDescriptor_TriggerMode `protobuf:"varint,2,opt,name=trigger_mode,json=triggerMode,proto3,enum=v1.HookTypeDescriptor_TriggerMode" json:"trigger_mode,omitempty"`
+	AllowedScopes    []Hook_Scope                   `protobuf:"varint,3,rep,packed,name=allowed_scopes,json=allowedScopes,proto3,enum=v1.Hook_Scope" json:"allowed_scopes,omitempty"`
+	DefaultRepoScope Hook_Scope                     `protobuf:"varint,4,opt,name=default_repo_scope,json=defaultRepoScope,proto3,enum=v1.Hook_Scope" json:"default_repo_scope,omitempty"`
+	DefaultPlanScope Hook_Scope                     `protobuf:"varint,5,opt,name=default_plan_scope,json=defaultPlanScope,proto3,enum=v1.Hook_Scope" json:"default_plan_scope,omitempty"`
+	Available        bool                           `protobuf:"varint,6,opt,name=available,proto3" json:"available,omitempty"`
+	DefaultEdges     []Hook_Edge                    `protobuf:"varint,7,rep,packed,name=default_edges,json=defaultEdges,proto3,enum=v1.Hook_Edge" json:"default_edges,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *HookTypeDescriptor) Reset() {
+	*x = HookTypeDescriptor{}
+	mi := &file_v1_uiservice_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HookTypeDescriptor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HookTypeDescriptor) ProtoMessage() {}
+
+func (x *HookTypeDescriptor) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_uiservice_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HookTypeDescriptor.ProtoReflect.Descriptor instead.
+func (*HookTypeDescriptor) Descriptor() ([]byte, []int) {
+	return file_v1_uiservice_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *HookTypeDescriptor) GetActionName() string {
+	if x != nil {
+		return x.ActionName
+	}
+	return ""
+}
+
+func (x *HookTypeDescriptor) GetTriggerMode() HookTypeDescriptor_TriggerMode {
+	if x != nil {
+		return x.TriggerMode
+	}
+	return HookTypeDescriptor_TRIGGER_MODE_UNSPECIFIED
+}
+
+func (x *HookTypeDescriptor) GetAllowedScopes() []Hook_Scope {
+	if x != nil {
+		return x.AllowedScopes
+	}
+	return nil
+}
+
+func (x *HookTypeDescriptor) GetDefaultRepoScope() Hook_Scope {
+	if x != nil {
+		return x.DefaultRepoScope
+	}
+	return Hook_SCOPE_UNSPECIFIED
+}
+
+func (x *HookTypeDescriptor) GetDefaultPlanScope() Hook_Scope {
+	if x != nil {
+		return x.DefaultPlanScope
+	}
+	return Hook_SCOPE_UNSPECIFIED
+}
+
+func (x *HookTypeDescriptor) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *HookTypeDescriptor) GetDefaultEdges() []Hook_Edge {
+	if x != nil {
+		return x.DefaultEdges
+	}
+	return nil
+}
+
 type CapabilitiesResponse struct {
 	state          protoimpl.MessageState             `protogen:"open.v1"`
 	Engines        []*CapabilitiesResponse_EngineInfo `protobuf:"bytes,1,rep,name=engines,proto3" json:"engines,omitempty"`
 	ConfigReadOnly bool                               `protobuf:"varint,2,opt,name=config_read_only,json=configReadOnly,proto3" json:"config_read_only,omitempty"`
+	HookTypes      []*HookTypeDescriptor              `protobuf:"bytes,3,rep,name=hook_types,json=hookTypes,proto3" json:"hook_types,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
 	*x = CapabilitiesResponse{}
-	mi := &file_v1_uiservice_proto_msgTypes[8]
+	mi := &file_v1_uiservice_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -681,7 +826,7 @@ func (x *CapabilitiesResponse) String() string {
 func (*CapabilitiesResponse) ProtoMessage() {}
 
 func (x *CapabilitiesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[8]
+	mi := &file_v1_uiservice_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -694,7 +839,7 @@ func (x *CapabilitiesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilitiesResponse.ProtoReflect.Descriptor instead.
 func (*CapabilitiesResponse) Descriptor() ([]byte, []int) {
-	return file_v1_uiservice_proto_rawDescGZIP(), []int{8}
+	return file_v1_uiservice_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CapabilitiesResponse) GetEngines() []*CapabilitiesResponse_EngineInfo {
@@ -709,6 +854,13 @@ func (x *CapabilitiesResponse) GetConfigReadOnly() bool {
 		return x.ConfigReadOnly
 	}
 	return false
+}
+
+func (x *CapabilitiesResponse) GetHookTypes() []*HookTypeDescriptor {
+	if x != nil {
+		return x.HookTypes
+	}
+	return nil
 }
 
 type SummaryDashboardResponse_Summary struct {
@@ -733,7 +885,7 @@ type SummaryDashboardResponse_Summary struct {
 
 func (x *SummaryDashboardResponse_Summary) Reset() {
 	*x = SummaryDashboardResponse_Summary{}
-	mi := &file_v1_uiservice_proto_msgTypes[9]
+	mi := &file_v1_uiservice_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -745,7 +897,7 @@ func (x *SummaryDashboardResponse_Summary) String() string {
 func (*SummaryDashboardResponse_Summary) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_Summary) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[9]
+	mi := &file_v1_uiservice_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -865,7 +1017,7 @@ type SummaryDashboardResponse_BackupChart struct {
 
 func (x *SummaryDashboardResponse_BackupChart) Reset() {
 	*x = SummaryDashboardResponse_BackupChart{}
-	mi := &file_v1_uiservice_proto_msgTypes[10]
+	mi := &file_v1_uiservice_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -877,7 +1029,7 @@ func (x *SummaryDashboardResponse_BackupChart) String() string {
 func (*SummaryDashboardResponse_BackupChart) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_BackupChart) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[10]
+	mi := &file_v1_uiservice_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -941,7 +1093,7 @@ type SummaryDashboardResponse_DayStatusBucket struct {
 
 func (x *SummaryDashboardResponse_DayStatusBucket) Reset() {
 	*x = SummaryDashboardResponse_DayStatusBucket{}
-	mi := &file_v1_uiservice_proto_msgTypes[11]
+	mi := &file_v1_uiservice_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -953,7 +1105,7 @@ func (x *SummaryDashboardResponse_DayStatusBucket) String() string {
 func (*SummaryDashboardResponse_DayStatusBucket) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_DayStatusBucket) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[11]
+	mi := &file_v1_uiservice_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1014,7 +1166,7 @@ type SummaryDashboardResponse_StatusAndCount struct {
 
 func (x *SummaryDashboardResponse_StatusAndCount) Reset() {
 	*x = SummaryDashboardResponse_StatusAndCount{}
-	mi := &file_v1_uiservice_proto_msgTypes[12]
+	mi := &file_v1_uiservice_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1026,7 +1178,7 @@ func (x *SummaryDashboardResponse_StatusAndCount) String() string {
 func (*SummaryDashboardResponse_StatusAndCount) ProtoMessage() {}
 
 func (x *SummaryDashboardResponse_StatusAndCount) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[12]
+	mi := &file_v1_uiservice_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1067,7 +1219,7 @@ type CapabilitiesResponse_EngineInfo struct {
 
 func (x *CapabilitiesResponse_EngineInfo) Reset() {
 	*x = CapabilitiesResponse_EngineInfo{}
-	mi := &file_v1_uiservice_proto_msgTypes[13]
+	mi := &file_v1_uiservice_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1079,7 +1231,7 @@ func (x *CapabilitiesResponse_EngineInfo) String() string {
 func (*CapabilitiesResponse_EngineInfo) ProtoMessage() {}
 
 func (x *CapabilitiesResponse_EngineInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_uiservice_proto_msgTypes[13]
+	mi := &file_v1_uiservice_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1092,7 +1244,7 @@ func (x *CapabilitiesResponse_EngineInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilitiesResponse_EngineInfo.ProtoReflect.Descriptor instead.
 func (*CapabilitiesResponse_EngineInfo) Descriptor() ([]byte, []int) {
-	return file_v1_uiservice_proto_rawDescGZIP(), []int{8, 0}
+	return file_v1_uiservice_proto_rawDescGZIP(), []int{9, 0}
 }
 
 func (x *CapabilitiesResponse_EngineInfo) GetEngine() Repo_Engine {
@@ -1214,10 +1366,26 @@ const file_v1_uiservice_proto_rawDesc = "" +
 	"\x0eACCESS_UNKNOWN\x10\x00\x12\x11\n" +
 	"\rACCESS_DIRECT\x10\x01\x12\x16\n" +
 	"\x12ACCESS_NEEDS_MOUNT\x10\x02\x12\x16\n" +
-	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xee\x01\n" +
+	"\x12ACCESS_UNAVAILABLE\x10\x03\"\xfb\x03\n" +
+	"\x12HookTypeDescriptor\x12\x1f\n" +
+	"\vaction_name\x18\x01 \x01(\tR\n" +
+	"actionName\x12E\n" +
+	"\ftrigger_mode\x18\x02 \x01(\x0e2\".v1.HookTypeDescriptor.TriggerModeR\vtriggerMode\x125\n" +
+	"\x0eallowed_scopes\x18\x03 \x03(\x0e2\x0e.v1.Hook.ScopeR\rallowedScopes\x12<\n" +
+	"\x12default_repo_scope\x18\x04 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultRepoScope\x12<\n" +
+	"\x12default_plan_scope\x18\x05 \x01(\x0e2\x0e.v1.Hook.ScopeR\x10defaultPlanScope\x12\x1c\n" +
+	"\tavailable\x18\x06 \x01(\bR\tavailable\x122\n" +
+	"\rdefault_edges\x18\a \x03(\x0e2\r.v1.Hook.EdgeR\fdefaultEdges\"x\n" +
+	"\vTriggerMode\x12\x1c\n" +
+	"\x18TRIGGER_MODE_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12TRIGGER_MODE_EDGES\x10\x01\x12\x18\n" +
+	"\x14TRIGGER_MODE_BRACKET\x10\x02\x12\x19\n" +
+	"\x15TRIGGER_MODE_FLEXIBLE\x10\x03\"\xa5\x02\n" +
 	"\x14CapabilitiesResponse\x12=\n" +
 	"\aengines\x18\x01 \x03(\v2#.v1.CapabilitiesResponse.EngineInfoR\aengines\x12(\n" +
-	"\x10config_read_only\x18\x02 \x01(\bR\x0econfigReadOnly\x1am\n" +
+	"\x10config_read_only\x18\x02 \x01(\bR\x0econfigReadOnly\x125\n" +
+	"\n" +
+	"hook_types\x18\x03 \x03(\v2\x16.v1.HookTypeDescriptorR\thookTypes\x1am\n" +
 	"\n" +
 	"EngineInfo\x12'\n" +
 	"\x06engine\x18\x01 \x01(\x0e2\x0f.v1.Repo.EngineR\x06engine\x12\x1c\n" +
@@ -1244,62 +1412,72 @@ func file_v1_uiservice_proto_rawDescGZIP() []byte {
 	return file_v1_uiservice_proto_rawDescData
 }
 
-var file_v1_uiservice_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_v1_uiservice_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_v1_uiservice_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_v1_uiservice_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_v1_uiservice_proto_goTypes = []any{
 	(DockerMount_AccessMode)(0),                      // 0: v1.DockerMount.AccessMode
-	(*PreviewScheduleRequest)(nil),                   // 1: v1.PreviewScheduleRequest
-	(*PreviewScheduleResponse)(nil),                  // 2: v1.PreviewScheduleResponse
-	(*SummaryDashboardResponse)(nil),                 // 3: v1.SummaryDashboardResponse
-	(*GetDownloadURLRequest)(nil),                    // 4: v1.GetDownloadURLRequest
-	(*ListDockerContainersRequest)(nil),              // 5: v1.ListDockerContainersRequest
-	(*ListDockerContainersResponse)(nil),             // 6: v1.ListDockerContainersResponse
-	(*DockerContainer)(nil),                          // 7: v1.DockerContainer
-	(*DockerMount)(nil),                              // 8: v1.DockerMount
-	(*CapabilitiesResponse)(nil),                     // 9: v1.CapabilitiesResponse
-	(*SummaryDashboardResponse_Summary)(nil),         // 10: v1.SummaryDashboardResponse.Summary
-	(*SummaryDashboardResponse_BackupChart)(nil),     // 11: v1.SummaryDashboardResponse.BackupChart
-	(*SummaryDashboardResponse_DayStatusBucket)(nil), // 12: v1.SummaryDashboardResponse.DayStatusBucket
-	(*SummaryDashboardResponse_StatusAndCount)(nil),  // 13: v1.SummaryDashboardResponse.StatusAndCount
-	(*CapabilitiesResponse_EngineInfo)(nil),          // 14: v1.CapabilitiesResponse.EngineInfo
-	(*Schedule)(nil),                                 // 15: v1.Schedule
-	(OperationStatus)(0),                             // 16: v1.OperationStatus
-	(Repo_Engine)(0),                                 // 17: v1.Repo.Engine
-	(*types.StringValue)(nil),                        // 18: types.StringValue
-	(*emptypb.Empty)(nil),                            // 19: google.protobuf.Empty
-	(*types.StringList)(nil),                         // 20: types.StringList
+	(HookTypeDescriptor_TriggerMode)(0),              // 1: v1.HookTypeDescriptor.TriggerMode
+	(*PreviewScheduleRequest)(nil),                   // 2: v1.PreviewScheduleRequest
+	(*PreviewScheduleResponse)(nil),                  // 3: v1.PreviewScheduleResponse
+	(*SummaryDashboardResponse)(nil),                 // 4: v1.SummaryDashboardResponse
+	(*GetDownloadURLRequest)(nil),                    // 5: v1.GetDownloadURLRequest
+	(*ListDockerContainersRequest)(nil),              // 6: v1.ListDockerContainersRequest
+	(*ListDockerContainersResponse)(nil),             // 7: v1.ListDockerContainersResponse
+	(*DockerContainer)(nil),                          // 8: v1.DockerContainer
+	(*DockerMount)(nil),                              // 9: v1.DockerMount
+	(*HookTypeDescriptor)(nil),                       // 10: v1.HookTypeDescriptor
+	(*CapabilitiesResponse)(nil),                     // 11: v1.CapabilitiesResponse
+	(*SummaryDashboardResponse_Summary)(nil),         // 12: v1.SummaryDashboardResponse.Summary
+	(*SummaryDashboardResponse_BackupChart)(nil),     // 13: v1.SummaryDashboardResponse.BackupChart
+	(*SummaryDashboardResponse_DayStatusBucket)(nil), // 14: v1.SummaryDashboardResponse.DayStatusBucket
+	(*SummaryDashboardResponse_StatusAndCount)(nil),  // 15: v1.SummaryDashboardResponse.StatusAndCount
+	(*CapabilitiesResponse_EngineInfo)(nil),          // 16: v1.CapabilitiesResponse.EngineInfo
+	(*Schedule)(nil),                                 // 17: v1.Schedule
+	(Hook_Scope)(0),                                  // 18: v1.Hook.Scope
+	(Hook_Edge)(0),                                   // 19: v1.Hook.Edge
+	(OperationStatus)(0),                             // 20: v1.OperationStatus
+	(Repo_Engine)(0),                                 // 21: v1.Repo.Engine
+	(*types.StringValue)(nil),                        // 22: types.StringValue
+	(*emptypb.Empty)(nil),                            // 23: google.protobuf.Empty
+	(*types.StringList)(nil),                         // 24: types.StringList
 }
 var file_v1_uiservice_proto_depIdxs = []int32{
-	15, // 0: v1.PreviewScheduleRequest.schedule:type_name -> v1.Schedule
-	10, // 1: v1.SummaryDashboardResponse.repo_summaries:type_name -> v1.SummaryDashboardResponse.Summary
-	10, // 2: v1.SummaryDashboardResponse.plan_summaries:type_name -> v1.SummaryDashboardResponse.Summary
-	7,  // 3: v1.ListDockerContainersResponse.containers:type_name -> v1.DockerContainer
-	8,  // 4: v1.DockerContainer.mounts:type_name -> v1.DockerMount
+	17, // 0: v1.PreviewScheduleRequest.schedule:type_name -> v1.Schedule
+	12, // 1: v1.SummaryDashboardResponse.repo_summaries:type_name -> v1.SummaryDashboardResponse.Summary
+	12, // 2: v1.SummaryDashboardResponse.plan_summaries:type_name -> v1.SummaryDashboardResponse.Summary
+	8,  // 3: v1.ListDockerContainersResponse.containers:type_name -> v1.DockerContainer
+	9,  // 4: v1.DockerContainer.mounts:type_name -> v1.DockerMount
 	0,  // 5: v1.DockerMount.access_mode:type_name -> v1.DockerMount.AccessMode
-	14, // 6: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
-	11, // 7: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
-	12, // 8: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
-	16, // 9: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
-	13, // 10: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
-	16, // 11: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
-	17, // 12: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
-	18, // 13: v1.BackrestUI.PathAutocomplete:input_type -> types.StringValue
-	19, // 14: v1.BackrestUI.GetSummaryDashboard:input_type -> google.protobuf.Empty
-	1,  // 15: v1.BackrestUI.PreviewSchedule:input_type -> v1.PreviewScheduleRequest
-	5,  // 16: v1.BackrestUI.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
-	4,  // 17: v1.BackrestUI.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
-	19, // 18: v1.BackrestUI.GetCapabilities:input_type -> google.protobuf.Empty
-	20, // 19: v1.BackrestUI.PathAutocomplete:output_type -> types.StringList
-	3,  // 20: v1.BackrestUI.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
-	2,  // 21: v1.BackrestUI.PreviewSchedule:output_type -> v1.PreviewScheduleResponse
-	6,  // 22: v1.BackrestUI.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
-	18, // 23: v1.BackrestUI.GetDownloadURL:output_type -> types.StringValue
-	9,  // 24: v1.BackrestUI.GetCapabilities:output_type -> v1.CapabilitiesResponse
-	19, // [19:25] is the sub-list for method output_type
-	13, // [13:19] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	1,  // 6: v1.HookTypeDescriptor.trigger_mode:type_name -> v1.HookTypeDescriptor.TriggerMode
+	18, // 7: v1.HookTypeDescriptor.allowed_scopes:type_name -> v1.Hook.Scope
+	18, // 8: v1.HookTypeDescriptor.default_repo_scope:type_name -> v1.Hook.Scope
+	18, // 9: v1.HookTypeDescriptor.default_plan_scope:type_name -> v1.Hook.Scope
+	19, // 10: v1.HookTypeDescriptor.default_edges:type_name -> v1.Hook.Edge
+	16, // 11: v1.CapabilitiesResponse.engines:type_name -> v1.CapabilitiesResponse.EngineInfo
+	10, // 12: v1.CapabilitiesResponse.hook_types:type_name -> v1.HookTypeDescriptor
+	13, // 13: v1.SummaryDashboardResponse.Summary.recent_backups:type_name -> v1.SummaryDashboardResponse.BackupChart
+	14, // 14: v1.SummaryDashboardResponse.Summary.history_last_30days:type_name -> v1.SummaryDashboardResponse.DayStatusBucket
+	20, // 15: v1.SummaryDashboardResponse.BackupChart.status:type_name -> v1.OperationStatus
+	15, // 16: v1.SummaryDashboardResponse.DayStatusBucket.status_counts:type_name -> v1.SummaryDashboardResponse.StatusAndCount
+	20, // 17: v1.SummaryDashboardResponse.StatusAndCount.status:type_name -> v1.OperationStatus
+	21, // 18: v1.CapabilitiesResponse.EngineInfo.engine:type_name -> v1.Repo.Engine
+	22, // 19: v1.BackrestUI.PathAutocomplete:input_type -> types.StringValue
+	23, // 20: v1.BackrestUI.GetSummaryDashboard:input_type -> google.protobuf.Empty
+	2,  // 21: v1.BackrestUI.PreviewSchedule:input_type -> v1.PreviewScheduleRequest
+	6,  // 22: v1.BackrestUI.ListDockerContainers:input_type -> v1.ListDockerContainersRequest
+	5,  // 23: v1.BackrestUI.GetDownloadURL:input_type -> v1.GetDownloadURLRequest
+	23, // 24: v1.BackrestUI.GetCapabilities:input_type -> google.protobuf.Empty
+	24, // 25: v1.BackrestUI.PathAutocomplete:output_type -> types.StringList
+	4,  // 26: v1.BackrestUI.GetSummaryDashboard:output_type -> v1.SummaryDashboardResponse
+	3,  // 27: v1.BackrestUI.PreviewSchedule:output_type -> v1.PreviewScheduleResponse
+	7,  // 28: v1.BackrestUI.ListDockerContainers:output_type -> v1.ListDockerContainersResponse
+	22, // 29: v1.BackrestUI.GetDownloadURL:output_type -> types.StringValue
+	11, // 30: v1.BackrestUI.GetCapabilities:output_type -> v1.CapabilitiesResponse
+	25, // [25:31] is the sub-list for method output_type
+	19, // [19:25] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_v1_uiservice_proto_init() }
@@ -1314,8 +1492,8 @@ func file_v1_uiservice_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_uiservice_proto_rawDesc), len(file_v1_uiservice_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   14,
+			NumEnums:      2,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

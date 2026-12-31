@@ -2,6 +2,7 @@ package oplog
 
 import (
 	"errors"
+	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/eventemitter"
@@ -34,8 +35,9 @@ type OpEvent struct {
 type OpSubscription = eventemitter.BufferedSubscription[OpEvent]
 
 type OpLog struct {
-	store  OpStore
-	events eventemitter.BufferedEventEmitter[OpEvent]
+	store   OpStore
+	writeMu sync.Mutex
+	events  eventemitter.BufferedEventEmitter[OpEvent]
 }
 
 func NewOpLog(store OpStore) (*OpLog, error) {
@@ -105,6 +107,10 @@ func (o *OpLog) Add(ops ...*v1.Operation) error {
 			return errors.New("operation already has an ID or Modno, OpLog.Add is expected to set the ID/Modno")
 		}
 	}
+
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	if err := o.store.Add(ops...); err != nil {
 		return err
 	}
@@ -120,6 +126,9 @@ func (o *OpLog) Update(ops ...*v1.Operation) error {
 		}
 	}
 
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	if err := o.store.Update(ops...); err != nil {
 		return err
 	}
@@ -129,6 +138,9 @@ func (o *OpLog) Update(ops ...*v1.Operation) error {
 }
 
 func (o *OpLog) Set(ops ...*v1.Operation) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	isNew := make([]bool, len(ops))
 	for i, op := range ops {
 		isNew[i] = op.Id == 0
@@ -154,6 +166,9 @@ func (o *OpLog) Set(ops ...*v1.Operation) error {
 }
 
 func (o *OpLog) Delete(opID ...int64) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	removedOps, err := o.store.Delete(opID...)
 	if err != nil {
 		return err
@@ -164,6 +179,9 @@ func (o *OpLog) Delete(opID ...int64) error {
 }
 
 func (o *OpLog) Transform(q Query, f func(*v1.Operation) (*v1.Operation, error)) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+
 	var updated []*v1.Operation
 	if err := o.store.Transform(q, func(op *v1.Operation) (*v1.Operation, error) {
 		newOp, err := f(op)

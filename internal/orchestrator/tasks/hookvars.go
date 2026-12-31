@@ -9,6 +9,8 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
+	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
 
@@ -17,7 +19,10 @@ import (
 // when names change hooks will require updating.
 type HookVars struct {
 	Task          string                      // the name of the task that triggered the hook.
-	Event         v1.Hook_Condition           // the event that triggered the hook.
+	Event         v1.Hook_Condition           // the legacy condition equivalent, if any.
+	Scope         v1.Hook_Scope               // the scope that triggered the hook.
+	Edge          v1.Hook_Edge                // the edge that triggered the hook.
+	Instance      InstanceVars                // the backrest instance that triggered the hook.
 	Repo          *v1.Repo                    // the v1.Repo that triggered the hook.
 	Plan          *v1.Plan                    // the v1.Plan that triggered the hook.
 	SnapshotId    string                      // the snapshot ID that triggered the hook.
@@ -25,6 +30,85 @@ type HookVars struct {
 	CurTime       time.Time                   // the current time as time.Time
 	Duration      time.Duration               // the duration of the operation that triggered the hook.
 	Error         string                      // the error that caused the hook to run as a string.
+}
+
+// InstanceVars describes the backrest instance to a hook.
+type InstanceVars struct {
+	Id string // the instance ID from the config.
+}
+
+func (v HookVars) ScopeName(scope v1.Hook_Scope) string {
+	switch scope {
+	case v1.Hook_SCOPE_FLOW:
+		return "flow"
+	case v1.Hook_SCOPE_TASK:
+		return "task"
+	case v1.Hook_SCOPE_TASK_BACKUP:
+		return "backup"
+	case v1.Hook_SCOPE_TASK_FORGET:
+		return "forget"
+	case v1.Hook_SCOPE_TASK_PRUNE:
+		return "prune"
+	case v1.Hook_SCOPE_TASK_CHECK:
+		return "check"
+	case v1.Hook_SCOPE_TASK_RESTORE:
+		return "restore"
+	default:
+		return "unknown"
+	}
+}
+
+func (v HookVars) EdgeName(edge v1.Hook_Edge) string {
+	switch edge {
+	case v1.Hook_EDGE_ENTER:
+		return "enter"
+	case v1.Hook_EDGE_EXIT:
+		return "exit"
+	case v1.Hook_EDGE_EXIT_SUCCESS:
+		return "success"
+	case v1.Hook_EDGE_EXIT_WARNING:
+		return "warning"
+	case v1.Hook_EDGE_EXIT_ERROR:
+		return "error"
+	case v1.Hook_EDGE_EXIT_SKIPPED:
+		return "skipped"
+	default:
+		return "unknown"
+	}
+}
+
+func (v HookVars) EventLabel() string {
+	if v.Event != v1.Hook_CONDITION_UNKNOWN {
+		return v.EventName(v.Event)
+	}
+	if v.Scope != v1.Hook_SCOPE_UNSPECIFIED && v.Edge != v1.Hook_EDGE_UNSPECIFIED {
+		return v.ScopeName(v.Scope) + " " + v.EdgeName(v.Edge)
+	}
+	if v.Edge != v1.Hook_EDGE_UNSPECIFIED {
+		return v.EdgeName(v.Edge)
+	}
+	return "unknown"
+}
+
+func (v HookVars) IsEnterEdge(edge v1.Hook_Edge) bool {
+	return edge == v1.Hook_EDGE_ENTER
+}
+
+func (v HookVars) IsExitEdge(edge v1.Hook_Edge) bool {
+	switch edge {
+	case v1.Hook_EDGE_EXIT,
+		v1.Hook_EDGE_EXIT_SUCCESS,
+		v1.Hook_EDGE_EXIT_WARNING,
+		v1.Hook_EDGE_EXIT_ERROR,
+		v1.Hook_EDGE_EXIT_SKIPPED:
+		return true
+	default:
+		return false
+	}
+}
+
+func (v HookVars) IsErrorEdge(edge v1.Hook_Edge) bool {
+	return edge == v1.Hook_EDGE_EXIT_ERROR
 }
 
 func (v HookVars) EventName(cond v1.Hook_Condition) string {
@@ -133,7 +217,7 @@ func (v HookVars) FormatSizeBytes(val any) string {
 }
 
 func (v HookVars) IsError(cond v1.Hook_Condition) bool {
-	return cond == v1.Hook_CONDITION_ANY_ERROR || cond == v1.Hook_CONDITION_SNAPSHOT_ERROR
+	return protoutil.IsErrorCondition(cond)
 }
 
 func (v HookVars) ShellEscape(s string) string {
@@ -149,14 +233,21 @@ func (v HookVars) JsonMarshal(s any) string {
 }
 
 func (v HookVars) Summary() (string, error) {
-	switch v.Event {
-	case v1.Hook_CONDITION_SNAPSHOT_START:
-		return v.renderTemplate(templateForSnapshotStart)
-	case v1.Hook_CONDITION_SNAPSHOT_END, v1.Hook_CONDITION_SNAPSHOT_WARNING, v1.Hook_CONDITION_SNAPSHOT_SUCCESS:
-		return v.renderTemplate(templateForSnapshotEnd)
-	default:
-		return v.renderTemplate(templateDefault)
+	scope, edge := v.Scope, v.Edge
+	if scope == v1.Hook_SCOPE_UNSPECIFIED && v.Event != v1.Hook_CONDITION_UNKNOWN {
+		if s, e, ok := spec.ConditionToTrigger(v.Event); ok {
+			scope, edge = s, e
+		}
 	}
+	if scope == v1.Hook_SCOPE_TASK_BACKUP {
+		switch edge {
+		case v1.Hook_EDGE_ENTER:
+			return v.renderTemplate(templateForSnapshotStart)
+		case v1.Hook_EDGE_EXIT, v1.Hook_EDGE_EXIT_WARNING, v1.Hook_EDGE_EXIT_SUCCESS:
+			return v.renderTemplate(templateForSnapshotEnd)
+		}
+	}
+	return v.renderTemplate(templateDefault)
 }
 
 func (v HookVars) renderTemplate(templ string) (string, error) {
@@ -177,20 +268,20 @@ var templateDefault = `
 {{ if .Error -}}
 Backrest Error
 Task: {{ .Task }} at {{ .FormatTime .CurTime }}
-Event: {{ .EventName .Event }}
+Event: {{ .EventLabel }}
 Repo: {{ .Repo.Id }}
 Error: {{ .Error }}
 {{ else -}}
 Backrest Notification
 Task: {{ .Task }} at {{ .FormatTime .CurTime }}
-Event: {{ .EventName .Event }}
+Event: {{ .EventLabel }}
 {{ end }}
 `
 
 var templateForSnapshotEnd = `
 Backrest Snapshot Notification
 Task: {{ .Task }} at {{ .FormatTime .CurTime }}
-Event: {{ .EventName .Event }}
+Event: {{ .EventLabel }}
 Snapshot: {{ .SnapshotId }}
 {{ if .Error -}}
 Error: {{ .Error }}
@@ -218,7 +309,7 @@ Backup Statistics:
 var templateForSnapshotStart = `
 Backrest Notification for Snapshot Start
 Task: "{{ .Task }}" at {{ .FormatTime .CurTime }}
-Event: {{ .EventName .Event }}
+Event: {{ .EventLabel }}
 Repo: {{ .Repo.Id }} 
 Plan: {{ .Plan.Id }} 
 Paths: 

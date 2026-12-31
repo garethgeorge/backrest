@@ -5,7 +5,6 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/pkg/restic"
-	"google.golang.org/protobuf/proto"
 )
 
 func SnapshotToProto(s *restic.Snapshot) *v1.ResticSnapshot {
@@ -111,13 +110,31 @@ func BackupProgressEntryToBackupError(b *restic.BackupProgressEntry) (*v1.Backup
 }
 
 func ValidateRetentionPolicy(p *v1.RetentionPolicy) error {
-	if p.Policy == nil {
+	if p == nil || p.Policy == nil {
 		return errors.New("retention policy must specify a policy")
 	}
-	if policyTimeBucketed, ok := p.GetPolicy().(*v1.RetentionPolicy_PolicyTimeBucketed); ok {
-		if proto.Equal(policyTimeBucketed.PolicyTimeBucketed, &v1.RetentionPolicy_TimeBucketedCounts{}) {
+	switch policy := p.GetPolicy().(type) {
+	case *v1.RetentionPolicy_PolicyKeepAll:
+		if policy == nil || !policy.PolicyKeepAll {
+			return errors.New("policy_keep_all must be set to true")
+		}
+	case *v1.RetentionPolicy_PolicyKeepLastN:
+		if policy == nil || policy.PolicyKeepLastN < 1 {
+			return errors.New("policy_keep_last_n must be >= 1")
+		}
+	case *v1.RetentionPolicy_PolicyTimeBucketed:
+		if policy == nil || policy.PolicyTimeBucketed == nil {
 			return errors.New("time bucketed policy must specify a non-empty bucket")
 		}
+		tb := policy.PolicyTimeBucketed
+		if tb.Hourly < 0 || tb.Daily < 0 || tb.Weekly < 0 || tb.Monthly < 0 || tb.Yearly < 0 || tb.KeepLastN < 0 {
+			return errors.New("time bucketed policy counts must be non-negative")
+		}
+		if tb.Hourly == 0 && tb.Daily == 0 && tb.Weekly == 0 && tb.Monthly == 0 && tb.Yearly == 0 && tb.KeepLastN == 0 {
+			return errors.New("time bucketed policy must specify a non-empty bucket")
+		}
+	default:
+		return errors.New("retention policy must specify a policy")
 	}
 	return nil
 }
@@ -127,11 +144,14 @@ func IsRetentionPolicyKeepAll(p *v1.RetentionPolicy) bool {
 	if p == nil {
 		return false
 	}
-	_, ok := p.GetPolicy().(*v1.RetentionPolicy_PolicyKeepAll)
-	return ok
+	keepAll, ok := p.GetPolicy().(*v1.RetentionPolicy_PolicyKeepAll)
+	return ok && keepAll != nil && keepAll.PolicyKeepAll
 }
 
 func RetentionPolicyFromProto(p *v1.RetentionPolicy) *restic.RetentionPolicy {
+	if ValidateRetentionPolicy(p) != nil {
+		return nil
+	}
 	switch p := p.GetPolicy().(type) {
 	case *v1.RetentionPolicy_PolicyKeepAll:
 		return nil

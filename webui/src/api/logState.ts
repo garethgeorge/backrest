@@ -23,32 +23,39 @@ export const syncStateFromRequest = (
   onError?: (e: Error) => void,
   onInitialLoad?: () => void,
 ): (() => void) => {
+  let cancelled = false;
+  let loadSeq = 0;
+
   // The stream carries only deltas, which may have gaps across a connect or
-  // resync, so (re)load the full set from the API and rebuild from scratch.
+  // resync, so (re)load the full set from the API and replace state atomically.
   const load = () => {
-    state.reset();
+    const seq = ++loadSeq;
     getOperations(req)
       .then((res) => {
-        state.add(...res);
+        if (cancelled || seq !== loadSeq) return;
+        state.replace(...res);
         onInitialLoad?.();
       })
       .catch((e) => {
+        if (cancelled || seq !== loadSeq) return;
         onError?.(e);
         onInitialLoad?.();
       });
   };
 
-  return operationsStream.subscribe({
+  const unsubscribe = operationsStream.subscribe({
     onMessage: (event) => {
+      if (cancelled) return;
       switch (event.event.case) {
         case "createdOperations":
-        case "updatedOperations":
+        case "updatedOperations": {
           let ops = event.event.value.operations;
           if (req.selector) {
             ops = ops.filter((op) => matchSelector(req.selector!, op));
           }
           state.add(...ops);
           break;
+        }
         case "deletedOperations":
           state.removeIDs(...event.event.value.values);
           break;
@@ -56,6 +63,12 @@ export const syncStateFromRequest = (
     },
     onConnectOrResync: load,
   });
+
+  return () => {
+    cancelled = true;
+    loadSeq++;
+    unsubscribe();
+  };
 };
 
 // getStatus returns the status of the last N operations that belong to a single snapshot.
@@ -65,7 +78,7 @@ const getStatus = async (req: GetOperationsRequest) => {
     return Number(b.unixTimeStartMs - a.unixTimeStartMs);
   });
 
-  let flowID: BigInt | undefined = undefined;
+  let flowID: bigint | undefined = undefined;
   for (const op of ops) {
     if (
       op.status === OperationStatus.STATUS_PENDING ||
@@ -74,7 +87,7 @@ const getStatus = async (req: GetOperationsRequest) => {
     ) {
       continue;
     }
-    if (!flowID) {
+    if (flowID === undefined) {
       flowID = op.flowId;
     } else if (flowID !== op.flowId) {
       break;
@@ -121,6 +134,22 @@ export class OplogState {
     }
   }
 
+  public replace(...ops: Operation[]) {
+    const ids = new Set(this.byID.keys());
+    const flowIDs = new Set(this.byFlowID.keys());
+    this.byID.clear();
+    this.byFlowID.clear();
+    for (const op of ops) {
+      if (!this.filter(op)) continue;
+      ids.add(op.id);
+      flowIDs.add(op.flowId);
+      this.addHelper(op);
+    }
+    if (ids.size === 0 && flowIDs.size === 0) return;
+    const ev = this.byID.size > 0 ? OperationEventType.EVENT_CREATED : OperationEventType.EVENT_DELETED;
+    for (const sub of this.subscribers) sub(Array.from(ids), Array.from(flowIDs), ev);
+  }
+
   public getByFlowID(flowID: bigint): Operation[] | undefined {
     return this.byFlowID.get(flowID);
   }
@@ -141,12 +170,11 @@ export class OplogState {
     for (let op of ops) {
       const prev = this.byID.get(op.id);
       if (!this.filter(op)) {
-        idsRemoved.push(op.id);
-        flowIDsRemoved.add(op.flowId);
-        if (prev && prev.flowId !== op.flowId) {
+        if (prev !== undefined) {
+          idsRemoved.push(op.id);
           flowIDsRemoved.add(prev.flowId);
+          this.removeHelper(op);
         }
-        this.removeHelper(op);
       } else {
         if (prev && prev.flowId !== op.flowId) {
           flowIDs.add(prev.flowId);

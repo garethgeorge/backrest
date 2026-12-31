@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import {
   Operation,
   OperationForget,
@@ -36,11 +36,18 @@ import {
 } from "../../../gen/ts/v1/restic_pb";
 import { SnapshotBrowser } from "../repositories/SnapshotBrowser";
 import {
+  clampPercent,
   formatBytes,
   formatDuration,
   formatTime,
   normalizeSnapshotId,
 } from "../../lib/formatting";
+import { triggerDownload } from "../../lib/browserUtil";
+import {
+  formatHookRunName,
+  formatHookTriggerLabel,
+  shouldShowHookDisplayMessage,
+} from "../../lib/hookLabels";
 import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService, backrestUIService } from "../../api/client";
 import { useShowModal } from "../../components/common/ModalManager";
@@ -86,7 +93,6 @@ export const OperationRow = ({
   const showModal = useShowModal();
   const reposByGuid = useReposByGuid();
   const displayType = getTypeForDisplay(operation);
-  const setRefresh = useState(0)[1];
 
   // The operation's repoId reflects the repo's name when the operation was
   // recorded, which may be stale if the repo was removed and re-added under a
@@ -96,15 +102,6 @@ export const OperationRow = ({
     (operation.repoGuid
       ? reposByGuid.get(operation.repoGuid)?.id
       : undefined) ?? operation.repoId;
-
-  useEffect(() => {
-    if (operation.status === OperationStatus.STATUS_INPROGRESS) {
-      const interval = setInterval(() => {
-        setRefresh((x) => x + 1);
-      }, 1000);
-      return () => clearInterval(interval);
-    }
-  }, [operation.status]);
 
   const doDelete = async () => {
     try {
@@ -250,7 +247,10 @@ export const OperationRow = ({
         ),
       });
     }
-  } else if (operation.op.case === "operationIndexSnapshot") {
+  } else if (
+    operation.op.case === "operationIndexSnapshot" &&
+    operation.op.value.snapshot
+  ) {
     expandedBodyItems.push("details");
     const snapshotOp = operation.op.value;
     bodyItems.push({
@@ -408,6 +408,13 @@ export const OperationRow = ({
       ? operation.op.value
       : undefined;
 
+  const hookOp =
+    operation.op.case === "operationRunHook" ? operation.op.value : undefined;
+  const headerTitle = hookOp
+    ? formatHookRunName(hookOp, opName)
+    : opName;
+  const hookTriggerLabel = formatHookTriggerLabel(hookOp);
+
   return (
     <Box
       className="backrest visible-on-hover"
@@ -424,11 +431,16 @@ export const OperationRow = ({
           <OperationIcon type={displayType} status={operation.status} />
           <Flex align="center" gap={2} wrap="wrap" flex={1} minW={0}>
             <Text fontSize="sm" fontWeight="semibold">
-              {opName}
+              {headerTitle}
             </Text>
             <StatusPill size="xs" tone={pillToneForOpStatus(operation.status)}>
               {statusName}
             </StatusPill>
+            {hookTriggerLabel && (
+              <StatusPill size="xs" tone="neutral">
+                {hookTriggerLabel}
+              </StatusPill>
+            )}
             {showPlan && (
               <StatusPill size="xs" tone="mono">
                 {operation.planId === "_system_"
@@ -478,12 +490,12 @@ export const OperationRow = ({
             operation={operation}
             initOp={initErrorOp}
           />
-        ) : (
+        ) : !hookOp || shouldShowHookDisplayMessage(operation, hookOp) ? (
           <OperationDisplayMessage
             message={operation.displayMessage}
             status={operation.status}
           />
-        )}
+        ) : null}
 
         {bodyItems.length > 0 && (
           <Box mt={2} pl={2}>
@@ -620,7 +632,7 @@ const SnapshotDetails = ({ snapshot }: { snapshot: ResticSnapshot }) => {
 const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
   const restoreOp = operation.op.value as OperationRestore;
   const isDone = restoreOp.lastStatus?.messageType === "summary";
-  const progress = restoreOp.lastStatus?.percentDone || 0;
+  const progress = clampPercent((restoreOp.lastStatus?.percentDone || 0) * 100);
   const lastStatus = restoreOp.lastStatus;
 
   return (
@@ -657,7 +669,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
       </Stack>
 
       {!isDone ? (
-        <ProgressRoot value={progress * 100} max={100} size="sm" mb={4}>
+        <ProgressRoot value={progress} max={100} size="sm" mb={4}>
           <ProgressBar />
         </ProgressRoot>
       ) : null}
@@ -671,7 +683,7 @@ const RestoreOperationStatus = ({ operation }: { operation: Operation }) => {
               backrestUIService
                 .getDownloadURL({ opId: operation.id!, filePath: "" })
                 .then((resp) => {
-                  window.open(resp.value, "_blank");
+                  triggerDownload(resp.value);
                 })
                 .catch((e) => {
                   alerts.error(m.op_row_fetch_download_error() + e.message);
@@ -729,9 +741,12 @@ const BackupOperationStatus = ({
   if (status.entry.case === "status") {
     const st = status.entry.value;
     const progress =
-      Math.round(
-        (Number(st.bytesDone) / Math.max(Number(st.totalBytes), 1)) * 1000,
-      ) / 10;
+      st.totalBytes > 0n
+        ? clampPercent(
+            Math.round((Number(st.bytesDone) / Number(st.totalBytes)) * 1000) /
+              10,
+          )
+        : 0;
     return (
       <>
         <ProgressRoot value={progress} max={100} size="sm" mb={4}>

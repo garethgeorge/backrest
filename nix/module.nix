@@ -851,8 +851,16 @@ in
             {
               assertion =
                 repo.rclone == null
-                || !(lib.any (k: repo.rclone.config ? ${k}) (builtins.attrNames repo.rclone.configFiles));
-              message = "services.backrest.settings.repos.${id}.rclone: duplicate key between `config` and `configFiles`.";
+                || (
+                  let
+                    norm = k: rcloneAttrToConf repo.rclone.remote k;
+                    allKeys =
+                      map norm (builtins.attrNames repo.rclone.config)
+                      ++ map norm (builtins.attrNames repo.rclone.configFiles);
+                  in
+                  builtins.length allKeys == builtins.length (lib.unique allKeys)
+                );
+              message = "services.backrest.settings.repos.${id}.rclone: duplicate normalized key in `config` / `configFiles`.";
             }
           ]
         ) cfg.settings.repos
@@ -877,7 +885,7 @@ in
     ];
 
     systemd.tmpfiles.rules = lib.mkIf (cfg.dataDir != "/var/lib/backrest") [
-      "d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
+      ''d "${builtins.replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] (toString cfg.dataDir)}" 0700 ${cfg.user} ${cfg.group} -''
     ];
 
     environment.etc."backrest/config.json".source = validatedConfigFile;

@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
-import { DockerContainerBanner } from "./DockerPlanControls";
+import {
+  DockerContainerBanner,
+  DockerHookPresets,
+  DockerMountScopeSection,
+  hasDockerLifecycleMode,
+  setAutoSyncInTarget,
+} from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
@@ -19,9 +25,9 @@ import {
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
-  Hook_Condition,
-  Hook_Docker_Action,
+  Hook_DockerLifecycle_Mode,
   Hook_OnError,
+  Hook_Scope,
   type Config,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
@@ -238,7 +244,9 @@ describe("AddPlanModal multi-container Docker integration", () => {
     ).toHaveTextContent("/var/lib/docker/volumes:/var/lib/docker/volumes:ro");
 
     // Defaults to zero hooks (safe for read-only Docker sockets).
-    expect(screen.queryByTestId("hook-docker-fields")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hook-docker-lifecycle-fields"),
+    ).not.toBeInTheDocument();
 
     // Container already protected in another plan is badged in the picker, yet remains selectable.
     const redisBadge = await screen.findByTestId("docker-picker-badge-redis");
@@ -278,11 +286,13 @@ describe("AddPlanModal multi-container Docker integration", () => {
     await user.click(extraExcludeBtn);
     expect(extraExcludeBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Add first-class stateful Stop / Start ActionDocker hooks; button disables to prevent duplicates.
+    // Add first-class paired DockerLifecycle hook; button disables to prevent duplicates.
     const stopStartBtn = screen.getByTestId("docker-add-stop-start-hooks");
     await user.click(stopStartBtn);
-    const dockerHookCards = await screen.findAllByTestId("hook-docker-fields");
-    expect(dockerHookCards).toHaveLength(2);
+    const dockerHookCards = await screen.findAllByTestId(
+      "hook-docker-lifecycle-fields",
+    );
+    expect(dockerHookCards).toHaveLength(1);
     expect(stopStartBtn).toBeDisabled();
 
     // Save the plan.
@@ -312,29 +322,18 @@ describe("AddPlanModal multi-container Docker integration", () => {
     );
     expect(savedWorker?.cachedDirectPaths).toEqual(["/userdata/worker/data"]);
 
-    expect(savedPlan!.hooks).toHaveLength(2);
-    expect(savedPlan!.hooks[0].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_START,
-    ]);
+    expect(savedPlan!.hooks).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers[0].scope).toBe(Hook_Scope.TASK_BACKUP);
+    expect(savedPlan!.hooks[0].triggers[0].edges).toEqual([]);
     expect(savedPlan!.hooks[0].onError).toBe(Hook_OnError.FATAL);
-    expect(savedPlan!.hooks[0].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[0].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[0].action.value.action).toBe(
-        Hook_Docker_Action.STOP,
+    expect(savedPlan!.hooks[0].action.case).toBe("actionDockerLifecycle");
+    if (savedPlan!.hooks[0].action.case === "actionDockerLifecycle") {
+      expect(savedPlan!.hooks[0].action.value.mode).toBe(
+        Hook_DockerLifecycle_Mode.STOP_AND_RESTART,
       );
       expect(savedPlan!.hooks[0].action.value.stopTimeoutSeconds).toBe(10);
-    }
-
-    expect(savedPlan!.hooks[1].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_END,
-    ]);
-    expect(savedPlan!.hooks[1].onError).toBe(Hook_OnError.IGNORE);
-    expect(savedPlan!.hooks[1].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[1].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[1].action.value.action).toBe(
-        Hook_Docker_Action.START,
-      );
-      expect(savedPlan!.hooks[1].action.value.onlyRestoreAffected).toBe(true);
+      expect(savedPlan!.hooks[0].action.value.onlyRestoreAffected).toBe(true);
     }
   });
 
@@ -917,5 +916,57 @@ describe("AddPlanModal multi-container Docker integration", () => {
       const matches = screen.getAllByText(longImage);
       expect(matches.length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it("deduplicates Docker lifecycle presets", () => {
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_STOP_AND_RESTART" },
+          },
+        ],
+        "MODE_STOP_AND_RESTART",
+      ),
+    ).toBe(true);
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_PAUSE_AND_UNPAUSE" },
+          },
+        ],
+        "MODE_STOP_AND_RESTART",
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves non-ACCESS_DIRECT rules, omits /etc/localtime hints, and disables duplicate lifecycle preset", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const mounts = [
+      { type: "bind", source: "/srv/data", destination: "/data", rw: true, accessMode: DockerMount_AccessMode.ACCESS_DIRECT, resolvedPath: "/srv/data", recommended: true },
+      { type: "volume", name: "scratch", source: "/var/lib/docker/volumes/scratch/_data", destination: "/scratch", rw: true, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /scratch" },
+      { type: "bind", source: "/etc/localtime", destination: "/etc/localtime", rw: false, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /etc/localtime" },
+    ];
+    const container = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts });
+    const manual = setAutoSyncInTarget({ containerName: "app-r", autoSyncMounts: true, mountDestinations: ["/pinned-offline"], excludedMountDestinations: ["/scratch"] }, container, false);
+    expect(manual.mountDestinations).toEqual(["/data", "/pinned-offline"]);
+    expect(manual.excludedMountDestinations).toEqual(["/scratch"]);
+    const reEnabled = setAutoSyncInTarget(manual, container, true);
+    expect(reEnabled.mountDestinations).toEqual(["/pinned-offline"]);
+    expect(reEnabled.excludedMountDestinations).toEqual(["/scratch"]);
+
+    const noDirect = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts: mounts.slice(1) });
+    const onHooksChange = vi.fn();
+    renderWithProviders(<>
+      <DockerMountScopeSection dockerCfg={{ containers: [{ containerName: "app-r", autoSyncMounts: true }] }} availableContainers={[noDirect]} containersByName={{ "app-r": noDirect }} onChange={vi.fn()} />
+      <DockerHookPresets containerNames={["app-r"]} hooks={[]} onChange={onHooksChange} />
+    </>);
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).toHaveTextContent("Mount /scratch");
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).not.toHaveTextContent("Mount /etc/localtime");
+    await user.click(screen.getByTestId("docker-add-stop-start-hooks"));
+    expect(onHooksChange.mock.calls[0][0].map((h: any) => h.actionDockerLifecycle?.mode)).toEqual(["MODE_STOP_AND_RESTART"]);
   });
 });

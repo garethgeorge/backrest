@@ -195,6 +195,7 @@ let
               checkPolicy = null;
               hooks = [
                 {
+                  # Keep one legacy conditions-based hook to cover backwards-compatible schema emission.
                   conditions = [ "CONDITION_ANY_ERROR" ];
                   actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
                 }
@@ -222,7 +223,12 @@ let
               };
               hooks = [
                 {
-                  conditions = [ "CONDITION_SNAPSHOT_END" ];
+                  triggers = [
+                    {
+                      scope = "SCOPE_TASK_BACKUP";
+                      edges = [ "EDGE_EXIT" ];
+                    }
+                  ];
                   actionCommand.command = "echo done";
                 }
               ];
@@ -239,6 +245,16 @@ let
                 {
                   containerName = "postgres";
                   autoSyncMounts = true;
+                }
+              ];
+              hooks = [
+                {
+                  triggers = [ { scope = "SCOPE_TASK_BACKUP"; } ];
+                  onError = "ON_ERROR_FATAL";
+                  actionDockerLifecycle = {
+                    mode = "MODE_STOP_AND_RESTART";
+                    onlyRestoreAffected = true;
+                  };
                 }
               ];
             };
@@ -317,7 +333,36 @@ let
           settings.auth.disabled = true;
         };
       }
+    )
+    && assertHasFailure "rclone-normalized-duplicate-key" (
+      evalNixOS {
+        services.backrest = {
+          enable = true;
+          settings = {
+            auth.disabled = true;
+            repos.r = {
+              rclone = {
+                remote = "b2";
+                config.hard_delete = true;
+                configFiles."hard-delete" = "/run/secrets/hd";
+              };
+              passwordFile = "/run/secrets/pw";
+            };
+          };
+        };
+      }
     );
+
+  customDataDirEval = assertAllPass "custom-datadir" (
+    evalNixOS {
+      services.backrest = {
+        enable = true;
+        dataDir = "/srv/my backups/100%backrest";
+        validateConfig = false;
+        settings.auth.disabled = true;
+      };
+    }
+  );
 
   minimalJson = minimalEval.config.environment.etc."backrest/config.json".source;
   syncAutoJson = syncAutoIdentityEval.config.environment.etc."backrest/config.json".source;
@@ -359,6 +404,9 @@ assert lib.elem pkgs.rclone fullServicePath;
 assert lib.elem fullEval.config.programs.ssh.package fullServicePath;
 assert fullFirewallPorts == [ 9899 ];
 assert builtins.length fullServiceCreds >= 11;
+assert lib.elem
+  ''d "/srv/my backups/100%%backrest" 0700 backrest backrest -''
+  customDataDirEval.config.systemd.tmpfiles.rules;
 {
   nixos-module =
     pkgs.runCommand "backrest-nixos-module-check"
@@ -432,11 +480,15 @@ assert builtins.length fullServiceCreds >= 11;
           ) and
           (.plans[] | select(.id == "daily") |
             .backup_flags == ["--one-file-system"] and
+            .hooks[0].triggers[0].scope == "SCOPE_TASK_BACKUP" and
+            .hooks[0].triggers[0].edges == ["EDGE_EXIT"] and
             .hooks[0].actionCommand.command == "echo done"
           ) and
           (.plans[] | select(.id == "docker-plan") |
             .docker.containers[0].containerName == "postgres" and
-            .docker.containers[0].autoSyncMounts == true
+            .docker.containers[0].autoSyncMounts == true and
+            .hooks[0].triggers[0].scope == "SCOPE_TASK_BACKUP" and
+            .hooks[0].actionDockerLifecycle.mode == "MODE_STOP_AND_RESTART"
           ) and
           (.sync.identity.ed25519priv | startswith("''${file:''${CREDENTIALS_DIRECTORY}/")) and
           .sync.knownHosts[0].instanceId == "hub" and

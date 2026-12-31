@@ -12,7 +12,7 @@ import {
 } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
 import { motion } from "framer-motion";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FiAlertTriangle,
   FiCheck,
@@ -55,9 +55,10 @@ import {
   AccordionItemTrigger,
   AccordionRoot,
 } from "../../components/ui/accordion";
+import { Button } from "../../components/ui/button";
 import { DataListItem, DataListRoot } from "../../components/ui/data-list";
 import { EmptyState } from "../../components/ui/empty-state";
-import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
+import { clampPercent, formatBytes, formatDuration, formatTime } from "../../lib/formatting";
 import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
 import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
@@ -316,7 +317,7 @@ const ProgressBar = ({ pct }: { pct: number }) => (
   <Box h="7px" borderRadius="full" bg="bg.muted" overflow="hidden" my={3}>
     <motion.div
       initial={{ width: 0 }}
-      animate={{ width: `${Math.max(2, pct)}%` }}
+      animate={{ width: `${Math.max(2, clampPercent(pct))}%` }}
       transition={{ duration: 0.6, ease: "easeOut" }}
       style={{
         height: "100%",
@@ -453,15 +454,41 @@ function progressFromOp(op: Operation): LiveProgress | null {
   const entry = op.op.value.lastStatus?.entry;
   if (entry?.case !== "status") return null;
   return {
-    pct: Math.round(entry.value.percentDone * 100),
+    pct: clampPercent(Math.round(entry.value.percentDone * 100)),
     done: Number(entry.value.bytesDone),
     total: Number(entry.value.totalBytes),
   };
 }
 
+const isActiveStatus = (s: OperationStatus) =>
+  s === OperationStatus.STATUS_INPROGRESS || s === OperationStatus.STATUS_PENDING;
+
+function pickActiveBackup(
+  ops: Operation[],
+  trackedId: bigint | null,
+  trackedInProgress: boolean,
+  expectedFlowId?: bigint,
+): Operation | undefined {
+  const backups = ops.filter((o) => o.op.case === "operationBackup").reverse();
+  const tracked = trackedId !== null ? backups.find((o) => o.id === trackedId) : undefined;
+  if (tracked && trackedInProgress) return tracked;
+  return (
+    backups.find((o) => o.status === OperationStatus.STATUS_INPROGRESS) ??
+    tracked ??
+    (expectedFlowId
+      ? backups.find(
+          (o) =>
+            o.status === OperationStatus.STATUS_PENDING &&
+            o.flowId === expectedFlowId,
+        )
+      : backups.find((o) => o.status === OperationStatus.STATUS_PENDING))
+  );
+}
+
 const useLiveProgress = (
   planId: string,
   running: boolean,
+  expectedFlowId?: bigint,
   onFinished?: () => void,
 ) => {
   const [progress, setProgress] = useState<LiveProgress | null>(null);
@@ -473,31 +500,50 @@ const useLiveProgress = (
     }
     let cancelled = false;
     let finished = false;
+    let trackedId: bigint | null = null;
+    let trackedInProgress = false;
     const selector = create(OpSelectorSchema, { planId });
 
-    const apply = (op: Operation) => {
-      if (op.op.case !== "operationBackup") return;
-      // Once the backup leaves the in-progress/pending state it's done: clear the
-      // live bar and refresh the summary so the card leaves its running state.
-      if (
-        op.status !== OperationStatus.STATUS_INPROGRESS &&
-        op.status !== OperationStatus.STATUS_PENDING
-      ) {
-        if (finished) return;
-        finished = true;
-        setProgress(null);
-        onFinished?.();
-        return;
-      }
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      setProgress(null);
+      onFinished?.();
+    };
+    const track = (op: Operation) => {
+      trackedId = op.id;
+      trackedInProgress = op.status === OperationStatus.STATUS_INPROGRESS;
       const p = progressFromOp(op);
       if (p) setProgress(p);
     };
+    const apply = (op: Operation) => {
+      if (op.op.case !== "operationBackup") return;
+      if (op.status === OperationStatus.STATUS_INPROGRESS) {
+        if (trackedId === null || trackedId === op.id || !trackedInProgress) track(op);
+      } else if (op.status === OperationStatus.STATUS_PENDING) {
+        if (
+          trackedId === op.id ||
+          (trackedId === null && !!expectedFlowId && op.flowId === expectedFlowId)
+        ) track(op);
+      } else if (
+        op.id === trackedId ||
+        (trackedId === null && !!expectedFlowId && op.flowId === expectedFlowId)
+      ) {
+        finish();
+      }
+    };
 
-    // Seed with the in-flight operation so the bar isn't empty until the first event.
     const seed = () => {
-      getOperations(create(GetOperationsRequestSchema, { lastN: 1n, selector }))
+      getOperations(create(GetOperationsRequestSchema, { lastN: 20n, selector }))
         .then((ops) => {
-          if (!cancelled && ops[0]) apply(ops[0]);
+          if (cancelled || finished) return;
+          const active = pickActiveBackup(ops, trackedId, trackedInProgress, expectedFlowId);
+          if (!active) {
+            if (ops.some((o) => o.op.case === "operationBackup")) finish();
+            return;
+          }
+          if (isActiveStatus(active.status)) track(active);
+          else finish();
         })
         .catch(() => {}); // best-effort; live updates follow
     };
@@ -522,7 +568,7 @@ const useLiveProgress = (
       cancelled = true;
       unsubscribe();
     };
-  }, [planId, running, onFinished]);
+  }, [planId, running, expectedFlowId, onFinished]);
 
   return progress;
 };
@@ -707,7 +753,7 @@ const PlanCard = ({
   const status = summaryStatus(summary, isPendingRepo);
   const { running } = status;
 
-  const progress = useLiveProgress(summary.id, running, onFinished);
+  const progress = useLiveProgress(summary.id, running, summary.recentBackups?.flowId[0], onFinished);
   const schedLine = scheduleText(planCfg?.schedule);
   const destLabel = planCfg?.repo ?? "";
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
@@ -1037,12 +1083,23 @@ export const SummaryDashboard = () => {
   const navigate = useNavigate();
   const [summaryData, setSummaryData] =
     useState<SummaryDashboardResponse | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const refreshSummary = useCallback(async () => {
     try {
       const data = await backrestUIService.getSummaryDashboard({});
+      if (!mountedRef.current) return;
       setSummaryData(data);
+      setFetchError(null);
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
+      const detail = e instanceof Error ? e.message : String(e ?? "");
+      setFetchError(detail);
       alerts.error(formatErrorAlert(e, m.dashboard_error_fetch()));
     }
   }, []);
@@ -1068,8 +1125,8 @@ export const SummaryDashboard = () => {
     if (
       config.repos.length === 0 &&
       config.plans.length === 0 &&
-      config.multihost?.knownHosts.length === 0 &&
-      config.multihost?.authorizedClients.length === 0
+      (config.multihost?.knownHosts.length ?? 0) === 0 &&
+      (config.multihost?.authorizedClients.length ?? 0) === 0
     ) {
       navigate("/getting-started");
     }
@@ -1089,6 +1146,15 @@ export const SummaryDashboard = () => {
   }, [config]);
 
   if (!summaryData) {
+    if (fetchError !== null) {
+      return (
+        <EmptyState title={m.dashboard_error_fetch().replace(/[:：]\s*$/, "")} description={fetchError || undefined} icon={<FiAlertTriangle />}>
+          <Button size="sm" variant="outline" onClick={() => { setFetchError(null); void refreshSummary(); }}>
+            {m.app_retry()}
+          </Button>
+        </EmptyState>
+      );
+    }
     return (
       <Center h="200px">
         <Spinner size="lg" />

@@ -4,6 +4,17 @@ export interface SftpUriParts {
   port?: number;
 }
 
+export const isValidSftpPort = (port: number | null | undefined): port is number =>
+  port != null && Number.isInteger(port) && port >= 1 && port <= 65535;
+
+export const hasUnsupportedSftpQuotes = (val: string | undefined): boolean =>
+  Boolean(val && /["']/.test(val));
+
+const parseStrictPort = (raw: string): number | undefined => {
+  const port = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  return isValidSftpPort(port) ? port : undefined;
+};
+
 /**
  * Parses restic's two sftp URI shapes:
  * - scp-style: `sftp:[user@]host:/path` (no port; supports `[ipv6]`)
@@ -33,23 +44,21 @@ export const parseSftpUri = (uri: string): SftpUriParts => {
     const { user, hostPart } = splitUser(authority);
     if (hostPart.startsWith("[")) {
       const endBracket = hostPart.indexOf("]");
-      if (endBracket !== -1) {
-        const host = hostPart.slice(1, endBracket);
-        const tail = hostPart.slice(endBracket + 1);
-        if (tail.startsWith(":")) {
-          const port = parseInt(tail.slice(1), 10);
-          return { user, host, port: Number.isNaN(port) ? undefined : port };
-        }
-        return { user, host };
-      }
+      if (endBracket === -1) return { user, host: "" };
+      const host = hostPart.slice(1, endBracket);
+      const tail = hostPart.slice(endBracket + 1);
+      if (tail === "") return { user, host };
+      if (!tail.startsWith(":")) return { user, host: "" };
+      const port = parseStrictPort(tail.slice(1));
+      return port !== undefined ? { user, host, port } : { user, host };
     }
     const colon = hostPart.lastIndexOf(":");
     if (colon !== -1) {
-      const port = parseInt(hostPart.slice(colon + 1), 10);
+      const port = parseStrictPort(hostPart.slice(colon + 1));
       return {
         user,
         host: hostPart.slice(0, colon),
-        port: Number.isNaN(port) ? undefined : port,
+        ...(port !== undefined ? { port } : {}),
       };
     }
     return { user, host: hostPart };
@@ -67,9 +76,11 @@ export const parseSftpUri = (uri: string): SftpUriParts => {
   let authority = rest;
   if (hasBracketedHost) {
     const endBracket = rest.indexOf("]", bracketOpen);
-    if (endBracket !== -1) {
-      authority = rest.slice(0, endBracket + 1);
+    if (endBracket === -1) {
+      const { user } = splitUser(rest.slice(0, bracketOpen));
+      return { user, host: "" };
     }
+    authority = rest.slice(0, endBracket + 1);
   } else {
     const colon = rest.indexOf(":");
     authority = colon === -1 ? rest : rest.slice(0, colon);
@@ -189,9 +200,8 @@ export const parseManagedSftpArgsFlag = (
       continue;
     }
     if (tok === "-p" && i + 1 < tokens.length && port === undefined) {
-      const pStr = tokens[++i];
-      const p = Number(pStr);
-      if (!/^\d+$/.test(pStr) || p < 1 || p > 65535) return null;
+      const p = parseStrictPort(tokens[++i]);
+      if (p === undefined) return null;
       port = p;
       continue;
     }
@@ -235,10 +245,8 @@ export const extractSftpFieldsFromFlags = (
   return { identityFile: "", port: null, knownHostsPath: "" };
 };
 
-const formatSshArgValue = (val: string): string => {
-  const clean = val.replace(/["']/g, "");
-  return /\s/.test(clean) ? `"${clean}"` : clean;
-};
+const formatSshArgValue = (val: string): string =>
+  /\s/.test(val) ? `"${val}"` : val;
 
 /**
  * Updates `currentFlags` with Backrest's canonical `--option=sftp.args=...`
@@ -256,11 +264,9 @@ export const applySftpConfigToFlags = (
   const parts: string[] = [];
   const id = fields.identityFile.trim();
   const kh = fields.knownHostsPath.trim();
-  if (id) parts.push("-i", formatSshArgValue(id));
-  if (fields.port != null && !Number.isNaN(fields.port) && fields.port > 0) {
-    parts.push("-p", String(fields.port));
-  }
-  if (kh) parts.push(`-oUserKnownHostsFile=${formatSshArgValue(kh)}`);
+  if (id && !hasUnsupportedSftpQuotes(id)) parts.push("-i", formatSshArgValue(id));
+  if (isValidSftpPort(fields.port)) parts.push("-p", String(fields.port));
+  if (kh && !hasUnsupportedSftpQuotes(kh)) parts.push(`-oUserKnownHostsFile=${formatSshArgValue(kh)}`);
 
   const managedFlag =
     parts.length > 0

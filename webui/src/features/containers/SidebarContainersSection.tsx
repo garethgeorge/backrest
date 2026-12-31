@@ -128,18 +128,21 @@ export const SidebarContainersSection: React.FC<{
           normalizeContainerName(t.containerName),
         ),
       );
-      if (!existingNames.has(normalized)) {
-        const targetJson = targetFromContainer(container);
-        planCopy.docker.containers.push(
-          create(DockerContainerTargetSchema, {
-            containerName: normalized,
-            composeProject: container.composeProject,
-            composeService: container.composeService,
-            autoSyncMounts: true,
-            cachedDirectPaths: targetJson.cachedDirectPaths ?? [],
-          }),
-        );
+      if (existingNames.has(normalized)) {
+        onClose?.();
+        return;
       }
+
+      const targetJson = targetFromContainer(container);
+      planCopy.docker.containers.push(
+        create(DockerContainerTargetSchema, {
+          containerName: normalized,
+          composeProject: container.composeProject,
+          composeService: container.composeService,
+          autoSyncMounts: true,
+          cachedDirectPaths: targetJson.cachedDirectPaths ?? [],
+        }),
+      );
 
       const updated = await backrestService.setConfig(configCopy);
       setConfig(updated);

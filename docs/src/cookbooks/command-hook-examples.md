@@ -6,7 +6,7 @@ Command hooks in Backrest enable you to execute shell commands in response to sp
 
 ## Error Behavior Configuration
 
-When using command hooks with `CONDITION_SNAPSHOT_START`, you can control how Backrest responds to script exit statuses:
+When using command hooks with `EDGE_ENTER` (for example on `SCOPE_TASK_BACKUP`), you can control how Backrest responds to script exit statuses:
 
 | Behavior          | Description                                                             |
 | ----------------- | ----------------------------------------------------------------------- |
@@ -21,7 +21,7 @@ When using command hooks with `CONDITION_SNAPSHOT_START`, you can control how Ba
 #### Healthcheck Service Integration
 Notify a health monitoring service (e.g., healthchecks.io) about backup status.
 
-**Event:** `CONDITION_SNAPSHOT_END`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT`  
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```bash v-pre
@@ -36,7 +36,7 @@ curl -fsS --retry 3 https://hc-ping.com/your-uuid
 #### Spooky Particles Check-in
 Send start, success and failure pings to a [Spooky Particles](https://spookyparticles.com/docs/check-ins) check-in. The ping link accepts a `/start` ending, a bare link for success and a `/fail` ending. A POST body is kept as the run's note, so the error message is sent along with the failure.
 
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`  
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```bash v-pre
@@ -44,7 +44,7 @@ Send start, success and failure pings to a [Spooky Particles](https://spookypart
 curl -fsS -m 10 --retry 3 https://spookyparticles.com/api/ping/your-token/start
 ```
 
-**Event:** `CONDITION_SNAPSHOT_END`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT`  
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```bash v-pre
@@ -61,7 +61,7 @@ curl -fsS -m 10 --retry 3 https://spookyparticles.com/api/ping/your-token
 #### MacOS System Notifications
 Display system notifications for backup events.
 
-**Events:** `CONDITION_SNAPSHOT_END`, `CONDITION_PRUNE_ERROR`, `CONDITION_CHECK_ERROR`  
+**Triggers:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT`, `SCOPE_TASK_PRUNE` / `EDGE_EXIT_ERROR`, `SCOPE_TASK_CHECK` / `EDGE_EXIT_ERROR`  
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```bash v-pre
@@ -78,7 +78,7 @@ osascript -e 'on run argv' -e 'display notification (item 1 of argv & " succeede
 #### Internet Connectivity Check
 Verify internet connection before starting backup.
 
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`  
 **Error Behavior:** `ON_ERROR_CANCEL`
 
 ```bash
@@ -95,7 +95,7 @@ fi
 #### Directory Existence Check
 Ensure backup target directory exists.
 
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`  
 **Error Behavior:** `ON_ERROR_CANCEL`
 
 ```bash
@@ -112,7 +112,7 @@ fi
 #### AC Power Check (macOS)
 On macOS, use `pmset` instead of the Linux-only [Battery Level Check](#battery-level-check) below. This hook lets a backup start on AC power and retries every ten minutes while the Mac is on battery. Choose `ON_ERROR_CANCEL` to cancel the backup instead of waiting.
 
-**Event:** `CONDITION_SNAPSHOT_START`
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`
 
 **Error Behavior:** `ON_ERROR_RETRY_10MINUTES`
 
@@ -128,7 +128,7 @@ esac
 #### Battery Level Check
 Verify sufficient battery level before backup.
 
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`  
 **Error Behavior:** `ON_ERROR_CANCEL`
 
 ```bash
@@ -145,24 +145,61 @@ fi
 ### Filesystem Operations
 
 #### BTRFS Snapshot Management
-Create and manage BTRFS snapshots for consistent backups.
+Use a **Command** hook (`actionCommand`) in **Paired enter / exit scripts** mode to guarantee snapshot cleanup runs only when snapshot creation succeeded.
 
-**Pre-backup Snapshot**  
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Hook Type:** `actionCommand`  
+**Trigger Scope:** `SCOPE_TASK_BACKUP` (bracketed — omit `edges`)  
 **Error Behavior:** `ON_ERROR_FATAL`
+
+**Enter Command (`command`)**
 
 ```bash
 #!/bin/bash
+set -euo pipefail
 btrfs subvolume snapshot -r /your-btrfs-filesystem /your-btrfs-filesystem/.backrest-snapshot
 ```
 
-**Post-backup Cleanup**  
-**Event:** `CONDITION_SNAPSHOT_END`  
-**Error Behavior:** `ON_ERROR_IGNORE`
+**Exit Command (`exit_command`)**
 
 ```bash
 #!/bin/bash
 btrfs subvolume delete /your-btrfs-filesystem/.backrest-snapshot
+```
+
+#### Custom `rclone serve` Proxy (Background Command, Unix)
+Use a **Background Command** hook (`actionBackgroundCommand`) on `SCOPE_FLOW` to keep a helper daemon alive across the entire flow (backup, indexing, and forget). Write any byte to FD `$BACKREST_READY_FD` once the server is listening; Backrest sends `SIGTERM` (escalating to `SIGKILL` after `stop_timeout_seconds`) to its process group when the flow exits.
+
+**Hook Type:** `actionBackgroundCommand`  
+**Trigger Scope:** `SCOPE_FLOW` (bracketed — omit `edges`)  
+**Error Behavior:** `ON_ERROR_FATAL`
+
+```bash
+#!/bin/sh
+set -eu
+rclone serve restic remote:backups --addr 127.0.0.1:8000 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' TERM INT
+until curl -sf http://127.0.0.1:8000/ >/dev/null 2>&1; do
+  kill -0 "$SERVER_PID" 2>/dev/null || exit 1
+  sleep 0.2
+done
+echo >&"$BACKREST_READY_FD"
+wait "$SERVER_PID"
+```
+
+#### Mount & Unmount a Disk (Background Command, Unix)
+
+**Hook Type:** `actionBackgroundCommand`  
+**Trigger Scope:** `SCOPE_FLOW` (bracketed — omit `edges`)  
+**Error Behavior:** `ON_ERROR_FATAL`
+
+```bash
+#!/bin/sh
+set -eu
+mount /mnt/backup-disk
+trap 'umount /mnt/backup-disk; exit 0' TERM INT
+echo >&"$BACKREST_READY_FD"
+while :; do sleep 60 & wait $! || true; done
 ```
 
 ## Windows Examples
@@ -172,7 +209,7 @@ btrfs subvolume delete /your-btrfs-filesystem/.backrest-snapshot
 #### Error Message Box
 Display persistent error messages requiring user acknowledgment.
 
-**Event:** `CONDITION_ANY_ERROR`
+**Trigger:** `SCOPE_TASK` / `EDGE_EXIT_ERROR`
 
 ```sh v-pre
 Add-Type -AssemblyName System.Windows.Forms
@@ -188,7 +225,7 @@ $message = {{ .ShellEscape .Summary }}
 #### Warning Toast Notification
 Show temporary warning notifications.
 
-**Event:** `CONDITION_SNAPSHOT_WARNING`
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT_WARNING`
 
 ```sh v-pre
 Add-Type -AssemblyName System.Windows.Forms
@@ -208,7 +245,7 @@ $balloon.Dispose()
 #### Success Toast Notification
 Display temporary success notifications.
 
-**Event:** `CONDITION_SNAPSHOT_SUCCESS`
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT_SUCCESS`
 
 ```sh v-pre
 Add-Type -AssemblyName System.Windows.Forms

@@ -1453,3 +1453,28 @@ func BenchmarkBackupWithSimulatedCallback(t *testing.B) {
 		}
 	}
 }
+
+func TestProgressDeadlockStderrAndEnv(t *testing.T) {
+	t.Setenv("BACKREST_TEST_EXTRA_VAR", "expected-value")
+	if !slices.Contains(ResolveGenericOpts(WithPropagatedEnvVars("BACKREST_TEST_EXTRA_VAR")).ExtraEnv(), "BACKREST_TEST_EXTRA_VAR=expected-value") {
+		t.Fatal("expected extra env var to be propagated")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	flood := filepath.Join(t.TempDir(), "flood.txt")
+	if err := os.WriteFile(flood, bytes.Repeat([]byte("a"), 64*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`echo '{"message_type":"exit_error","code":1,"message":"fatal early error"}'; cat %q; exit 1`, flood)
+	if _, err := runCommandWithProgress[*BackupProgressEntry](ctx, NewRepo("/bin/sh", "/tmp/repo", WithEnviron()), []string{"-c", script}, nil, ErrBackupFailed); err == nil || !strings.Contains(err.Error(), "fatal early error") {
+		t.Fatalf("expected fatal early error without deadlock, got: %v", err)
+	}
+	var out any
+	err := NewRepo("/bin/sh", "/tmp/repo").executeWithJSONOutput(ctx, []string{"-c", `printf '{"pad":"%2000s"}\n' ""; echo "Fatal: backend failure" >&2; exit 1`}, &out)
+	if err == nil || !strings.Contains(err.Error(), "Fatal: backend failure") {
+		t.Fatalf("expected stderr preserved when stdout > 1000B, got: %v", err)
+	}
+}

@@ -36,6 +36,7 @@ func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
+			TaskScope:  v1.Hook_SCOPE_TASK_BACKUP,
 		},
 	}
 }
@@ -47,6 +48,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
+			TaskScope:  v1.Hook_SCOPE_TASK_BACKUP,
 		},
 		force:  true,
 		dryRun: dryRun,
@@ -100,6 +102,9 @@ func (t *BackupTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, e
 	if lastRan.IsZero() {
 		lastRan = now
 	}
+	if rescheduleAfter := sctx.RescheduleAfter(); !rescheduleAfter.IsZero() && rescheduleAfter.After(lastRan) {
+		lastRan = rescheduleAfter
+	}
 
 	nextRun, err := protoutil.ResolveSchedule(plan.Schedule, lastRan, now)
 	if errors.Is(err, protoutil.ErrScheduleDisabled) {
@@ -143,44 +148,32 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	}
 	op.Op = backupOp
 
-	// Helper to notify of errors during backup execution.
-	// Once snapshot start succeeds, also include CONDITION_SNAPSHOT_END so start/end hooks remain paired.
-	started := false
-	notifyError := func(err error, vars HookVars) error {
-		vars.Task = t.Name()
-		if started {
-			if vars.SnapshotStats == nil {
-				vars.SnapshotStats = &restic.BackupProgressEntry{}
+	// Keep SnapshotStats non-nil on early errors so backup exit templates never dereference nil.
+	runner.ReportOutcome(ScopeResult{
+		ExtraVars: func(hv *HookVars) {
+			if hv.SnapshotStats == nil {
+				hv.SnapshotStats = &restic.BackupProgressEntry{}
 			}
-			return NotifyErrorWithVars(ctx, runner, vars, err, v1.Hook_CONDITION_SNAPSHOT_ERROR, v1.Hook_CONDITION_SNAPSHOT_END)
-		}
-		return NotifyErrorWithVars(ctx, runner, vars, err, v1.Hook_CONDITION_SNAPSHOT_ERROR)
-	}
+		},
+	})
 
 	repo, err := runner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
-		return notifyError(err, HookVars{})
+		return err
 	}
 
 	plan, err := runner.GetPlan(t.PlanID())
 	if err != nil {
-		return notifyError(err, HookVars{})
+		return err
 	}
-
-	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-		v1.Hook_CONDITION_SNAPSHOT_START,
-	}, HookVars{}); err != nil {
-		return notifyError(fmt.Errorf("snapshot start hook: %w", err), HookVars{})
-	}
-	started = true
 
 	if err := repo.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err), HookVars{})
+		return fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err)
 	}
 
 	paths, resolveWarnings, err := runner.ResolveBackupPaths(ctx, plan)
 	if err != nil {
-		return notifyError(fmt.Errorf("resolve backup paths: %w", err), HookVars{})
+		return fmt.Errorf("resolve backup paths: %w", err)
 	}
 
 	updater := newDebouncedOpUpdater(time.Second, func() error {
@@ -209,7 +202,7 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 					l.Error("failed to convert backup progress entry to backup error", zap.Error(err))
 					return false
 				}
-				if len(backupOp.OperationBackup.Errors) > maxBackupErrorHistoryLength ||
+				if len(backupOp.OperationBackup.Errors) >= maxBackupErrorHistoryLength ||
 					slices.ContainsFunc(backupOp.OperationBackup.Errors, func(i *v1.BackupProgressError) bool {
 						return i.Item == backupError.Item
 					}) {
@@ -229,19 +222,19 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		summary = &restic.BackupProgressEntry{}
 	}
 
-	vars := HookVars{
-		Task:          t.Name(),
-		SnapshotStats: summary,
-		SnapshotId:    summary.SnapshotId,
-	}
+	runner.ReportOutcome(ScopeResult{
+		ExtraVars: func(hv *HookVars) {
+			hv.SnapshotStats = summary
+			hv.SnapshotId = summary.SnapshotId
+		},
+	})
 
-	var conditions []v1.Hook_Condition
-
+	var warningMsg string
 	if err != nil {
 		if !errors.Is(err, restic.ErrPartialBackup) {
-			return notifyError(err, vars)
+			return err
 		}
-		vars.Error = fmt.Sprintf("partial backup, %d files may not have been read completely.", len(backupOp.OperationBackup.Errors))
+		warningMsg = fmt.Sprintf("partial backup, %d files may not have been read completely.", fileErrorCount)
 		op.Status = v1.OperationStatus_STATUS_WARNING
 		op.DisplayMessage = "Partial backup, some files may not have been read completely."
 	}
@@ -249,14 +242,22 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 	op.SnapshotId = summary.SnapshotId
 	backupOp.OperationBackup.LastStatus = protoutil.BackupProgressEntryToProto(summary)
 	if backupOp.OperationBackup.LastStatus == nil {
-		return notifyError(fmt.Errorf("expected a final backup progress entry, got nil"), vars)
+		return fmt.Errorf("expected a final backup progress entry, got nil")
 	}
 
 	l.Info("backup complete", zap.String("plan", plan.Id), zap.Duration("duration", time.Since(startTime)), zap.Any("summary", backupOp.OperationBackup.LastStatus))
 
+	appendDisplayMessage := func(msg string) {
+		if op.DisplayMessage != "" {
+			op.DisplayMessage += "\n" + msg
+		} else {
+			op.DisplayMessage = msg
+		}
+	}
+
 	// Handle dry run - set display message and clear snapshot ID to prevent GC
 	if t.dryRun {
-		op.DisplayMessage = "Dry run backup, not saved in repo"
+		appendDisplayMessage("Dry run backup, not saved in repo")
 		op.SnapshotId = ""
 	}
 
@@ -270,13 +271,15 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 
 	if summary.SnapshotId == "" && !t.dryRun {
 		// --skip-if-unchanged case: no changes in source data
-		op.DisplayMessage = "No snapshot added, possibly due to no changes in the source data."
-		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_SKIPPED)
+		appendDisplayMessage("No snapshot added, possibly due to no changes in the source data.")
 	}
 
 	if !skipFollowUpTasks {
-		// schedule followup tasks if a snapshot was added
+		// Add followup steps to the active flow with IndexSnapshots before OneoffForget.
 		at := time.Now()
+		if schedErr := runner.AddFlowStep(NewOneoffIndexSnapshotsTask(t.Repo(), at)); schedErr != nil {
+			l.Error("failed to add index snapshots flow step", zap.Error(schedErr))
+		}
 		// Skip per-plan forget only if the repo has an *active* scheduled forget
 		// policy. A forgetPolicy with a disabled schedule (the WebUI's default for
 		// new repos) must not suppress per-plan retention, otherwise no forget
@@ -284,39 +287,31 @@ func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunne
 		repoConfig, _ := runner.GetRepo(t.RepoID())
 		if !protoutil.ScheduleEnabled(repoConfig.GetForgetPolicy().GetSchedule()) {
 			if plan.Retention != nil && !protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
-				if schedErr := runner.ScheduleTask(NewOneoffForgetTask(t.Repo(), t.PlanID(), op.FlowId, at), TaskPriorityForget); schedErr != nil {
-					l.Error("failed to schedule forget task", zap.Error(schedErr))
+				if schedErr := runner.AddFlowStep(NewOneoffForgetTask(t.Repo(), t.PlanID(), op.FlowId, at)); schedErr != nil {
+					l.Error("failed to add forget flow step", zap.Error(schedErr))
 				}
 			}
-		}
-		if schedErr := runner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), at), TaskPriorityIndexSnapshots); schedErr != nil {
-			l.Error("failed to schedule index snapshots task", zap.Error(schedErr))
 		}
 	}
 
 	if len(resolveWarnings) > 0 {
 		warnMsg := strings.Join(resolveWarnings, "\n")
 		op.Status = v1.OperationStatus_STATUS_WARNING
-		if op.DisplayMessage != "" {
-			op.DisplayMessage += "\n" + warnMsg
+		appendDisplayMessage(warnMsg)
+		if warningMsg != "" {
+			warningMsg += "; " + warnMsg
 		} else {
-			op.DisplayMessage = warnMsg
-		}
-		if vars.Error != "" {
-			vars.Error += "; " + warnMsg
-		} else {
-			vars.Error = warnMsg
+			warningMsg = warnMsg
 		}
 	}
 
-	if err == nil && len(resolveWarnings) == 0 {
-		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_SUCCESS)
-	} else {
-		conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_WARNING)
-	}
-	conditions = append(conditions, v1.Hook_CONDITION_SNAPSHOT_END)
-	if err := runner.ExecuteHooks(ctx, conditions, vars); err != nil {
-		return PostCompletionHookError(l, "snapshot end hook", err)
+	switch {
+	case err != nil || len(resolveWarnings) > 0:
+		runner.ReportOutcome(ScopeResult{Status: ScopeStatusWarning, Warning: warningMsg})
+	case summary.SnapshotId == "" && !t.dryRun:
+		runner.ReportOutcome(ScopeResult{Status: ScopeStatusSkipped})
+	default:
+		runner.ReportOutcome(ScopeResult{Status: ScopeStatusSuccess})
 	}
 
 	return nil

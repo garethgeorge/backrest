@@ -36,7 +36,7 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 		ctx, cancel := context.WithTimeout(logging.ContextWithWriter(context.Background(), &logBuf), 30*time.Second)
 		defer cancel()
 
-		if err := (commandHandler{}).Execute(ctx, commandHook(script), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		if err := (commandHandler{}).Execute(ctx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, commandHook(script)); err != nil {
 			t.Fatalf("Execute() error = %v\nlogs:\n%s", err, logBuf.String())
 		}
 
@@ -87,7 +87,7 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 		ctx, cancel := context.WithTimeout(logging.ContextWithWriter(context.Background(), &logBuf), 30*time.Second)
 		defer cancel()
 
-		if err := (commandHandler{}).Execute(ctx, commandHook(script), &vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (commandHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(script)); err != nil {
 			t.Fatalf("Execute() error = %v\nlogs:\n%s", err, logBuf.String())
 		}
 		if vars.Error != rawErr {
@@ -122,7 +122,7 @@ func TestCommandHandler_WindowsPowerShellLive(t *testing.T) {
 		ctx, cancel := context.WithTimeout(logging.ContextWithWriter(context.Background(), &logBuf), 30*time.Second)
 		defer cancel()
 
-		err := (commandHandler{}).Execute(ctx, commandHook("#!powershell\nif ($true) {\n  exit 42\n}"), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+		err := (commandHandler{}).Execute(ctx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, commandHook("#!powershell\nif ($true) {\n  exit 42\n}"))
 		if err == nil {
 			t.Fatalf("expected non-zero exit error from PowerShell script")
 		}

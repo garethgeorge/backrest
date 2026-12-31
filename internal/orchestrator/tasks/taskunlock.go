@@ -19,6 +19,7 @@ func NewOneoffUnlockTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("unlock repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt: at,
 		ProtoOp: &v1.Operation{
@@ -27,7 +28,7 @@ func NewOneoffUnlockTask(repo *v1.Repo, at time.Time) Task {
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-			return NotifyError(ctx, runner, st.Task.Name(), unlockHelper(ctx, st, runner))
+			return unlockHelper(ctx, st, runner)
 		},
 	}
 }

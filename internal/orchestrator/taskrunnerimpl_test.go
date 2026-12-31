@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +17,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/oplog/memstore"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -283,16 +281,6 @@ func TestOrchestratorLookupsScrubAndRuntimeEvents(t *testing.T) {
 	})
 }
 
-type testHookHandler struct {
-	fn func(ctx context.Context, h *v1.Hook) error
-}
-
-func (h *testHookHandler) Name() string             { return "test" }
-func (h *testHookHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionCommand{}) }
-func (h *testHookHandler) Execute(ctx context.Context, hk *v1.Hook, _ interface{}, _ *zap.Logger, _ v1.Hook_Condition) error {
-	return h.fn(ctx, hk)
-}
-
 func TestExecuteHooksCancellation(t *testing.T) {
 	t.Parallel()
 
@@ -343,7 +331,12 @@ func TestExecuteHooksCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 		reg := types.DefaultRegistry().Clone()
-		reg.RegisterHandler(&testHookHandler{fn: fn})
+		reg.Register(&recordingHandler{
+			name: "test",
+			onExec: func(ctx context.Context, _ types.EdgeEvent, hk *v1.Hook) error {
+				return fn(ctx, hk)
+			},
+		})
 		cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
 		orch, err := NewOrchestrator("", cfgMgr, opLog, nil, WithHookRegistry(reg))
 		if err != nil {
@@ -392,10 +385,19 @@ func TestExecuteHooksCancellation(t *testing.T) {
 				parentCtx, parentCancel := context.WithCancel(context.Background())
 				defer parentCancel()
 
-				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 10, FlowId: 10})
+				stack := newScopeStack(orch, context.Background())
 				done := make(chan error, 1)
 				go func() {
-					done <- runner.ExecuteHooks(parentCtx, []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, tasks.HookVars{})
+					_, err := stack.Push(parentCtx, scopeSpec{
+						Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+						TaskName:     "backup",
+						RepoID:       repo1.Id,
+						FallbackRepo: repo1,
+						PlanID:       plan1.Id,
+						FlowID:       10,
+						ParentOpID:   10,
+					})
+					done <- err
 				}()
 
 				select {
@@ -436,19 +438,19 @@ func TestExecuteHooksCancellation(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
 			name        string
-			events      []v1.Hook_Condition
+			scope       v1.Hook_Scope
 			wantErr     error
 			wantHookOps int
 		}{
 			{
 				name:        "matching hooks aborted before creating oplog entries",
-				events:      []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
+				scope:       v1.Hook_SCOPE_TASK_BACKUP,
 				wantErr:     context.Canceled,
 				wantHookOps: 0,
 			},
 			{
 				name:        "no matching hooks returns nil",
-				events:      []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END},
+				scope:       v1.Hook_SCOPE_TASK_CHECK,
 				wantErr:     nil,
 				wantHookOps: 0,
 			},
@@ -465,14 +467,25 @@ func TestExecuteHooksCancellation(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 
-				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 11, FlowId: 11})
-				err := runner.ExecuteHooks(ctx, tc.events, tasks.HookVars{})
+				stack := newScopeStack(orch, context.Background())
+				frame, err := stack.Push(ctx, scopeSpec{
+					Scope:        tc.scope,
+					TaskName:     "task",
+					RepoID:       repo1.Id,
+					FallbackRepo: repo1,
+					PlanID:       plan1.Id,
+					FlowID:       11,
+					ParentOpID:   11,
+				})
+				if frame != nil {
+					_ = frame.Pop(ctx, tasks.ScopeResult{})
+				}
 				if tc.wantErr == nil {
 					if err != nil {
-						t.Fatalf("ExecuteHooks error = %v, want nil", err)
+						t.Fatalf("stack.Push error = %v, want nil", err)
 					}
 				} else if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("ExecuteHooks error = %v, want %v", err, tc.wantErr)
+					t.Fatalf("stack.Push error = %v, want %v", err, tc.wantErr)
 				}
 				if calls.Load() != 0 {
 					t.Fatalf("expected 0 hook calls, got %d", calls.Load())
@@ -534,10 +547,19 @@ func TestExecuteHooksCancellation(t *testing.T) {
 					return nil
 				})
 
-				runner := newTaskRunnerImpl(orch, tasks.NewScheduledBackupTask(repo1, plan1), &v1.Operation{Id: 12, FlowId: 12})
+				stack := newScopeStack(orch, context.Background())
 				done := make(chan error, 1)
 				go func() {
-					done <- runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, tasks.HookVars{})
+					_, err := stack.Push(context.Background(), scopeSpec{
+						Scope:        v1.Hook_SCOPE_TASK_BACKUP,
+						TaskName:     "backup",
+						RepoID:       repo1.Id,
+						FallbackRepo: repo1,
+						PlanID:       plan1.Id,
+						FlowID:       12,
+						ParentOpID:   12,
+					})
+					done <- err
 				}()
 
 				select {
@@ -584,13 +606,23 @@ func TestExecuteHooksCancellation(t *testing.T) {
 		}
 	})
 
-	t.Run("nil config returns error instead of panicking", func(t *testing.T) {
+	t.Run("nil config pushes hookless frame cleanly without panicking", func(t *testing.T) {
 		t.Parallel()
 		repo1 := makeTestRepo(t, "repo1")
 		bare := &Orchestrator{}
-		runner := newTaskRunnerImpl(bare, tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true), nil)
-		if err := runner.ExecuteHooks(context.Background(), []v1.Hook_Condition{v1.Hook_CONDITION_CHECK_ERROR}, tasks.HookVars{}); err == nil {
-			t.Fatal("expected error from ExecuteHooks when config is nil")
+		stack := newScopeStack(bare, context.Background())
+		frame, err := stack.Push(context.Background(), scopeSpec{
+			Scope:        v1.Hook_SCOPE_TASK_CHECK,
+			TaskName:     "check",
+			RepoID:       repo1.Id,
+			FallbackRepo: repo1,
+			PlanID:       tasks.PlanForSystemTasks,
+		})
+		if err != nil {
+			t.Fatalf("expected nil error on nil config, got %v", err)
+		}
+		if err := frame.Pop(context.Background(), tasks.ScopeResult{}); err != nil {
+			t.Fatalf("Pop: %v", err)
 		}
 	})
 }
