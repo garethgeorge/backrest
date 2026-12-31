@@ -167,6 +167,15 @@ By default, command hooks run with `sh` on Unix/macOS and `powershell -NoLogo -N
 
 When running under PowerShell (`powershell` or `pwsh`), Backrest writes the rendered script (UTF-8 with BOM) to a temporary `.ps1` file and executes it with `-ExecutionPolicy Bypass -File` (unless you pass an explicit non-stdin flag such as `-Command <inline>`, `-File <path>`, or `-EncodedCommand` in the shebang). This allows multi-line `if`/`else` blocks and multi-line strings such as <code v-pre>{{ .ShellEscape .Summary }}</code> to run cleanly without interactive prompt quirks.
 
+PowerShell does not automatically use the exit code of the last native program as the exit code of a script run with `-File`. If a native program fails and Backrest should treat that as a hook failure, explicitly propagate its exit code at the end of the script:
+
+```powershell
+curl.exe -sf -m 5 -o check.txt http://127.0.0.1:9898/repo/config
+exit $LASTEXITCODE
+```
+
+This is important for `ON_ERROR_CANCEL` and `ON_ERROR_FATAL`, which depend on the hook process returning a non-zero exit code. Some programs, such as `robocopy`, use non-zero exit codes for successful outcomes; handle those codes according to the program's contract before exiting if they should not fail the hook.
+
 ## Default Summary Template
 
 Below is the implementation of the `.Summary` function for backup task exit notifications, which you can use as a reference for creating custom templates:
