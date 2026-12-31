@@ -208,24 +208,42 @@ func (s *backgroundCommandState) terminate(ctx context.Context, state stopState,
 		return res
 	}
 
+	leaderTermRetried := premature
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
+	ticker := time.NewTicker(backgroundPollInterval)
+	defer ticker.Stop()
 
-	select {
-	case <-s.exited:
-		res.waitErr = s.readWaitErr()
-	case <-timer.C:
-		killAndWait()
-	case <-s.escalateCh:
-		s.mu.Lock()
-		res.ctxErr = s.escalatedErr
-		s.mu.Unlock()
-		killAndWait()
+waitLoop:
+	for {
+		select {
+		case <-s.exited:
+			res.waitErr = s.readWaitErr()
+			break waitLoop
+		case <-timer.C:
+			killAndWait()
+			break waitLoop
+		case <-s.escalateCh:
+			s.mu.Lock()
+			res.ctxErr = s.escalatedErr
+			s.mu.Unlock()
+			killAndWait()
+			break waitLoop
+		case <-ticker.C:
+			if !leaderTermRetried && errors.Is(syscall.Kill(s.pid, 0), syscall.ESRCH) {
+				leaderTermRetried = true
+				_ = s.signalGroup(syscall.SIGTERM)
+			}
+		}
 	}
 
 	if res.forcedKill {
 		s.drainGroup(backgroundDrainCap)
 	} else {
+		if !leaderTermRetried && !errors.Is(s.signalGroup(0), syscall.ESRCH) {
+			leaderTermRetried = true
+			_ = s.signalGroup(syscall.SIGTERM)
+		}
 		groupForced, groupCtxErr := s.waitGroupExit(deadline)
 		if groupForced {
 			res.forcedKill = true

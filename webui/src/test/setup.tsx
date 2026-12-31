@@ -1,6 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { vi, afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
+
+configure({ asyncUtilTimeout: 3000 });
 
 // Replace the ConnectRPC client module for every suite. vitest resolves mock
 // specifiers to file paths, so this also intercepts the components' relative

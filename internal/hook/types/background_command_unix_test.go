@@ -341,3 +341,36 @@ func TestBackgroundCommand_LiveCancelEscalatesDuringTeardownAndPrematureExitClea
 		}
 	})
 }
+
+func TestBackgroundCommand_ChildSpawnedDuringTermIsCleanedWithoutSigkill(t *testing.T) {
+	childPidFile := filepath.Join(t.TempDir(), "child.pid")
+	script := fmt.Sprintf(`#!/bin/sh
+trap 'sleep 30 & echo $! > %q; exit 0' TERM
+echo >&"$BACKREST_READY_FD"
+while :; do sleep 0.05; done
+`, childPidFile)
+	var h backgroundCommandHandler
+	st, err := h.enter(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 5))
+	if err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+	start := time.Now()
+	if err := h.exit(context.Background(), st); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("exit took %v, expected prompt SIGTERM cleanup without SIGKILL wait", elapsed)
+	}
+	rawPid, err := os.ReadFile(childPidFile)
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	childPid, err := strconv.Atoi(strings.TrimSpace(string(rawPid)))
+	if err != nil {
+		t.Fatalf("parse child pid %q: %v", string(rawPid), err)
+	}
+	if err := syscall.Kill(childPid, 0); err == nil {
+		_ = syscall.Kill(childPid, syscall.SIGKILL)
+		t.Fatalf("expected child pid %d spawned during TERM trap to be terminated", childPid)
+	}
+}

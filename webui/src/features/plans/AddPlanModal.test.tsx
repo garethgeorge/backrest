@@ -368,7 +368,7 @@ describe("AddPlanModal", () => {
       }),
     );
     const excludesInput = within(excludesGroup).getByRole("combobox");
-    excludesInput.focus();
+    await user.click(excludesInput);
     await user.paste("/var/");
     await waitFor(() => expect(excludesInput).toHaveValue("/var/"));
     await waitFor(() =>
@@ -388,7 +388,7 @@ describe("AddPlanModal", () => {
       }),
     );
     const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
-    iexcludesInput.focus();
+    await user.click(iexcludesInput);
     await user.paste("/tmp/");
     await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp/"));
     await waitFor(() =>
