@@ -10,6 +10,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/api/syncapi/permissions"
 	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/cryptoutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/protoutil"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/hashicorp/go-multierror"
@@ -153,17 +154,6 @@ func validateRepo(repo *v1.Repo) error {
 	return err
 }
 
-func normalizeDockerContainerName(raw string) (string, error) {
-	name := strings.TrimLeft(strings.TrimSpace(raw), "/")
-	if name == "" {
-		return "", errors.New("container_name is required")
-	}
-	if name == "." || name == ".." || strings.ContainsAny(name, "/\\ \t\r\n") {
-		return "", fmt.Errorf("invalid docker container name %q", raw)
-	}
-	return name, nil
-}
-
 func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) {
 	if len(items) == 0 {
 		return items, nil
@@ -187,33 +177,12 @@ func cleanNonEmptySortedStrings(items []string, field string) ([]string, error) 
 func validateHooks(hooks []*v1.Hook) error {
 	var err error
 	for i, h := range hooks {
-		d := h.GetActionDocker()
-		if d == nil {
+		if e := spec.NormalizeHook(h); e != nil {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
 			continue
 		}
-		if d.Action == v1.Hook_Docker_ACTION_UNKNOWN {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action is required", i))
-		} else if _, ok := v1.Hook_Docker_Action_name[int32(d.Action)]; !ok {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.action: unknown action %v", i, d.Action))
-		}
-		if d.StopTimeoutSeconds < 0 {
-			err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.stop_timeout_seconds must be >= 0", i))
-		}
-		if len(d.Containers) > 0 {
-			seen := make(map[string]struct{}, len(d.Containers))
-			normalized := make([]string, 0, len(d.Containers))
-			for j, raw := range d.Containers {
-				name, nameErr := normalizeDockerContainerName(raw)
-				if nameErr != nil {
-					err = multierror.Append(err, fmt.Errorf("hooks[%d].action_docker.containers[%d]: %w", i, j, nameErr))
-					continue
-				}
-				if _, dup := seen[name]; !dup {
-					seen[name] = struct{}{}
-					normalized = append(normalized, name)
-				}
-			}
-			d.Containers = normalized
+		if e := spec.ValidateHook(h); e != nil {
+			err = multierror.Append(err, fmt.Errorf("hooks[%d]: %w", i, e))
 		}
 	}
 	return err
@@ -252,7 +221,7 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 				err = multierror.Append(err, fmt.Errorf("docker.containers[%d] must not be null", i))
 				continue
 			}
-			name, nameErr := normalizeDockerContainerName(target.ContainerName)
+			name, nameErr := validationutil.ValidateContainerName(target.ContainerName)
 			if nameErr != nil {
 				err = multierror.Append(err, fmt.Errorf("docker.containers[%d]: %w", i, nameErr))
 			} else {

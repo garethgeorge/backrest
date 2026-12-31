@@ -113,8 +113,10 @@ type TaskRunner interface {
 	DeleteOperation(...int64) error
 	// QueryOperations queries the operation log.
 	QueryOperations(oplog.Query, func(*v1.Operation) error) error
-	// ExecuteHooks
-	ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars HookVars) error
+	// AddFlowStep appends a follow-up task to execute sequentially within the active flow.
+	AddFlowStep(task Task) error
+	// ReportOutcome records task-level status, warnings, and scope-local hook variables.
+	ReportOutcome(result ScopeResult)
 	// GetRepo returns the repo with the given ID.
 	GetRepo(repoID string) (*v1.Repo, error)
 	// GetPlan returns the plan with the given ID.
@@ -162,6 +164,7 @@ type Task interface {
 	RepoID() string                                                      // the ID of the repo this task is associated with.
 	Repo() *v1.Repo                                                      // the repo this task is associated with.
 	RequiresPlanInConfig() bool                                          // whether the task requires its PlanID to remain configured.
+	Scope() v1.Hook_Scope                                                // hook scope for this task; SCOPE_UNSPECIFIED omits hook and flow framing.
 }
 
 type BaseTask struct {
@@ -169,7 +172,8 @@ type BaseTask struct {
 	TaskName     string
 	TaskPlanID   string
 	TaskRepo     *v1.Repo
-	PlanOptional bool // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
+	PlanOptional bool          // if true, the task only operates on Repo and does not require TaskPlanID to remain in config.
+	TaskScope    v1.Hook_Scope // hook scope for this task; zero value (SCOPE_UNSPECIFIED) omits hook and flow framing.
 }
 
 func (b BaseTask) Type() string {
@@ -200,6 +204,10 @@ func (b BaseTask) Repo() *v1.Repo {
 // return false.
 func (b BaseTask) RequiresPlanInConfig() bool {
 	return !b.PlanOptional && !IsSyntheticPlanID(b.TaskPlanID)
+}
+
+func (b BaseTask) Scope() v1.Hook_Scope {
+	return b.TaskScope
 }
 
 type GenericOneoffTask struct {

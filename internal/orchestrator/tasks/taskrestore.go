@@ -18,6 +18,7 @@ func NewOneoffRestoreTask(repo *v1.Repo, planID string, flowID int64, at time.Ti
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_RESTORE,
 		},
 		FlowID: flowID,
 		RunAt:  at,
@@ -31,7 +32,7 @@ func NewOneoffRestoreTask(repo *v1.Repo, planID string, flowID int64, at time.Ti
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-			return NotifyError(ctx, taskRunner, st.Task.Name(), restoreHelper(ctx, st, taskRunner, snapshotID, path, target))
+			return restoreHelper(ctx, st, taskRunner, snapshotID, path, target)
 		},
 	}
 }

@@ -5,26 +5,26 @@ import { backrestClient, seedInstance, seedRepo } from '../harness/seed';
 import type { Page } from '@playwright/test';
 
 /**
- * Hooks e2e: verify that a plan-level COMMAND hook wired to CONDITION_SNAPSHOT_SUCCESS
- * runs when a backup succeeds.
+ * Hooks e2e: verify that a plan-level COMMAND hook wired to SCOPE_TASK_BACKUP /
+ * EDGE_EXIT_SUCCESS runs when a backup succeeds.
  *
  * The plan (including its hook) is built entirely through the Add Plan dialog's
- * HooksFormList UI — "Add Hook" menu -> Command, condition select, command
- * textarea. Backups are triggered with the "Backup now" button and observed on
- * the List View, mirroring add-plan-backup.spec.ts.
+ * HooksFormList UI — "Add Hook" menu -> Command, scope/edge trigger selectors,
+ * and command textarea. Backups are triggered with the "Backup now" button and
+ * observed on the List View, mirroring add-plan-backup.spec.ts.
  *
  * Backend note (internal/hook): a COMMAND hook runs its script in `sh` (stdin),
  * so `echo done > <file>` writes a marker file, and `exit 1` fails the hook. A
  * failing hook uses the default on-error policy ON_ERROR_IGNORE, which is
- * NON-halting (internal/hook/hook.go applyHookErrorPolicy + IsHaltingError):
- * the Run Hook operation records STATUS_ERROR (orchestrator.updateOperationStatus)
- * while the parent Backup operation still succeeds.
+ * NON-halting (internal/orchestrator/scopestack.go): the Run Hook operation
+ * records STATUS_ERROR (orchestrator.updateOperationStatus) while the parent
+ * Backup operation still succeeds.
  */
 
 /**
  * Drives the Add Plan dialog to create a plan with a single COMMAND hook whose
- * only condition is CONDITION_SNAPSHOT_SUCCESS and whose script is `command`.
- * All interaction is via roles/testids against the real UI.
+ * only trigger is SCOPE_TASK_BACKUP / EDGE_EXIT_SUCCESS and whose script is
+ * `command`. All interaction is via roles/testids against the real UI.
  */
 async function createPlanWithCommandHookViaUI(
   page: Page,
@@ -54,18 +54,19 @@ async function createPlanWithCommandHookViaUI(
   await dialog.getByRole('button', { name: 'Add Hook' }).click();
   await page.getByRole('menuitem', { name: 'Command', exact: true }).click();
 
-  // The new hook card shows a conditions select (placeholder "Runs when...").
-  // Open it and choose CONDITION_SNAPSHOT_SUCCESS (options render in a portal;
-  // the option label is the enum name followed by its description).
-  await dialog.getByText('Runs when...').click();
-  await page.getByRole('option', { name: /CONDITION_SNAPSHOT_SUCCESS/ }).click();
+  // The new hook card defaults to SCOPE_TASK_BACKUP + EDGE_ENTER. Switch the
+  // edge selector to EDGE_EXIT_SUCCESS (remove Enter, pick Exit Success).
+  const edgesSelect = dialog.getByTestId('hook-trigger-edges').getByRole('combobox');
+  await edgesSelect.click();
+  await page.getByRole('option', { name: /EDGE_ENTER/ }).click();
+  await page.getByRole('option', { name: /EDGE_EXIT_SUCCESS/ }).click();
   // It's a multi-select, so the popup stays open; click the name field to
   // dismiss it (safer than Escape, which can bubble up to close the dialog).
   await dialog.getByTestId('add-plan-name').click();
 
   // Fill the command textarea (the only <textarea> in this dialog: the hook
   // script). It starts populated with a default echo template.
-  const commandBox = dialog.locator('textarea').last();
+  const commandBox = dialog.getByTestId('hook-command');
   await expect(commandBox).toBeVisible();
   await commandBox.fill(opts.command);
   await expect(commandBox).toHaveValue(opts.command);

@@ -28,6 +28,7 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("initialize repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt: at,
 		ProtoOp: &v1.Operation{
@@ -38,7 +39,7 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-			return NotifyError(ctx, runner, st.Task.Name(), initializeHelper(ctx, st, runner))
+			return initializeHelper(ctx, st, runner)
 		},
 	}
 }
@@ -269,6 +270,7 @@ func NewPendingInitializeTask(
 			TaskName:   fmt.Sprintf("initialize repo %q", repoID),
 			TaskRepo:   repoCopy,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		allowInit:      allowInit,
 		initialBackoff: initialBackoff,
@@ -296,12 +298,7 @@ func (t *pendingInitializeTask) Next(now time.Time, _ ScheduleContext) (Schedule
 }
 
 func (t *pendingInitializeTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	err := t.runPendingInitialize(ctx, st, runner)
-	var retryErr *TaskRetryError
-	if err != nil && !errors.As(err, &retryErr) && st.Op != nil && st.Op.GetRepoGuid() != "" {
-		return NotifyError(ctx, runner, t.Name(), err)
-	}
-	return err
+	return t.runPendingInitialize(ctx, st, runner)
 }
 
 func (t *pendingInitializeTask) runPendingInitialize(ctx context.Context, st ScheduledTask, runner TaskRunner) error {

@@ -585,6 +585,10 @@ describe("ScheduleFormItem", () => {
 
     await user.click(screen.getByDisplayValue("0 2 * * 1-5"));
     const popdown = await screen.findByRole("dialog");
+    // Wait for @zag-js/dismissable's deferred rAF focusin listener before tabbing out.
+    await new Promise((r) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => r(undefined))),
+    );
     const doneBtn = within(popdown).getByRole("button", {
       name: m.cron_builder_done(),
     });

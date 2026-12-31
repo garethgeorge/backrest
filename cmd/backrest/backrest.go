@@ -162,7 +162,7 @@ func runApp(parentCtx context.Context) error {
 	dockerClient := docker.NewClientFromEnv()
 	dockerMgr := docker.NewManager(dockerClient, configMgr)
 	hookRegistry := types.DefaultRegistry().Clone()
-	hookRegistry.RegisterHandler(types.NewDockerHandler(dockerClient))
+	hookRegistry.Register(types.NewDockerLifecycleHandler(dockerClient))
 
 	orch, err := orchestrator.NewOrchestratorWithEngines(
 		engines,

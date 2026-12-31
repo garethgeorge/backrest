@@ -1447,6 +1447,17 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 		// Exercise post-handshake client handlers (OnPeerConfirmed no-op + HandleSetConfig no-op)
 		// on the newly reconnected SyncClient session.
 		newHandle.SendSetConfig(&v1sync.SyncStreamItem_SyncActionSetConfig{})
+		// Ensure the process clock has advanced past prevHb before sending the
+		// barrier heartbeat; on Windows, time.Now() has ~15.6ms timer resolution,
+		// so a heartbeat processed in the same tick as OnConnectionEstablished
+		// would leave LastHeartbeat equal to prevHb.
+		for !time.Now().After(prevHb) {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("cycle %d: timed out waiting for clock to advance past prevHb: %v", cycle, ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
 		newHandle.stream.Send(&v1sync.SyncStreamItem{
 			Action: &v1sync.SyncStreamItem_Heartbeat{
 				Heartbeat: &v1sync.SyncStreamItem_SyncActionHeartbeat{},

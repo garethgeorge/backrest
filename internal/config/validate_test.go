@@ -597,7 +597,7 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "valid action_docker hook normalizes explicit containers",
+			name: "valid action_docker_lifecycle hook normalizes explicit containers",
 			plan: &v1.Plan{
 				Id:   "docker-hook-ok",
 				Repo: "repo1",
@@ -608,10 +608,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action:             v1.Hook_Docker_ACTION_STOP,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:               v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
 								Containers:         []string{"/postgres", "postgres"},
 								StopTimeoutSeconds: 15,
 							},
@@ -621,16 +621,16 @@ func TestValidateDockerPlan(t *testing.T) {
 			},
 			check: func(t *testing.T, plan *v1.Plan) {
 				t.Helper()
-				got := plan.Hooks[0].GetActionDocker().GetContainers()
+				got := plan.Hooks[0].GetActionDockerLifecycle().GetContainers()
 				if !sliceEqual(got, []string{"postgres"}) {
 					t.Fatalf("expected deduplicated normalized hook containers [postgres], got %v", got)
 				}
 			},
 		},
 		{
-			name: "action_docker hook with ACTION_UNKNOWN rejected",
+			name: "action_docker_lifecycle hook with MODE_UNSPECIFIED rejected",
 			plan: &v1.Plan{
-				Id:   "docker-hook-bad-action",
+				Id:   "docker-hook-bad-mode",
 				Repo: "repo1",
 				Docker: &v1.DockerPlanConfig{
 					Containers: []*v1.DockerContainerTarget{
@@ -639,10 +639,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action: v1.Hook_Docker_ACTION_UNKNOWN,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode: v1.Hook_DockerLifecycle_MODE_UNSPECIFIED,
 							},
 						},
 					},
@@ -651,7 +651,7 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "action_docker hook with negative timeout rejected",
+			name: "action_docker_lifecycle hook with negative timeout rejected",
 			plan: &v1.Plan{
 				Id:   "docker-hook-bad-timeout",
 				Repo: "repo1",
@@ -662,10 +662,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action:             v1.Hook_Docker_ACTION_STOP,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:               v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
 								StopTimeoutSeconds: -1,
 							},
 						},
@@ -675,9 +675,33 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "action_docker hook with traversal container rejected",
+			name: "action_docker_lifecycle hook with traversal container rejected",
 			plan: &v1.Plan{
 				Id:   "docker-hook-bad-container",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:       v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+								Containers: []string{".."},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "legacy action_docker hook rejected",
+			plan: &v1.Plan{
+				Id:   "docker-hook-legacy",
 				Repo: "repo1",
 				Docker: &v1.DockerPlanConfig{
 					Containers: []*v1.DockerContainerTarget{
@@ -689,8 +713,7 @@ func TestValidateDockerPlan(t *testing.T) {
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 						Action: &v1.Hook_ActionDocker{
 							ActionDocker: &v1.Hook_Docker{
-								Action:     v1.Hook_Docker_ACTION_STOP,
-								Containers: []string{".."},
+								Action: v1.Hook_Docker_ACTION_STOP,
 							},
 						},
 					},

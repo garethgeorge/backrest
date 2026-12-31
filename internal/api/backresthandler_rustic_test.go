@@ -103,6 +103,20 @@ func TestGetCapabilities_API(t *testing.T) {
 		if rusticInfo == nil || rusticInfo.Available {
 			t.Fatalf("expected rustic unavailable, got %+v", rusticInfo)
 		}
+		if len(resp.Msg.HookTypes) == 0 {
+			t.Fatalf("expected non-empty HookTypes in CapabilitiesResponse")
+		}
+	})
+
+	t.Run("nil orchestrator still returns hook types", func(t *testing.T) {
+		handler := &BackrestUIHandler{}
+		resp, err := handler.GetCapabilities(ctx, connect.NewRequest(&emptypb.Empty{}))
+		if err != nil {
+			t.Fatalf("GetCapabilities() error = %v", err)
+		}
+		if len(resp.Msg.HookTypes) == 0 {
+			t.Fatalf("expected non-empty HookTypes when orchestrator is nil")
+		}
 	})
 
 	t.Run("rustic enabled", func(t *testing.T) {

@@ -162,7 +162,12 @@ message OperationStats {
 // OperationRunHook tracks a hook that was run.
 message OperationRunHook {
   int64 parent_op = 4; // ID of the operation that ran the hook.
-  string name = 1; // description of the hook that was run. typically repo/hook_idx or plan/hook_idx.
+  string name = 1; // legacy/human-readable identifier (kept populated for logs and older sync peers).
   string output_logref = 2; // logref of the hook's output. DEPRECATED.
-  Hook.Condition condition = 3; // triggering condition of the hook.
+  Hook.Condition condition = 3; // triggering condition of the hook (populated when a legacy equivalent exists).
+  Hook.Scope scope = 5; // triggering scope of the hook.
+  Hook.Edge edge = 6; // triggering edge of the hook.
+  string action_name = 7; // protojson Hook.action oneof name (e.g. "actionCommand", "actionDockerLifecycle").
+  string owner_id = 8; // ID of the repo or plan that owns this hook.
+  int32 hook_index = 9; // 0-based index of the hook in its owner's hooks list.
 }

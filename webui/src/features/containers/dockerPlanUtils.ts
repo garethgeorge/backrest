@@ -3,7 +3,7 @@ import {
   type DockerContainer,
   type DockerMount,
 } from "../../../gen/ts/v1/uiservice_pb";
-import type { HookFields } from "../../components/common/HooksFormList";
+import type { DockerLifecycleMode, HookFields } from "../../lib/hookSpec";
 
 export interface DockerContainerTargetJson {
   containerName: string;
@@ -357,55 +357,7 @@ export const setAutoSyncInTarget = (
   );
 };
 
-export const buildDockerLifecycleHookPair = (
-  mode: "stop-start" | "pause-unpause",
-): [HookFields, HookFields] => {
-  if (mode === "stop-start") {
-    return [
-      {
-        conditions: ["CONDITION_SNAPSHOT_START"],
-        onError: "ON_ERROR_FATAL",
-        actionDocker: {
-          action: "ACTION_STOP",
-          containers: [],
-          stopTimeoutSeconds: 10,
-        },
-      },
-      {
-        conditions: ["CONDITION_SNAPSHOT_END"],
-        onError: "ON_ERROR_IGNORE",
-        actionDocker: {
-          action: "ACTION_START",
-          containers: [],
-          onlyRestoreAffected: true,
-        },
-      },
-    ];
-  }
-
-  return [
-    {
-      conditions: ["CONDITION_SNAPSHOT_START"],
-      onError: "ON_ERROR_FATAL",
-      actionDocker: {
-        action: "ACTION_PAUSE",
-        containers: [],
-      },
-    },
-    {
-      conditions: ["CONDITION_SNAPSHOT_END"],
-      onError: "ON_ERROR_IGNORE",
-      actionDocker: {
-        action: "ACTION_UNPAUSE",
-        containers: [],
-        onlyRestoreAffected: true,
-      },
-    },
-  ];
-};
-
-export const hasDockerHookAction = (
+export const hasDockerLifecycleMode = (
   hooks: HookFields[] | undefined,
-  action: string,
-): boolean =>
-  (hooks ?? []).some((h) => h.actionDocker?.action === action);
+  mode: DockerLifecycleMode,
+): boolean => (hooks ?? []).some((h) => h.actionDockerLifecycle?.mode === mode);

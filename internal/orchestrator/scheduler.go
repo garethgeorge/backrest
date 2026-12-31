@@ -15,14 +15,31 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// flowContinuation holds flow-wide state once step 0 advances into follow-ups.
+// Heap-allocated so it survives TimePriorityQueue value-copies safely.
+type flowContinuation struct {
+	root     tasks.ScheduledTask // immutable step-0 anchor (Task + Op)
+	steps    []tasks.Task        // FIFO remaining follow-up steps
+	priorRes tasks.ScopeResult   // merged outcome of completed steps (no ExtraVars)
+}
+
 type scheduledEntry struct {
 	tasks.ScheduledTask
 	priority   int
-	managedKey managedTaskKey // zero value indicates an unmanaged task
-	runID      uint64         // unique ID assigned when a managed entry is enqueued
-	retryCount int            // number of times this task has been retried
-	originalOp *v1.Operation  // clean pre-attempt-1 snapshot used to reset Op before each retry
+	managedKey managedTaskKey    // zero value indicates an unmanaged task
+	runID      uint64            // unique ID assigned when a managed entry is enqueued
+	retryCount int               // number of times the active step has been retried
+	originalOp *v1.Operation     // clean pre-attempt-1 snapshot used to reset Op before each retry
 	callbacks  []func(error)
+	cancel     *cancelToken      // shared across all task ops in this flow
+	flow       *flowContinuation // nil on step 0; allocated once step 0 advances into follow-ups
+}
+
+func (e scheduledEntry) root() tasks.ScheduledTask {
+	if e.flow != nil {
+		return e.flow.root
+	}
+	return e.ScheduledTask
 }
 
 func (e scheduledEntry) isManaged() bool {
@@ -159,7 +176,8 @@ func (o *Orchestrator) SchedulePendingInitialize(repo *v1.Repo) error {
 	}
 
 	o.pruneQueueLocked(func(e *scheduledEntry) error {
-		if isPendingInitializeTask(e.Task) && e.Task.RepoID() == repo.GetId() {
+		rootTask := e.root().Task
+		if isPendingInitializeTask(rootTask) && rootTask.RepoID() == repo.GetId() {
 			return fmt.Errorf("%w: superseded by pending initialize task", tasks.TaskCancelledError{})
 		}
 		return nil
@@ -168,13 +186,8 @@ func (o *Orchestrator) SchedulePendingInitialize(repo *v1.Repo) error {
 	// Cancel any in-flight managed InitializeTask for repo.Id with
 	// STATUS_SYSTEM_CANCELLED so it cannot retry or race with the replacement.
 	m := o.managed[key]
-	if m != nil && m.runID != 0 && m.opID != 0 {
-		if ao := o.activeOps[m.opID]; ao != nil {
-			ao.cancelStatus = v1.OperationStatus_STATUS_SYSTEM_CANCELLED
-			if ao.cancel != nil {
-				ao.cancel()
-			}
-		}
+	if m != nil && m.runID != 0 {
+		m.cancel.Cancel(v1.OperationStatus_STATUS_SYSTEM_CANCELLED)
 	}
 
 	t := o.newPendingInitializeTask(repo, true)
@@ -232,44 +245,41 @@ func (o *Orchestrator) enqueueWithRescheduleAfterLocked(t tasks.Task, priority i
 	if o.stopped {
 		return 0, false, fmt.Errorf("schedule task %q: %w", t.Name(), ErrOrchestratorStopped)
 	}
-	nextRun, err := o.createScheduledTaskLocked(t, curTime, rescheduleAfter)
+	nextRun, err := o.createScheduledTaskLocked(t, curTime, 0, rescheduleAfter, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	if nextRun.Eq(tasks.NeverScheduledTask) {
 		return 0, true, nil
 	}
+	tok := o.cancels.NewToken()
+	tok.Bind(nextRun.Op.GetId())
 	entry := scheduledEntry{
 		ScheduledTask: nextRun,
 		priority:      priority,
 		managedKey:    key,
 		callbacks:     callbacks,
+		cancel:        tok,
 	}
 	if entry.isManaged() {
 		o.nextRunID++
 		entry.runID = o.nextRunID
 		if m := o.managed[key]; m != nil {
 			m.runID = entry.runID
-			m.opID = nextRun.Op.GetId()
+			m.cancel = tok
 		}
-	}
-	if id := nextRun.Op.GetId(); id != 0 {
-		if o.activeOps == nil {
-			o.activeOps = make(map[int64]*activeOp)
-		}
-		o.activeOps[id] = &activeOp{fromQueue: true}
 	}
 	o.queue.Enqueue(nextRun.RunAt, priority, entry)
 	zap.L().Info("scheduled task", zap.String("task", t.Name()), zap.String("runAt", nextRun.RunAt.Format(time.RFC3339)))
 	return nextRun.Op.GetId(), false, nil
 }
 
-// clearLiveManagedLocked clears runID/opID on key if it matches and deletes any
+// clearLiveManagedLocked clears runID/cancel on key if it matches and deletes any
 // tombstone entry once its in-flight run has finished. Caller must hold o.mu.
 func (o *Orchestrator) clearLiveManagedLocked(key managedTaskKey, runID uint64) {
 	if m := o.managed[key]; m != nil && m.runID == runID {
 		m.runID = 0
-		m.opID = 0
+		m.cancel = nil
 		if m.spec.Task == nil {
 			delete(o.managed, key)
 		}
@@ -287,26 +297,26 @@ func (o *Orchestrator) reconcileManagedLocked(specs []managedTaskSpec) {
 	for _, spec := range specs {
 		prev := o.managed[spec.Key]
 		var runID uint64
-		var opID int64
+		var cancel *cancelToken
 		if prev != nil {
 			runID = prev.runID
-			opID = prev.opID
+			cancel = prev.cancel
 			if prev.spec.Task != nil && prev.spec.sameConfig(spec) {
 				spec.Task = prev.spec.Task
 			}
 		}
-		next[spec.Key] = &managedTask{spec: spec, runID: runID, opID: opID}
+		next[spec.Key] = &managedTask{spec: spec, runID: runID, cancel: cancel}
 	}
 	for k, prev := range o.managed {
 		if _, ok := next[k]; !ok && prev.runID != 0 {
-			next[k] = &managedTask{runID: prev.runID, opID: prev.opID}
+			next[k] = &managedTask{runID: prev.runID, cancel: prev.cancel}
 		}
 	}
 	o.managed = next
 }
 
-// pruneQueueLocked removes entries rejected by reject, cleans their activeOps
-// and managed live tokens, and discards their oplog records and callbacks.
+// pruneQueueLocked removes entries rejected by reject, unbinds their cancel
+// tokens and managed live tokens, and discards their oplog records and callbacks.
 // Caller must hold o.mu.
 func (o *Orchestrator) pruneQueueLocked(reject func(*scheduledEntry) error) {
 	var discarded []discardedTask
@@ -319,14 +329,22 @@ func (o *Orchestrator) pruneQueueLocked(reject func(*scheduledEntry) error) {
 	})
 
 	for _, d := range discarded {
-		if id := d.entry.Op.GetId(); id != 0 {
-			delete(o.activeOps, id)
-		}
+		d.entry.cancel.Release()
 		if d.entry.isManaged() {
 			o.clearLiveManagedLocked(d.entry.managedKey, d.entry.runID)
 		}
 	}
 	o.discardEntriesLocked(discarded)
+}
+
+func validateEntryForConfig(e *scheduledEntry, cfg *v1.Config, pendingRepos []*v1.Repo) error {
+	if err := validateTaskForConfig(e.root().Task, cfg, pendingRepos); err != nil {
+		return err
+	}
+	if e.flow != nil {
+		return validateTaskForConfig(e.Task, cfg, pendingRepos)
+	}
+	return nil
 }
 
 // syncQueueLocked prunes invalid or superseded entries and enqueues any
@@ -337,12 +355,12 @@ func (o *Orchestrator) syncQueueLocked(cfg *v1.Config, pendingRepos []*v1.Repo, 
 	o.pruneQueueLocked(func(e *scheduledEntry) error {
 		if e.isManaged() {
 			m := o.managed[e.managedKey]
-			if m != nil && m.spec.Task == e.Task && m.runID == e.runID && (!resetClock || e.retryCount > 0 || e.Task.Type() == tasks.TaskTypeInitialize) {
+			if m != nil && m.spec.Task == e.root().Task && m.runID == e.runID && (!resetClock || e.retryCount > 0 || e.flow != nil || e.root().Task.Type() == tasks.TaskTypeInitialize) {
 				return nil
 			}
 			return fmt.Errorf("%w: task queue reset", tasks.TaskCancelledError{})
 		}
-		if err := validateTaskForConfig(e.Task, cfg, pendingRepos); err != nil {
+		if err := validateEntryForConfig(e, cfg, pendingRepos); err != nil {
 			return fmt.Errorf("%w: %w", tasks.TaskCancelledError{}, err)
 		}
 		return nil
@@ -391,7 +409,7 @@ func (o *Orchestrator) rescheduleManagedLocked(key managedTaskKey) error {
 	}
 
 	o.pruneQueueLocked(func(e *scheduledEntry) error {
-		if e.isManaged() && e.managedKey == key {
+		if e.isManaged() && e.managedKey == key && e.flow == nil {
 			return fmt.Errorf("%w: task rescheduled", tasks.TaskCancelledError{})
 		}
 		return nil
@@ -421,16 +439,11 @@ func (o *Orchestrator) CancelOperation(opID int64, status v1.OperationStatus) er
 		return e.Op != nil && e.Op.GetId() == opID
 	})
 	if !removed {
-		if ao, ok := o.activeOps[opID]; ok {
-			ao.cancelStatus = status
-			if ao.cancel != nil {
-				ao.cancel()
-			}
-		}
+		o.cancels.Cancel(opID, status)
 		return nil
 	}
 
-	delete(o.activeOps, opID)
+	entry.cancel.Release()
 	if entry.isManaged() {
 		o.clearLiveManagedLocked(entry.managedKey, entry.runID)
 	}
@@ -443,18 +456,24 @@ func (o *Orchestrator) CancelOperation(opID int64, status v1.OperationStatus) er
 
 	var rescheduleErr error
 	if !o.stopped {
-		rescheduleAt := entry.RunAt
-		if now := o.curTime(); now.After(rescheduleAt) {
-			rescheduleAt = now
+		// When entry.flow != nil, step 0 already completed: reschedule from now
+		// without shifting CLOCK_LAST_RUN_TIME by the follow-up's retry backoff.
+		rescheduleAt := o.curTime()
+		var rescheduleAfter time.Time
+		if entry.flow == nil {
+			if entry.RunAt.After(rescheduleAt) {
+				rescheduleAt = entry.RunAt
+			}
+			rescheduleAfter = rescheduleAt
 		}
 		if entry.isManaged() {
 			if m := o.managed[entry.managedKey]; m != nil && m.spec.Task != nil && m.runID == 0 {
-				if _, _, err := o.enqueueWithRescheduleAfterLocked(m.spec.Task, m.spec.Priority, entry.managedKey, rescheduleAt, rescheduleAt, nil); err != nil {
+				if _, _, err := o.enqueueWithRescheduleAfterLocked(m.spec.Task, m.spec.Priority, entry.managedKey, rescheduleAt, rescheduleAfter, nil); err != nil {
 					rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 				}
 			}
 		} else if opUpdateErr == nil {
-			if _, _, err := o.enqueueWithRescheduleAfterLocked(entry.Task, entry.priority, managedTaskKey{}, rescheduleAt, rescheduleAt, nil); err != nil {
+			if _, _, err := o.enqueueWithRescheduleAfterLocked(entry.root().Task, entry.priority, managedTaskKey{}, rescheduleAt, rescheduleAfter, nil); err != nil {
 				rescheduleErr = fmt.Errorf("reschedule cancelled task: %w", err)
 			}
 		}
@@ -482,13 +501,7 @@ func (o *Orchestrator) runLoop(ctx context.Context) {
 			continue
 		}
 
-		// Capture the clean pre-attempt-1 operation snapshot once so retries can
-		// reset from it right before the next attempt executes.
-		if entry.retryCount == 0 && entry.originalOp == nil && entry.Op != nil {
-			entry.originalOp = proto.Clone(entry.Op).(*v1.Operation)
-		}
-
-		err := o.runTask(ctx, &entry.ScheduledTask, entry.retryCount, entry.originalOp)
+		err := o.runEntry(ctx, &entry, true)
 
 		if o.handleCompletion(ctx, &entry, err) {
 			continue // Skip callbacks for retried tasks
@@ -512,17 +525,12 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 	defer o.mu.Unlock()
 
 	opID := entry.Op.GetId()
-	var pendingStatus v1.OperationStatus
-	if opID != 0 {
-		if ao := o.activeOps[opID]; ao != nil {
-			pendingStatus = ao.cancelStatus
-		}
-		delete(o.activeOps, opID)
-	}
+	pendingStatus := entry.cancel.Status()
 	hadPendingCancel := pendingStatus != v1.OperationStatus_STATUS_UNKNOWN
 	shuttingDown := o.stopped || (ctx != nil && ctx.Err() != nil)
 	cfg := o.config
 	pendingRepos := o.pendingRepos
+	rootTask := entry.root().Task
 
 	var retryErr *tasks.TaskRetryError
 	isRetryErr := errors.As(err, &retryErr)
@@ -539,6 +547,7 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 	if entry.isManaged() {
 		m := o.managed[entry.managedKey]
 		if m == nil || m.runID != entry.runID {
+			entry.cancel.Release()
 			// Superseded by a newer instance; do not mutate runID or reschedule,
 			// but never strand a retryable op in STATUS_PENDING.
 			if isRetryErr {
@@ -547,53 +556,59 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 			return false
 		}
 		if isRetryErr {
-			if !hadPendingCancel && !shuttingDown && m.spec.Task == entry.Task {
+			if !hadPendingCancel && !shuttingDown && m.spec.Task == rootTask {
 				o.retryEntryLocked(entry, retryErr)
 				return true
 			}
 			cancelUnretried()
 		}
+		entry.cancel.Release()
 		o.clearLiveManagedLocked(entry.managedKey, entry.runID)
 		if shuttingDown {
 			return false
 		}
 		if cur := o.managed[entry.managedKey]; cur != nil && cur.spec.Task != nil {
 			if _, _, scheduleErr := o.enqueueLocked(cur.spec.Task, cur.spec.Priority, entry.managedKey, o.curTime(), nil); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
-				zap.L().Error("reschedule managed task", zap.String("task", entry.Task.Name()), zap.Error(scheduleErr))
+				zap.L().Error("reschedule managed task", zap.String("task", rootTask.Name()), zap.Error(scheduleErr))
 			}
 		}
 		return false
 	}
 
-	valid := o.OpLog == nil || validateTaskForConfig(entry.Task, cfg, pendingRepos) == nil
+	valid := o.OpLog == nil || validateEntryForConfig(entry, cfg, pendingRepos) == nil
 	if isRetryErr {
 		if !hadPendingCancel && !shuttingDown && valid {
 			o.retryEntryLocked(entry, retryErr)
 			return true
 		}
+		entry.cancel.Release()
 		cancelUnretried()
 		return false
 	}
 
+	entry.cancel.Release()
 	if shuttingDown || !valid {
 		return false
 	}
-	if _, _, e := o.enqueueLocked(entry.Task, entry.priority, managedTaskKey{}, o.curTime(), nil); e != nil && !errors.Is(e, ErrOrchestratorStopped) {
-		zap.L().Error("reschedule task", zap.String("task", entry.Task.Name()), zap.Error(e))
+	if _, _, e := o.enqueueLocked(rootTask, entry.priority, managedTaskKey{}, o.curTime(), nil); e != nil && !errors.Is(e, ErrOrchestratorStopped) {
+		zap.L().Error("reschedule task", zap.String("task", rootTask.Name()), zap.Error(e))
 	}
 	return false
 }
 
 func (o *Orchestrator) retryEntryLocked(entry *scheduledEntry, retryErr *tasks.TaskRetryError) {
+	if entry.cancel == nil {
+		entry.cancel = o.cancels.NewToken()
+	}
 	entry.retryCount++
 	delay := retryErr.Backoff(entry.retryCount)
 	entry.RunAt = o.curTime().Add(delay)
 	o.markOpForRetryBackoff(entry.Op, retryErr, entry.retryCount, entry.RunAt, delay)
-	if id := entry.Op.GetId(); id != 0 {
-		if o.activeOps == nil {
-			o.activeOps = make(map[int64]*activeOp)
+	entry.cancel.Bind(entry.Op.GetId())
+	if entry.isManaged() {
+		if m := o.managed[entry.managedKey]; m != nil && m.runID == entry.runID {
+			m.cancel = entry.cancel
 		}
-		o.activeOps[id] = &activeOp{fromQueue: true}
 	}
 	o.queue.Enqueue(entry.RunAt, entry.priority, *entry)
 
@@ -612,13 +627,11 @@ func (o *Orchestrator) shutdownQueue(ctx context.Context) {
 	o.stopped = true
 	removed := o.queue.Reset()
 	for _, entry := range removed {
-		if id := entry.Op.GetId(); id != 0 {
-			delete(o.activeOps, id)
-		}
+		entry.cancel.Release()
 	}
 	for k, m := range o.managed {
 		m.runID = 0
-		m.opID = 0
+		m.cancel = nil
 		if m.spec.Task == nil {
 			delete(o.managed, k)
 		}
@@ -660,7 +673,7 @@ func (o *Orchestrator) discardEntriesLocked(discarded []discardedTask) {
 			if op == nil || op.GetId() == 0 {
 				continue
 			}
-			if d.entry.isManaged() {
+			if d.entry.isManaged() && d.entry.flow == nil {
 				managedOpIDs = append(managedOpIDs, op.GetId())
 				continue
 			}

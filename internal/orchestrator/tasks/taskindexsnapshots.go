@@ -26,11 +26,12 @@ func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 			TaskName:   fmt.Sprintf("index snapshots for repo %q", repo.Id),
 			TaskRepo:   repo,
 			TaskPlanID: PlanForSystemTasks,
+			TaskScope:  v1.Hook_SCOPE_TASK,
 		},
 		RunAt:   at,
 		ProtoOp: nil,
 		Do: func(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-			return NotifyError(ctx, taskRunner, st.Task.Name(), indexSnapshotsHelper(ctx, st, taskRunner))
+			return indexSnapshotsHelper(ctx, st, taskRunner)
 		},
 	}
 }

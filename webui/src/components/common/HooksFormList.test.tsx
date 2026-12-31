@@ -1,21 +1,30 @@
-import { screen } from "@testing-library/react";
+import { create, toJson } from "@bufbuild/protobuf";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import {
+  Hook_Scope,
+  HookSchema,
+  PlanSchema,
+} from "../../../gen/ts/v1/config_pb";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS, makeCapabilities, makePlan } from "../../test/proto";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
+import { HOOK_TYPES } from "./hooks/hookRegistry";
+import {
+  HOOK_ACTION_KEYS,
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { renderWithProviders } from "../../test/render";
-
-// HooksFormList manages its own list state via Chakra's useControllableState:
-// when no `value` prop is passed it behaves uncontrolled (seeded from
-// `defaultValue`), so onChange calls also reflow into what's on screen without
-// needing a controlled harness wrapper (unlike DynamicList's onUpdate, which
-// is not wired back to a re-render).
 
 const openAddHookMenu = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(
     screen.getByRole("button", { name: m.add_plan_modal_field_add_hook() }),
   );
 };
+
+const pointerFreeUser = () => userEvent.setup({ pointerEventsCheck: 0 });
 
 describe("HooksFormList", () => {
   it("renders an empty state with just the add-hook control", () => {
@@ -28,9 +37,11 @@ describe("HooksFormList", () => {
     expect(screen.queryByText(/Hook 1:/)).not.toBeInTheDocument();
   });
 
-  it("adding a COMMAND hook appends an entry and propagates through onChange", async () => {
+  it("adding a COMMAND hook emits descriptor-default triggers without deprecated conditions", async () => {
     const onChange = vi.fn();
-    const { user } = renderWithProviders(<HooksFormList onChange={onChange} />);
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={onChange} />,
+    );
 
     await openAddHookMenu(user);
     await user.click(
@@ -43,138 +54,364 @@ describe("HooksFormList", () => {
     const emitted = onChange.mock.calls[0][0] as HookFields[];
     expect(emitted).toHaveLength(1);
     expect(emitted[0]).toEqual({
-      conditions: [],
+      triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
       actionCommand: { command: "echo {{ .ShellEscape .Summary }}" },
     });
-
-    // Re-rendered card reflects the new hook.
+    expect("conditions" in emitted[0]).toBe(false);
     expect(
       screen.getByText(`Hook 1: ${m.repo_hooks_command_label()}`),
     ).toBeInTheDocument();
   });
 
-  it("shows the command textarea for a COMMAND hook and propagates typed text", async () => {
+  it("handles alwaysEmitImplicit null/undefined oneof keys cleanly", () => {
+    const hook: HookFields = {
+      triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+      actionCommand: undefined,
+      actionDiscord: undefined,
+      actionSlack: { webhookUrl: "https://example.com", template: "hi" },
+    };
+    renderWithProviders(<HooksFormList defaultValue={[hook]} />);
+    expect(screen.getByText("Hook 1: Slack")).toBeInTheDocument();
+  });
+
+  it("supports BRACKET mode for DockerLifecycle and BackgroundCommand", async () => {
     const onChange = vi.fn();
-    const initial: HookFields[] = [
-      { conditions: [], actionCommand: { command: "" } },
-    ];
     const { user } = renderWithProviders(
-      <HooksFormList defaultValue={initial} onChange={onChange} />,
+      <HooksFormList context="repo" onChange={onChange} />,
     );
-
-    // The command textarea is the only <textarea> rendered; conditions and
-    // on-error selectors render as buttons, not textboxes.
-    const textboxes = screen.getAllByRole("textbox");
-    expect(textboxes).toHaveLength(1);
-
-    await user.type(textboxes[0], "echo hi");
-
-    expect(onChange).toHaveBeenLastCalledWith([
-      { conditions: [], actionCommand: { command: "echo hi" } },
-    ]);
-  });
-
-  it("selecting a condition propagates the enum value on the target hook", async () => {
-    const onChange = vi.fn();
-    const initial: HookFields[] = [
-      { conditions: [], actionCommand: { command: "" } },
-    ];
-    renderWithProviders(
-      <HooksFormList defaultValue={initial} onChange={onChange} />,
-    );
-    // Chakra's Select trigger relies on zag.js pointer-capture logic that the
-    // default userEvent pointer-events check rejects in jsdom; disable it for
-    // this interaction (mirrors AddPlanModal.test.tsx's newUser()). The trigger
-    // gets a real accessible name (auto-derived from its placeholder by
-    // SelectTrigger), so locate it by role/name.
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const conditionsTrigger = screen.getByRole("combobox", {
-      name: m.hooks_field_conditions(),
-    });
-    await user.click(conditionsTrigger);
-
-    // Each option's accessible name includes its human label plus raw enum name
-    // and description ("Snapshot Success - CONDITION_SNAPSHOT_SUCCESS · ..."),
-    // so match on the enum name substring rather than a prefix.
-    await user.click(
-      await screen.findByRole("option", {
-        name: /CONDITION_SNAPSHOT_SUCCESS/,
-      }),
-    );
-
-    expect(onChange).toHaveBeenLastCalledWith([
-      {
-        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
-        actionCommand: { command: "" },
-      },
-    ]);
-  });
-
-  it("removes the targeted hook and leaves the other entries intact", async () => {
-    const onChange = vi.fn();
-    const initial: HookFields[] = [
-      {
-        conditions: ["CONDITION_SNAPSHOT_SUCCESS"],
-        actionCommand: { command: "a" },
-      },
-      { conditions: [], actionCommand: { command: "b" } },
-    ];
-    const { user } = renderWithProviders(
-      <HooksFormList defaultValue={initial} onChange={onChange} />,
-    );
-
-    expect(screen.getAllByText(/^Hook \d+:/)).toHaveLength(2);
-
-    const removeButtons = screen.getAllByRole("button", {
-      name: "Remove hook",
-    });
-    await user.click(removeButtons[0]);
-
-    expect(onChange).toHaveBeenCalledWith([
-      { conditions: [], actionCommand: { command: "b" } },
-    ]);
-    expect(screen.getAllByText(/^Hook \d+:/)).toHaveLength(1);
-  });
-
-  it("adding a Discord hook shows its webhook field and propagates edits", async () => {
-    const onChange = vi.fn();
-    const { user } = renderWithProviders(<HooksFormList onChange={onChange} />);
 
     await openAddHookMenu(user);
-    await user.click(await screen.findByRole("menuitem", { name: "Discord" }));
-
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: m.hooks_docker_lifecycle_label(),
+      }),
+    );
     expect(onChange).toHaveBeenLastCalledWith([
       {
-        conditions: [],
-        actionDiscord: { webhookUrl: "", template: "{{ .Summary }}" },
-      },
-    ]);
-
-    const urlInput = screen.getByPlaceholderText("Discord Webhook URL");
-    await user.type(urlInput, "https://example.com/hook");
-
-    expect(onChange).toHaveBeenLastCalledWith([
-      {
-        conditions: [],
-        actionDiscord: {
-          webhookUrl: "https://example.com/hook",
-          template: "{{ .Summary }}",
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        onError: "ON_ERROR_FATAL",
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: [],
+          stopTimeoutSeconds: 10,
+          onlyRestoreAffected: true,
         },
       },
     ]);
+    expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("hook-docker-lifecycle-fields"),
+    ).toBeInTheDocument();
+
+    await openAddHookMenu(user);
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: m.hooks_background_command_label(),
+      }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({ actionDockerLifecycle: expect.anything() }),
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionBackgroundCommand: {
+          command: "",
+          readyTimeoutSeconds: 30,
+          stopTimeoutSeconds: 10,
+        },
+      },
+    ]);
+    expect(
+      screen.getByTestId("hook-background-command-fields"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(m.hooks_background_command_hint()),
+    ).toBeInTheDocument();
+  });
+
+  it("toggles Command hook between explicit edges and paired enter/exit scripts", async () => {
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={onChange} />,
+    );
+
+    await openAddHookMenu(user);
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    );
+    expect(screen.queryByTestId("hook-command-exit")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("hook-command-paired-mode"));
+    const pairedHook = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(pairedHook[0].triggers).toEqual([{ scope: "SCOPE_TASK_BACKUP" }]);
+    expect(screen.getByTestId("hook-command-exit")).toBeInTheDocument();
+
+    await user.type(screen.getByTestId("hook-command-exit"), "umount /mnt");
+    const withExit = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(withExit[0].actionCommand?.exitCommand).toBe("umount /mnt");
+
+    await user.click(screen.getByTestId("hook-command-paired-mode"));
+    const backToEdges = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(backToEdges[0].triggers).toEqual([
+      { scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] },
+    ]);
+    expect(backToEdges[0].actionCommand?.exitCommand).toBeUndefined();
+    expect(screen.queryByTestId("hook-command-exit")).not.toBeInTheDocument();
+  });
+
+  it("hides unsupported hook types from Add Hook menu while showing platform warning and descriptor scopes", async () => {
+    const existing: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionBackgroundCommand: { command: "echo >&3" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList context="repo" defaultValue={existing} />,
+      {
+        capabilities: makeCapabilities({
+          hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS.map((d) =>
+            d.actionName === "actionBackgroundCommand"
+              ? { ...d, available: false }
+              : d,
+          ),
+        }),
+      },
+    );
+
+    expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("hook-unsupported-warning"),
+    ).toHaveTextContent(m.hooks_unsupported_on_platform());
+    await openAddHookMenu(user);
+    expect(
+      screen.queryByRole("menuitem", {
+        name: m.hooks_background_command_label(),
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("preserves paired enter/exit Command mode when deleting an earlier explicit-edge Command hook", async () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "echo edge" },
+      },
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionCommand: { command: "mount /mnt", exitCommand: "umount /mnt" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList context="repo" defaultValue={initial} />,
+    );
+
+    const removeButtons = screen.getAllByTestId("hook-remove");
+    await user.click(removeButtons[0]);
+
+    expect(screen.getByTestId("hook-command-exit")).toHaveValue("umount /mnt");
+  });
+
+  it("renders Healthchecks in bracket-only mode without custom edges toggle", async () => {
+    const onChange = vi.fn();
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={onChange} />,
+    );
+
+    await openAddHookMenu(user);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Healthchecks" }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+        actionHealthchecks: { webhookUrl: "", template: "{{ .Summary }}" },
+      },
+    ]);
+    expect(screen.getByTestId("hook-triggers-bracket")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hook-command-paired-mode"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("filters prune/check scopes on plan context but keeps them on repo context", async () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "" },
+      },
+    ];
+    const user = pointerFreeUser();
+
+    const planView = renderWithProviders(
+      <HooksFormList context="plan" defaultValue={initial} />,
+    );
+    const planScopeSelect = within(
+      planView.getByTestId("hook-trigger-scope"),
+    ).getByRole("combobox");
+    await user.click(planScopeSelect);
+    expect(
+      screen.queryByRole("option", { name: /SCOPE_TASK_PRUNE/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /SCOPE_TASK_CHECK/ }),
+    ).not.toBeInTheDocument();
+    planView.unmount();
+
+    const repoView = renderWithProviders(
+      <HooksFormList context="repo" defaultValue={initial} />,
+    );
+    const repoScopeSelect = within(
+      repoView.getByTestId("hook-trigger-scope"),
+    ).getByRole("combobox");
+    await user.click(repoScopeSelect);
+    expect(
+      await screen.findByRole("option", { name: /SCOPE_TASK_PRUNE/ }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("option", { name: /SCOPE_TASK_CHECK/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("supports multi-trigger rows", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_EXIT_ERROR"] }],
+        actionCommand: { command: "echo hi" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList
+        context="repo"
+        defaultValue={initial}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByTestId("hook-trigger-add"));
+    const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(emitted[0].triggers).toHaveLength(2);
+    expect(emitted[0].triggers![0]).toEqual({
+      scope: "SCOPE_TASK_BACKUP",
+      edges: ["EDGE_EXIT_ERROR"],
+    });
+    expect(emitted[0].triggers![1].scope).not.toBe("SCOPE_TASK_BACKUP");
+    expect(emitted[0].triggers![1].edges).toEqual(["EDGE_ENTER"]);
+  });
+
+  it("keeps Command custom-edges editor mounted when clearing the last edge", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK", edges: ["EDGE_EXIT_ERROR"] }],
+        actionCommand: { command: "echo hi" },
+      },
+    ];
+    const user = pointerFreeUser();
+    renderWithProviders(
+      <HooksFormList context="repo" defaultValue={initial} onChange={onChange} />,
+    );
+
+    const edgesSelect = within(
+      screen.getByTestId("hook-trigger-edges"),
+    ).getByRole("combobox");
+    await user.click(edgesSelect);
+    await user.click(await screen.findByRole("option", { name: /EDGE_EXIT_ERROR/ }));
+
+    expect(screen.getByTestId("hook-trigger-edges")).toBeInTheDocument();
+    expect(
+      screen.getByText(m.hooks_trigger_edges_required()),
+    ).toBeInTheDocument();
+    const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(emitted[0].triggers).toEqual([{ scope: "SCOPE_TASK", edges: [] }]);
+
+    // Adding a trigger row in Command custom-edges mode populates defaultEdges instead of [].
+    await user.click(screen.getByTestId("hook-trigger-add"));
+    const afterAdd = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(afterAdd[0].triggers![1].edges!.length).toBeGreaterThan(0);
+  });
+
+  it("renders omitted actionDockerLifecycle.onlyRestoreAffected as unchecked", () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_FLOW" }],
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: ["pg"],
+        },
+      },
+    ];
+    renderWithProviders(<HooksFormList defaultValue={initial} />);
+    const checkbox = screen
+      .getByTestId("hook-docker-lifecycle-only-restore")
+      .querySelector("input");
+    expect(checkbox).not.toBeChecked();
+  });
+
+  it("preserves a saved context-filtered scope in plan context", () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_PRUNE", edges: ["EDGE_EXIT_ERROR"] }],
+        actionCommand: { command: "echo pruned" },
+      },
+    ];
+    renderWithProviders(<HooksFormList context="plan" defaultValue={initial} />);
+    expect(
+      within(screen.getByTestId("hook-trigger-scope")).getByRole("combobox"),
+    ).toHaveTextContent(m.hook_scope_task_prune());
+  });
+
+  it("reorders and removes hooks", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "first" },
+      },
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_EXIT"] }],
+        actionCommand: { command: "second" },
+      },
+    ];
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={onChange} />,
+    );
+
+    const moveDownButtons = screen.getAllByTestId("hook-move-down");
+    expect(moveDownButtons[1]).toBeDisabled();
+    await user.click(moveDownButtons[0]);
+    const reordered = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(reordered.map((h) => h.actionCommand?.command)).toEqual([
+      "second",
+      "first",
+    ]);
+
+    const removeButtons = screen.getAllByRole("button", {
+      name: m.hooks_form_list_remove_hook(),
+    });
+    await user.click(removeButtons[0]);
+    const afterRemove = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(afterRemove.map((h) => h.actionCommand?.command)).toEqual(["first"]);
   });
 
   it("displays env and file secret reference hints on hook secret fields", () => {
     const initial: HookFields[] = [
       {
-        conditions: [],
+        triggers: [{ scope: "SCOPE_TASK", edges: ["EDGE_EXIT_ERROR"] }],
         actionDiscord: {
           webhookUrl: "https://discord.com/api/webhooks/${DISCORD_HOOK}",
           template: "{{ .Summary }}",
         },
       },
       {
-        conditions: [],
+        triggers: [{ scope: "SCOPE_TASK", edges: ["EDGE_EXIT_ERROR"] }],
         actionGotify: {
           baseUrl: "https://gotify.example.com",
           token: "${file:/run/secrets/gotify-token}",
@@ -194,13 +431,131 @@ describe("HooksFormList", () => {
     ).toBeInTheDocument();
   });
 
-  it("preserves DockerHookBuilder draft mid-typing", async () => {
-    const initial: HookFields[] = [{ conditions: [], actionDocker: { action: "ACTION_STOP", containers: ["app1"] } }];
+  it("preserves DockerContainerListInput draft mid-typing", async () => {
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: ["app1"],
+        },
+      },
+    ];
     const onChange = vi.fn();
-    const { user } = renderWithProviders(<HooksFormList defaultValue={initial} onChange={onChange} />);
-    const input = screen.getByTestId("hook-docker-containers");
+    const { user } = renderWithProviders(
+      <HooksFormList defaultValue={initial} onChange={onChange} />,
+    );
+    const input = screen.getByTestId("hook-docker-lifecycle-containers");
     await user.type(input, ",app2");
     expect(input).toHaveValue("app1,app2");
-    expect(onChange).toHaveBeenLastCalledWith([{ conditions: [], actionDocker: { action: "ACTION_STOP", containers: ["app1", "app2"] } }]);
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+        actionDockerLifecycle: {
+          mode: "MODE_STOP_AND_RESTART",
+          containers: ["app1", "app2"],
+        },
+      },
+    ]);
+  });
+
+  it("keeps HOOK_TYPES aligned with proto HookSchema action keys and validates actionWebhook empty edges", () => {
+    const expected = HOOK_ACTION_KEYS.filter((k) => k !== "actionWebhook").sort();
+    const actual = HOOK_TYPES.map((t) => t.actionKey).sort();
+    expect(actual).toEqual(expected);
+    expect(HOOK_ACTION_KEYS).toContain("actionWebhook");
+    expect(
+      hasEmptyEdgeTriggers(
+        [{ triggers: [{ scope: "SCOPE_FLOW", edges: [] }], actionWebhook: { webhookUrl: "https://example.com" } }],
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps SCOPE_TASK_BACKUP Command hook in edges mode when clearing its last edge", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "echo hi" },
+      },
+    ];
+    const user = pointerFreeUser();
+    renderWithProviders(
+      <HooksFormList context="plan" defaultValue={initial} onChange={onChange} />,
+    );
+
+    const edgesSelect = within(
+      screen.getByTestId("hook-trigger-edges"),
+    ).getByRole("combobox");
+    await user.click(edgesSelect);
+    await user.click(await screen.findByRole("option", { name: /EDGE_ENTER/ }));
+
+    expect(screen.getByTestId("hook-trigger-edges")).toBeInTheDocument();
+    const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(emitted[0].triggers).toEqual([
+      { scope: "SCOPE_TASK_BACKUP", edges: [] },
+    ]);
+    expect(
+      hasEmptyEdgeTriggers(
+        emitted,
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves paired Command bracket mode after alwaysEmitImplicit JSON round-trip", () => {
+    const plan = makePlan({
+      hooks: [
+        create(HookSchema, {
+          triggers: [{ scope: Hook_Scope.TASK_BACKUP }],
+          action: {
+            case: "actionCommand",
+            value: { command: "mount /mnt", exitCommand: "umount /mnt" },
+          },
+        }),
+      ],
+    });
+    const raw = toJson(PlanSchema, plan, { alwaysEmitImplicit: true }) as {
+      hooks?: HookFields[];
+    };
+    const normalized = normalizeLoadedHooks(raw.hooks) ?? [];
+
+    expect(
+      hasEmptyEdgeTriggers(
+        normalized,
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(false);
+
+    renderWithProviders(
+      <HooksFormList context="plan" defaultValue={normalized} />,
+    );
+    expect(screen.getByTestId("hook-command-exit")).toHaveValue("umount /mnt");
+  });
+
+  it("keeps Add Hook options and allows bracket hooks when capabilities is null", async () => {
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={vi.fn()} />,
+      { capabilities: null },
+    );
+
+    await openAddHookMenu(user);
+    expect(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      hasEmptyEdgeTriggers(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionCommand: { command: "mount", exitCommand: "umount" },
+          },
+        ],
+        null,
+      ),
+    ).toBe(false);
   });
 });

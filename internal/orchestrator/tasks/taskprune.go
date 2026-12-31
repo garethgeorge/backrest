@@ -24,6 +24,7 @@ func NewPruneTask(repo *v1.Repo, planID string, force bool) Task {
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_PRUNE,
 		},
 		force: force,
 	}
@@ -64,13 +65,9 @@ func (t *PruneTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, er
 
 func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 	return runRepoLogrefTask(ctx, runner, repoLogrefTaskSpec{
-		task:              t,
-		op:                st.Op,
-		startHook:         v1.Hook_CONDITION_PRUNE_START,
-		errorHook:         v1.Hook_CONDITION_PRUNE_ERROR,
-		successHook:       v1.Hook_CONDITION_PRUNE_SUCCESS,
-		label:             "prune",
-		successHookErrMsg: "execute prune end hooks",
+		task:  t,
+		op:    st.Op,
+		label: "prune",
 		attachLogref: func(op *v1.Operation, liveID string) {
 			op.Op = &v1.Operation_OperationPrune{
 				OperationPrune: &v1.OperationPrune{OutputLogref: liveID},
@@ -80,9 +77,9 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 			return repo.Prune(ctx, w)
 		},
 		postSuccess: func() {
-			// Run a stats task after a successful prune
-			if err := runner.ScheduleTask(NewStatsTask(t.Repo(), PlanForSystemTasks, false), TaskPriorityStats); err != nil {
-				runner.Logger(ctx).Error("schedule stats task", zap.Error(err))
+			// Add a stats step after a successful prune.
+			if err := runner.AddFlowStep(NewStatsTask(t.Repo(), PlanForSystemTasks, false)); err != nil {
+				runner.Logger(ctx).Error("add stats flow step", zap.Error(err))
 			}
 		},
 	})

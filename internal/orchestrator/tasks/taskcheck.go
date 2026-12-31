@@ -23,6 +23,7 @@ func NewCheckTask(repo *v1.Repo, planID string, force bool) Task {
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_CHECK,
 		},
 		force: force,
 	}
@@ -63,13 +64,9 @@ func (t *CheckTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, er
 
 func (t *CheckTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 	return runRepoLogrefTask(ctx, runner, repoLogrefTaskSpec{
-		task:              t,
-		op:                st.Op,
-		startHook:         v1.Hook_CONDITION_CHECK_START,
-		errorHook:         v1.Hook_CONDITION_CHECK_ERROR,
-		successHook:       v1.Hook_CONDITION_CHECK_SUCCESS,
-		label:             "check",
-		successHookErrMsg: "execute check success hooks",
+		task:  t,
+		op:    st.Op,
+		label: "check",
 		attachLogref: func(op *v1.Operation, liveID string) {
 			op.Op = &v1.Operation_OperationCheck{
 				OperationCheck: &v1.OperationCheck{OutputLogref: liveID},

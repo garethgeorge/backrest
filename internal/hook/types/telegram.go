@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
 )
@@ -22,16 +23,16 @@ func (telegramHandler) Name() string {
 	return "telegram"
 }
 
-func (telegramHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
+func (telegramHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	t := h.GetActionTelegram()
 
-	payload, err := hookutil.RenderTemplateOrDefault(t.GetTemplate(), hookutil.DefaultTemplate, vars)
+	payload, err := hookutil.RenderTemplateOrDefault(t.GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 	payload = truncateByWeight(payload, telegramMaxUTF16Units, messageTruncateSuffix, utf16.RuneLen)
 
-	l := hookLogger(logger)
+	l := logging.FromContext(ctx)
 
 	message := struct {
 		ChatID    string `json:"chat_id"`
@@ -75,5 +76,5 @@ func (telegramHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&telegramHandler{})
+	DefaultRegistry().RegisterStateless(&telegramHandler{})
 }
