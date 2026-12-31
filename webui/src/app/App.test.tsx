@@ -354,9 +354,13 @@ describe("Sidebar navigation items", () => {
       },
     );
 
-    expect(
-      await screen.findByTestId("external-config-banner"),
-    ).toBeInTheDocument();
+    const banner = await screen.findByTestId("external-config-banner");
+    expect(banner).toBeInTheDocument();
+    // The main area fills the width beside the sidebar. A 1360px cap left
+    // empty space on wide screens (issue #1534).
+    const content = banner.parentElement as HTMLElement;
+    expect(getComputedStyle(content).maxWidth).not.toBe("1360px");
+    expect(getComputedStyle(content).paddingLeft).not.toBe("0px");
     expect(screen.queryByTestId("sidebar-add-plan")).not.toBeInTheDocument();
     expect(screen.queryByTestId("sidebar-add-repo")).not.toBeInTheDocument();
 
