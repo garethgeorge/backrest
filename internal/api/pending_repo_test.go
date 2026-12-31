@@ -44,7 +44,7 @@ func (s *interceptTransformStore) Transform(fn func(*v1.Config) (*v1.Config, err
 }
 
 func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
-	t.Run("skip_init saves pending repo with AutoInitialize=false, skips immediate IndexSnapshots, and schedules ephemeral allowInit=true InitializeTask", func(t *testing.T) {
+	t.Run("skip_init saves pending repo with AutoInitialize=true, skips immediate IndexSnapshots, and schedules managed InitializeTask", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := testutil.WithDeadlineFromTest(t, context.Background())
 		defer cancel()
@@ -84,8 +84,8 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 		if saved.Guid != "" {
 			t.Fatalf("expected empty Guid for pending repo, got %q", saved.Guid)
 		}
-		if saved.AutoInitialize {
-			t.Fatalf("expected AutoInitialize=false persisted for skip_init repo, got true")
+		if !saved.AutoInitialize {
+			t.Fatalf("expected AutoInitialize=true persisted for skip_init repo, got false")
 		}
 		if _, statErr := os.Stat(repoDir); !os.IsNotExist(statErr) {
 			t.Fatalf("expected repoDir not to be created synchronously during skip_init, statErr=%v", statErr)
@@ -113,9 +113,9 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 			t.Fatalf("expected 0 OperationIndexSnapshot while pending, got %d", indexOps)
 		}
 
-		// Start orchestrator loop: the ephemeral allowInit=true InitializeTask
-		// should initialize repoDir even though persisted AutoInitialize=false,
-		// commit its real 64-char GUID, and transition it to an active repo.
+		// Start orchestrator loop: the managed InitializeTask (driven by
+		// AutoInitialize=true) should initialize repoDir, commit its real
+		// 64-char GUID, and transition it to an active repo.
 		orchDone := make(chan struct{})
 		go func() {
 			defer close(orchDone)
@@ -138,14 +138,14 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 			resolvedGUID = r.GetGuid()
 			return nil
 		}); err != nil {
-			t.Fatalf("ephemeral InitializeTask did not resolve pending repo: %v", err)
+			t.Fatalf("managed InitializeTask did not resolve pending repo: %v", err)
 		}
 
 		persisted, err := cfgMgr.Get()
 		if err != nil {
 			t.Fatalf("cfgMgr.Get: %v", err)
 		}
-		if persisted.Repos[0].Guid != resolvedGUID || persisted.Repos[0].AutoInitialize {
+		if persisted.Repos[0].Guid != resolvedGUID || !persisted.Repos[0].AutoInitialize {
 			t.Fatalf("unexpected persisted repo after activation: guid=%q autoInit=%v", persisted.Repos[0].Guid, persisted.Repos[0].AutoInitialize)
 		}
 	})
@@ -164,14 +164,14 @@ func TestAddRepo_SkipInitAndPendingLifecycle(t *testing.T) {
 				Id:             "pending-nil-orch",
 				Uri:            filepath.Join(t.TempDir(), "not-created"),
 				Password:       "pw",
-				AutoInitialize: true,
+				AutoInitialize: false,
 			},
 			SkipInit: true,
 		}))
 		if err != nil {
 			t.Fatalf("AddRepo(skip_init=true, nil orch) error = %v", err)
 		}
-		if len(resp.Msg.Repos) != 1 || resp.Msg.Repos[0].Guid != "" || resp.Msg.Repos[0].AutoInitialize {
+		if len(resp.Msg.Repos) != 1 || resp.Msg.Repos[0].Guid != "" || !resp.Msg.Repos[0].AutoInitialize {
 			t.Fatalf("unexpected saved repo: %+v", resp.Msg.Repos)
 		}
 	})
@@ -564,7 +564,7 @@ func TestAddRepo_SkipInitWithUnexpandedSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddRepo(skip_init=true) with unmounted valid secret refs failed: %v", err)
 	}
-	if len(resp.Msg.Repos) != 1 || resp.Msg.Repos[0].Guid != "" || resp.Msg.Repos[0].AutoInitialize {
+	if len(resp.Msg.Repos) != 1 || resp.Msg.Repos[0].Guid != "" || !resp.Msg.Repos[0].AutoInitialize {
 		t.Fatalf("unexpected saved secret-repo: %+v", resp.Msg.Repos)
 	}
 

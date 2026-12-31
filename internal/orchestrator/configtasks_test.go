@@ -1,14 +1,18 @@
 package orchestrator
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
+	"github.com/garethgeorge/backrest/pkg/restic"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -145,7 +149,7 @@ func TestBuildConfigTasks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			specs, err := buildConfigTasks(tc.cfg, tc.pendingRepos, nil, nil)
+			specs, err := buildConfigTasks(tc.cfg, tc.pendingRepos, nil, 0, 0)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -165,6 +169,13 @@ func TestBuildConfigTasks(t *testing.T) {
 				if specs[i].Priority != tc.wantPrios[wantKey] {
 					t.Fatalf("spec[%d].Priority = %d, want %d", i, specs[i].Priority, tc.wantPrios[wantKey])
 				}
+				wantPolicy := schedulePeriodic
+				if wantKey.taskType == tasks.TaskTypeInitialize {
+					wantPolicy = scheduleOneShot
+				}
+				if specs[i].Policy != wantPolicy {
+					t.Fatalf("spec[%d].Policy = %v, want %v", i, specs[i].Policy, wantPolicy)
+				}
 			}
 		})
 	}
@@ -183,7 +194,7 @@ func TestManagedTaskSpecSameConfig(t *testing.T) {
 	}
 	specMap := func(t *testing.T, cfg *v1.Config, pending []*v1.Repo) map[managedTaskKey]managedTaskSpec {
 		t.Helper()
-		specs, err := buildConfigTasks(cfg, pending, nil, nil)
+		specs, err := buildConfigTasks(cfg, pending, nil, 0, 0)
 		if err != nil {
 			t.Fatalf("buildConfigTasks: %v", err)
 		}
@@ -301,8 +312,6 @@ func TestValidateTaskForConfig(t *testing.T) {
 	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	repo1 := &v1.Repo{Id: "repo1", Guid: "guid-1"}
 	repo2 := &v1.Repo{Id: "repo2", Guid: "guid-2"}
-	pending1 := &v1.Repo{Id: "pending1", Uri: "/tmp/p1"}
-	pending1Edited := &v1.Repo{Id: "pending1", Uri: "/tmp/p2"}
 	plan1 := &v1.Plan{Id: "plan1", Repo: "repo1"}
 
 	baseCfg := &v1.Config{
@@ -321,12 +330,11 @@ func TestValidateTaskForConfig(t *testing.T) {
 	}
 
 	cases := []struct {
-		name         string
-		task         tasks.Task
-		cfg          *v1.Config
-		pendingRepos []*v1.Repo
-		wantErr      error
-		anyErr       bool
+		name    string
+		task    tasks.Task
+		cfg     *v1.Config
+		wantErr error
+		anyErr  bool
 	}{
 		{name: "nil task", task: nil, cfg: baseCfg, anyErr: true},
 		{name: "nil config", task: tasks.NewCollectGarbageTask(nil), cfg: nil, anyErr: true},
@@ -344,15 +352,12 @@ func TestValidateTaskForConfig(t *testing.T) {
 		{name: "plan-optional check survives deleted plan", task: tasks.NewCheckTask(repo1, "plan1", true), cfg: noPlanCfg},
 		{name: "plan-optional scheduled_forget survives deleted plan", task: tasks.NewScheduledForgetTask(repo1, "plan1", true), cfg: noPlanCfg},
 		{name: "plan-optional stats survives deleted plan", task: tasks.NewStatsTask(repo1, "plan1", true), cfg: noPlanCfg},
-		{name: "pending initialize matches pending repo", task: tasks.NewPendingInitializeTask(pending1, false, time.Second, time.Minute, nil), cfg: baseCfg, pendingRepos: []*v1.Repo{pending1}},
-		{name: "pending initialize fails when pending repo removed", task: tasks.NewPendingInitializeTask(pending1, false, time.Second, time.Minute, nil), cfg: baseCfg, wantErr: ErrRepoNotFound},
-		{name: "pending initialize fails when pending repo changed", task: tasks.NewPendingInitializeTask(pending1, false, time.Second, time.Minute, nil), cfg: baseCfg, pendingRepos: []*v1.Repo{pending1Edited}, wantErr: ErrRepoNotFound},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := validateTaskForConfig(tc.task, tc.cfg, tc.pendingRepos)
+			err := validateTaskForConfig(tc.task, tc.cfg)
 			switch {
 			case tc.wantErr != nil:
 				if !errors.Is(err, tc.wantErr) {
@@ -369,6 +374,29 @@ func TestValidateTaskForConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+type nonExistentRepoStub struct {
+	tasks.RepoOrchestrator
+	initCalls int
+}
+
+func (r *nonExistentRepoStub) Exists(context.Context) error {
+	return restic.ErrRepoNotFound
+}
+
+func (r *nonExistentRepoStub) Init(context.Context, io.Writer) error {
+	r.initCalls++
+	return nil
+}
+
+type initProbeRunnerStub struct {
+	tasks.TaskRunner
+	repo tasks.RepoOrchestrator
+}
+
+func (r *initProbeRunnerStub) RepoOrchestratorFor(*v1.Repo) (tasks.RepoOrchestrator, error) {
+	return r.repo, nil
 }
 
 func TestBuildConfigTasks_LegacyPlaceholderGUIDSchedulesDiscoveryOnlyInit(t *testing.T) {
@@ -388,35 +416,44 @@ func TestBuildConfigTasks_LegacyPlaceholderGUIDSchedulesDiscoveryOnlyInit(t *tes
 		Repos:    []*v1.Repo{localLegacy, remoteLegacy, normalRepo},
 	}
 
-	allowInitByRepo := make(map[string]bool)
-	specs, err := buildConfigTasks(cfg, nil, nil, func(repo *v1.Repo, allowInit bool) tasks.Task {
-		allowInitByRepo[repo.GetId()] = allowInit
-		return tasks.NewPendingInitializeTask(repo, allowInit, time.Second, time.Minute, nil)
-	})
+	specs, err := buildConfigTasks(cfg, nil, nil, 0, 0)
 	if err != nil {
 		t.Fatalf("buildConfigTasks: %v", err)
 	}
 
-	keys := make(map[managedTaskKey]bool, len(specs))
+	byKey := make(map[managedTaskKey]managedTaskSpec, len(specs))
 	for _, sp := range specs {
-		keys[sp.Key] = true
+		byKey[sp.Key] = sp
 	}
 
-	if !keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "local-legacy"}] {
+	initSpec, hasInit := byKey[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "local-legacy"}]
+	if !hasInit {
 		t.Fatalf("expected TaskTypeInitialize spec for local legacy placeholder repo")
 	}
-	if !keys[managedTaskKey{taskType: tasks.TaskTypePrune, targetID: "local-legacy"}] ||
-		!keys[managedTaskKey{taskType: tasks.TaskTypeCheck, targetID: "local-legacy"}] ||
-		!keys[managedTaskKey{taskType: tasks.TaskTypeScheduledForget, targetID: "local-legacy"}] {
-		t.Fatalf("expected local legacy placeholder repo to remain active with prune/check/forget specs")
+	if _, ok := byKey[managedTaskKey{taskType: tasks.TaskTypePrune, targetID: "local-legacy"}]; !ok {
+		t.Fatalf("expected local legacy placeholder repo to remain active with prune spec")
 	}
-	if allowInit, ok := allowInitByRepo["local-legacy"]; !ok || allowInit {
-		t.Fatalf("expected local-legacy init task created with allowInit=false, got ok=%v allowInit=%v", ok, allowInit)
+	if _, ok := byKey[managedTaskKey{taskType: tasks.TaskTypeCheck, targetID: "local-legacy"}]; !ok {
+		t.Fatalf("expected local legacy placeholder repo to remain active with check spec")
 	}
-	if keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "remote-legacy"}] {
+	if _, ok := byKey[managedTaskKey{taskType: tasks.TaskTypeScheduledForget, targetID: "local-legacy"}]; !ok {
+		t.Fatalf("expected local legacy placeholder repo to remain active with scheduled_forget spec")
+	}
+
+	repoStub := &nonExistentRepoStub{}
+	runErr := initSpec.Task.Run(context.Background(), tasks.ScheduledTask{Task: initSpec.Task}, &initProbeRunnerStub{repo: repoStub})
+	var retryErr *tasks.TaskRetryError
+	if !errors.As(runErr, &retryErr) || !strings.Contains(runErr.Error(), "auto-initialize disabled") {
+		t.Fatalf("expected discovery-only retry error with auto-initialize disabled, got %v", runErr)
+	}
+	if repoStub.initCalls != 0 {
+		t.Fatalf("expected local-legacy init task not to call Init (allowInit=false), got %d calls", repoStub.initCalls)
+	}
+
+	if _, ok := byKey[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "remote-legacy"}]; ok {
 		t.Fatalf("did not expect TaskTypeInitialize spec for remote legacy placeholder repo")
 	}
-	if keys[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "normal"}] {
+	if _, ok := byKey[managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "normal"}]; ok {
 		t.Fatalf("did not expect TaskTypeInitialize spec for repo with real GUID")
 	}
 }

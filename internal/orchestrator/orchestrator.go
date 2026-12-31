@@ -34,15 +34,6 @@ const (
 	defaultTaskLogDuration = 14 * 24 * time.Hour
 )
 
-// managedTask tracks a config-derived repeating task alongside its live run
-// token. When a task is removed from config while an instance is still
-// executing, spec.Task is nil (tombstone) until that run finishes.
-type managedTask struct {
-	spec   managedTaskSpec
-	runID  uint64       // non-zero iff queued, running, or retrying
-	cancel *cancelToken // cancel token for the current live runID, if any
-}
-
 // Orchestrator coordinates configuration reloads, repositories, runtime state,
 // task scheduling (scheduler.go), and task execution (executor.go).
 type Orchestrator struct {
@@ -55,10 +46,9 @@ type Orchestrator struct {
 	pendingRepos      []*v1.Repo // local pending repos (Guid == "" && OriginInstanceId == "")
 	repoOrchestrators map[string]*repo.RepoOrchestrator
 	pausedPlans       map[string]time.Time // in-memory planID -> pausedUntil
-	queue             *queue.TimePriorityQueue[scheduledEntry]
-	managed           map[managedTaskKey]*managedTask
+	queue             *queue.TimePriorityQueue[*jobHandle]
+	schedules         map[managedTaskKey]*scheduleSlot
 	cancels           cancelRegistry
-	nextRunID         uint64
 	stopped           bool
 
 	configMgr            *config.ConfigManager
@@ -111,8 +101,8 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		engines:                 engines,
 		hookRegistry:            types.DefaultRegistry(),
 		pausedPlans:             make(map[string]time.Time),
-		queue:                   queue.NewTimePriorityQueue[scheduledEntry](),
-		managed:                 make(map[managedTaskKey]*managedTask),
+		queue:                   queue.NewTimePriorityQueue[*jobHandle](),
+		schedules:               make(map[managedTaskKey]*scheduleSlot),
 		initRetryInitialBackoff: tasks.DefaultInitializeRetryBackoff,
 		initRetryMaxBackoff:     tasks.DefaultInitializeMaxBackoff,
 	}
@@ -242,20 +232,6 @@ func (o *Orchestrator) scheduleUnlockForRepos(repoIDs []string) {
 		}
 		if _, err := o.ScheduleTask(tasks.NewOneoffUnlockTask(r, o.curTime()), tasks.TaskPriorityUnlock); err != nil && !errors.Is(err, ErrOrchestratorStopped) {
 			zap.L().Error("failed to schedule unlock for repo", zap.String("repo", repoID), zap.Error(err))
-		}
-	}
-}
-
-func (o *Orchestrator) scheduleSnapshotIndexForRepos(repos []*v1.Repo) {
-	if o.OpLog == nil || len(repos) == 0 {
-		return
-	}
-	for _, r := range repos {
-		if r == nil || isPendingRepo(r) {
-			continue
-		}
-		if _, err := o.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(r, o.curTime()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots); err != nil && !errors.Is(err, ErrOrchestratorStopped) {
-			zap.L().Warn("failed to schedule snapshot index for reconciled repo", zap.String("repo", r.Id), zap.Error(err))
 		}
 	}
 }
@@ -446,13 +422,8 @@ func (o *Orchestrator) applyConfig(cfg *v1.Config) error {
 
 func (o *Orchestrator) commitConfig(cfg *v1.Config, resetClock bool) error {
 	o.mu.Lock()
-	prunedPaused, err := o.applyConfigLocked(cfg, resetClock, managedTaskKey{})
-	o.mu.Unlock()
-
-	if prunedPaused {
-		o.OnRuntimeStateChange.Emit(struct{}{})
-	}
-	return err
+	defer o.mu.Unlock()
+	return o.applyConfigLocked(cfg, resetClock)
 }
 
 // RefreshConfig reloads the latest configuration from ConfigManager and applies
@@ -463,46 +434,41 @@ func (o *Orchestrator) RefreshConfig() error {
 	}
 
 	o.mu.Lock()
+	defer o.mu.Unlock()
+
 	cfg, err := o.configMgr.Get()
 	if err != nil {
-		o.mu.Unlock()
 		return fmt.Errorf("get config: %w", err)
 	}
-	prunedPaused, err := o.applyConfigLocked(cfg, false, managedTaskKey{})
-	o.mu.Unlock()
-
-	if prunedPaused {
-		o.OnRuntimeStateChange.Emit(struct{}{})
-	}
-	return err
+	return o.applyConfigLocked(cfg, false)
 }
 
 // applyConfigLocked validates fullCfg, builds managed task specs before mutating
 // state, and atomically commits activeCfg and pendingRepos alongside managed
 // task reconciliation. Caller must hold o.mu.
-func (o *Orchestrator) applyConfigLocked(fullCfg *v1.Config, resetClock bool, skipEnqueueKey managedTaskKey) (bool, error) {
+func (o *Orchestrator) applyConfigLocked(fullCfg *v1.Config, resetClock bool) error {
 	if fullCfg == nil {
-		return false, errors.New("config is nil")
+		return errors.New("config is nil")
 	}
 	pendingRepos := localPendingRepos(fullCfg)
 	activeCfg := withoutPendingRepos(fullCfg)
 
 	if o.config != nil && proto.Equal(o.config, activeCfg) && reposEqual(o.pendingRepos, pendingRepos) {
 		if !resetClock {
-			return false, nil
+			return nil
 		}
-		return false, o.rescheduleOnClockJumpLocked()
+		return o.rescheduleOnClockJumpLocked()
 	}
 
 	clonedCfg := proto.Clone(activeCfg).(*v1.Config)
 	clonedPending := cloneRepos(pendingRepos)
-	specs, err := buildConfigTasks(clonedCfg, clonedPending, o.logStore, o.newPendingInitializeTask)
+	specs, err := buildConfigTasks(clonedCfg, clonedPending, o.logStore, o.initRetryInitialBackoff, o.initRetryMaxBackoff)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	if o.stopped {
-		return false, nil
+		return nil
 	}
 
 	prevCfg := o.config
@@ -532,18 +498,20 @@ func (o *Orchestrator) applyConfigLocked(fullCfg *v1.Config, resetClock bool, sk
 			delete(o.pausedPlans, planID)
 		}
 	}
-	prunedPaused := len(o.pausedPlans) != beforePaused
+	if len(o.pausedPlans) != beforePaused {
+		o.OnRuntimeStateChange.Emit(struct{}{})
+	}
 
 	o.migrateRepoOpGUIDs(clonedCfg.GetInstance(), guidChanged)
 	o.backfillInitializeOpGUID(clonedCfg.GetInstance(), newlyActive)
-	o.reconcileManagedLocked(specs)
+	o.reconcileSchedulesLocked(specs)
 	if o.OpLog == nil {
-		return prunedPaused, nil
+		return nil
 	}
 
-	scheduleErr := o.syncQueueLocked(clonedCfg, clonedPending, resetClock, skipEnqueueKey)
+	scheduleErr := o.syncQueueLocked(clonedCfg, resetClock)
 	syncMetricSeries(clonedCfg, clonedPending)
-	return prunedPaused, scheduleErr
+	return scheduleErr
 }
 
 // ScheduleDefaultTasks refreshes the default scheduled task set (collect garbage,
@@ -794,7 +762,7 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 	for id, until := range o.pausedPlans {
 		states[id] = until.UnixMilli()
 	}
-	scheduleErr := o.rescheduleManagedLocked(managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: planID})
+	scheduleErr := o.rescheduleScheduleLocked(managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: planID})
 	o.mu.Unlock()
 
 	o.OnRuntimeStateChange.Emit(struct{}{})

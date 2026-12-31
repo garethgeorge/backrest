@@ -15,9 +15,9 @@ func newTaskCancelledError(status v1.OperationStatus) tasks.TaskCancelledError {
 }
 
 // opCancelCause is attached via context.WithCancelCause whenever CancelOperation
-// or SchedulePendingInitialize explicitly cancels an execution. Plain parentCtx
-// shutdown carries context.Canceled (not opCancelCause), preserving STATUS_ERROR
-// with the shutdown note.
+// explicitly cancels an execution. Plain parentCtx shutdown carries
+// context.Canceled (not opCancelCause), preserving STATUS_ERROR with the
+// shutdown note.
 type opCancelCause struct {
 	status v1.OperationStatus
 }

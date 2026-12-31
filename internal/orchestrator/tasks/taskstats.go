@@ -12,8 +12,7 @@ import (
 
 type StatsTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	force bool
 }
 
 func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
@@ -31,12 +30,7 @@ func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 }
 
 func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
-	if t.didRun {
-		return NeverScheduledTask, nil
-	}
-
 	if t.force {
-		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
 			Op: &v1.Operation{
@@ -54,7 +48,6 @@ func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, er
 	if err != nil {
 		return NeverScheduledTask, fmt.Errorf("finding last stats run time: %w", err)
 	}
-	t.didRun = true
 
 	// Runs at most once per day.
 	if !lastRan.IsZero() && now.Sub(lastRan) < 24*time.Hour {

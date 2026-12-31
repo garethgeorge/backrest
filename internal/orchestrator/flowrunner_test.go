@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func queuedByType(orch *Orchestrator, taskType string) []scheduledEntry {
-	var out []scheduledEntry
+func queuedByType(orch *Orchestrator, taskType string) []*jobHandle {
+	var out []*jobHandle
 	for _, q := range orch.queue.GetAll() {
 		if q.Task.Type() == taskType {
 			out = append(out, q)
@@ -243,10 +243,10 @@ func TestFollowupRetryContinuesInFlowWithoutRetryingBackupAndStatsSharesFlowID(t
 	backupOpID := entry.Op.Id
 	backupFlowID := entry.Op.FlowId
 
-	err := orch.runEntry(context.Background(), &entry, true)
+	err := orch.runJob(context.Background(), entry, true)
 	var retryErr *tasks.TaskRetryError
 	require.ErrorAs(t, err, &retryErr)
-	require.True(t, orch.handleCompletion(context.Background(), &entry, err))
+	require.True(t, orch.handleCompletion(context.Background(), entry, err))
 
 	storedBackup, err := opLog.Get(backupOpID)
 	require.NoError(t, err)
@@ -271,9 +271,9 @@ func TestFollowupRetryContinuesInFlowWithoutRetryingBackupAndStatsSharesFlowID(t
 	resume := forgetAfterPause[0]
 	orch.queue.Remove(resume)
 	resume.flow.priorRes = tasks.ScopeResult{Status: tasks.ScopeStatusWarning, Warning: "backup warning"}
-	resumeErr := orch.runEntry(context.Background(), &resume, true)
+	resumeErr := orch.runJob(context.Background(), resume, true)
 	require.NoError(t, resumeErr)
-	require.False(t, orch.handleCompletion(context.Background(), &resume, resumeErr))
+	require.False(t, orch.handleCompletion(context.Background(), resume, resumeErr))
 
 	assert.Equal(t, 1, backupRuns, "backup must not re-run when resuming forget")
 	assert.Equal(t, 2, forgetAttempts)
@@ -524,10 +524,10 @@ func TestCancelQueuedFollowupRetryAndDiscardSemantics(t *testing.T) {
 	orch.queue.Remove(entry)
 	backupOpID := entry.Op.Id
 
-	err := orch.runEntry(context.Background(), &entry, true)
+	err := orch.runJob(context.Background(), entry, true)
 	var retryErr *tasks.TaskRetryError
 	require.ErrorAs(t, err, &retryErr)
-	require.True(t, orch.handleCompletion(context.Background(), &entry, err))
+	require.True(t, orch.handleCompletion(context.Background(), entry, err))
 
 	forgets := queuedByType(orch, tasks.TaskTypeForget)
 	require.Len(t, forgets, 1, "expected retrying forget entry in queue")
@@ -548,7 +548,7 @@ func TestCancelQueuedFollowupRetryAndDiscardSemantics(t *testing.T) {
 	assert.True(t, nextBackups[0].RunAt.Before(fixedNow.Add(65*time.Minute)),
 		"next backup RunAt=%v must not be shifted by follow-up retry backoff (now=%v)", nextBackups[0].RunAt, fixedNow)
 
-	// discardEntriesLocked on a managed retrying follow-up must mark STATUS_SYSTEM_CANCELLED
+	// discardJobsLocked on a managed retrying follow-up must mark STATUS_SYSTEM_CANCELLED
 	// rather than deleting the op from OpLog.
 	fakeForgetOp := &v1.Operation{
 		InstanceId:      "test-instance",
@@ -562,10 +562,10 @@ func TestCancelQueuedFollowupRetryAndDiscardSemantics(t *testing.T) {
 	}
 	require.NoError(t, opLog.Add(fakeForgetOp))
 	orch.mu.Lock()
-	orch.discardEntriesLocked([]discardedTask{{
-		entry: scheduledEntry{
+	orch.discardJobsLocked([]discardedJob{{
+		job: &jobHandle{
 			ScheduledTask: tasks.ScheduledTask{Task: tasks.NewOneoffForgetTask(repo1, plan1.Id, backupOpID, fixedNow), Op: fakeForgetOp},
-			managedKey:    managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: plan1.Id},
+			slot:          &scheduleSlot{spec: managedTaskSpec{Key: managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: plan1.Id}}},
 			flow:          &flowContinuation{root: tasks.ScheduledTask{Task: nextBackups[0].Task, Op: storedBackup}},
 		},
 		err: errors.New("config changed"),
@@ -620,17 +620,17 @@ func TestOplessRetryPreservesOrderAndFatalFlowTeardownStripsRetry(t *testing.T) 
 	_, err := orch.ScheduleTask(root, tasks.TaskPriorityInteractive)
 	require.NoError(t, err)
 	dequeued := orch.queue.Dequeue(context.Background())
-	runErr := orch.runEntry(context.Background(), &dequeued, true)
+	runErr := orch.runJob(context.Background(), dequeued, true)
 	var retryErr *tasks.TaskRetryError
 	require.ErrorAs(t, runErr, &retryErr)
 	require.Equal(t, []string{"backup"}, order, "forget must not run before op-less index succeeds")
-	require.True(t, orch.handleCompletion(context.Background(), &dequeued, runErr))
+	require.True(t, orch.handleCompletion(context.Background(), dequeued, runErr))
 
-	retryEntry := orch.queue.GetAll()[0]
-	orch.queue.Remove(retryEntry)
-	require.Nil(t, retryEntry.Op)
-	require.NoError(t, orch.runEntry(context.Background(), &retryEntry, true))
-	require.False(t, orch.handleCompletion(context.Background(), &retryEntry, nil))
+	retryJob := orch.queue.GetAll()[0]
+	orch.queue.Remove(retryJob)
+	require.Nil(t, retryJob.Op)
+	require.NoError(t, orch.runJob(context.Background(), retryJob, true))
+	require.False(t, orch.handleCompletion(context.Background(), retryJob, nil))
 	assert.Equal(t, []string{"backup", "index", "forget"}, order)
 
 	// Fatal SCOPE_FLOW teardown during both op-less and with-op retries strips
@@ -663,11 +663,11 @@ func TestOplessRetryPreservesOrderAndFatalFlowTeardownStripsRetry(t *testing.T) 
 	})
 	st2, err := orch2.CreateUnscheduledTask(root2Task, time.Now())
 	require.NoError(t, err)
-	entry2 := scheduledEntry{ScheduledTask: st2, cancel: orch2.cancels.NewToken()}
-	entry2.cancel.Bind(st2.Op.Id)
-	err2 := orch2.runEntry(context.Background(), &entry2, true)
+	job2 := &jobHandle{ScheduledTask: st2, cancel: orch2.cancels.NewToken()}
+	job2.cancel.Bind(st2.Op.Id)
+	err2 := orch2.runJob(context.Background(), job2, true)
 	require.Error(t, err2)
-	assert.Nil(t, entry2.Op, "op-less followup must hit entry.Op == nil guard")
+	assert.Nil(t, job2.Op, "op-less followup must hit job.Op == nil guard")
 	assert.False(t, errors.As(err2, &retryErr), "fatal SCOPE_FLOW teardown must strip TaskRetryError")
 	assert.Contains(t, err2.Error(), "unmount boom")
 	stored2, err := opLog2.Get(st2.Op.Id)
@@ -679,9 +679,9 @@ func TestOplessRetryPreservesOrderAndFatalFlowTeardownStripsRetry(t *testing.T) 
 	})
 	st3, err := orch2.CreateUnscheduledTask(root3Task, time.Now())
 	require.NoError(t, err)
-	entry3 := scheduledEntry{ScheduledTask: st3, cancel: orch2.cancels.NewToken()}
-	entry3.cancel.Bind(st3.Op.Id)
-	err3 := orch2.runEntry(context.Background(), &entry3, true)
+	job3 := &jobHandle{ScheduledTask: st3, cancel: orch2.cancels.NewToken()}
+	job3.cancel.Bind(st3.Op.Id)
+	err3 := orch2.runJob(context.Background(), job3, true)
 	require.Error(t, err3)
 	assert.False(t, errors.As(err3, &retryErr), "fatal SCOPE_FLOW teardown must strip TaskRetryError")
 	assert.Contains(t, err3.Error(), "unmount boom")
@@ -699,8 +699,10 @@ func TestFlowEdgeCasesAndPanicRecovery(t *testing.T) {
 		repo1 := makeTestRepo(t, "repo1")
 		orch, _ := newFlowTestOrch(t, "", types.DefaultRegistry().Clone(), repo1, nil)
 		var runs int
-		never := oneoffTestTask(tasks.TaskTypeStats, v1.Hook_SCOPE_TASK, "never", repo1, tasks.PlanForSystemTasks, nil, nil)
-		never.DidSchedule = true
+		never := &testTask{
+			BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeStats, TaskScope: v1.Hook_SCOPE_TASK, TaskName: "never", TaskRepo: repo1, TaskPlanID: tasks.PlanForSystemTasks},
+			onNext:   func(time.Time) *time.Time { return nil },
+		}
 		root := oneoffTestTask(tasks.TaskTypePrune, v1.Hook_SCOPE_TASK_PRUNE, "prune", repo1, tasks.PlanForSystemTasks, &v1.Operation{Op: &v1.Operation_OperationPrune{OperationPrune: &v1.OperationPrune{}}}, func(_ context.Context, _ tasks.ScheduledTask, r tasks.TaskRunner) error {
 			runs++
 			return r.AddFlowStep(never)
@@ -848,18 +850,18 @@ func TestFlowEdgeCasesAndPanicRecovery(t *testing.T) {
 		})
 		st, err := orch.CreateUnscheduledTask(task, time.Now())
 		require.NoError(t, err)
-		entry := scheduledEntry{ScheduledTask: st, cancel: orch.cancels.NewToken()}
-		entry.cancel.Bind(st.Op.Id)
+		job := &jobHandle{ScheduledTask: st, cancel: orch.cancels.NewToken()}
+		job.cancel.Bind(st.Op.Id)
 
-		err = orch.runEntry(context.Background(), &entry, true)
+		err = orch.runJob(context.Background(), job, true)
 		var retryErr *tasks.TaskRetryError
 		require.ErrorAs(t, err, &retryErr)
-		require.NotNil(t, entry.originalOp)
-		require.True(t, orch.handleCompletion(context.Background(), &entry, err))
+		require.NotNil(t, job.originalOp)
+		require.True(t, orch.handleCompletion(context.Background(), job, err))
 
-		retryEntry := orch.queue.Dequeue(context.Background())
-		require.NoError(t, orch.runEntry(context.Background(), &retryEntry, true))
-		require.False(t, orch.handleCompletion(context.Background(), &retryEntry, nil))
+		retryJob := orch.queue.Dequeue(context.Background())
+		require.NoError(t, orch.runJob(context.Background(), retryJob, true))
+		require.False(t, orch.handleCompletion(context.Background(), retryJob, nil))
 		stored, err := opLog.Get(st.Op.Id)
 		require.NoError(t, err)
 		assert.Equal(t, v1.OperationStatus_STATUS_SUCCESS, stored.Status)
