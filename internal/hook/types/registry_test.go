@@ -155,3 +155,32 @@ func TestRegistryCloneOverrideAndBind(t *testing.T) {
 		t.Fatalf("Bind(healthchecks) binding = %T, want *statelessBinding", hcBound.Binding)
 	}
 }
+
+func TestNotificationDescriptorDefaults(t *testing.T) {
+	wantEdges := []v1.Hook_Edge{v1.Hook_EDGE_EXIT}
+	byAction := make(map[string]*v1.HookTypeDescriptor)
+	for _, d := range DefaultRegistry().Descriptors() {
+		byAction[d.ActionName] = d
+	}
+	for _, name := range []string{
+		"actionShoutrrr",
+		"actionDiscord",
+		"actionGotify",
+		"actionSlack",
+		"actionTelegram",
+	} {
+		d := byAction[name]
+		if d == nil {
+			t.Fatalf("DefaultRegistry().Descriptors() missing %q", name)
+		}
+		if d.DefaultRepoScope != v1.Hook_SCOPE_TASK_BACKUP {
+			t.Errorf("%s DefaultRepoScope = %v, want SCOPE_TASK_BACKUP", name, d.DefaultRepoScope)
+		}
+		if d.DefaultPlanScope != v1.Hook_SCOPE_TASK_BACKUP {
+			t.Errorf("%s DefaultPlanScope = %v, want SCOPE_TASK_BACKUP", name, d.DefaultPlanScope)
+		}
+		if !slices.Equal(d.DefaultEdges, wantEdges) {
+			t.Errorf("%s DefaultEdges = %v, want %v", name, d.DefaultEdges, wantEdges)
+		}
+	}
+}

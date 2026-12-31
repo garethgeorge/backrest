@@ -29,9 +29,9 @@ const notificationDesc = (actionName: string): HookTypeDescriptor =>
     actionName,
     triggerMode: HookTypeDescriptor_TriggerMode.EDGES,
     allowedScopes: ALL_HOOK_SCOPES,
-    defaultRepoScope: Hook_Scope.TASK,
-    defaultPlanScope: Hook_Scope.TASK,
-    defaultEdges: [Hook_Edge.EXIT_ERROR],
+    defaultRepoScope: Hook_Scope.TASK_BACKUP,
+    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    defaultEdges: [Hook_Edge.EXIT],
     available: true,
   });
 

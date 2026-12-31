@@ -1,6 +1,5 @@
 import {
   Box,
-  Code,
   Flex,
   Grid,
   Input,
@@ -63,6 +62,7 @@ import {
 import { SectionCard } from "../../components/common/SectionCard";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { StatusBanner } from "../../components/common/StatusBanner";
+import { StatusPill } from "../../components/common/StatusPill";
 import { ToggleField } from "../../components/common/ToggleField";
 import {
   ReadOnlyFieldset,
@@ -70,7 +70,10 @@ import {
   TwoPaneSection,
   type SectionDef,
 } from "../../components/common/TwoPaneModal";
-import { URIAutocomplete } from "../../components/common/URIAutocomplete";
+import {
+  HighlightedCode,
+  HighlightedInput,
+} from "../../components/common/HighlightedField";
 import { SecretRefHint } from "../../components/common/SecretRefHint";
 import {
   AccordionItem,
@@ -562,11 +565,23 @@ export const AddRepoModal = ({
     },
   ];
 
+  const repoHookCount = (getField(["hooks"]) as unknown[] | undefined)?.length ?? 0;
+
   const sections: SectionDef[] = [
     { id: "identity", label: m.add_repo_modal_identity(), icon: <FiTag size={14} /> },
     { id: "connection", label: m.add_repo_modal_connection(), icon: <FiLink size={14} /> },
     { id: "scheduling", label: m.add_repo_modal_scheduling(), icon: <FiClock size={14} /> },
-    { id: "hooks", label: m.add_repo_modal_hooks(), icon: <FiZap size={14} /> },
+    {
+      id: "hooks",
+      label: m.add_repo_modal_hooks(),
+      icon: <FiZap size={14} />,
+      badge:
+        repoHookCount > 0 ? (
+          <StatusPill size="xs" tone="neutral">
+            {repoHookCount}
+          </StatusPill>
+        ) : undefined,
+    },
     { id: "advanced", label: m.add_plan_modal_advanced(), icon: <FiSliders size={14} /> },
   ];
 
@@ -829,12 +844,15 @@ export const AddRepoModal = ({
                   }
                   required
                 >
-                  <URIAutocomplete
+                  <HighlightedInput
+                    autocomplete="path"
+                    highlight="uri"
+                    highlightSecrets
                     size="sm"
                     disabled={isReadOnly}
-                    value={getField(["uri"])}
-                    onChange={(val: string) => updateField(["uri"], val)}
-                    inputProps={{ "data-testid": "add-repo-uri" }}
+                    value={getField(["uri"]) ?? ""}
+                    onValueChange={(val: string) => updateField(["uri"], val)}
+                    data-testid="add-repo-uri"
                   />
                   <SecretRefHint
                     value={getField(["uri"])}
@@ -956,6 +974,7 @@ export const AddRepoModal = ({
                     </Stack>
                   }
                   placeholder={"KEY=VALUE"}
+                  highlightMode="env-entry"
                   showSecretRefHint
                   testId="add-repo-env"
                 />
@@ -1079,26 +1098,29 @@ export const AddRepoModal = ({
               </Stack>
             </SectionCard>
           </TwoPaneSection>
+        </ReadOnlyFieldset>
 
-          {/* Hooks Section */}
-          <TwoPaneSection id="hooks">
-            <SectionCard
-              icon={<FiZap size={16} />}
-              title={m.add_repo_modal_hooks()}
-              description={m.add_repo_modal_run_commands_or_send_notifications_on_operation_events()}
-            >
-              <CText fontSize="xs" color="fg.muted" mb={3}>
-                {hooksListTooltipText}
-              </CText>
-              <HooksFormList
-                key={template?.id ?? "new"}
-                context="repo"
-                value={getField(["hooks"])}
-                onChange={(v: any) => updateField(["hooks"], v)}
-              />
-            </SectionCard>
-          </TwoPaneSection>
+        {/* Hooks Section (outside outer ReadOnlyFieldset so expand/options toggles stay interactive) */}
+        <TwoPaneSection id="hooks">
+          <SectionCard
+            icon={<FiZap size={16} />}
+            title={m.add_repo_modal_hooks()}
+            description={m.add_repo_modal_run_commands_or_send_notifications_on_operation_events()}
+          >
+            <CText fontSize="xs" color="fg.muted" mb={3}>
+              {hooksListTooltipText}
+            </CText>
+            <HooksFormList
+              key={template?.id ?? "__new__"}
+              context="repo"
+              readOnly={isReadOnly}
+              value={getField(["hooks"])}
+              onChange={(v: any) => updateField(["hooks"], v)}
+            />
+          </SectionCard>
+        </TwoPaneSection>
 
+        <ReadOnlyFieldset disabled={isReadOnly}>
           {/* Advanced Section */}
           <TwoPaneSection id="advanced">
             <SectionCard
@@ -1164,7 +1186,8 @@ export const AddRepoModal = ({
                     }
                   }}
                   placeholder="--flag"
-                  autocompleteType="flag"
+                  autocomplete={isRustic ? undefined : "flag"}
+                  highlightMode="flag"
                   showSecretRefHint
                   testId="add-repo-flags"
                 />
@@ -1182,16 +1205,13 @@ export const AddRepoModal = ({
               </CText>
             </AccordionItemTrigger>
             <AccordionItemContent>
-              <Code
-                display="block"
-                whiteSpace="pre"
-                overflowX="auto"
+              <HighlightedCode
+                code={JSON.stringify(formData, null, 2)}
+                language="json"
                 p={2}
                 borderRadius="md"
                 fontSize="xs"
-              >
-                {JSON.stringify(formData, null, 2)}
-              </Code>
+              />
             </AccordionItemContent>
           </AccordionItem>
         </AccordionRoot>

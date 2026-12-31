@@ -24,6 +24,7 @@ import {
 } from "./AddRepoModal";
 import {
   fillCreateForm,
+  findJsonCode,
   getPasswordInput,
   getUriInput,
   mockDefaultRepoModalRpc,
@@ -521,7 +522,7 @@ describe("AddRepoModal", () => {
     });
     expect(previewTrigger).toBeEnabled();
     await user.click(previewTrigger);
-    const jsonPreview = await screen.findByText(/"id": "remote-repo"/);
+    const jsonPreview = await findJsonCode(/"id": "remote-repo"/);
     expect(jsonPreview).toBeInTheDocument();
     expect(jsonPreview).toHaveTextContent(/"autoUnlock": false/);
     expect(jsonPreview).toHaveTextContent(/"shared": false/);

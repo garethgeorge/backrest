@@ -12,7 +12,13 @@ import { alerts } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
 import type { CapabilitiesResponse } from "../../../gen/ts/v1/uiservice_pb";
-import type { Config, Plan } from "../../../gen/ts/v1/config_pb";
+import {
+  HookSchema,
+  Hook_Edge,
+  Hook_Scope,
+  type Config,
+  type Plan,
+} from "../../../gen/ts/v1/config_pb";
 
 // --- Harness -----------------------------------------------------------------
 // AddPlanModal closes itself by calling showModal(null). Rendering it through the
@@ -439,7 +445,12 @@ describe("AddPlanModal", () => {
     expect(nameEl.closest("fieldset")).toBeDisabled();
 
     await user.click(screen.getByText(m.add_plan_modal_preview_json()));
-    expect(screen.getByText(/"id": "daily-plan"/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, el) =>
+          el?.tagName === "CODE" && /"id": "daily-plan"/.test(el.textContent ?? ""),
+      ),
+    ).toBeInTheDocument();
 
     const closeButtons = screen.getAllByRole("button", {
       name: m.button_close(),
@@ -525,5 +536,54 @@ describe("AddPlanModal", () => {
     await user.paste("  --one-file-system  ");
     await submit(user);
     await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows Hooks nav badge, inherited repo hook note, and read-only hook inspection", async () => {
+    const repo = makeRepo({
+      id: "hooked-repo",
+      guid: "g1",
+      hooks: [
+        create(HookSchema, {
+          triggers: [{ scope: Hook_Scope.FLOW }],
+          action: {
+            case: "actionHealthchecks",
+            value: { webhookUrl: "https://hc-ping.com/demo" },
+          },
+        }),
+      ],
+    });
+    const plan = makePlan({
+      id: "hooked-plan",
+      repo: "hooked-repo",
+      paths: ["/data"],
+      hooks: [
+        create(HookSchema, {
+          triggers: [
+            { scope: Hook_Scope.TASK_BACKUP, edges: [Hook_Edge.ENTER] },
+          ],
+          action: {
+            case: "actionCommand",
+            value: { command: "echo plan" },
+          },
+        }),
+      ],
+    });
+    renderModal({
+      config: makeConfig({ repos: [repo], plans: [plan] }),
+      template: plan,
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+    const user = newUser();
+
+    expect(
+      await screen.findByTestId("two-pane-nav-badge-hooks"),
+    ).toHaveTextContent("1");
+    expect(screen.getByTestId("hooks-inherited-repo-note")).toHaveTextContent(
+      m.hooks_inherited_repo_one({ repo: "hooked-repo" }),
+    );
+    const toggle = screen.getByTestId("hook-row-toggle");
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    expect(screen.getByTestId("hook-command").closest("fieldset")).toBeDisabled();
   });
 });

@@ -154,6 +154,14 @@ export const allowedScopeNamesForContext = (
 export const toEdgeNames = (edges: Hook_Edge[]): string[] =>
   edges.map(hookEdgeName).filter((e) => e !== "EDGE_UNSPECIFIED");
 
+export const isBracketTrigger = (
+  triggers: ScopeTriggerFields[],
+  desc?: HookTypeDescriptor,
+): boolean =>
+  desc
+    ? resolveEffectiveTriggerMode(desc, triggers) === "bracket"
+    : triggers.length === 1 && !isExplicitTriggerSet(triggers);
+
 export const defaultTriggersForDescriptor = (
   desc: HookTypeDescriptor | undefined,
   context?: HookEditorContext,
