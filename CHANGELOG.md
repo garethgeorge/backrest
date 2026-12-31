@@ -1,5 +1,61 @@
 # Changelog
 
+## [1.16.0](https://github.com/garethgeorge/backrest/compare/v1.15.1...v1.16.0) (2026-12-31)
+
+
+### Features
+
+* add the instance ID to hook template variables ([#1583](https://github.com/garethgeorge/backrest/issues/1583)) ([e781f21](https://github.com/garethgeorge/backrest/commit/e781f21723eb9c7a54cab0c9089f044593e59047))
+* allow saving pending repos with self-retrying initialization and structured init results ([#1584](https://github.com/garethgeorge/backrest/issues/1584)) ([3842db3](https://github.com/garethgeorge/backrest/commit/3842db38157394a6f2f07fd84963b4c345b50919))
+* **hooks:** replace adhoc event system with unified scope + edge triggered hooks with consistent behaviors ([d5f3597](https://github.com/garethgeorge/backrest/commit/d5f3597a0c8816d1d5188b67eae1365b028d8419))
+* **packaging:** migrate Homebrew to cask and add Nix package & NixOS module ([#1504](https://github.com/garethgeorge/backrest/issues/1504)) ([3b4e992](https://github.com/garethgeorge/backrest/commit/3b4e992f6b2e3f17c0e05eb9a705d826d82ce6b5))
+* **webui:** rework hooks UI and add unified grammar-driven input highlighting ([#1608](https://github.com/garethgeorge/backrest/issues/1608)) ([6985704](https://github.com/garethgeorge/backrest/commit/6985704d8726c0efc5249435cd192cd49b2e3cf2))
+* **webui:** syntax-highlighted cron picker, BackrestUI service, and staggered schedule defaults ([#1594](https://github.com/garethgeorge/backrest/issues/1594)) ([506d27b](https://github.com/garethgeorge/backrest/commit/506d27bb0e4625bbc04e192a3984c26f3b9aa1a1))
+
+
+### Bug Fixes
+
+* **api:** allow omitting selector in GetOperations ([#1610](https://github.com/garethgeorge/backrest/issues/1610)) ([c0bcf2f](https://github.com/garethgeorge/backrest/commit/c0bcf2fbfad8f9359ad3864b0ab0b77d1b7f76f0))
+* **api:** fix GetLogs streaming, restore tar handling, dashboard DST, and config validation ([00cca89](https://github.com/garethgeorge/backrest/commit/00cca894dffbcec416fe18472aef4c1c206268cd))
+* **api:** increment config modno in AddRepo ([#1551](https://github.com/garethgeorge/backrest/issues/1551)) ([12677d9](https://github.com/garethgeorge/backrest/commit/12677d9d70e4d0a3a9604631a8b0acd9aab74ec6))
+* **auth:** close /metrics OPTIONS bypass, protect HashPassword, and harden server lifecycle ([f6a17e5](https://github.com/garethgeorge/backrest/commit/f6a17e5bb69bb8d5500c72803cfbe077dfaf723c))
+* **config:** allow spaces in instance IDs ([#1563](https://github.com/garethgeorge/backrest/issues/1563)) ([c52a526](https://github.com/garethgeorge/backrest/commit/c52a526d10af585a9d549e4c03eea7a553688fdd))
+* **engines:** prevent progress-pipe deadlocks, harden installers, and dedup rustic helpers ([e1aa74a](https://github.com/garethgeorge/backrest/commit/e1aa74aa2d47be92e5597f1dbc21017c2b0e7f71))
+* harden snapshot download streaming, headers, and dump locking ([#1590](https://github.com/garethgeorge/backrest/issues/1590)) ([4ce0d3d](https://github.com/garethgeorge/backrest/commit/4ce0d3dd4541f6a5205feedb0b71386d817bf8f3))
+* hide console window when checking Restic version on Windows ([#1528](https://github.com/garethgeorge/backrest/issues/1528)) ([8b009fc](https://github.com/garethgeorge/backrest/commit/8b009fc3debebc6873d30228ce83f97a1b546432))
+* **hooks:** format total duration in notification summary as human-r… ([#1490](https://github.com/garethgeorge/backrest/issues/1490)) ([9351a88](https://github.com/garethgeorge/backrest/commit/9351a8894a6474ebf25ef91f266c0db92a3d2b7a))
+* **hooks:** harden Docker container rollback, self-detection, and notification hooks ([d5447a8](https://github.com/garethgeorge/backrest/commit/d5447a88789c860ed00d34515e81dcdf0ba342f6))
+* **i18n:** add Swedish (sv) translation ([#1522](https://github.com/garethgeorge/backrest/issues/1522)) ([b0e3447](https://github.com/garethgeorge/backrest/commit/b0e34477fd0b0827f54e710a79a18a7904a86b77))
+* **i18n:** add Ukrainian locale ([#1388](https://github.com/garethgeorge/backrest/issues/1388)) ([3102709](https://github.com/garethgeorge/backrest/commit/31027099bcc5cbaf38eba4a90df40e0ef7d0b23e))
+* **install.sh:** do not run a script whose download was cut short ([#1558](https://github.com/garethgeorge/backrest/issues/1558)) ([d1691e4](https://github.com/garethgeorge/backrest/commit/d1691e4dcb88472c0042ebcec03ea574a4cb7b58))
+* **installer:** configure automatic restart on failure on Windows ([#1615](https://github.com/garethgeorge/backrest/issues/1615)) ([097b8cd](https://github.com/garethgeorge/backrest/commit/097b8cd0000eb19923de62d13eba8219f1d127a2))
+* **installer:** do not block or open a browser in silent mode ([#1555](https://github.com/garethgeorge/backrest/issues/1555)) ([47bd8dc](https://github.com/garethgeorge/backrest/commit/47bd8dccc7c9aa38a21a92eac5a1ab6be5824ae4))
+* **installer:** keep Backrest running when switching to battery power on Windows ([#1573](https://github.com/garethgeorge/backrest/issues/1573)) ([a496626](https://github.com/garethgeorge/backrest/commit/a4966265ae8874498eae022b7e7f4089664cc7f1))
+* interrupt restic on Windows when an operation is cancelled ([#1572](https://github.com/garethgeorge/backrest/issues/1572)) ([b7d3e71](https://github.com/garethgeorge/backrest/commit/b7d3e71d8a56c17455b3f2af3854d784642958ed))
+* make the login session lifetime configurable ([#1566](https://github.com/garethgeorge/backrest/issues/1566)) ([8c70fd4](https://github.com/garethgeorge/backrest/commit/8c70fd492c9dd61794d3a109d41127179a0b2f9d))
+* **orchestrator:** do not block startup on unlocking repos ([#1562](https://github.com/garethgeorge/backrest/issues/1562)) ([bc08e20](https://github.com/garethgeorge/backrest/commit/bc08e201bffc8e861944cf227ef8c1cdd5f8295a))
+* **orchestrator:** fix GC retention of pending/history ops, scheduling, and error hooks ([aa83695](https://github.com/garethgeorge/backrest/commit/aa83695ee1be5770857767dc0a1e9b27f9eb17a1))
+* **orchestrator:** label operation log times with the correct UTC offset ([#1612](https://github.com/garethgeorge/backrest/issues/1612)) ([27f31ee](https://github.com/garethgeorge/backrest/commit/27f31eeff7c192a1ec8001d911de333e9c0ea05c))
+* **packaging:** fix Docker SIGTERM handling, CI tag validation, installers, and scripts ([9bca43a](https://github.com/garethgeorge/backrest/commit/9bca43a4175425d63525676ad5e35241b558a7d8))
+* pass --skip-if-unchanged when a plan sets skipIfUnchanged ([#1556](https://github.com/garethgeorge/backrest/issues/1556)) ([0b76873](https://github.com/garethgeorge/backrest/commit/0b76873649f311ace245acf75a6c0240460e4ed0))
+* refactor orchestrator for more consistent task scheduling, execution and hook behaviors ([#1503](https://github.com/garethgeorge/backrest/issues/1503)) ([795659b](https://github.com/garethgeorge/backrest/commit/795659bb2cf3db7272ef9473954dd52135f34233))
+* **restic:** send SIGINT with 5s grace period on cancellation ([#1565](https://github.com/garethgeorge/backrest/issues/1565)) ([4d826fa](https://github.com/garethgeorge/backrest/commit/4d826fa261a3ee53f3aab8ee7583b8b2681c8b22))
+* **restic:** use standard large scanner buffer in outputs parsing ([#1564](https://github.com/garethgeorge/backrest/issues/1564)) ([83e8829](https://github.com/garethgeorge/backrest/commit/83e8829ee141c64ac4d9eac528d6907cf6e1f537))
+* **rustic:** don't drop unmatched files when an exclude is negated ([#1561](https://github.com/garethgeorge/backrest/issues/1561)) ([40f99f4](https://github.com/garethgeorge/backrest/commit/40f99f4c90d33bfeb549d648cd636da8e90e62a9))
+* **secret:** use dollar-parity escaping before { in secret expansion and migration 007 ([6ddc2ee](https://github.com/garethgeorge/backrest/commit/6ddc2ee2bb3b3cf39311374ee7d99ed21e64d13a))
+* **storage:** add logstore owner_opid index and apply SQLite pragmas per connection ([#1614](https://github.com/garethgeorge/backrest/issues/1614)) ([e8d80af](https://github.com/garethgeorge/backrest/commit/e8d80af193e7b88ab335b30b4bd5c2e865d5c23a))
+* **storage:** prevent oplog cache poisoning, migration flush loss, and logstore races ([9e1a69d](https://github.com/garethgeorge/backrest/commit/9e1a69dc0c26d4ffd7410811139aabe4945c4715))
+* **storage:** restrict oplog, logstore, kvstore, and data dir permissions to 0600/0700 ([b731740](https://github.com/garethgeorge/backrest/commit/b731740f1a949638b1f79e3d8eb4a9580ae2a8db))
+* **sync:** detect vanished clients with a server-side HTTP/2 ping ([#1552](https://github.com/garethgeorge/backrest/issues/1552)) ([0444186](https://github.com/garethgeorge/backrest/commit/0444186e41225fc874154826e9b1556ea58b3abc))
+* track unlock and initialize operations in oplog ([#1577](https://github.com/garethgeorge/backrest/issues/1577)) ([0c7eec9](https://github.com/garethgeorge/backrest/commit/0c7eec9f704ccee1a7ef7ac2591ce85bb91e12f4))
+* warn about surrounding whitespace in plan paths and excludes ([#1539](https://github.com/garethgeorge/backrest/issues/1539)) ([08454d3](https://github.com/garethgeorge/backrest/commit/08454d3bed122e95fa8456c27074257441057389))
+* **webui:** allow scrolling long paths in Current Files ([#1523](https://github.com/garethgeorge/backrest/issues/1523)) ([755a59d](https://github.com/garethgeorge/backrest/commit/755a59d7c9376271da3ea73d32482927f692b881))
+* **webui:** prevent URIAutocomplete stale-value race and split slow modal tests ([#1597](https://github.com/garethgeorge/backrest/issues/1597)) ([cd6b410](https://github.com/garethgeorge/backrest/commit/cd6b4102bf251b90984374889825abbc19b27909))
+* **webui:** protect repo forget & password saving, fix SFTP flags, snapshot browser, and modals ([1553eed](https://github.com/garethgeorge/backrest/commit/1553eed358a6039f1338f8e161ad3f4d5b879060))
+* **webui:** show pointer cursor over clickable elements ([#1576](https://github.com/garethgeorge/backrest/issues/1576)) ([dd6ed59](https://github.com/garethgeorge/backrest/commit/dd6ed59d1175543a529ccef4707ceb30f2e17989))
+* **webui:** simplify dashboard live progress, reuse shared helpers, and fix operations/docker bugs ([21de72e](https://github.com/garethgeorge/backrest/commit/21de72e4610a293b611c9aececc5ad91a760fb11))
+* **webui:** stabilize state sync, log streaming, and shared form controls ([64989c9](https://github.com/garethgeorge/backrest/commit/64989c9430a711c133fbe227dee460335184dc31))
+
 ## [1.15.1](https://github.com/garethgeorge/backrest/compare/v1.15.0...v1.15.1) (2026-12-11)
 
 
