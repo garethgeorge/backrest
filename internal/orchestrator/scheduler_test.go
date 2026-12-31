@@ -60,7 +60,7 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 		reschedule := func(k managedTaskKey) error {
 			orch.mu.Lock()
 			defer orch.mu.Unlock()
-			return orch.rescheduleManagedLocked(k)
+			return orch.rescheduleScheduleLocked(k)
 		}
 		return orch, opLog, setNow, reschedule
 	}
@@ -104,7 +104,7 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 			t.Fatalf("expected 0 queued backups while running, got %d", len(got))
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil)
+		orch.handleCompletion(context.Background(), running, nil)
 		afterComplete := queuedBackups(orch, "plan1")
 		want := time.Date(2026, 1, 1, 14, 0, 0, 0, time.UTC)
 		if len(afterComplete) != 1 || !afterComplete[0].RunAt.Equal(want) {
@@ -119,7 +119,7 @@ func TestSchedulerRescheduleManaged(t *testing.T) {
 			t.Fatalf("rescheduleManaged(absent): %v", err)
 		}
 		orch.mu.Lock()
-		delete(orch.managed, plan1Key)
+		delete(orch.schedules, plan1Key)
 		orch.mu.Unlock()
 
 		if err := reschedule(plan1Key); err != nil {
@@ -150,14 +150,14 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 
 			orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
 
-			var running scheduledEntry
+			var running *jobHandle
 			for _, e := range orch.queue.GetAll() {
 				if e.isManaged() && e.Task.Type() == taskType {
 					running = e
 					break
 				}
 			}
-			if running.Task == nil {
+			if running == nil || running.Task == nil {
 				t.Fatalf("expected initial managed %s task", taskType)
 			}
 			orch.queue.Remove(running)
@@ -173,7 +173,7 @@ func TestSchedulerManagedMaintenanceNoRetryWhenRepoBecomesRemote(t *testing.T) {
 				Err:     errors.New("transient error"),
 				Backoff: func(int) time.Duration { return time.Minute },
 			}
-			if retried := orch.handleCompletion(context.Background(), &running, retryErr); retried {
+			if retried := orch.handleCompletion(context.Background(), running, retryErr); retried {
 				t.Fatalf("managed %s task must not retry after repo becomes remote-managed", taskType)
 			}
 			stored, err := orch.OpLog.Get(running.Op.Id)
@@ -239,7 +239,7 @@ func TestSchedulerRunLoopShutdownDoesNotInsertSpuriousPendingOp(t *testing.T) {
 		Priority: tasks.TaskPriorityInteractive,
 	}
 	orch.mu.Lock()
-	orch.reconcileManagedLocked([]managedTaskSpec{spec})
+	orch.reconcileSchedulesLocked([]managedTaskSpec{spec})
 	orch.mu.Unlock()
 	if err := orch.rescheduleOnClockJump(); err != nil {
 		t.Fatalf("rescheduleOnClockJump: %v", err)
@@ -467,7 +467,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 
 	orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
 
-	findGC := func() scheduledEntry {
+	findGC := func() *jobHandle {
 		t.Helper()
 		for _, e := range orch.queue.GetAll() {
 			if e.isManaged() && e.Task.Type() == tasks.TaskTypeCollectGarbage {
@@ -475,7 +475,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 			}
 		}
 		t.Fatal("collect_garbage task not found in queue")
-		return scheduledEntry{}
+		return nil
 	}
 
 	// Anchor startup clock deterministically via rescheduleOnClockJump before GC has run.
@@ -512,7 +512,7 @@ func TestCollectGarbageTaskPreservesFirstRunAcrossReloadAndClockJump(t *testing.
 	if err := orch.RunTask(context.Background(), earlyGC.ScheduledTask); err != nil {
 		t.Fatalf("RunTask(gc): %v", err)
 	}
-	orch.handleCompletion(context.Background(), &earlyGC, nil)
+	orch.handleCompletion(context.Background(), earlyGC, nil)
 
 	// Subsequent config reload must keep the carried-forward GC entry untouched.
 	updatedCfg := proto.Clone(cfg).(*v1.Config)
@@ -624,15 +624,15 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("ScheduleTask: id=%d err=%v", opID, err)
 	}
 
-	// Simulate runLoop dequeuing the entry from o.queue before RunTask registers cancel.
-	entry, removed := orch.queue.RemoveFunc(func(e scheduledEntry) bool {
-		return e.Op != nil && e.Op.GetId() == opID
+	// Simulate runLoop dequeuing the job from o.queue before RunTask registers cancel.
+	job, removed := orch.queue.RemoveFunc(func(j *jobHandle) bool {
+		return j != nil && j.Op != nil && j.Op.GetId() == opID
 	})
 	if !removed {
-		t.Fatalf("expected queued entry for op %d", opID)
+		t.Fatalf("expected queued job for op %d", opID)
 	}
 
-	// Cancelling an unrelated/unknown opID must not leak into activeOps.
+	// Cancelling an unrelated/unknown opID must not leak into cancels.
 	if err := orch.CancelOperation(999999, v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
 		t.Fatalf("CancelOperation(unknown): %v", err)
 	}
@@ -642,9 +642,9 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("CancelOperation: %v", err)
 	}
 
-	// runLoop now executes the dequeued entry.
-	runErr := orch.runEntry(context.Background(), &entry, true)
-	orch.handleCompletion(context.Background(), &entry, runErr)
+	// runLoop now executes the dequeued job.
+	runErr := orch.runJob(context.Background(), job, true)
+	orch.handleCompletion(context.Background(), job, runErr)
 
 	if observedCtxErr != nil {
 		t.Fatalf("expected dequeued pre-cancelled task body not to execute, got ctx.Err()=%v", observedCtxErr)
@@ -796,9 +796,9 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 			stale := queuedBackups(orch, "plan1")[0]
 			orch.queue.Remove(stale)
 
-			// Supersede the managed runID and optionally record a pending cancel.
+			// Supersede the schedule slot's current job and optionally record a pending cancel.
 			orch.mu.Lock()
-			orch.managed[stale.managedKey].runID = stale.runID + 10
+			stale.slot.current = &jobHandle{}
 			orch.mu.Unlock()
 			if tc.pendingStatus != v1.OperationStatus_STATUS_UNKNOWN {
 				orch.cancels.Cancel(stale.Op.GetId(), tc.pendingStatus)
@@ -808,8 +808,8 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 				Err:     errors.New("transient"),
 				Backoff: func(int) time.Duration { return time.Minute },
 			}
-			if retried := orch.handleCompletion(context.Background(), &stale, retryErr); retried {
-				t.Fatal("superseded managed entry must not retry")
+			if retried := orch.handleCompletion(context.Background(), stale, retryErr); retried {
+				t.Fatal("superseded managed job must not retry")
 			}
 
 			stored, err := opLog.Get(stale.Op.GetId())
@@ -843,22 +843,22 @@ func TestReconcileManagedTombstones(t *testing.T) {
 
 		plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
 		orch.mu.Lock()
-		m := orch.managed[plan1Key]
+		slot := orch.schedules[plan1Key]
 		orch.mu.Unlock()
-		if m == nil || m.spec.Task != nil || m.runID != running.runID {
-			t.Fatalf("expected tombstone with runID=%d, got %+v", running.runID, m)
+		if slot == nil || slot.spec.Task != nil || slot.current != running {
+			t.Fatalf("expected drain slot with current=%p, got %+v", running, slot)
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil)
+		orch.handleCompletion(context.Background(), running, nil)
 		orch.mu.Lock()
-		_, stillPresent := orch.managed[plan1Key]
+		_, stillPresent := orch.schedules[plan1Key]
 		orch.mu.Unlock()
 		if stillPresent {
-			t.Fatal("expected tombstone to be deleted after in-flight run completed")
+			t.Fatal("expected drain slot to be deleted after in-flight run completed")
 		}
 	})
 
-	t.Run("remove then re-add while running inherits runID without duplicating run", func(t *testing.T) {
+	t.Run("remove then re-add while running preserves current job without duplicating run", func(t *testing.T) {
 		t.Parallel()
 		repo1 := makeTestRepo(t, "repo1")
 		plan1 := makeTestPlan("plan1", repo1.Id)
@@ -878,7 +878,7 @@ func TestReconcileManagedTombstones(t *testing.T) {
 			t.Fatalf("expected 0 queued backups while original run is still in flight, got %d", len(got))
 		}
 
-		orch.handleCompletion(context.Background(), &running, nil)
+		orch.handleCompletion(context.Background(), running, nil)
 		if got := queuedBackups(orch, "plan1"); len(got) != 1 {
 			t.Fatalf("expected 1 backup scheduled after original run finished, got %d", len(got))
 		}
@@ -908,11 +908,11 @@ func TestShutdownQueueTombstonesAndUnscheduledActiveOps(t *testing.T) {
 
 	plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
 	orch.mu.Lock()
-	_, tombstonePresent := orch.managed[plan1Key]
+	_, drainSlotPresent := orch.schedules[plan1Key]
 	orch.mu.Unlock()
 	unscheduledPreserved := orch.cancels.Has(777)
-	if tombstonePresent {
-		t.Fatal("expected shutdownQueue to delete tombstones")
+	if drainSlotPresent {
+		t.Fatal("expected shutdownQueue to delete drain slots")
 	}
 	if !unscheduledPreserved {
 		t.Fatal("expected shutdownQueue to preserve active unscheduled RunTask entries")
@@ -944,12 +944,12 @@ func TestScheduleTaskNeverScheduledInvokesCallbacks(t *testing.T) {
 	}
 }
 
-func TestScheduledEntryLess(t *testing.T) {
+func TestJobHandleLess(t *testing.T) {
 	t.Parallel()
 
 	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	entry := func(name string, at time.Time) scheduledEntry {
-		return scheduledEntry{
+	job := func(name string, at time.Time) *jobHandle {
+		return &jobHandle{
 			ScheduledTask: tasks.ScheduledTask{
 				Task:  &testTask{BaseTask: tasks.BaseTask{TaskName: name}},
 				RunAt: at,
@@ -959,13 +959,16 @@ func TestScheduledEntryLess(t *testing.T) {
 
 	cases := []struct {
 		name string
-		a, b scheduledEntry
+		a, b *jobHandle
 		want bool
 	}{
-		{"earlier RunAt is less", entry("b", t0), entry("a", t0.Add(time.Second)), true},
-		{"later RunAt is not less", entry("a", t0.Add(time.Second)), entry("b", t0), false},
-		{"equal RunAt tie-breaks by name ascending", entry("alpha", t0), entry("beta", t0), true},
-		{"equal RunAt tie-breaks by name descending", entry("beta", t0), entry("alpha", t0), false},
+		{"earlier RunAt is less", job("b", t0), job("a", t0.Add(time.Second)), true},
+		{"later RunAt is not less", job("a", t0.Add(time.Second)), job("b", t0), false},
+		{"equal RunAt tie-breaks by name ascending", job("alpha", t0), job("beta", t0), true},
+		{"equal RunAt tie-breaks by name descending", job("beta", t0), job("alpha", t0), false},
+		{"nil is less than non-nil", nil, job("a", t0), true},
+		{"non-nil is not less than nil", job("a", t0), nil, false},
+		{"nil is not less than nil", nil, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1165,20 +1168,20 @@ func TestSchedulePendingInitializeBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("SchedulePendingInitialize: %v", err)
 	}
 
-	// Replacement task must be queued with a new op ID and updated managed runID.
+	// Replacement task must be queued with a new op ID and updated schedule slot.
 	queued := queuedInitTasks(orch, "pending1")
 	if len(queued) != 1 || queued[0].Op.GetId() == oldOpID {
 		t.Fatalf("expected 1 replacement init task (op != %d), got %+v", oldOpID, queued)
 	}
 	replacementOpID := queued[0].Op.GetId()
 
-	// Running the dequeued superseded entry must abort immediately with STATUS_SYSTEM_CANCELLED
-	// and must not disturb the replacement managed entry.
-	runErr := orch.runEntry(context.Background(), &dequeued, true)
+	// Running the dequeued superseded job must abort immediately with STATUS_SYSTEM_CANCELLED
+	// and must not disturb the replacement schedule slot.
+	runErr := orch.runJob(context.Background(), dequeued, true)
 	if !errors.Is(runErr, tasks.TaskCancelledError{}) {
-		t.Fatalf("runEntry(superseded) error = %v, want TaskCancelledError", runErr)
+		t.Fatalf("runJob(superseded) error = %v, want TaskCancelledError", runErr)
 	}
-	orch.handleCompletion(context.Background(), &dequeued, runErr)
+	orch.handleCompletion(context.Background(), dequeued, runErr)
 
 	oldOp, err := opLog.Get(oldOpID)
 	if err != nil {
@@ -1272,4 +1275,145 @@ func TestApplyConfigGUIDChangeOnlyMigratesLegacyPlaceholder(t *testing.T) {
 			t.Fatalf("op %d RepoGuid = %q (err=%v), want %q", id, got.GetRepoGuid(), err, wantGUID)
 		}
 	}
+}
+
+func TestManagedOneShotHaltedLifecycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("queued cancel halts across unrelated reload and clock jump, resumes on repo edit", func(t *testing.T) {
+		t.Parallel()
+
+		pending := &v1.Repo{Id: "pending1", Uri: "/tmp/p1", Password: "pw"}
+		cfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{makeTestRepo(t, "active1"), pending},
+		}
+		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+
+		inits := queuedInitTasks(orch, "pending1")
+		if len(inits) != 1 {
+			t.Fatalf("expected 1 queued init task, got %d", len(inits))
+		}
+		if err := orch.CancelOperation(inits[0].Op.GetId(), v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+			t.Fatalf("CancelOperation: %v", err)
+		}
+		if got := len(queuedInitTasks(orch, "pending1")); got != 0 {
+			t.Fatalf("expected 0 queued init tasks after cancel, got %d", got)
+		}
+
+		// Unrelated config reload and clock jump must keep the one-shot task halted.
+		unrelated := proto.Clone(cfg).(*v1.Config)
+		unrelated.Repos = append(unrelated.Repos, makeTestRepo(t, "active2"))
+		if err := orch.applyConfig(unrelated); err != nil {
+			t.Fatalf("applyConfig(unrelated): %v", err)
+		}
+		if err := orch.rescheduleOnClockJump(); err != nil {
+			t.Fatalf("rescheduleOnClockJump: %v", err)
+		}
+		if got := len(queuedInitTasks(orch, "pending1")); got != 0 {
+			t.Fatalf("expected halted init task to stay halted across unrelated reload/clock jump, got %d", got)
+		}
+
+		// Editing the pending repo resets halted and schedules a fresh attempt.
+		edited := proto.Clone(unrelated).(*v1.Config)
+		config.FindRepo(edited, "pending1").Uri = "/tmp/p2"
+		if err := orch.applyConfig(edited); err != nil {
+			t.Fatalf("applyConfig(edited): %v", err)
+		}
+		if got := len(queuedInitTasks(orch, "pending1")); got != 1 {
+			t.Fatalf("expected 1 queued init task after repo edit, got %d", got)
+		}
+	})
+
+	t.Run("in-flight cancel halts one-shot task without re-enqueuing", func(t *testing.T) {
+		t.Parallel()
+
+		pending := &v1.Repo{Id: "pending1", Uri: "/tmp/p1", Password: "pw"}
+		cfg := &v1.Config{Instance: "inst1", Repos: []*v1.Repo{pending}}
+		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+
+		inits := queuedInitTasks(orch, "pending1")
+		if len(inits) != 1 {
+			t.Fatalf("expected 1 queued init task, got %d", len(inits))
+		}
+		running := inits[0]
+		orch.queue.Remove(running)
+
+		if err := orch.CancelOperation(running.Op.GetId(), v1.OperationStatus_STATUS_USER_CANCELLED); err != nil {
+			t.Fatalf("CancelOperation(in-flight): %v", err)
+		}
+		orch.handleCompletion(context.Background(), running, tasks.TaskCancelledError{})
+
+		if got := len(queuedInitTasks(orch, "pending1")); got != 0 {
+			t.Fatalf("expected 0 queued init tasks after in-flight cancel, got %d", got)
+		}
+		key := managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "pending1"}
+		orch.mu.Lock()
+		halted := orch.schedules[key] != nil && orch.schedules[key].halted
+		orch.mu.Unlock()
+		if !halted {
+			t.Fatal("expected managed one-shot slot to be marked halted after in-flight cancel")
+		}
+	})
+
+	t.Run("SchedulePendingInitialize task preserved across unrelated reload and replaced on repo URI change", func(t *testing.T) {
+		t.Parallel()
+
+		pending := &v1.Repo{Id: "pending1", Uri: "/tmp/p1", Password: "pw"}
+		cfg := &v1.Config{
+			Instance: "inst1",
+			Repos:    []*v1.Repo{makeTestRepo(t, "active1"), pending},
+		}
+		orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
+
+		key := managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: "pending1"}
+		orch.mu.Lock()
+		initialTask := orch.schedules[key].spec.Task
+		orch.mu.Unlock()
+
+		if err := orch.SchedulePendingInitialize(pending); err != nil {
+			t.Fatalf("SchedulePendingInitialize: %v", err)
+		}
+		orch.mu.Lock()
+		supersededTask := orch.schedules[key].spec.Task
+		orch.mu.Unlock()
+		if supersededTask == nil || supersededTask == initialTask {
+			t.Fatal("expected SchedulePendingInitialize to install a superseding task")
+		}
+		if inits := queuedInitTasks(orch, "pending1"); len(inits) != 1 || inits[0].Task != supersededTask {
+			t.Fatalf("expected 1 queued init job with superseded task, got %+v", inits)
+		}
+
+		// Unrelated config reload preserves the superseding slot.spec.Task and its queued job.
+		unrelated := proto.Clone(cfg).(*v1.Config)
+		unrelated.Repos = append(unrelated.Repos, makeTestRepo(t, "active2"))
+		if err := orch.applyConfig(unrelated); err != nil {
+			t.Fatalf("applyConfig(unrelated): %v", err)
+		}
+		orch.mu.Lock()
+		afterUnrelatedTask := orch.schedules[key].spec.Task
+		orch.mu.Unlock()
+		if afterUnrelatedTask != supersededTask {
+			t.Fatal("expected superseding task to be preserved across unrelated config reload")
+		}
+		if after := queuedInitTasks(orch, "pending1"); len(after) != 1 || after[0].Task != supersededTask {
+			t.Fatalf("expected queued superseding init job preserved across unrelated reload, got %+v", after)
+		}
+
+		// Editing pending1's URI replaces the superseding task with a fresh config-derived task.
+		edited := proto.Clone(unrelated).(*v1.Config)
+		config.FindRepo(edited, "pending1").Uri = "/tmp/p2"
+		if err := orch.applyConfig(edited); err != nil {
+			t.Fatalf("applyConfig(edited): %v", err)
+		}
+		orch.mu.Lock()
+		afterEditTask := orch.schedules[key].spec.Task
+		orch.mu.Unlock()
+		if afterEditTask == nil || afterEditTask == supersededTask {
+			t.Fatal("expected superseding task to be replaced after pending repo URI change")
+		}
+		if after := queuedInitTasks(orch, "pending1"); len(after) != 1 || after[0].Task != afterEditTask {
+			t.Fatalf("expected 1 queued init job with replacement task after URI change, got %+v", after)
+		}
+	})
 }

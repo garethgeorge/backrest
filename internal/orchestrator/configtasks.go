@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
@@ -14,19 +15,33 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// managedTaskKey uniquely identifies a config-derived repeating task.
+// managedTaskKey uniquely identifies a config-derived managed task.
 type managedTaskKey struct {
 	taskType string
 	targetID string
 }
 
-// managedTaskSpec describes a repeating task derived from configuration along
+// schedulePolicy governs how the scheduler manages a config-derived task's lifecycle.
+type schedulePolicy int
+
+const (
+	// schedulePeriodic tasks reschedule after completion or cancellation and
+	// recompute RunAt on clock jumps.
+	schedulePeriodic schedulePolicy = iota
+	// scheduleOneShot tasks schedule once, retry on TaskRetryError, are
+	// preserved across clock jumps, and halt once they finish terminally or are
+	// explicitly cancelled (until their config spec changes or is superseded).
+	scheduleOneShot
+)
+
+// managedTaskSpec describes a managed task derived from configuration along
 // with the config inputs that determine whether an existing Task can be carried
 // forward across reloads.
 type managedTaskSpec struct {
 	Key      managedTaskKey
 	Task     tasks.Task
 	Priority int
+	Policy   schedulePolicy
 	// Config inputs that determine Task identity (all zero for CollectGarbageTask).
 	instance string
 	repo     *v1.Repo
@@ -34,10 +49,22 @@ type managedTaskSpec struct {
 }
 
 func (a managedTaskSpec) sameConfig(b managedTaskSpec) bool {
-	return a.instance == b.instance && proto.Equal(a.repo, b.repo) && proto.Equal(a.plan, b.plan)
+	return a.Policy == b.Policy &&
+		a.instance == b.instance &&
+		proto.Equal(a.repo, b.repo) &&
+		proto.Equal(a.plan, b.plan)
 }
 
-type pendingInitTaskFactory func(repo *v1.Repo, allowInit bool) tasks.Task
+func newInitializeSpec(instance string, repo *v1.Repo, task tasks.Task) managedTaskSpec {
+	return managedTaskSpec{
+		Key:      managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: repo.GetId()},
+		Task:     task,
+		Priority: tasks.TaskPriorityDefault,
+		Policy:   scheduleOneShot,
+		instance: instance,
+		repo:     repo,
+	}
+}
 
 // isPendingRepo reports whether r is still waiting for GUID discovery or
 // initialization.
@@ -120,17 +147,13 @@ func findRepoByID(repos []*v1.Repo, repoID string) *v1.Repo {
 	return nil
 }
 
-func isPendingInitializeTask(t tasks.Task) bool {
-	return t != nil && t.Type() == tasks.TaskTypeInitialize && (t.Repo() == nil || t.Repo().GetGuid() == "")
-}
-
 // buildConfigTasks maps an active configuration (with pending repos already
 // excluded) and local pending repos to a deterministic list of managed task specs.
 func buildConfigTasks(
 	cfg *v1.Config,
 	pendingRepos []*v1.Repo,
 	logStore *logstore.LogStore,
-	newPendingInit pendingInitTaskFactory,
+	initInitialBackoff, initMaxBackoff time.Duration,
 ) ([]managedTaskSpec, error) {
 	if cfg == nil {
 		return nil, nil
@@ -195,25 +218,7 @@ func buildConfigTasks(
 			},
 		)
 		if config.IsLegacyPlaceholderGUID(r) {
-			var task tasks.Task
-			if newPendingInit != nil {
-				task = newPendingInit(r, false)
-			} else {
-				task = tasks.NewPendingInitializeTask(
-					r,
-					false,
-					tasks.DefaultInitializeRetryBackoff,
-					tasks.DefaultInitializeMaxBackoff,
-					nil,
-				)
-			}
-			specs = append(specs, managedTaskSpec{
-				Key:      managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: r.GetId()},
-				Task:     task,
-				Priority: tasks.TaskPriorityDefault,
-				instance: instance,
-				repo:     r,
-			})
+			specs = append(specs, newInitializeSpec(instance, r, tasks.NewPendingInitializeTask(r, false, initInitialBackoff, initMaxBackoff)))
 		}
 	}
 
@@ -221,33 +226,15 @@ func buildConfigTasks(
 		if !isPendingRepo(pendingRepo) || pendingRepo.GetOriginInstanceId() != "" {
 			continue
 		}
-		var task tasks.Task
-		if newPendingInit != nil {
-			task = newPendingInit(pendingRepo, pendingRepo.GetAutoInitialize())
-		} else {
-			task = tasks.NewPendingInitializeTask(
-				pendingRepo,
-				pendingRepo.GetAutoInitialize(),
-				tasks.DefaultInitializeRetryBackoff,
-				tasks.DefaultInitializeMaxBackoff,
-				nil,
-			)
-		}
-		specs = append(specs, managedTaskSpec{
-			Key:      managedTaskKey{taskType: tasks.TaskTypeInitialize, targetID: pendingRepo.GetId()},
-			Task:     task,
-			Priority: tasks.TaskPriorityDefault,
-			instance: instance,
-			repo:     pendingRepo,
-		})
+		specs = append(specs, newInitializeSpec(instance, pendingRepo, tasks.NewPendingInitializeTask(pendingRepo, pendingRepo.GetAutoInitialize(), initInitialBackoff, initMaxBackoff)))
 	}
 
 	return specs, nil
 }
 
-// validateTaskForConfig verifies that a queued or retried task's target repo
-// and plan still exist and match the task's captured metadata.
-func validateTaskForConfig(t tasks.Task, cfg *v1.Config, pendingRepos []*v1.Repo) error {
+// validateTaskForConfig verifies that a queued or retried unmanaged task's
+// target repo and plan still exist and match the task's captured metadata.
+func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 	if t == nil {
 		return errors.New("nil task")
 	}
@@ -256,17 +243,6 @@ func validateTaskForConfig(t tasks.Task, cfg *v1.Config, pendingRepos []*v1.Repo
 	}
 
 	repoID := t.RepoID()
-	if isPendingInitializeTask(t) {
-		pendingRepo := findRepoByID(pendingRepos, repoID)
-		if pendingRepo == nil {
-			return fmt.Errorf("%w: pending repo %q", ErrRepoNotFound, repoID)
-		}
-		if !proto.Equal(t.Repo(), pendingRepo) {
-			return fmt.Errorf("%w: pending repo %q configuration changed", ErrRepoNotFound, repoID)
-		}
-		return nil
-	}
-
 	if repoID != "" {
 		targetRepo := config.FindRepo(cfg, repoID)
 		if targetRepo == nil {

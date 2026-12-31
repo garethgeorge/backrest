@@ -800,11 +800,11 @@ esac
 	err = orch.RunTask(context.Background(), st)
 	require.Error(t, err)
 
-	entry := scheduledEntry{
+	job := &jobHandle{
 		ScheduledTask: st,
 		priority:      tasks.TaskPriorityInteractive,
 	}
-	retried := orch.handleCompletion(context.Background(), &entry, err)
+	retried := orch.handleCompletion(context.Background(), job, err)
 	assert.False(t, retried, "post-completion hook ON_ERROR_RETRY_* must not requeue backup task")
 	for _, queued := range orch.queue.GetAll() {
 		assert.NotEqual(t, "backup", queued.Task.Type(), "backup task must not be re-queued for retry")

@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/pkg/restic"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -47,7 +48,7 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 type initializeAttemptOpts struct {
 	repoCfg    *v1.Repo
 	allowInit  bool
-	onResolved func(ctx context.Context, repoID, uri, guid string) error
+	commitGUID bool
 }
 
 func initializeHelper(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
@@ -98,7 +99,7 @@ func runInitializeAttempt(
 		return err
 	}
 
-	rorch, err := runner.GetRepoOrchestrator(repoID)
+	rorch, err := runner.RepoOrchestratorFor(opts.repoCfg)
 	if err != nil {
 		return fail(fmt.Errorf("couldn't get repo %q: %w", repoID, err))
 	}
@@ -174,8 +175,9 @@ func runInitializeAttempt(
 		}
 	}
 
-	if opts.onResolved != nil {
-		if err := opts.onResolved(parentCtx, opts.repoCfg.GetId(), repoURI, guid); err != nil {
+	if opts.commitGUID {
+		committed, newlyInitialized, err := runner.CommitRepoGUID(opts.repoCfg.GetId(), repoURI, guid)
+		if err != nil {
 			if st.Op != nil {
 				st.Op.RepoGuid = prevGUID
 				st.Op.DisplayMessage = prevMsg
@@ -193,6 +195,18 @@ func runInitializeAttempt(
 				}
 			}
 			return err
+		}
+		if newlyInitialized && committed != nil {
+			if schedErr := runner.ScheduleTask(
+				NewOneoffIndexSnapshotsTask(committed, time.Now()),
+				TaskPriorityInteractive+TaskPriorityIndexSnapshots,
+			); schedErr != nil && parentCtx.Err() == nil {
+				runner.Logger(parentCtx).Warn(
+					"failed to schedule snapshot index for reconciled repo",
+					zap.String("repo", committed.GetId()),
+					zap.Error(schedErr),
+				)
+			}
 		}
 	}
 
@@ -241,28 +255,32 @@ type pendingInitializeTask struct {
 	allowInit      bool
 	initialBackoff time.Duration
 	maxBackoff     time.Duration
-	onResolved     func(ctx context.Context, repoID, uri, guid string) error
-	didSchedule    bool
 }
 
 var _ Task = &pendingInitializeTask{}
 
 // NewPendingInitializeTask creates a self-retrying TaskTypeInitialize task for a
-// pending repository (Guid == ""). It probes Exists() first, optionally runs
-// Init() when allowInit is true and Exists() returns restic.ErrRepoNotFound,
-// persists the discovered GUID via onResolved, and returns *TaskRetryError with
-// exponential backoff on transient/retryable errors.
+// pending repository (Guid == "") or legacy placeholder GUID repo. It probes
+// Exists() first, optionally runs Init() when allowInit is true and Exists()
+// returns restic.ErrRepoNotFound, persists the discovered GUID via
+// TaskRunner.CommitRepoGUID (scheduling snapshot indexing for newly initialized
+// repos), and returns *TaskRetryError with exponential backoff on retryable errors.
 func NewPendingInitializeTask(
 	repo *v1.Repo,
 	allowInit bool,
 	initialBackoff, maxBackoff time.Duration,
-	onResolved func(ctx context.Context, repoID, uri, guid string) error,
 ) Task {
 	var repoCopy *v1.Repo
 	var repoID string
 	if repo != nil {
 		repoCopy = proto.Clone(repo).(*v1.Repo)
 		repoID = repoCopy.GetId()
+	}
+	if initialBackoff <= 0 {
+		initialBackoff = DefaultInitializeRetryBackoff
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = DefaultInitializeMaxBackoff
 	}
 	return &pendingInitializeTask{
 		BaseTask: BaseTask{
@@ -275,16 +293,10 @@ func NewPendingInitializeTask(
 		allowInit:      allowInit,
 		initialBackoff: initialBackoff,
 		maxBackoff:     maxBackoff,
-		onResolved:     onResolved,
 	}
 }
 
 func (t *pendingInitializeTask) Next(now time.Time, _ ScheduleContext) (ScheduledTask, error) {
-	if t.didSchedule {
-		return NeverScheduledTask, nil
-	}
-	t.didSchedule = true
-
 	return ScheduledTask{
 		RunAt: now,
 		Op: &v1.Operation{
@@ -315,7 +327,7 @@ func (t *pendingInitializeTask) runPendingInitialize(ctx context.Context, st Sch
 	err := runInitializeAttempt(ctx, initializeTimeout, st, runner, initializeAttemptOpts{
 		repoCfg:    repoCfg,
 		allowInit:  t.allowInit,
-		onResolved: t.onResolved,
+		commitGUID: true,
 	})
 	if err == nil {
 		return nil

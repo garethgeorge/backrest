@@ -14,30 +14,29 @@ import (
 
 // RunTask executes a task attempt directly without scheduler-managed retries.
 func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
-	entry := scheduledEntry{ScheduledTask: st}
-	return o.runEntry(parentCtx, &entry, false)
+	return o.runJob(parentCtx, &jobHandle{ScheduledTask: st}, false)
 }
 
-func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry, allowRetry bool) error {
-	tok := entry.cancel
+func (o *Orchestrator) runJob(parentCtx context.Context, job *jobHandle, allowRetry bool) error {
+	tok := job.cancel
 	if tok == nil {
 		tok = o.cancels.NewToken()
-		tok.Bind(entry.Op.GetId())
+		tok.Bind(job.Op.GetId())
 		defer tok.Release()
 	}
 	flowCtx, detach := tok.WithContext(parentCtx)
 	defer detach()
 
 	// Capture the clean pre-attempt-1 operation snapshot for all retrying tasks.
-	if allowRetry && entry.retryCount == 0 && entry.originalOp == nil && entry.Op != nil {
-		entry.originalOp = proto.Clone(entry.Op).(*v1.Operation)
+	if allowRetry && job.retryCount == 0 && job.originalOp == nil && job.Op != nil {
+		job.originalOp = proto.Clone(job.Op).(*v1.Operation)
 	}
 
-	if entry.flow != nil || entry.root().Task.Scope() != v1.Hook_SCOPE_UNSPECIFIED {
-		return o.runFlow(parentCtx, flowCtx, entry, tok, allowRetry)
+	if job.flow != nil || job.root().Task.Scope() != v1.Hook_SCOPE_UNSPECIFIED {
+		return o.runFlow(parentCtx, flowCtx, job, tok, allowRetry)
 	}
 
-	sess, err := o.startTaskSession(flowCtx, &entry.ScheduledTask, entry.retryCount, entry.originalOp, tok)
+	sess, err := o.startTaskSession(flowCtx, &job.ScheduledTask, job.retryCount, job.originalOp, tok)
 	if err != nil {
 		return err
 	}
@@ -46,8 +45,8 @@ func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry
 			_ = sess.FinishTask(errors.New("task panicked"), false)
 		}
 	}()
-	runner := newTaskRunnerImpl(o, entry.Task, sess.Op())
-	return sess.FinishTask(entry.Task.Run(sess.Ctx(), entry.ScheduledTask, runner), allowRetry)
+	runner := newTaskRunnerImpl(o, job.Task, sess.Op())
+	return sess.FinishTask(job.Task.Run(sess.Ctx(), job.ScheduledTask, runner), allowRetry)
 }
 
 func (o *Orchestrator) startTaskSession(flowCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation, tok *cancelToken) (*opSession, error) {
@@ -134,8 +133,8 @@ func effectiveParentOpID(op, rootOp *v1.Operation) int64 {
 	return rootOp.GetId()
 }
 
-func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Context, entry *scheduledEntry, tok *cancelToken, allowRetry bool) error {
-	zap.L().Info("running flow", zap.String("task", entry.Task.Name()), zap.String("runAt", entry.RunAt.Format(time.RFC3339)))
+func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Context, job *jobHandle, tok *cancelToken, allowRetry bool) error {
+	zap.L().Info("running flow", zap.String("task", job.Task.Name()), zap.String("runAt", job.RunAt.Format(time.RFC3339)))
 
 	var curSess *opSession
 	defer func() {
@@ -145,17 +144,17 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 	}()
 
 	var err error
-	curSess, err = o.startTaskSession(flowCtx, &entry.ScheduledTask, entry.retryCount, entry.originalOp, tok)
+	curSess, err = o.startTaskSession(flowCtx, &job.ScheduledTask, job.retryCount, job.originalOp, tok)
 	if err != nil {
 		return err
 	}
 
-	root := entry.root()
+	root := job.root()
 	flowID := root.Op.GetFlowId()
-	flowParentOpID := effectiveParentOpID(entry.Op, root.Op)
+	flowParentOpID := effectiveParentOpID(job.Op, root.Op)
 	var initialRes tasks.ScopeResult
-	if entry.flow != nil {
-		initialRes = entry.flow.priorRes
+	if job.flow != nil {
+		initialRes = job.flow.priorRes
 	}
 
 	// Build ScopeStack on parentCtx (not flowCtx) so user cancellation of the flow
@@ -194,7 +193,7 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 			return nil
 		}
 
-		err := o.execFlowStep(curSess, &entry.ScheduledTask, stack, flowID, effectiveParentOpID(entry.Op, root.Op), addFlowStep)
+		err := o.execFlowStep(curSess, &job.ScheduledTask, stack, flowID, effectiveParentOpID(job.Op, root.Op), addFlowStep)
 		if err != nil {
 			// Snapshot cancel state at step exit so a late cancel during slow
 			// flowFrame.Pop cannot rewrite a completed failure into a cancel.
@@ -211,19 +210,19 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 		_ = curSess.FinishTask(nil, allowRetry)
 
 		// Commit follow-ups and snapshot priorRes strictly after stepErr == nil so
-		// failed/retrying attempts never poison priorRes or allocate entry.flow.
-		if len(added) > 0 && entry.flow == nil {
-			entry.flow = &flowContinuation{root: entry.ScheduledTask}
+		// failed/retrying attempts never poison priorRes or allocate job.flow.
+		if len(added) > 0 && job.flow == nil {
+			job.flow = &flowContinuation{root: job.ScheduledTask}
 		}
-		if entry.flow != nil {
-			entry.flow.priorRes = flowFrame.result
-			entry.flow.steps = append(entry.flow.steps, added...)
+		if job.flow != nil {
+			job.flow.priorRes = flowFrame.result
+			job.flow.steps = append(job.flow.steps, added...)
 		}
-		if entry.flow == nil || len(entry.flow.steps) == 0 {
+		if job.flow == nil || len(job.flow.steps) == 0 {
 			break
 		}
 
-		advanced, advErr := o.advanceFlowStep(flowCtx, entry, flowID, tok, allowRetry)
+		advanced, advErr := o.advanceFlowStep(flowCtx, job, flowID, tok, allowRetry)
 		if advErr != nil {
 			stepErr = advErr
 			break
@@ -232,7 +231,7 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 			break
 		}
 
-		curSess, err = o.startTaskSession(flowCtx, &entry.ScheduledTask, entry.retryCount, entry.originalOp, tok)
+		curSess, err = o.startTaskSession(flowCtx, &job.ScheduledTask, job.retryCount, job.originalOp, tok)
 		if err != nil {
 			stepErr = err
 			break
@@ -260,11 +259,11 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 	return finalErr
 }
 
-func (o *Orchestrator) advanceFlowStep(flowCtx context.Context, entry *scheduledEntry, flowID int64, tok *cancelToken, allowRetry bool) (bool, error) {
+func (o *Orchestrator) advanceFlowStep(flowCtx context.Context, job *jobHandle, flowID int64, tok *cancelToken, allowRetry bool) (bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	tok.Unbind(entry.Op.GetId())
+	tok.Unbind(job.Op.GetId())
 	if allowRetry && o.stopped {
 		return false, fmt.Errorf("%w: %w", newTaskCancelledError(v1.OperationStatus_STATUS_SYSTEM_CANCELLED), ErrOrchestratorStopped)
 	}
@@ -279,24 +278,24 @@ func (o *Orchestrator) advanceFlowStep(flowCtx context.Context, entry *scheduled
 		return false, err
 	}
 
-	for len(entry.flow.steps) > 0 {
-		nextTask := entry.flow.steps[0]
-		entry.flow.steps[0] = nil
-		entry.flow.steps = entry.flow.steps[1:]
+	for len(job.flow.steps) > 0 {
+		nextTask := job.flow.steps[0]
+		job.flow.steps[0] = nil
+		job.flow.steps = job.flow.steps[1:]
 
 		st, err := o.createScheduledTaskLocked(nextTask, o.curTime(), flowID, time.Time{}, tok)
 		if err != nil {
-			entry.Op = nil
+			job.Op = nil
 			return false, fmt.Errorf("create followup task %q: %w", nextTask.Name(), err)
 		}
 		if st.Eq(tasks.NeverScheduledTask) {
 			continue
 		}
-		entry.ScheduledTask = st
-		entry.retryCount = 0
-		entry.originalOp = nil
+		job.ScheduledTask = st
+		job.retryCount = 0
+		job.originalOp = nil
 		if allowRetry && st.Op != nil {
-			entry.originalOp = proto.Clone(st.Op).(*v1.Operation)
+			job.originalOp = proto.Clone(st.Op).(*v1.Operation)
 		}
 		return true, nil
 	}

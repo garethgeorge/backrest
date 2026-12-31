@@ -24,6 +24,7 @@ type testTaskRunner struct {
 	addFlowStepErr     error
 	reportedOutcomes   []ScopeResult
 	scheduledTasks     []scheduledTaskCall
+	commitRepoGUIDFn   func(repoID, uri, guid string) (*v1.Repo, bool, error)
 	queryOpsErr        error
 	updateOpErr        error
 	scheduleTaskErr    error
@@ -143,6 +144,20 @@ func (t *testTaskRunner) GetRepoOrchestrator(repoID string) (RepoOrchestrator, e
 		return nil, errors.New("no repo orchestrator configured")
 	}
 	return t.orchestrator, nil
+}
+
+func (t *testTaskRunner) RepoOrchestratorFor(repo *v1.Repo) (RepoOrchestrator, error) {
+	if repo == nil {
+		return nil, errors.New("repo is nil")
+	}
+	return t.GetRepoOrchestrator(repo.GetId())
+}
+
+func (t *testTaskRunner) CommitRepoGUID(repoID, uri, guid string) (*v1.Repo, bool, error) {
+	if t.commitRepoGUIDFn != nil {
+		return t.commitRepoGUIDFn(repoID, uri, guid)
+	}
+	return nil, false, nil
 }
 
 func (t *testTaskRunner) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {

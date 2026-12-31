@@ -1064,7 +1064,7 @@ func TestSchedulingMatrix(t *testing.T) {
 	}
 }
 
-func TestStatsTaskNextTransientErrorDoesNotPoisonDidRun(t *testing.T) {
+func TestStatsTaskNextRecoversAfterTransientQueryError(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -1089,13 +1089,13 @@ func TestStatsTaskNextTransientErrorDoesNotPoisonDidRun(t *testing.T) {
 
 	task := NewStatsTask(repo, PlanForSystemTasks, false)
 
-	// First call hits a transient oplog query error; didRun must remain false.
+	// First call hits a transient oplog query error.
 	runner.queryOpsErr = errors.New("transient sqlite busy")
 	if _, err := task.Next(now, runner); err == nil {
 		t.Fatal("expected error from StatsTask.Next on transient query failure")
 	}
 
-	// Second call after error clears must still schedule the stats task.
+	// Second call after error clears schedules the stats task.
 	runner.queryOpsErr = nil
 	st, err := task.Next(now, runner)
 	if err != nil {
@@ -1105,13 +1105,36 @@ func TestStatsTaskNextTransientErrorDoesNotPoisonDidRun(t *testing.T) {
 		t.Fatalf("unexpected ScheduledTask after recovery: %+v", st)
 	}
 
-	// Subsequent call after a successful Next must return NeverScheduledTask.
-	st2, err := task.Next(now.Add(48*time.Hour), runner)
-	if err != nil {
-		t.Fatalf("StatsTask.Next second call: %v", err)
+	// Recording the completed stats op suppresses runs within 24h, then allows
+	// scheduling again once 24h have elapsed.
+	if err := runner.CreateOperation(&v1.Operation{
+		InstanceId:      "inst1",
+		RepoId:          repo.Id,
+		RepoGuid:        repo.Guid,
+		PlanId:          PlanForSystemTasks,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: now.UnixMilli(),
+		UnixTimeEndMs:   now.UnixMilli(),
+		Op:              &v1.Operation_OperationStats{},
+	}); err != nil {
+		t.Fatalf("CreateOperation: %v", err)
 	}
-	if !st2.Eq(NeverScheduledTask) {
-		t.Fatalf("expected NeverScheduledTask on repeat call, got %+v", st2)
+
+	within24h, err := task.Next(now.Add(12*time.Hour), runner)
+	if err != nil {
+		t.Fatalf("StatsTask.Next within 24h: %v", err)
+	}
+	if !within24h.Eq(NeverScheduledTask) {
+		t.Fatalf("expected NeverScheduledTask within 24h, got %+v", within24h)
+	}
+
+	after48h := now.Add(48 * time.Hour)
+	st2, err := task.Next(after48h, runner)
+	if err != nil {
+		t.Fatalf("StatsTask.Next after 48h: %v", err)
+	}
+	if _, ok := st2.Op.GetOp().(*v1.Operation_OperationStats); !st2.RunAt.Equal(after48h) || !ok {
+		t.Fatalf("expected stats task after 48h, got %+v", st2)
 	}
 }
 

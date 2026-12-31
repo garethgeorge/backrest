@@ -292,7 +292,7 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 		t.Fatalf("opLog.Update: %v", err)
 	}
 
-	entry := scheduledEntry{
+	job := &jobHandle{
 		ScheduledTask: tasks.ScheduledTask{
 			Task:  tasks.NewCheckTask(repo1, tasks.PlanForSystemTasks, true),
 			RunAt: initialRunAt,
@@ -305,7 +305,7 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	delay := 30 * time.Second
 	before := time.Now()
 	orch.mu.Lock()
-	orch.retryEntryLocked(&entry, &tasks.TaskRetryError{
+	orch.retryJobLocked(job, &tasks.TaskRetryError{
 		Err:     errors.New("transient"),
 		Backoff: func(int) time.Duration { return delay },
 	})
@@ -321,8 +321,8 @@ func TestRetryTaskLockedUpdatesUnixTimeStartMs(t *testing.T) {
 	if stored.UnixTimeEndMs != 0 {
 		t.Fatalf("expected UnixTimeEndMs == 0 during backoff, got %d", stored.UnixTimeEndMs)
 	}
-	if stored.UnixTimeStartMs != entry.RunAt.UnixMilli() {
-		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, entry.RunAt.UnixMilli())
+	if stored.UnixTimeStartMs != job.RunAt.UnixMilli() {
+		t.Fatalf("expected UnixTimeStartMs (%d) == RunAt.UnixMilli() (%d)", stored.UnixTimeStartMs, job.RunAt.UnixMilli())
 	}
 	if stored.UnixTimeStartMs < before.Add(delay).UnixMilli() {
 		t.Fatalf("expected UnixTimeStartMs >= %d, got %d", before.Add(delay).UnixMilli(), stored.UnixTimeStartMs)

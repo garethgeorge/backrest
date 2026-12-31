@@ -87,8 +87,8 @@ func readLogStore(ls *logstore.LogStore, id string) (string, error) {
 	return string(data), nil
 }
 
-func queuedInitTasks(orch *Orchestrator, repoID string) []scheduledEntry {
-	var out []scheduledEntry
+func queuedInitTasks(orch *Orchestrator, repoID string) []*jobHandle {
+	var out []*jobHandle
 	for _, c := range orch.queue.GetAll() {
 		if c.Task != nil && c.Task.Type() == tasks.TaskTypeInitialize && (repoID == "" || c.Task.RepoID() == repoID) {
 			out = append(out, c)
@@ -1291,6 +1291,8 @@ func TestCancelPendingInitializeOperation(t *testing.T) {
 
 	var opID int64
 	testutil.Try(t, ctx, func() error {
+		orch.mu.Lock()
+		defer orch.mu.Unlock()
 		inits := queuedInitTasks(orch, "cancel-repo")
 		if len(inits) == 1 && inits[0].retryCount >= 1 {
 			opID = inits[0].Op.GetId()

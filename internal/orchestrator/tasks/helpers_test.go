@@ -66,10 +66,11 @@ func TestDebouncedOpUpdater(t *testing.T) {
 	})
 }
 
-func TestStatsTaskDoesNotRescheduleAfterFirstNext(t *testing.T) {
+func TestStatsTaskNextIsStatelessAndRespects24HourWindow(t *testing.T) {
 	t.Parallel()
 
 	repo := &v1.Repo{Id: "repo1", Guid: strings.Repeat("a", 64)}
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	runner := &stubTaskRunner{
 		instanceID: "inst1",
 		ops: []*v1.Operation{
@@ -83,22 +84,50 @@ func TestStatsTaskDoesNotRescheduleAfterFirstNext(t *testing.T) {
 	}
 
 	task := NewStatsTask(repo, PlanForSystemTasks, false)
-	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
+	// Cancelled ops do not suppress scheduling, and Next is stateless.
 	st, err := task.Next(fixedNow, runner)
 	if err != nil {
 		t.Fatalf("first Next: %v", err)
 	}
-	if st.Eq(NeverScheduledTask) {
-		t.Fatalf("expected first Next to schedule stats task")
+	if st.Eq(NeverScheduledTask) || !st.RunAt.Equal(fixedNow) {
+		t.Fatalf("expected first Next to schedule at %v, got %+v", fixedNow, st)
 	}
 
-	second, err := task.Next(fixedNow.Add(time.Minute), runner)
+	secondNow := fixedNow.Add(time.Minute)
+	second, err := task.Next(secondNow, runner)
 	if err != nil {
 		t.Fatalf("second Next: %v", err)
 	}
-	if !second.Eq(NeverScheduledTask) {
-		t.Fatalf("expected second Next to return NeverScheduledTask, got %+v", second)
+	if second.Eq(NeverScheduledTask) || !second.RunAt.Equal(secondNow) {
+		t.Fatalf("expected stateless second Next to schedule at %v, got %+v", secondNow, second)
+	}
+
+	// Once a completed stats op exists in oplog, Next respects the 24h window.
+	runner.ops = append(runner.ops, &v1.Operation{
+		InstanceId:      "inst1",
+		RepoGuid:        repo.Guid,
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: fixedNow.UnixMilli(),
+		UnixTimeEndMs:   fixedNow.UnixMilli(),
+		Op:              &v1.Operation_OperationStats{},
+	})
+
+	withinWindow, err := task.Next(fixedNow.Add(12*time.Hour), runner)
+	if err != nil {
+		t.Fatalf("Next within 24h window: %v", err)
+	}
+	if !withinWindow.Eq(NeverScheduledTask) {
+		t.Fatalf("expected NeverScheduledTask within 24h window, got %+v", withinWindow)
+	}
+
+	afterWindowTime := fixedNow.Add(24 * time.Hour)
+	afterWindow, err := task.Next(afterWindowTime, runner)
+	if err != nil {
+		t.Fatalf("Next after 24h window: %v", err)
+	}
+	if afterWindow.Eq(NeverScheduledTask) || !afterWindow.RunAt.Equal(afterWindowTime) {
+		t.Fatalf("expected schedule after 24h window at %v, got %+v", afterWindowTime, afterWindow)
 	}
 }
 
@@ -237,6 +266,9 @@ func (s *stubTaskRunner) QueryOperations(_ oplog.Query, fn func(*v1.Operation) e
 	}
 	for _, op := range s.ops {
 		if err := fn(op); err != nil {
+			if errors.Is(err, oplog.ErrStopIteration) {
+				return nil
+			}
 			return err
 		}
 	}

@@ -126,6 +126,15 @@ type TaskRunner interface {
 	ResolveBackupPaths(ctx context.Context, plan *v1.Plan) (paths []string, warnings []string, err error)
 	// GetRepoOrchestrator returns the orchestrator for the repo with the given ID.
 	GetRepoOrchestrator(repoID string) (RepoOrchestrator, error)
+	// RepoOrchestratorFor constructs an orchestrator for the given repo proto
+	// directly (used by initialization tasks before the repo is active in config).
+	RepoOrchestratorFor(repo *v1.Repo) (RepoOrchestrator, error)
+	// CommitRepoGUID persists a discovered or newly initialized repository GUID
+	// into configuration if the repo still matches uri and has an empty or legacy
+	// placeholder GUID, refreshing the orchestrator config on update.
+	// Returns the committed repo snapshot (or nil if already matched) and
+	// newlyInitialized=true when the repo transitioned from an empty pending GUID.
+	CommitRepoGUID(repoID, uri, guid string) (committed *v1.Repo, newlyInitialized bool, err error)
 	// ScheduleTask schedules a task to run at a specific time.
 	ScheduleTask(task Task, priority int) error
 	// Config returns the current config.
@@ -212,19 +221,13 @@ func (b BaseTask) Scope() v1.Hook_Scope {
 
 type GenericOneoffTask struct {
 	BaseTask
-	RunAt       time.Time
-	FlowID      int64 // the ID of the flow this task is associated with.
-	DidSchedule bool
-	ProtoOp     *v1.Operation // the prototype operation for this class of task.
-	Do          func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
+	RunAt   time.Time
+	FlowID  int64         // the ID of the flow this task is associated with.
+	ProtoOp *v1.Operation // the prototype operation for this class of task.
+	Do      func(ctx context.Context, st ScheduledTask, runner TaskRunner) error
 }
 
 func (o *GenericOneoffTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
-	if o.DidSchedule {
-		return NeverScheduledTask, nil
-	}
-	o.DidSchedule = true
-
 	var op *v1.Operation
 	if o.ProtoOp != nil {
 		op = proto.Clone(o.ProtoOp).(*v1.Operation)
