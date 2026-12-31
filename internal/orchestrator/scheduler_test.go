@@ -300,6 +300,7 @@ func (t *opProducingTask) PlanID() string             { return t.inner.PlanID() 
 func (t *opProducingTask) RepoID() string             { return t.inner.RepoID() }
 func (t *opProducingTask) Repo() *v1.Repo             { return t.inner.Repo() }
 func (t *opProducingTask) RequiresPlanInConfig() bool { return t.inner.RequiresPlanInConfig() }
+func (t *opProducingTask) Scope() v1.Hook_Scope       { return t.inner.Scope() }
 func (t *opProducingTask) Run(ctx context.Context, st tasks.ScheduledTask, runner tasks.TaskRunner) error {
 	return t.inner.Run(ctx, st, runner)
 }
@@ -642,7 +643,7 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 	}
 
 	// runLoop now executes the dequeued entry.
-	runErr := orch.RunTask(context.Background(), entry.ScheduledTask)
+	runErr := orch.runEntry(context.Background(), &entry, true)
 	orch.handleCompletion(context.Background(), &entry, runErr)
 
 	if observedCtxErr != nil {
@@ -659,12 +660,10 @@ func TestSchedulerCancelOperationBridgesDequeueToRunWindow(t *testing.T) {
 		t.Fatalf("DisplayMessage = %q, want user cancellation note", stored.DisplayMessage)
 	}
 
-	orch.mu.Lock()
-	_, stillActive := orch.activeOps[opID]
-	_, unknownLeaked := orch.activeOps[999999]
-	orch.mu.Unlock()
+	stillActive := orch.cancels.Has(opID)
+	unknownLeaked := orch.cancels.Has(999999)
 	if stillActive || unknownLeaked {
-		t.Fatalf("expected opID %d and unknown opID removed from activeOps (stillActive=%v unknownLeaked=%v)", opID, stillActive, unknownLeaked)
+		t.Fatalf("expected opID %d and unknown opID removed from cancels (stillActive=%v unknownLeaked=%v)", opID, stillActive, unknownLeaked)
 	}
 }
 
@@ -800,10 +799,10 @@ func TestHandleCompletionSupersededManagedRetryFinalizesOp(t *testing.T) {
 			// Supersede the managed runID and optionally record a pending cancel.
 			orch.mu.Lock()
 			orch.managed[stale.managedKey].runID = stale.runID + 10
-			if tc.pendingStatus != v1.OperationStatus_STATUS_UNKNOWN {
-				orch.activeOps[stale.Op.GetId()] = &activeOp{cancelStatus: tc.pendingStatus, fromQueue: true}
-			}
 			orch.mu.Unlock()
+			if tc.pendingStatus != v1.OperationStatus_STATUS_UNKNOWN {
+				orch.cancels.Cancel(stale.Op.GetId(), tc.pendingStatus)
+			}
 
 			retryErr := &tasks.TaskRetryError{
 				Err:     errors.New("transient"),
@@ -901,10 +900,8 @@ func TestShutdownQueueTombstonesAndUnscheduledActiveOps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an active unscheduled RunTask entry in activeOps (fromQueue: false).
-	orch.mu.Lock()
-	orch.activeOps[777] = &activeOp{fromQueue: false}
-	orch.mu.Unlock()
+	// Simulate an active unscheduled RunTask token registered in cancels.
+	orch.cancels.NewToken().Bind(777)
 
 	// Call shutdownQueue with a non-cancelled ctx to exercise the cause fallback.
 	orch.shutdownQueue(context.Background())
@@ -912,8 +909,8 @@ func TestShutdownQueueTombstonesAndUnscheduledActiveOps(t *testing.T) {
 	plan1Key := managedTaskKey{taskType: tasks.TaskTypeBackup, targetID: "plan1"}
 	orch.mu.Lock()
 	_, tombstonePresent := orch.managed[plan1Key]
-	_, unscheduledPreserved := orch.activeOps[777]
 	orch.mu.Unlock()
+	unscheduledPreserved := orch.cancels.Has(777)
 	if tombstonePresent {
 		t.Fatal("expected shutdownQueue to delete tombstones")
 	}
@@ -1177,9 +1174,9 @@ func TestSchedulePendingInitializeBridgesDequeueToRunWindow(t *testing.T) {
 
 	// Running the dequeued superseded entry must abort immediately with STATUS_SYSTEM_CANCELLED
 	// and must not disturb the replacement managed entry.
-	runErr := orch.RunTask(context.Background(), dequeued.ScheduledTask)
+	runErr := orch.runEntry(context.Background(), &dequeued, true)
 	if !errors.Is(runErr, tasks.TaskCancelledError{}) {
-		t.Fatalf("RunTask(superseded) error = %v, want TaskCancelledError", runErr)
+		t.Fatalf("runEntry(superseded) error = %v, want TaskCancelledError", runErr)
 	}
 	orch.handleCompletion(context.Background(), &dequeued, runErr)
 

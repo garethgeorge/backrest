@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"github.com/nicholas-fedor/shoutrrr"
 	shoutrrrtypes "github.com/nicholas-fedor/shoutrrr/pkg/types"
@@ -25,17 +26,17 @@ func (shoutrrrHandler) Name() string {
 	return "shoutrrr"
 }
 
-func (s shoutrrrHandler) Execute(ctx context.Context, h *v1.Hook, vars interface{}, logger *zap.Logger, event v1.Hook_Condition) error {
+func (s shoutrrrHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	payload, err := hookutil.RenderTemplateOrDefault(h.GetActionShoutrrr().GetTemplate(), hookutil.DefaultTemplate, vars)
+	payload, err := hookutil.RenderTemplateOrDefault(h.GetActionShoutrrr().GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {
 		return fmt.Errorf("template rendering: %w", err)
 	}
 
-	l := hookLogger(logger)
+	l := logging.FromContext(ctx)
 	rawURL := h.GetActionShoutrrr().GetShoutrrrUrl()
 	expandedURL, err := secret.Expand(rawURL)
 	if err != nil {
@@ -73,5 +74,5 @@ func (shoutrrrHandler) ActionType() reflect.Type {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&shoutrrrHandler{})
+	DefaultRegistry().RegisterStateless(&shoutrrrHandler{})
 }

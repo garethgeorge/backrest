@@ -14,12 +14,12 @@ import (
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
+	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/ioutil"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/platformutil"
 	"github.com/google/shlex"
-	"go.uber.org/zap"
 )
 
 type commandExecFunc func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -40,51 +40,89 @@ func (h commandHandler) targetOS() string {
 	return runtime.GOOS
 }
 
-func (h commandHandler) Execute(ctx context.Context, hook *v1.Hook, vars interface{}, _ *zap.Logger, event v1.Hook_Condition) error {
-	rawTemplate := hook.GetActionCommand().GetCommand()
-	goos := h.targetOS()
+func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error {
+	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
+}
 
+func (h commandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
+	if !spec.IsBracketTriggers(triggers) {
+		return BoundHook{
+			Name:    h.Name(),
+			Binding: &statelessBinding{h: h, hook: hook},
+		}
+	}
+	cmd := hook.GetActionCommand()
+	b := &bracketBinding{}
+	if script := cmd.GetCommand(); strings.TrimSpace(script) != "" {
+		b.onEnter = func(opCtx context.Context, ev EdgeEvent) error {
+			return h.executeScript(opCtx, script, ev.Vars)
+		}
+	}
+	if exitScript := cmd.GetExitCommand(); strings.TrimSpace(exitScript) != "" {
+		b.onExit = func(opCtx context.Context, ev EdgeEvent) error {
+			return h.executeScript(opCtx, exitScript, ev.Vars)
+		}
+	}
+	return BoundHook{
+		Name:    h.Name(),
+		Binding: b,
+	}
+}
+
+func prepareCommandExec(rawTemplate string, vars tasks.HookVars, goos string) (execArgs []string, command string, stdin io.Reader, cleanup func(), err error) {
 	initialIsPS := initialShellIsPowerShell(rawTemplate, goos)
 	command, shell, err := renderAndParseCommand(rawTemplate, vars, goos, initialIsPS)
 	if err != nil {
-		return err
+		return nil, "", nil, nil, err
 	}
 
 	if _, actualIsPS := isPowerShellShell(shell); actualIsPS != initialIsPS {
 		command, shell, err = renderAndParseCommand(rawTemplate, vars, goos, actualIsPS)
 		if err != nil {
-			return err
+			return nil, "", nil, nil, err
 		}
 	}
 
-	writer := logging.WriterFromContext(ctx)
-	if writer == nil {
-		writer = io.Discard
-	}
-
-	execArgs := shell
-	var stdin io.Reader = strings.NewReader(command)
-
+	execArgs = shell
+	stdin = strings.NewReader(command)
 	if psIdx, ok := isPowerShellShell(shell); ok {
 		if psArgs, useTempFile := preparePowerShellArgs(shell, psIdx); useTempFile {
 			tmpPath, err := writePowerShellTempFile(command)
 			if err != nil {
-				return err
+				return nil, "", nil, nil, err
 			}
-			defer os.Remove(tmpPath)
-
+			cleanup = func() { _ = os.Remove(tmpPath) }
 			execArgs = append(psArgs, "-File", tmpPath)
 			stdin = nil
 		}
 	}
+	return execArgs, command, stdin, cleanup, nil
+}
 
+func openCommandLogWriters(ctx context.Context, execArgs []string, command string) (*ioutil.LinePrefixer, io.Writer) {
+	writer := logging.WriterFromContext(ctx)
+	if writer == nil {
+		writer = io.Discard
+	}
 	scriptWriter := &ioutil.LinePrefixer{W: writer, Prefix: []byte("[script] ")}
 	fmt.Fprintf(scriptWriter, "%v\n%v\n", execArgs, command)
 	scriptWriter.Close()
 	outputWriter := &ioutil.LinePrefixer{W: writer, Prefix: []byte("[output] ")}
+	return outputWriter, &ioutil.SynchronizedWriter{W: outputWriter}
+}
+
+func (h commandHandler) executeScript(ctx context.Context, rawTemplate string, vars tasks.HookVars) error {
+	execArgs, command, stdin, cleanup, err := prepareCommandExec(rawTemplate, vars, h.targetOS())
+	if err != nil {
+		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	outputWriter, stdout := openCommandLogWriters(ctx, execArgs, command)
 	defer outputWriter.Close()
 
-	stdout := &ioutil.SynchronizedWriter{W: outputWriter}
 	runCmd := h.runCmd
 	if runCmd == nil {
 		runCmd = runOSCommand
@@ -331,5 +369,5 @@ func wrapVarsForShell(vars interface{}, isPS bool) interface{} {
 }
 
 func init() {
-	DefaultRegistry().RegisterHandler(&commandHandler{})
+	DefaultRegistry().Register(&commandHandler{})
 }

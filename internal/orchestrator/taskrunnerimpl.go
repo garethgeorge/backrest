@@ -2,15 +2,11 @@ package orchestrator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config"
-	"github.com/garethgeorge/backrest/internal/hook"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
@@ -20,9 +16,12 @@ import (
 
 // taskRunnerImpl is an implementation of TaskRunner for the default orchestrator.
 type taskRunnerImpl struct {
-	orchestrator *Orchestrator
-	t            tasks.Task
-	op           *v1.Operation
+	orchestrator  *Orchestrator
+	t             tasks.Task
+	op            *v1.Operation
+	stack         *ScopeStack
+	addFlowStep   func(tasks.Task) error
+	reportOutcome func(tasks.ScopeResult)
 }
 
 var (
@@ -124,77 +123,17 @@ func (t *taskRunnerImpl) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 	return t.orchestrator.OpLog.Query(q, fn)
 }
 
-func (t *taskRunnerImpl) ExecuteHooks(ctx context.Context, events []v1.Hook_Condition, vars tasks.HookVars) (retErr error) {
-	vars.Task = t.t.Name()
-	vars.CurTime = t.orchestrator.curTime()
-	if t.op != nil {
-		vars.Duration = vars.CurTime.Sub(time.UnixMilli(t.op.UnixTimeStartMs))
+func (t *taskRunnerImpl) AddFlowStep(task tasks.Task) error {
+	if t.addFlowStep == nil {
+		return t.ScheduleTask(task, tasks.TaskPriorityDefault)
 	}
+	return t.addFlowStep(task)
+}
 
-	cfg, err := t.orchestrator.effectiveConfig()
-	if err != nil {
-		return fmt.Errorf("get config for hooks: %w", err)
+func (t *taskRunnerImpl) ReportOutcome(result tasks.ScopeResult) {
+	if t.reportOutcome != nil {
+		t.reportOutcome(result)
 	}
-	vars.Instance = tasks.InstanceVars{Id: cfg.GetInstance()}
-
-	repoID := t.t.RepoID()
-	planID := t.t.PlanID()
-	if repo := config.FindRepo(cfg, repoID); repo != nil {
-		vars.Repo = repo
-	} else if t.t.Repo() != nil {
-		vars.Repo = t.t.Repo()
-	}
-	if planID != "" {
-		vars.Plan = config.FindPlan(cfg, planID)
-	}
-	if vars.Plan == nil {
-		vars.Plan = &v1.Plan{
-			Id: planID, // make a fake plan that conveys only the ID, e.g. for unassociated operations OR system plan.
-		}
-	}
-
-	hookTasks, err := hook.TasksTriggeredByEventWithRegistry(t.orchestrator.hookRegistry, cfg, repoID, planID, t.op, events, vars)
-	if err != nil {
-		return err
-	}
-
-	if t.op != nil && slices.Contains(events, v1.Hook_CONDITION_SNAPSHOT_START) {
-		defer func() {
-			if retErr != nil {
-				if rbErr := hook.RollbackFlow(ctx, t.orchestrator.hookRegistry, planID, t.op.GetFlowId()); rbErr != nil {
-					t.Logger(ctx).Sugar().Errorf("failed to roll back hook flow state: %v", rbErr)
-				}
-			}
-		}()
-	}
-
-	for _, task := range hookTasks {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		st, err := t.orchestrator.createScheduledTask(task, t.orchestrator.curTime())
-		if err != nil {
-			return fmt.Errorf("creating task for hook: %w", err)
-		}
-		err = t.orchestrator.RunTask(ctx, st)
-		if err != nil && ctx.Err() != nil {
-			return fmt.Errorf("%v: %w", task.Name(), err)
-		}
-		if hook.IsHaltingError(err) {
-			var cancelErr *hook.HookErrorRequestCancel
-			var retryErr *hook.HookErrorRetry
-			if errors.As(err, &cancelErr) {
-				return fmt.Errorf("%v: %w: %w", task.Name(), tasks.TaskCancelledError{}, cancelErr.Err)
-			} else if errors.As(err, &retryErr) {
-				return fmt.Errorf("%v: %w", task.Name(), &tasks.TaskRetryError{
-					Err:     retryErr.Err,
-					Backoff: retryErr.Backoff,
-				})
-			}
-			return fmt.Errorf("%v: %w", task.Name(), err)
-		}
-	}
-	return nil
 }
 
 func (t *taskRunnerImpl) GetRepo(repoID string) (*v1.Repo, error) {
@@ -244,6 +183,9 @@ func (t *taskRunnerImpl) Config() *v1.Config {
 }
 
 func (t *taskRunnerImpl) Logger(ctx context.Context) *zap.Logger {
+	if l := logging.LoggerFromContext(ctx); l != nil {
+		return l
+	}
 	return logging.Logger(ctx, "[tasklog] ").Named(t.t.Name())
 }
 

@@ -712,7 +712,7 @@ esac
 	releaseHook := func() { releaseOnce.Do(func() { close(hookRelease) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		if r.URL.Path == "/hook/start" {
+		if r.URL.Path == "/hook" {
 			hookCalls.Add(1)
 			startOnce.Do(func() { close(hookStarted) })
 			<-hookRelease
@@ -739,8 +739,8 @@ esac
 		Hooks: []*v1.Hook{
 			{
 				Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-				Action: &v1.Hook_ActionHealthchecks{
-					ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: srv.URL + "/hook"},
+				Action: &v1.Hook_ActionDiscord{
+					ActionDiscord: &v1.Hook_Discord{WebhookUrl: srv.URL + "/hook"},
 				},
 			},
 		},

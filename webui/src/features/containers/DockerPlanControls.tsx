@@ -14,7 +14,11 @@ import {
   DockerMount_AccessMode,
   type DockerContainer,
 } from "../../../gen/ts/v1/uiservice_pb";
-import type { HookFields } from "../../components/common/HooksFormList";
+import {
+  createDockerLifecycleHook,
+  type DockerLifecycleMode,
+  type HookFields,
+} from "../../lib/hookSpec";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusBanner } from "../../components/common/StatusBanner";
 import { StatusPill } from "../../components/common/StatusPill";
@@ -24,9 +28,8 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Tooltip } from "../../components/ui/tooltip";
 import * as m from "../../paraglide/messages";
 import {
-  buildDockerLifecycleHookPair,
   getMountRuleMode,
-  hasDockerHookAction,
+  hasDockerLifecycleMode,
   isMountSelected,
   isSkippedNeedsMount,
   isSystemMountPath,
@@ -1140,21 +1143,19 @@ export const DockerHookPresets: React.FC<{
   hooks: HookFields[];
   onChange: (hooks: HookFields[]) => void;
 }> = ({ containerNames, hooks, onChange }) => {
-  const hasStopStart =
-    hasDockerHookAction(hooks, "ACTION_STOP") &&
-    hasDockerHookAction(hooks, "ACTION_START");
-  const hasPauseUnpause =
-    hasDockerHookAction(hooks, "ACTION_PAUSE") &&
-    hasDockerHookAction(hooks, "ACTION_UNPAUSE");
+  const hasStopStart = hasDockerLifecycleMode(hooks, "MODE_STOP_AND_RESTART");
+  const hasPauseUnpause = hasDockerLifecycleMode(
+    hooks,
+    "MODE_PAUSE_AND_UNPAUSE",
+  );
 
-  const appendPair = (mode: "stop-start" | "pause-unpause") => {
+  const appendHook = (mode: DockerLifecycleMode) => {
     if (containerNames.length === 0) return;
-    const [startHook, endHook] = buildDockerLifecycleHookPair(mode);
-    const toAdd = [startHook, endHook].filter(
-      (h) => !hasDockerHookAction(hooks, h.actionDocker?.action ?? ""),
-    );
-    if (toAdd.length === 0) return;
-    onChange([...(hooks || []), ...toAdd]);
+    if (hasDockerLifecycleMode(hooks, mode)) return;
+    onChange([
+      ...(hooks || []),
+      createDockerLifecycleHook(mode, "SCOPE_TASK_BACKUP"),
+    ]);
   };
 
   return (
@@ -1172,7 +1173,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasStopStart}
-          onClick={() => appendPair("stop-start")}
+          onClick={() => appendHook("MODE_STOP_AND_RESTART")}
           data-testid="docker-add-stop-start-hooks"
         >
           <FiTerminal />
@@ -1182,7 +1183,7 @@ export const DockerHookPresets: React.FC<{
           size="xs"
           variant="outline"
           disabled={containerNames.length === 0 || hasPauseUnpause}
-          onClick={() => appendPair("pause-unpause")}
+          onClick={() => appendHook("MODE_PAUSE_AND_UNPAUSE")}
           data-testid="docker-add-pause-unpause-hooks"
         >
           <FiTerminal />

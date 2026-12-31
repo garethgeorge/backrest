@@ -17,6 +17,7 @@ func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at 
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK,
 		},
 		FlowID: flowID,
 		RunAt:  at,
@@ -30,7 +31,7 @@ func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at 
 				panic("forget task with non-forget operation")
 			}
 
-			return NotifyError(ctx, taskRunner, st.Task.Name(), forgetSnapshotHelper(ctx, st, taskRunner, snapshotID))
+			return forgetSnapshotHelper(ctx, st, taskRunner, snapshotID)
 		},
 	}
 }
@@ -52,8 +53,8 @@ func forgetSnapshotHelper(ctx context.Context, st ScheduledTask, taskRunner Task
 		return fmt.Errorf("forget %q: %w", snapshotID, err)
 	}
 
-	if err := taskRunner.ScheduleTask(NewOneoffIndexSnapshotsTask(t.Repo(), time.Now()), TaskPriorityIndexSnapshots); err != nil {
-		taskRunner.Logger(ctx).Error("schedule index snapshots task", zap.Error(err))
+	if err := taskRunner.AddFlowStep(NewOneoffIndexSnapshotsTask(t.Repo(), time.Now())); err != nil {
+		taskRunner.Logger(ctx).Error("add index snapshots flow step", zap.Error(err))
 	}
 	if st.Op != nil {
 		if err := taskRunner.DeleteOperation(st.Op.Id); err != nil {

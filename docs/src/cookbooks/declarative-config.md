@@ -131,7 +131,12 @@ Backrest provides a declarative NixOS module in its flake (`nixosModules.default
           # Any other config.proto Repo fields (e.g. hooks, flags, forgetPolicy) pass through directly:
           hooks = [
             {
-              conditions = [ "CONDITION_ANY_ERROR" ];
+              triggers = [
+                {
+                  scope = "SCOPE_TASK";
+                  edges = [ "EDGE_EXIT_ERROR" ];
+                }
+              ];
               actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
             }
           ];

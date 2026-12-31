@@ -65,27 +65,27 @@ Some things are best backed up while they're stopped, such as a database or a co
 
 **Flow to import:** [hooks.json](/node-red-flows/hooks.json)
 
-Import the flow, put what has to happen in the **Stop the service** and **Start the service again** function nodes (or replace them with an exec node, a Docker node or a Home Assistant service call), and deploy. Then edit the plan in Backrest, click **Add Hook**, choose **Command** and add these two hooks. Replace `NODE-RED-HOST` with the address Backrest can reach Node-RED at. If Backrest runs in Docker, that's the host's IP address or a shared Docker network, not `localhost`.
+Import the flow, put what has to happen in the **Stop the service** and **Start the service again** function nodes (or replace them with an exec node, a Docker node or a Home Assistant service call), and deploy. Then edit the plan in Backrest, click **Add Hook**, choose **Command** and add these two hooks (or use a single Command hook in **Paired enter / exit scripts** mode). Replace `NODE-RED-HOST` with the address Backrest can reach Node-RED at. If Backrest runs in Docker, that's the host's IP address or a shared Docker network, not `localhost`.
 
 **Hook 1, before the backup**
 
-**Event:** `CONDITION_SNAPSHOT_START`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_ENTER`  
 **Error Behavior:** `ON_ERROR_CANCEL`
 
 ```bash v-pre
 curl -fsS -m 300 -X POST -H 'Content-Type: application/json' --data-binary @- http://NODE-RED-HOST:1880/backrest-hook/start <<'JSON'
-{"event": {{ .JsonMarshal (.EventName .Event) }}, "plan": {{ .JsonMarshal .Plan.Id }}, "repo": {{ .JsonMarshal .Repo.Id }}, "snapshotId": {{ .JsonMarshal .SnapshotId }}, "error": {{ .JsonMarshal .Error }}}
+{"event": {{ .JsonMarshal .EventLabel }}, "plan": {{ .JsonMarshal .Plan.Id }}, "repo": {{ .JsonMarshal .Repo.Id }}, "snapshotId": {{ .JsonMarshal .SnapshotId }}, "error": {{ .JsonMarshal .Error }}}
 JSON
 ```
 
 **Hook 2, after the backup**
 
-**Event:** `CONDITION_SNAPSHOT_END`  
+**Trigger:** `SCOPE_TASK_BACKUP` / `EDGE_EXIT`  
 **Error Behavior:** `ON_ERROR_IGNORE`
 
 ```bash v-pre
 curl -fsS -m 300 -X POST -H 'Content-Type: application/json' --data-binary @- http://NODE-RED-HOST:1880/backrest-hook/end <<'JSON'
-{"event": {{ .JsonMarshal (.EventName .Event) }}, "plan": {{ .JsonMarshal .Plan.Id }}, "repo": {{ .JsonMarshal .Repo.Id }}, "snapshotId": {{ .JsonMarshal .SnapshotId }}, "error": {{ .JsonMarshal .Error }}}
+{"event": {{ .JsonMarshal .EventLabel }}, "plan": {{ .JsonMarshal .Plan.Id }}, "repo": {{ .JsonMarshal .Repo.Id }}, "snapshotId": {{ .JsonMarshal .SnapshotId }}, "error": {{ .JsonMarshal .Error }}}
 JSON
 ```
 

@@ -38,17 +38,9 @@ const (
 // token. When a task is removed from config while an instance is still
 // executing, spec.Task is nil (tombstone) until that run finishes.
 type managedTask struct {
-	spec  managedTaskSpec
-	runID uint64 // non-zero iff queued, running, or retrying
-	opID  int64  // operation ID associated with the current live runID, if any
-}
-
-// activeOp tracks cancellation state for an operation that is queued, in the
-// dequeue-to-run window, actively running, or awaiting handleCompletion.
-type activeOp struct {
-	cancel       context.CancelFunc // nil while queued or in dequeue-to-run window
-	cancelStatus v1.OperationStatus // non-zero once cancellation was requested
-	fromQueue    bool               // true => removed by handleCompletion; false => removed by RunTask defer
+	spec   managedTaskSpec
+	runID  uint64       // non-zero iff queued, running, or retrying
+	cancel *cancelToken // cancel token for the current live runID, if any
 }
 
 // Orchestrator coordinates configuration reloads, repositories, runtime state,
@@ -65,7 +57,7 @@ type Orchestrator struct {
 	pausedPlans       map[string]time.Time // in-memory planID -> pausedUntil
 	queue             *queue.TimePriorityQueue[scheduledEntry]
 	managed           map[managedTaskKey]*managedTask
-	activeOps         map[int64]*activeOp
+	cancels           cancelRegistry
 	nextRunID         uint64
 	stopped           bool
 
@@ -121,7 +113,6 @@ func NewOrchestratorWithEngines(engines *repo.EngineRegistry, cfgMgr *config.Con
 		pausedPlans:             make(map[string]time.Time),
 		queue:                   queue.NewTimePriorityQueue[scheduledEntry](),
 		managed:                 make(map[managedTaskKey]*managedTask),
-		activeOps:               make(map[int64]*activeOp),
 		initRetryInitialBackoff: tasks.DefaultInitializeRetryBackoff,
 		initRetryMaxBackoff:     tasks.DefaultInitializeMaxBackoff,
 	}
@@ -220,7 +211,13 @@ func (o *Orchestrator) Engines() *repo.EngineRegistry {
 
 // Capabilities reports the backup engines currently available to this orchestrator.
 func (o *Orchestrator) Capabilities() *v1.CapabilitiesResponse {
-	return o.engines.Capabilities()
+	resp := o.engines.Capabilities()
+	if o.hookRegistry != nil {
+		resp.HookTypes = o.hookRegistry.Descriptors()
+	} else {
+		resp.HookTypes = types.DefaultRegistry().Descriptors()
+	}
+	return resp
 }
 
 // NewRepoOrchestrator constructs a RepoOrchestrator for repoProto using the

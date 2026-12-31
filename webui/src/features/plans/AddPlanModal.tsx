@@ -55,6 +55,10 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
+import {
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { DynamicList } from "../../components/common/DynamicList";
 import {
   ReadOnlyFieldset,
@@ -110,7 +114,11 @@ const buildInitialPlanFormData = (
   existingPlanIds: string[],
 ) => {
   if (template) {
-    return toJson(PlanSchema, template, { alwaysEmitImplicit: true }) as any;
+    const data = toJson(PlanSchema, template, {
+      alwaysEmitImplicit: true,
+    }) as any;
+    data.hooks = normalizeLoadedHooks(data.hooks);
+    return data;
   }
   const base = toJson(PlanSchema, planDefaults, {
     alwaysEmitImplicit: true,
@@ -345,6 +353,10 @@ export const AddPlanModal = ({
             docker: syncedDocker,
           };
         }
+      }
+
+      if (hasEmptyEdgeTriggers(submissionData.hooks, capabilities)) {
+        throw new Error(m.hooks_trigger_edges_required());
       }
 
       const plan = fromJson(PlanSchema, submissionData, {
@@ -756,6 +768,8 @@ export const AddPlanModal = ({
                 {hooksListTooltipText}
               </CText>
               <HooksFormList
+                key={template?.id ?? "new"}
+                context="plan"
                 value={getField(["hooks"])}
                 onChange={(v: any) => updateField(["hooks"], v)}
               />

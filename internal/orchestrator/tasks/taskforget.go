@@ -22,6 +22,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 			TaskName:   fmt.Sprintf("forget for plan %q in repo %q", planID, repoProto.Id),
 			TaskRepo:   repoProto,
 			TaskPlanID: planID,
+			TaskScope:  v1.Hook_SCOPE_TASK_FORGET,
 		},
 		FlowID: flowID,
 		RunAt:  at,
@@ -38,7 +39,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			plan, err := runner.GetPlan(t.PlanID())
 			if err != nil {
-				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get plan %q: %w", t.PlanID(), err), v1.Hook_CONDITION_FORGET_ERROR)
+				return fmt.Errorf("get plan %q: %w", t.PlanID(), err)
 			}
 
 			if protoutil.IsRetentionPolicyKeepAll(plan.Retention) {
@@ -47,7 +48,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 
 			tags := []string{repo.TagForPlan(t.PlanID())}
 			if compat, err := UseLegacyCompatMode(l, runner, t.Repo().GetGuid(), t.PlanID(), runner.Config().GetInstance()); err != nil {
-				return NotifyError(ctx, runner, t.Name(), fmt.Errorf("check legacy compat mode: %w", err), v1.Hook_CONDITION_FORGET_ERROR)
+				return fmt.Errorf("check legacy compat mode: %w", err)
 			} else if !compat {
 				tags = append(tags, repo.TagForInstance(runner.Config().Instance))
 			} else {
@@ -80,6 +81,7 @@ func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task 
 			TaskRepo:     repoProto,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK_FORGET,
 		},
 		force: force,
 	}
@@ -124,7 +126,7 @@ func (t *ScheduledForgetTask) Next(now time.Time, sctx ScheduleContext) (Schedul
 func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
 	repoProto, err := runner.GetRepo(t.RepoID())
 	if err != nil {
-		return NotifyError(ctx, runner, t.Name(), fmt.Errorf("get repo %q: %w", t.RepoID(), err), v1.Hook_CONDITION_FORGET_ERROR)
+		return fmt.Errorf("get repo %q: %w", t.RepoID(), err)
 	}
 
 	policy := repoProto.GetForgetPolicy().GetRetention()
@@ -138,16 +140,16 @@ func (t *ScheduledForgetTask) Run(ctx context.Context, st ScheduledTask, runner 
 		return nil
 	}
 
-	// Schedule a stats task after successful forget
-	if e := runner.ScheduleTask(NewStatsTask(t.Repo(), PlanForSystemTasks, false), TaskPriorityStats); e != nil {
-		zap.L().Error("schedule stats task", zap.Error(e))
+	// Add a stats step after successful forget.
+	if e := runner.AddFlowStep(NewStatsTask(t.Repo(), PlanForSystemTasks, false)); e != nil {
+		zap.L().Error("add stats flow step", zap.Error(e))
 	}
 
 	return nil
 }
 
 // forgetHelper contains the shared logic for running a forget operation.
-// It handles unlock, hooks, calling forget, and marking forgotten snapshots in the oplog.
+// It handles keep-all skipping, unlock, calling forget, and marking forgotten snapshots in the oplog.
 func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, policy *v1.RetentionPolicy, opts ...repo.Option) error {
 	t := st.Task
 
@@ -163,23 +165,13 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 		return nil
 	}
 
-	notifyError := func(err error) error {
-		return NotifyError(ctx, runner, t.Name(), err, v1.Hook_CONDITION_FORGET_ERROR)
-	}
-
 	r, err := runner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
-		return notifyError(fmt.Errorf("get repo %q: %w", t.RepoID(), err))
-	}
-
-	if err := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-		v1.Hook_CONDITION_FORGET_START,
-	}, HookVars{}); err != nil {
-		return notifyError(fmt.Errorf("forget start hook: %w", err))
+		return fmt.Errorf("get repo %q: %w", t.RepoID(), err)
 	}
 
 	if err := r.UnlockIfAutoEnabled(ctx); err != nil {
-		return notifyError(fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err))
+		return fmt.Errorf("auto unlock repo %q: %w", t.RepoID(), err)
 	}
 
 	forgot, err := r.Forget(ctx, policy, opts...)
@@ -223,13 +215,7 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 	}
 
 	if err != nil {
-		return notifyError(fmt.Errorf("forget: %w", err))
-	}
-
-	if e := runner.ExecuteHooks(ctx, []v1.Hook_Condition{
-		v1.Hook_CONDITION_FORGET_SUCCESS,
-	}, HookVars{}); e != nil {
-		return PostCompletionHookError(l, "forget end hook", e)
+		return fmt.Errorf("forget: %w", err)
 	}
 
 	return nil

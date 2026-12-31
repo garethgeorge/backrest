@@ -24,6 +24,7 @@ func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 			TaskRepo:     repo,
 			TaskPlanID:   planID,
 			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK,
 		},
 		force: force,
 	}
@@ -68,11 +69,7 @@ func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, er
 }
 
 func (t *StatsTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := NotifyError(ctx, runner, st.Task.Name(), statsHelper(ctx, st, runner)); err != nil {
-		return err
-	}
-
-	return nil
+	return statsHelper(ctx, st, runner)
 }
 
 func statsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
