@@ -71,7 +71,7 @@ func Logger(ctx context.Context, prefix string) *zap.Logger {
 
 	// Additionally, write logs to the writer at debug level.
 	p := zap.NewProductionEncoderConfig()
-	p.EncodeTime = zapcore.TimeEncoderOfLayout("15:04:05.000Z")
+	p.EncodeTime = zapcore.TimeEncoderOfLayout("15:04:05.000Z07:00")
 	fe := zapcore.NewConsoleEncoder(p)
 	l := zap.New(zapcore.NewTee(
 		warnCore,
