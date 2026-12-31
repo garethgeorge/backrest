@@ -3,7 +3,11 @@ import {
   Hook_Edge,
   Hook_Scope,
 } from "../../gen/ts/v1/config_pb";
-import type { OperationRunHook } from "../../gen/ts/v1/operations_pb";
+import {
+  OperationStatus,
+  type Operation,
+  type OperationRunHook,
+} from "../../gen/ts/v1/operations_pb";
 import * as m from "../paraglide/messages";
 import { hookEdgeName, hookScopeName, type HookActionKey } from "./hookSpec";
 
@@ -167,4 +171,24 @@ export const formatHookTriggerLabel = (
     });
   }
   return null;
+};
+
+const isRedundantHookMessage = (trimmedMessage: string) =>
+  !trimmedMessage.includes("\n") &&
+  /^running\b.*\b(?:hook|triggered by)\b/i.test(trimmedMessage);
+
+export const shouldShowHookDisplayMessage = (
+  op: Operation,
+  hookOp: OperationRunHook | undefined,
+): boolean => {
+  const trimmedMessage = op.displayMessage?.trim() ?? "";
+  if (trimmedMessage.length === 0) return false;
+  const isErrorOrWarn =
+    op.status === OperationStatus.STATUS_ERROR ||
+    op.status === OperationStatus.STATUS_WARNING;
+  return (
+    isErrorOrWarn ||
+    Boolean(hookOp?.actionName) ||
+    !isRedundantHookMessage(trimmedMessage)
+  );
 };

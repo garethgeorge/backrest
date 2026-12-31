@@ -11,7 +11,6 @@ import (
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
-	"github.com/garethgeorge/backrest/internal/config/validationutil"
 	"github.com/garethgeorge/backrest/internal/docker"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/hashicorp/go-multierror"
@@ -40,18 +39,12 @@ func (h *dockerLifecycleHandler) checkSelf(insp docker.ContainerInspect) bool {
 	return docker.IsSelfContainer(insp)
 }
 
-func (h *dockerLifecycleHandler) prepare(ctx context.Context, ev EdgeEvent, resolveTargets bool, explicit []string) (*docker.Client, []string, func(string, ...any)) {
-	plan := ev.Vars.Plan
-	planID := plan.GetId()
+func (h *dockerLifecycleHandler) prepare(ctx context.Context, ev EdgeEvent) (*docker.Client, func(string, ...any)) {
+	planID := ev.Vars.Plan.GetId()
 	if planID == "" {
 		planID = "_unknown_"
 	}
-	logf := newDockerLogf(ctx, planID)
-	var targets []string
-	if resolveTargets {
-		targets = resolveDockerTargets(explicit, plan)
-	}
-	return h.getClient(), targets, logf
+	return h.getClient(), newDockerLogf(ctx, planID)
 }
 
 func newDockerLogf(ctx context.Context, planID string) func(string, ...any) {
@@ -271,26 +264,16 @@ func (h *dockerLifecycleHandler) executeTargets(
 	return affected, multiErr
 }
 
-func normalizeDockerContainerList(containers []string, field string) ([]string, error) {
-	if len(containers) == 0 {
-		return containers, nil
+func resolveDockerMode(hook *v1.Hook) (*v1.Hook_DockerLifecycle, dockerModeSpec, bool, error) {
+	d := hook.GetActionDockerLifecycle()
+	if d == nil {
+		return nil, dockerModeSpec{}, false, nil
 	}
-	var err error
-	seen := make(map[string]struct{}, len(containers))
-	normalized := make([]string, 0, len(containers))
-	for j, raw := range containers {
-		name, nameErr := validationutil.ValidateContainerName(raw)
-		if nameErr != nil {
-			err = multierror.Append(err, fmt.Errorf("%s[%d]: %w", field, j, nameErr))
-			continue
-		}
-		normalized = appendUnique(normalized, seen, name)
+	mode, ok := dockerLifecycleModes[d.Mode]
+	if !ok {
+		return nil, dockerModeSpec{}, false, fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
 	}
-	return normalized, err
-}
-
-type dockerLifecycleState struct {
-	Affected []string
+	return d, mode, true, nil
 }
 
 // NewDockerLifecycleHandler creates a Docker lifecycle hook handler using the given client.
@@ -299,126 +282,54 @@ func NewDockerLifecycleHandler(client *docker.Client) Handler {
 }
 
 func (h *dockerLifecycleHandler) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
-	return BoundHook{
-		Name:    h.Name(),
-		Binding: &dockerLifecycleBinding{h: h, hook: hook},
-	}
-}
-
-type dockerLifecycleBinding struct {
-	h        *dockerLifecycleHandler
-	hook     *v1.Hook
-	entered  bool
-	affected []string
-}
-
-func (b *dockerLifecycleBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
-	if !ev.IsEnter() {
-		return nil
-	}
 	var affected []string
-	err := RunOp(ctx, ops, ev, func(opCtx context.Context) error {
-		st, enterErr := b.h.enter(opCtx, ev, b.hook)
-		if enterErr != nil {
-			return enterErr
-		}
-		affected = st.Affected
-		return nil
-	})
-	if err != nil {
-		return err
+	return BoundHook{
+		Name: h.Name(),
+		Binding: &bracketBinding{
+			onEnter: func(opCtx context.Context, ev EdgeEvent) error {
+				var err error
+				affected, err = h.enter(opCtx, ev, hook)
+				return err
+			},
+			onExit: func(opCtx context.Context, ev EdgeEvent) error {
+				return h.exit(opCtx, ev, hook, affected)
+			},
+		},
 	}
-	b.entered = true
-	b.affected = affected
-	return nil
-}
-
-func (b *dockerLifecycleBinding) Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
-	if !b.entered {
-		return nil
-	}
-	return RunOp(ctx, ops, ev, func(opCtx context.Context) error {
-		return b.h.exit(opCtx, ev, b.hook, dockerLifecycleState{Affected: b.affected})
-	})
 }
 
 func (h *dockerLifecycleHandler) Name() string             { return "docker_lifecycle" }
 func (h *dockerLifecycleHandler) ActionType() reflect.Type { return reflect.TypeOf(&v1.Hook_ActionDockerLifecycle{}) }
-func (h *dockerLifecycleHandler) Descriptor() *v1.HookTypeDescriptor {
-	return &v1.HookTypeDescriptor{
-		ActionName:  "actionDockerLifecycle",
-		TriggerMode: v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
-		AllowedScopes: []v1.Hook_Scope{
-			v1.Hook_SCOPE_TASK_BACKUP,
-			v1.Hook_SCOPE_FLOW,
-			v1.Hook_SCOPE_TASK_RESTORE,
-		},
-		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+
+func (h *dockerLifecycleHandler) enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) ([]string, error) {
+	d, mode, ok, err := resolveDockerMode(hook)
+	if err != nil || !ok {
+		return nil, err
 	}
+	client, logf := h.prepare(ctx, ev)
+	targets := resolveDockerTargets(d.GetContainers(), ev.Vars.Plan)
+	return h.executeTargets(ctx, client, targets, mode.enter, effectiveStopTimeout(d.StopTimeoutSeconds), logf, &mode.exit)
 }
 
-var _ Validator = (*dockerLifecycleHandler)(nil)
-
-func (h *dockerLifecycleHandler) Validate(hook *v1.Hook) error {
-	d := hook.GetActionDockerLifecycle()
-	if d == nil || d.Mode == v1.Hook_DockerLifecycle_MODE_UNSPECIFIED {
-		return errors.New("action_docker_lifecycle.mode is required")
-	}
-	if _, ok := dockerLifecycleModes[d.Mode]; !ok {
-		return fmt.Errorf("action_docker_lifecycle.mode: unknown mode %v", d.Mode)
-	}
-	if d.StopTimeoutSeconds < 0 {
-		return errors.New("action_docker_lifecycle.stop_timeout_seconds must be >= 0")
-	}
-	normalized, err := normalizeDockerContainerList(d.Containers, "action_docker_lifecycle.containers")
-	if err != nil {
+func (h *dockerLifecycleHandler) exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, affected []string) error {
+	d, mode, ok, err := resolveDockerMode(hook)
+	if err != nil || !ok {
 		return err
 	}
-	d.Containers = normalized
-	return nil
-}
-
-func (h *dockerLifecycleHandler) enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (dockerLifecycleState, error) {
-	d := hook.GetActionDockerLifecycle()
-	if d == nil {
-		return dockerLifecycleState{}, nil
-	}
-	mode, ok := dockerLifecycleModes[d.Mode]
-	if !ok {
-		return dockerLifecycleState{}, fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
-	}
-	client, targets, logf := h.prepare(ctx, ev, true, d.GetContainers())
-	affected, err := h.executeTargets(ctx, client, targets, mode.enter, effectiveStopTimeout(d.StopTimeoutSeconds), logf, &mode.exit)
-	if err != nil {
-		return dockerLifecycleState{}, err
-	}
-	return dockerLifecycleState{Affected: affected}, nil
-}
-
-func (h *dockerLifecycleHandler) exit(ctx context.Context, ev EdgeEvent, hook *v1.Hook, st dockerLifecycleState) error {
-	d := hook.GetActionDockerLifecycle()
-	if d == nil {
-		return nil
-	}
-	mode, ok := dockerLifecycleModes[d.Mode]
-	if !ok {
-		return fmt.Errorf("unsupported docker lifecycle mode %v", d.Mode)
-	}
-	client, _, logf := h.prepare(ctx, ev, false, nil)
+	client, logf := h.prepare(ctx, ev)
 
 	var toRestore []string
 	if d.OnlyRestoreAffected {
-		if len(st.Affected) == 0 {
+		if len(affected) == 0 {
 			logf("no containers were affected by this scope; nothing to restore")
 			return nil
 		}
-		toRestore = reversed(st.Affected)
+		toRestore = reversed(affected)
 	} else {
 		toRestore = reversed(resolveDockerTargets(d.GetContainers(), ev.Vars.Plan))
 	}
 
-	_, err := h.executeTargets(ctx, client, toRestore, mode.exit, effectiveStopTimeout(d.StopTimeoutSeconds), logf, nil)
+	_, err = h.executeTargets(ctx, client, toRestore, mode.exit, effectiveStopTimeout(d.StopTimeoutSeconds), logf, nil)
 	return err
 }
 

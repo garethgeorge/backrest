@@ -67,9 +67,8 @@ func nextAndCreate(t *testing.T, task Task, runner *testTaskRunner) ScheduledTas
 	return st
 }
 
-func assertScopeAndFlowSteps(t *testing.T, runner *testTaskRunner, wantScope v1.Hook_Scope, wantSteps []string) {
+func assertFlowSteps(t *testing.T, runner *testTaskRunner, wantSteps []string) {
 	t.Helper()
-	assert.Equal(t, []v1.Hook_Scope{wantScope}, runner.assertedScopes)
 	if wantSteps != nil {
 		var got []string
 		for _, s := range runner.flowSteps {
@@ -123,7 +122,7 @@ func TestPruneTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK_PRUNE, tc.wantSteps)
+			assertFlowSteps(t, runner, tc.wantSteps)
 		})
 	}
 }
@@ -157,7 +156,7 @@ func TestCheckTaskRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK_CHECK, nil)
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -194,7 +193,7 @@ func TestUnlockTaskRun(t *testing.T) {
 				require.NotNil(t, unlockOp)
 				assert.Equal(t, tc.wantLogref, unlockOp.OutputLogref)
 			}
-			assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK, nil)
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -332,7 +331,7 @@ func TestInitializeTaskRun(t *testing.T) {
 				assert.Equal(t, "", initOp.GetErrorMessage())
 			}
 
-			assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK, nil)
+			assertFlowSteps(t, runner, nil)
 		})
 	}
 }
@@ -533,7 +532,7 @@ func TestBackupTaskRun(t *testing.T) {
 				assert.Equal(t, tc.wantStatus, res.Status)
 			}
 
-			assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK_BACKUP, tc.wantScheduled)
+			assertFlowSteps(t, runner, tc.wantScheduled)
 		})
 	}
 }
@@ -577,7 +576,7 @@ func TestForgetSnapshotTaskRun(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				// On success, the task adds an index snapshots flow step.
-				assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK, []string{"index_snapshots"})
+				assertFlowSteps(t, runner, []string{"index_snapshots"})
 			}
 		})
 	}
@@ -686,14 +685,13 @@ func TestScheduledForgetTaskRun(t *testing.T) {
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
-				assert.Empty(t, runner.assertedScopes)
 				assert.Empty(t, runner.flowSteps)
 			} else {
 				var wantSteps []string
 				if tc.wantScheduled > 0 {
 					wantSteps = []string{"stats"}
 				}
-				assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK_FORGET, wantSteps)
+				assertFlowSteps(t, runner, wantSteps)
 			}
 		})
 	}
@@ -763,9 +761,8 @@ func TestOneoffForgetTaskRun(t *testing.T) {
 				require.NotNil(t, forgetOp)
 				assert.Empty(t, forgetOp.Forget)
 				assert.True(t, forgetOp.GetPolicy().GetPolicyKeepAll())
-				assert.Empty(t, runner.assertedScopes)
 			} else {
-				assertScopeAndFlowSteps(t, runner, v1.Hook_SCOPE_TASK_FORGET, nil)
+				assertFlowSteps(t, runner, nil)
 			}
 		})
 	}
@@ -1202,7 +1199,6 @@ func TestBackupTaskWithPathResolver(t *testing.T) {
 		assert.Equal(t, []string{"/original/direct", "/data/docker-staging/docker-plan/var/lib/pg"}, capturedPaths)
 		assert.Equal(t, []string{"/original/direct"}, plan.Paths, "original plan paths must not be mutated")
 		assert.Equal(t, []string{"resolve", "backup"}, events)
-		assert.Equal(t, []v1.Hook_Scope{v1.Hook_SCOPE_TASK_BACKUP}, runner.assertedScopes)
 	})
 
 	t.Run("resolver error fails backup before repo.Backup", func(t *testing.T) {

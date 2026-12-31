@@ -329,7 +329,7 @@ func (o *Orchestrator) pruneQueueLocked(reject func(*scheduledEntry) error) {
 	})
 
 	for _, d := range discarded {
-		d.entry.cancel.Unbind(d.entry.Op.GetId())
+		d.entry.cancel.Release()
 		if d.entry.isManaged() {
 			o.clearLiveManagedLocked(d.entry.managedKey, d.entry.runID)
 		}
@@ -443,7 +443,7 @@ func (o *Orchestrator) CancelOperation(opID int64, status v1.OperationStatus) er
 		return nil
 	}
 
-	entry.cancel.Unbind(opID)
+	entry.cancel.Release()
 	if entry.isManaged() {
 		o.clearLiveManagedLocked(entry.managedKey, entry.runID)
 	}
@@ -547,7 +547,7 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 	if entry.isManaged() {
 		m := o.managed[entry.managedKey]
 		if m == nil || m.runID != entry.runID {
-			entry.cancel.Unbind(opID)
+			entry.cancel.Release()
 			// Superseded by a newer instance; do not mutate runID or reschedule,
 			// but never strand a retryable op in STATUS_PENDING.
 			if isRetryErr {
@@ -562,7 +562,7 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 			}
 			cancelUnretried()
 		}
-		entry.cancel.Unbind(opID)
+		entry.cancel.Release()
 		o.clearLiveManagedLocked(entry.managedKey, entry.runID)
 		if shuttingDown {
 			return false
@@ -581,12 +581,12 @@ func (o *Orchestrator) handleCompletion(ctx context.Context, entry *scheduledEnt
 			o.retryEntryLocked(entry, retryErr)
 			return true
 		}
-		entry.cancel.Unbind(opID)
+		entry.cancel.Release()
 		cancelUnretried()
 		return false
 	}
 
-	entry.cancel.Unbind(opID)
+	entry.cancel.Release()
 	if shuttingDown || !valid {
 		return false
 	}
@@ -627,7 +627,7 @@ func (o *Orchestrator) shutdownQueue(ctx context.Context) {
 	o.stopped = true
 	removed := o.queue.Reset()
 	for _, entry := range removed {
-		entry.cancel.Unbind(entry.Op.GetId())
+		entry.cancel.Release()
 	}
 	for k, m := range o.managed {
 		m.runID = 0

@@ -11,7 +11,6 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"google.golang.org/protobuf/proto"
 )
 
 var ErrHandlerNotFound = errors.New("handler not found")
@@ -26,18 +25,6 @@ type EdgeEvent struct {
 // IsEnter reports whether the event represents entering a scope.
 func (e EdgeEvent) IsEnter() bool {
 	return e.Edge == v1.Hook_EDGE_ENTER
-}
-
-// Validator may be implemented by a Handler or StatelessHandler to enforce
-// action-specific config validation (and optional normalization).
-type Validator interface {
-	Validate(hook *v1.Hook) error
-}
-
-// Normalizer may be implemented by a Handler or StatelessHandler to handle
-// action-specific legacy condition canonicalization during spec.NormalizeHook.
-type Normalizer interface {
-	NormalizeLegacyConditions(hook *v1.Hook) (handled bool, err error)
 }
 
 // Op represents a single OperationRunHook created lazily by a HookExecutionBinding.
@@ -84,7 +71,6 @@ type BoundHook struct {
 type Handler interface {
 	Name() string
 	ActionType() reflect.Type
-	Descriptor() *v1.HookTypeDescriptor
 	Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook
 }
 
@@ -93,7 +79,6 @@ type Handler interface {
 type StatelessHandler interface {
 	Name() string
 	ActionType() reflect.Type
-	Descriptor() *v1.HookTypeDescriptor
 	Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error
 }
 
@@ -112,28 +97,46 @@ func (b *statelessBinding) Teardown(context.Context, EdgeEvent, OpRunner) error 
 	return nil
 }
 
+// bracketBinding runs an optional onEnter callback on EDGE_ENTER and, only if
+// enter succeeded, runs an optional onExit callback on Teardown. Nil callbacks
+// skip creating an OperationRunHook while preserving lifecycle state.
+type bracketBinding struct {
+	entered bool
+	onEnter func(ctx context.Context, ev EdgeEvent) error
+	onExit  func(ctx context.Context, ev EdgeEvent) error
+}
+
+func (b *bracketBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !ev.IsEnter() {
+		return nil
+	}
+	if b.onEnter != nil {
+		if err := RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+			return b.onEnter(opCtx, ev)
+		}); err != nil {
+			return err
+		}
+	}
+	b.entered = true
+	return nil
+}
+
+func (b *bracketBinding) Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
+	if !b.entered || b.onExit == nil {
+		return nil
+	}
+	return RunOp(ctx, ops, ev, func(opCtx context.Context) error {
+		return b.onExit(opCtx, ev)
+	})
+}
+
 type statelessAdapter struct {
 	h StatelessHandler
 }
 
-func (a *statelessAdapter) Name() string                       { return a.h.Name() }
-func (a *statelessAdapter) ActionType() reflect.Type           { return a.h.ActionType() }
-func (a *statelessAdapter) Descriptor() *v1.HookTypeDescriptor { return a.h.Descriptor() }
-func (a *statelessAdapter) Supported() bool                    { return isHandlerSupported(a.h) }
-
-func (a *statelessAdapter) Validate(hook *v1.Hook) error {
-	if v, ok := a.h.(Validator); ok {
-		return v.Validate(hook)
-	}
-	return nil
-}
-
-func (a *statelessAdapter) NormalizeLegacyConditions(hook *v1.Hook) (bool, error) {
-	if n, ok := a.h.(Normalizer); ok {
-		return n.NormalizeLegacyConditions(hook)
-	}
-	return false, nil
-}
+func (a *statelessAdapter) Name() string             { return a.h.Name() }
+func (a *statelessAdapter) ActionType() reflect.Type { return a.h.ActionType() }
+func (a *statelessAdapter) Supported() bool          { return isHandlerSupported(a.h) }
 
 func (a *statelessAdapter) Bind(hook *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {
 	return BoundHook{
@@ -149,15 +152,6 @@ func isHandlerSupported(h any) bool {
 	return true
 }
 
-func hasEmptyEdges(triggers []*v1.Hook_ScopeTrigger) bool {
-	for _, trig := range triggers {
-		if trig != nil && len(trig.Edges) == 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func positiveOrDefault(seconds int32, fallback int) int {
 	if seconds <= 0 {
 		return fallback
@@ -165,40 +159,8 @@ func positiveOrDefault(seconds int32, fallback int) int {
 	return int(seconds)
 }
 
-func cloneDescriptor(h Handler) *v1.HookTypeDescriptor {
-	d := h.Descriptor()
-	if d == nil {
-		return nil
-	}
-	cloned := proto.Clone(d).(*v1.HookTypeDescriptor)
-	cloned.Available = isHandlerSupported(h)
-	if len(cloned.AllowedPlanScopes) == 0 {
-		for _, sc := range cloned.AllowedScopes {
-			if spec.IsPlanScope(sc) {
-				cloned.AllowedPlanScopes = append(cloned.AllowedPlanScopes, sc)
-			}
-		}
-	}
-	return cloned
-}
-
-func notificationDescriptor(actionName string) *v1.HookTypeDescriptor {
-	return &v1.HookTypeDescriptor{
-		ActionName:       actionName,
-		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
-		AllowedScopes:    slices.Clone(spec.AllScopes),
-		DefaultRepoScope: v1.Hook_SCOPE_TASK,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK,
-		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR},
-	}
-}
-
 var defaultRegistry = &HandlerRegistry{
 	handlers: make(map[reflect.Type]Handler),
-}
-
-func init() {
-	spec.RegisterHandlerHooks(DefaultRegistry().DescriptorForHook, DefaultRegistry().NormalizeHook, DefaultRegistry().ValidateHook)
 }
 
 func DefaultRegistry() *HandlerRegistry {
@@ -251,57 +213,18 @@ func (r *HandlerRegistry) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) 
 	return h.Bind(hook, triggers), nil
 }
 
-// NormalizeHook delegates legacy condition canonicalization to the registered
-// handler for hook.Action when it implements Normalizer.
-func (r *HandlerRegistry) NormalizeHook(hook *v1.Hook) (bool, error) {
-	if hook == nil || hook.Action == nil {
-		return false, nil
-	}
-	if h, ok := r.handlers[reflect.TypeOf(hook.Action)]; ok {
-		if n, ok := h.(Normalizer); ok {
-			return n.NormalizeLegacyConditions(hook)
-		}
-	}
-	return false, nil
-}
-
-// ValidateHook delegates action-specific config validation to the registered
-// handler for hook.Action when it implements Validator.
-func (r *HandlerRegistry) ValidateHook(hook *v1.Hook) error {
-	if hook == nil || hook.Action == nil {
-		return nil
-	}
-	if h, ok := r.handlers[reflect.TypeOf(hook.Action)]; ok {
-		if v, ok := h.(Validator); ok {
-			return v.Validate(hook)
-		}
-	}
-	return nil
-}
-
-// DescriptorForHook returns a cloned HookTypeDescriptor for hook.Action, or nil
-// when no handler is registered or it does not advertise a descriptor.
-// It ignores Supported() so config validation enforces trigger/scope rules on
-// all platforms (e.g. actionBackgroundCommand on Windows).
-func (r *HandlerRegistry) DescriptorForHook(hook *v1.Hook) *v1.HookTypeDescriptor {
-	if hook == nil || hook.Action == nil {
-		return nil
-	}
-	if h, ok := r.handlers[reflect.TypeOf(hook.Action)]; ok {
-		return cloneDescriptor(h)
-	}
-	return nil
-}
-
-// Descriptors returns cloned HookTypeDescriptor entries for all registered
-// handlers that advertise one (with Available set from Supported()), sorted
-// deterministically by ActionName.
+// Descriptors returns cloned HookTypeDescriptor entries from internal/hook/spec
+// for all registered handlers that have one (with Available overlaid from Supported()),
+// sorted deterministically by ActionName.
 func (r *HandlerRegistry) Descriptors() []*v1.HookTypeDescriptor {
 	out := make([]*v1.HookTypeDescriptor, 0, len(r.handlers))
-	for _, h := range r.handlers {
-		if cloned := cloneDescriptor(h); cloned != nil {
-			out = append(out, cloned)
+	for actionType, h := range r.handlers {
+		d := spec.DescriptorForActionType(actionType)
+		if d == nil {
+			continue
 		}
+		d.Available = isHandlerSupported(h)
+		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b *v1.HookTypeDescriptor) int {
 		return strings.Compare(a.ActionName, b.ActionName)

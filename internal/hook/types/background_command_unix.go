@@ -23,21 +23,21 @@ const (
 	defaultBackgroundReadyTimeout = 30 * time.Second
 	defaultBackgroundStopTimeout  = 10 * time.Second
 	backgroundWaitDelay           = 5 * time.Second
+	backgroundDrainCap            = 500 * time.Millisecond
 	backgroundPollInterval        = 10 * time.Millisecond
 	backgroundReadyFDEnv          = "BACKREST_READY_FD=3"
 )
 
-type bgStopReason int
+type stopState int
 
 const (
-	bgStopNone bgStopReason = iota
-	bgStopAbort
-	bgStopLiveCancel
-	bgStopScopeExit
+	stopNone stopState = iota
+	stopStopping
+	stopExiting
 )
 
 type bgTermResult struct {
-	reason     bgStopReason
+	premature  bool
 	waitErr    error
 	forcedKill bool
 	ctxErr     error
@@ -56,7 +56,7 @@ type backgroundCommandState struct {
 	reaped       bool
 	groupGone    bool
 	waitErr      error
-	stopReason   bgStopReason
+	stopState    stopState
 	escalatedErr error
 
 	stopDone     chan struct{}
@@ -104,7 +104,29 @@ func (s *backgroundCommandState) closeResources() {
 	}
 }
 
+// drainGroup waits up to cap for the process group to disappear (ESRCH) after
+// SIGKILL without re-sending signals or reacting to escalateCh.
+func (s *backgroundCommandState) drainGroup(cap time.Duration) {
+	if err := s.signalGroup(0); errors.Is(err, syscall.ESRCH) {
+		return
+	}
+	deadline := time.Now().Add(cap)
+	ticker := time.NewTicker(backgroundPollInterval)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		<-ticker.C
+		if err := s.signalGroup(0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+	}
+}
+
+// waitGroupExit waits until the process group disappears (ESRCH), sending
+// SIGKILL once and draining briefly if deadline expires or escalateCh closes.
 func (s *backgroundCommandState) waitGroupExit(deadline time.Time) (forcedKill bool, ctxErr error) {
+	if err := s.signalGroup(0); errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
 	ticker := time.NewTicker(backgroundPollInterval)
 	defer ticker.Stop()
 	for {
@@ -113,11 +135,13 @@ func (s *backgroundCommandState) waitGroupExit(deadline time.Time) (forcedKill b
 		}
 		if time.Now().After(deadline) {
 			_ = s.signalGroup(syscall.SIGKILL)
+			s.drainGroup(backgroundDrainCap)
 			return true, nil
 		}
 		select {
 		case <-s.escalateCh:
 			_ = s.signalGroup(syscall.SIGKILL)
+			s.drainGroup(backgroundDrainCap)
 			s.mu.Lock()
 			err := s.escalatedErr
 			s.mu.Unlock()
@@ -131,13 +155,13 @@ func (s *backgroundCommandState) waitGroupExit(deadline time.Time) (forcedKill b
 // transition across Enter abort, LiveCtx cancellation, and Exit. Concurrent or
 // subsequent callers join the in-flight transition without double-sending SIGTERM
 // or resetting the grace timer, while still escalating to SIGKILL if their ctx cancels.
-func (s *backgroundCommandState) terminate(ctx context.Context, reason bgStopReason, timeout time.Duration, immediateKill bool) bgTermResult {
+func (s *backgroundCommandState) terminate(ctx context.Context, state stopState, timeout time.Duration, immediateKill bool) bgTermResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.mu.Lock()
-	if s.stopReason != bgStopNone {
-		escalateLive := reason == bgStopLiveCancel && s.stopReason == bgStopScopeExit
+	if s.stopState != stopNone {
+		escalateLive := state == stopStopping && s.stopState == stopExiting
 		s.mu.Unlock()
 		if escalateLive {
 			s.escalate(context.Canceled)
@@ -151,14 +175,15 @@ func (s *backgroundCommandState) terminate(ctx context.Context, reason bgStopRea
 			return s.termRes
 		}
 	}
-	s.stopReason = reason
+	s.stopState = state
+	premature := s.reaped
 	s.mu.Unlock()
 
 	defer close(s.stopDone)
 	stopWatch := context.AfterFunc(ctx, func() { s.escalate(ctx.Err()) })
 	defer stopWatch()
 
-	res := bgTermResult{reason: reason}
+	res := bgTermResult{premature: premature}
 	deadline := time.Now().Add(timeout)
 
 	killAndWait := func() {
@@ -170,13 +195,14 @@ func (s *backgroundCommandState) terminate(ctx context.Context, reason bgStopRea
 
 	if immediateKill {
 		killAndWait()
-		_, _ = s.waitGroupExit(time.Now().Add(500 * time.Millisecond))
+		s.drainGroup(backgroundDrainCap)
 		s.termRes = res
 		return res
 	}
 
 	if err := s.signalGroup(syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		killAndWait()
+		s.drainGroup(backgroundDrainCap)
 		res.waitErr = fmt.Errorf("send SIGTERM to process group %d: %w (wait err: %v)", s.pid, err, res.waitErr)
 		s.termRes = res
 		return res
@@ -197,10 +223,14 @@ func (s *backgroundCommandState) terminate(ctx context.Context, reason bgStopRea
 		killAndWait()
 	}
 
-	groupForced, groupCtxErr := s.waitGroupExit(deadline)
-	if groupForced && !res.forcedKill {
-		res.forcedKill = true
-		res.ctxErr = groupCtxErr
+	if res.forcedKill {
+		s.drainGroup(backgroundDrainCap)
+	} else {
+		groupForced, groupCtxErr := s.waitGroupExit(deadline)
+		if groupForced {
+			res.forcedKill = true
+			res.ctxErr = groupCtxErr
+		}
 	}
 	s.termRes = res
 	return res
@@ -253,10 +283,6 @@ func (b *backgroundCommandBinding) Teardown(ctx context.Context, _ EdgeEvent, _ 
 	return op.Finish(b.h.exit(ctx, st))
 }
 
-func effectiveBackgroundTimeout(seconds int32, fallback time.Duration) time.Duration {
-	return time.Duration(positiveOrDefault(seconds, int(fallback/time.Second))) * time.Second
-}
-
 func (backgroundCommandHandler) enter(ctx context.Context, ev EdgeEvent, hook *v1.Hook) (*backgroundCommandState, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -269,8 +295,8 @@ func (backgroundCommandHandler) enter(ctx context.Context, ev EdgeEvent, hook *v
 		return nil, errors.New("background command script is required")
 	}
 
-	readyTimeout := effectiveBackgroundTimeout(bg.ReadyTimeoutSeconds, defaultBackgroundReadyTimeout)
-	stopTimeout := effectiveBackgroundTimeout(bg.StopTimeoutSeconds, defaultBackgroundStopTimeout)
+	readyTimeout := time.Duration(positiveOrDefault(bg.ReadyTimeoutSeconds, int(defaultBackgroundReadyTimeout/time.Second))) * time.Second
+	stopTimeout := time.Duration(positiveOrDefault(bg.StopTimeoutSeconds, int(defaultBackgroundStopTimeout/time.Second))) * time.Second
 
 	execArgs, command, stdin, cleanup, err := prepareCommandExec(bg.Command, ev.Vars, runtime.GOOS)
 	if err != nil {
@@ -359,33 +385,34 @@ func (backgroundCommandHandler) enter(ctx context.Context, ev EdgeEvent, hook *v
 	select {
 	case err := <-readyCh:
 		if err != nil {
-			st.terminate(context.Background(), bgStopAbort, abortGrace, false)
+			st.terminate(context.Background(), stopStopping, abortGrace, false)
 			return nil, err
 		}
 	case <-st.exited:
 		// The child closes its copy of readyW before Wait() returns, so any
 		// readiness byte written right before exit is already buffered.
-		drainTimer := time.NewTimer(min(abortGrace, 500*time.Millisecond))
+		drainTimer := time.NewTimer(min(abortGrace, backgroundDrainCap))
 		gotReady := false
 		select {
 		case readyErr := <-readyCh:
 			gotReady = readyErr == nil
+		case <-ctx.Done():
 		case <-drainTimer.C:
 		}
 		drainTimer.Stop()
 		if gotReady {
 			break
 		}
-		st.terminate(ctx, bgStopAbort, abortGrace, false)
+		st.terminate(ctx, stopStopping, abortGrace, false)
 		if waitErr := st.readWaitErr(); waitErr != nil {
 			return nil, fmt.Errorf("background command exited before signaling readiness: %w", waitErr)
 		}
 		return nil, errors.New("background command exited before signaling readiness")
 	case <-readyTimer.C:
-		st.terminate(context.Background(), bgStopAbort, abortGrace, true)
+		st.terminate(context.Background(), stopStopping, abortGrace, true)
 		return nil, fmt.Errorf("background command did not signal readiness on BACKREST_READY_FD within %v", readyTimeout)
 	case <-ctx.Done():
-		st.terminate(context.Background(), bgStopAbort, abortGrace, true)
+		st.terminate(context.Background(), stopStopping, abortGrace, true)
 		return nil, fmt.Errorf("background command startup cancelled: %w", ctx.Err())
 	}
 
@@ -394,7 +421,7 @@ func (backgroundCommandHandler) enter(ctx context.Context, ev EdgeEvent, hook *v
 		select {
 		case <-st.exited:
 		case <-ctx.Done():
-			st.terminate(context.Background(), bgStopLiveCancel, st.stopTimeout, false)
+			st.terminate(context.Background(), stopStopping, st.stopTimeout, false)
 		}
 	}()
 
@@ -429,37 +456,21 @@ func (backgroundCommandHandler) exit(ctx context.Context, st *backgroundCommandS
 	}
 	defer st.closeResources()
 
-	// Report premature exit only when the leader exited before any stop was initiated.
-	select {
-	case <-st.exited:
-		st.mu.Lock()
-		stopStarted := st.stopReason != bgStopNone
-		waitErr := st.waitErr
-		st.mu.Unlock()
-		if !stopStarted {
-			res := st.terminate(ctx, bgStopScopeExit, st.stopTimeout, false)
-			if waitErr != nil {
-				return fmt.Errorf("background command exited unexpectedly before scope exit: %w", waitErr)
-			}
-			if res.forcedKill {
-				if res.ctxErr != nil {
-					return fmt.Errorf("background command group cleanup interrupted (sent SIGKILL): %w", res.ctxErr)
-				}
-				return fmt.Errorf("background command group did not exit within %v after SIGTERM (sent SIGKILL)", st.stopTimeout)
-			}
-			return nil
-		}
-	default:
+	res := st.terminate(ctx, stopExiting, st.stopTimeout, false)
+	if res.premature && res.waitErr != nil {
+		return fmt.Errorf("background command exited unexpectedly before scope exit: %w", res.waitErr)
 	}
-
-	res := st.terminate(ctx, bgStopScopeExit, st.stopTimeout, false)
 	if res.forcedKill {
-		if res.ctxErr != nil {
-			return fmt.Errorf("background command stop interrupted (sent SIGKILL): %w", res.ctxErr)
+		label := "background command stop"
+		if res.premature {
+			label = "background command group cleanup"
 		}
-		return fmt.Errorf("background command did not exit within %v after SIGTERM (sent SIGKILL)", st.stopTimeout)
+		if res.ctxErr != nil {
+			return fmt.Errorf("%s interrupted (sent SIGKILL): %w", label, res.ctxErr)
+		}
+		return fmt.Errorf("%s did not exit within %v after SIGTERM (sent SIGKILL)", label, st.stopTimeout)
 	}
-	if isCleanBackgroundStop(res.waitErr) {
+	if res.premature || isCleanBackgroundStop(res.waitErr) {
 		return nil
 	}
 	return fmt.Errorf("background command exited with error during stop: %w", res.waitErr)

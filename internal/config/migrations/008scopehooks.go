@@ -124,12 +124,9 @@ func normalizedContainerKey(containers []string) string {
 }
 
 func dockerLifecycleScope(h *v1.Hook, defaultScope v1.Hook_Scope) v1.Hook_Scope {
+	allowed := spec.DescriptorForAction("actionDockerLifecycle").AllowedScopes
 	for _, trig := range spec.EffectiveTriggers(h) {
-		if trig == nil {
-			continue
-		}
-		switch trig.Scope {
-		case v1.Hook_SCOPE_TASK_BACKUP, v1.Hook_SCOPE_FLOW, v1.Hook_SCOPE_TASK_RESTORE:
+		if trig != nil && slices.Contains(allowed, trig.Scope) {
 			return trig.Scope
 		}
 	}
@@ -139,7 +136,7 @@ func dockerLifecycleScope(h *v1.Hook, defaultScope v1.Hook_Scope) v1.Hook_Scope 
 func migrateHealthchecksHook(h *v1.Hook, owner string, idx int, defaultScope v1.Hook_Scope) {
 	triggers := spec.EffectiveTriggers(h)
 	scope, usedFallback, _ := spec.CollapseBracketScope(triggers, defaultScope)
-	if len(h.Conditions) == 0 && len(h.Triggers) == 1 && h.Triggers[0] != nil && len(h.Triggers[0].Edges) == 0 && h.Triggers[0].Scope == scope {
+	if len(h.Conditions) == 0 && spec.IsBracketTriggers(h.Triggers) && h.Triggers[0].Scope == scope {
 		return
 	}
 	if usedFallback {

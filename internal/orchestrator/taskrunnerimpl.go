@@ -123,13 +123,6 @@ func (t *taskRunnerImpl) QueryOperations(q oplog.Query, fn func(*v1.Operation) e
 	return t.orchestrator.OpLog.Query(q, fn)
 }
 
-func (t *taskRunnerImpl) AssertInScope(scope v1.Hook_Scope) error {
-	if t.stack == nil {
-		return fmt.Errorf("scope %v is not active (no scope stack)", scope)
-	}
-	return t.stack.AssertInScope(scope)
-}
-
 func (t *taskRunnerImpl) AddFlowStep(task tasks.Task) error {
 	if t.addFlowStep == nil {
 		return t.ScheduleTask(task, tasks.TaskPriorityDefault)

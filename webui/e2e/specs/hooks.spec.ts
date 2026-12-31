@@ -66,7 +66,7 @@ async function createPlanWithCommandHookViaUI(
 
   // Fill the command textarea (the only <textarea> in this dialog: the hook
   // script). It starts populated with a default echo template.
-  const commandBox = dialog.locator('textarea').last();
+  const commandBox = dialog.getByTestId('hook-command');
   await expect(commandBox).toBeVisible();
   await commandBox.fill(opts.command);
   await expect(commandBox).toHaveValue(opts.command);

@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -41,85 +40,33 @@ func (h commandHandler) targetOS() string {
 	return runtime.GOOS
 }
 
-func (commandHandler) Descriptor() *v1.HookTypeDescriptor {
-	return &v1.HookTypeDescriptor{
-		ActionName:       "actionCommand",
-		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
-		AllowedScopes:    slices.Clone(spec.AllScopes),
-		DefaultRepoScope: v1.Hook_SCOPE_TASK_BACKUP,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
-		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_ENTER},
-	}
-}
-
-var _ Validator = commandHandler{}
-
-func (commandHandler) Validate(h *v1.Hook) error {
-	cmd := h.GetActionCommand()
-	if cmd == nil {
-		return nil
-	}
-	triggers := spec.EffectiveTriggers(h)
-	isBracket := len(triggers) == 1 && triggers[0] != nil && len(triggers[0].Edges) == 0
-	if strings.TrimSpace(cmd.ExitCommand) != "" && !isBracket {
-		return errors.New("action_command.exit_command is only valid with bracketed triggers (empty edges)")
-	}
-	if isBracket && strings.TrimSpace(cmd.Command) == "" && strings.TrimSpace(cmd.ExitCommand) == "" {
-		return errors.New("action_command in bracket mode requires command or exit_command")
-	}
-	return nil
-}
-
 func (h commandHandler) Execute(ctx context.Context, ev EdgeEvent, hook *v1.Hook) error {
 	return h.executeScript(ctx, hook.GetActionCommand().GetCommand(), ev.Vars)
 }
 
 func (h commandHandler) Bind(hook *v1.Hook, triggers []*v1.Hook_ScopeTrigger) BoundHook {
-	if !hasEmptyEdges(triggers) {
+	if !spec.IsBracketTriggers(triggers) {
 		return BoundHook{
 			Name:    h.Name(),
 			Binding: &statelessBinding{h: h, hook: hook},
 		}
 	}
+	cmd := hook.GetActionCommand()
+	b := &bracketBinding{}
+	if script := cmd.GetCommand(); strings.TrimSpace(script) != "" {
+		b.onEnter = func(opCtx context.Context, ev EdgeEvent) error {
+			return h.executeScript(opCtx, script, ev.Vars)
+		}
+	}
+	if exitScript := cmd.GetExitCommand(); strings.TrimSpace(exitScript) != "" {
+		b.onExit = func(opCtx context.Context, ev EdgeEvent) error {
+			return h.executeScript(opCtx, exitScript, ev.Vars)
+		}
+	}
 	return BoundHook{
 		Name:    h.Name(),
-		Binding: &commandBracketBinding{h: h, hook: hook},
+		Binding: b,
 	}
-}
-
-type commandBracketBinding struct {
-	h       commandHandler
-	hook    *v1.Hook
-	entered bool
-}
-
-func (b *commandBracketBinding) OnEdge(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
-	if !ev.IsEnter() {
-		return nil
-	}
-	script := b.hook.GetActionCommand().GetCommand()
-	if strings.TrimSpace(script) == "" {
-		b.entered = true
-		return nil
-	}
-	err := RunOp(ctx, ops, ev, func(opCtx context.Context) error {
-		return b.h.executeScript(opCtx, script, ev.Vars)
-	})
-	if err != nil {
-		return err
-	}
-	b.entered = true
-	return nil
-}
-
-func (b *commandBracketBinding) Teardown(ctx context.Context, ev EdgeEvent, ops OpRunner) error {
-	exitScript := b.hook.GetActionCommand().GetExitCommand()
-	if !b.entered || strings.TrimSpace(exitScript) == "" {
-		return nil
-	}
-	return RunOp(ctx, ops, ev, func(opCtx context.Context) error {
-		return b.h.executeScript(opCtx, exitScript, ev.Vars)
-	})
 }
 
 func prepareCommandExec(rawTemplate string, vars tasks.HookVars, goos string) (execArgs []string, command string, stdin io.Reader, cleanup func(), err error) {

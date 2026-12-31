@@ -55,7 +55,10 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
-import { hasEmptyEdgeTriggers } from "../../lib/hookSpec";
+import {
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { DynamicList } from "../../components/common/DynamicList";
 import {
   ReadOnlyFieldset,
@@ -111,7 +114,11 @@ const buildInitialPlanFormData = (
   existingPlanIds: string[],
 ) => {
   if (template) {
-    return toJson(PlanSchema, template, { alwaysEmitImplicit: true }) as any;
+    const data = toJson(PlanSchema, template, {
+      alwaysEmitImplicit: true,
+    }) as any;
+    data.hooks = normalizeLoadedHooks(data.hooks);
+    return data;
   }
   const base = toJson(PlanSchema, planDefaults, {
     alwaysEmitImplicit: true,

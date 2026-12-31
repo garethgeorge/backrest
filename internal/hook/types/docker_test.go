@@ -276,7 +276,7 @@ func TestDockerLifecycleHandlerModes(t *testing.T) {
 				},
 			},
 		}
-		if err := lh.exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, dockerLifecycleState{}); err != nil {
+		if err := lh.exit(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, nil); err != nil {
 			t.Fatalf("Exit(all): %v", err)
 		}
 		if state.containers["db"].paused {
@@ -334,7 +334,7 @@ func TestDockerLifecycleHandlerModes(t *testing.T) {
 				},
 			},
 		}
-		if err := lh.exit(logging.ContextWithWriter(context.Background(), &logs), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, dockerLifecycleState{}); err != nil {
+		if err := lh.exit(logging.ContextWithWriter(context.Background(), &logs), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT, Vars: ev.Vars}, hookAll, nil); err != nil {
 			t.Fatalf("Exit(self): %v", err)
 		}
 		if !state.containers["backrest"].running {
@@ -488,16 +488,8 @@ func TestDockerLifecycleRollbackWithCancelledCtxAndPausedSkip(t *testing.T) {
 		if !s.containers["paused-app"].running || !s.containers["paused-app"].paused || s.containers["live-app"].running {
 			t.Fatalf("unexpected paused/live states: %+v %+v", s.containers["paused-app"], s.containers["live-app"])
 		}
-		if !slices.Equal(st.Affected, []string{"live-app"}) {
-			t.Fatalf("affected = %v, want [live-app]", st.Affected)
-		}
-		badMode := &v1.Hook{
-			Action: &v1.Hook_ActionDockerLifecycle{
-				ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_Mode(99)},
-			},
-		}
-		if err := h.Validate(badMode); err == nil {
-			t.Fatal("expected Validate to reject unknown mode 99")
+		if !slices.Equal(st, []string{"live-app"}) {
+			t.Fatalf("affected = %v, want [live-app]", st)
 		}
 	})
 
@@ -518,7 +510,7 @@ func TestDockerLifecycleRollbackWithCancelledCtxAndPausedSkip(t *testing.T) {
 				},
 			},
 		}
-		if err := h.exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-exit"}}}, hk, dockerLifecycleState{Affected: []string{"missing", "already", "stopped"}}); err != nil {
+		if err := h.exit(context.Background(), EdgeEvent{Vars: tasks.HookVars{Plan: &v1.Plan{Id: "p-exit"}}}, hk, []string{"missing", "already", "stopped"}); err != nil {
 			t.Fatalf("Exit: %v", err)
 		}
 		if !s.containers["stopped"].running {

@@ -15,20 +15,6 @@ import (
 func TestBackupTaskScopeAndOutcomeReporting(t *testing.T) {
 	t.Parallel()
 
-	t.Run("asserts SCOPE_TASK_BACKUP and aborts when scope missing", func(t *testing.T) {
-		t.Parallel()
-		repo := &v1.Repo{Id: "repo1", Guid: "guid1"}
-		plan := &v1.Plan{Id: "plan1", Repo: "repo1"}
-		runner := setupTestRunner(t, newTestConfig(repo, plan), &fakeRepoOrchestrator{})
-		runner.assertInScopeErr = errors.New("scope missing")
-
-		task := NewOneoffBackupTask(repo, plan, time.Now(), false)
-		st := nextAndCreate(t, task, runner)
-		err := task.Run(context.Background(), st, runner)
-		require.ErrorContains(t, err, "scope missing")
-		assert.Equal(t, []v1.Hook_Scope{v1.Hook_SCOPE_TASK_BACKUP}, runner.assertedScopes)
-	})
-
 	t.Run("reports non-nil SnapshotStats on early errors", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {

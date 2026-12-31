@@ -3,11 +3,7 @@ import {
   type DockerContainer,
   type DockerMount,
 } from "../../../gen/ts/v1/uiservice_pb";
-import {
-  createDockerLifecycleHook,
-  type DockerLifecycleMode,
-  type HookFields,
-} from "../../lib/hookSpec";
+import type { DockerLifecycleMode, HookFields } from "../../lib/hookSpec";
 
 export interface DockerContainerTargetJson {
   containerName: string;
@@ -360,10 +356,6 @@ export const setAutoSyncInTarget = (
     container,
   );
 };
-
-export const buildDockerLifecycleHook = (
-  mode: DockerLifecycleMode,
-): HookFields => createDockerLifecycleHook(mode);
 
 export const hasDockerLifecycleMode = (
   hooks: HookFields[] | undefined,

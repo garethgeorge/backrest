@@ -25,6 +25,7 @@ import {
 import {
   formatHookRunName,
   formatHookTriggerLabel,
+  shouldShowHookDisplayMessage,
 } from "../../lib/hookLabels";
 import { alerts } from "../../components/common/Alerts";
 import { FormModal } from "../../components/common/FormModal";
@@ -150,10 +151,6 @@ export const OperationDisplayMessage = ({
   );
 };
 
-const isRedundantHookMessage = (trimmedMessage: string) =>
-  !trimmedMessage.includes("\n") &&
-  /^running\b.*\b(?:hook|triggered by)\b/i.test(trimmedMessage);
-
 const HookRunItem = ({ op }: { op: Operation }) => {
   const showModal = useShowModal();
   const [outputOpen, setOutputOpen] = useState(
@@ -168,15 +165,8 @@ const HookRunItem = ({ op }: { op: Operation }) => {
   const triggerLabel = formatHookTriggerLabel(hookOp);
   const durationMs = Number(op.unixTimeEndMs - op.unixTimeStartMs);
 
-  const isErrorOrWarn =
-    op.status === OperationStatus.STATUS_ERROR ||
-    op.status === OperationStatus.STATUS_WARNING;
   const trimmedMessage = op.displayMessage?.trim() ?? "";
-  const showMessage =
-    trimmedMessage.length > 0 &&
-    (isErrorOrWarn ||
-      Boolean(hookOp?.actionName) ||
-      !isRedundantHookMessage(trimmedMessage));
+  const showMessage = shouldShowHookDisplayMessage(op, hookOp);
 
   const isActive =
     op.status === OperationStatus.STATUS_INPROGRESS ||

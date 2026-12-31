@@ -22,10 +22,6 @@ func (gotifyHandler) Name() string {
 	return "gotify"
 }
 
-func (gotifyHandler) Descriptor() *v1.HookTypeDescriptor {
-	return notificationDescriptor("actionGotify")
-}
-
 func (gotifyHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	g := h.GetActionGotify()
 

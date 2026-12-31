@@ -43,91 +43,68 @@ export interface HookTypeDef {
   Editor: React.FC<HookEditorProps>;
 }
 
-const ShoutrrrHookEditor: React.FC<HookEditorProps> = ({ hook, onChange }) => (
-  <TemplateNotificationEditor
-    urlLabel={m.hooks_field_service_url()}
-    urlPlaceholder={m.hooks_form_list_service_url({ service: "Shoutrrr" })}
-    urlValue={hook.actionShoutrrr?.shoutrrrUrl}
-    onUrlChange={(shoutrrrUrl) =>
-      onChange({
-        ...hook,
-        actionShoutrrr: { ...hook.actionShoutrrr, shoutrrrUrl },
-      })
-    }
-    templateValue={hook.actionShoutrrr?.template}
-    onTemplateChange={(template) =>
-      onChange({
-        ...hook,
-        actionShoutrrr: { ...hook.actionShoutrrr, template },
-      })
-    }
-  />
+type TemplateNotificationKey =
+  | "actionShoutrrr"
+  | "actionDiscord"
+  | "actionSlack"
+  | "actionHealthchecks";
+
+const createTemplateNotificationEditor = <
+  K extends TemplateNotificationKey,
+  U extends Exclude<keyof NonNullable<HookFields[K]>, "template">,
+>(
+  actionKey: K,
+  urlField: U,
+  getUrlLabel: () => string,
+  getUrlPlaceholder: () => string,
+): React.FC<HookEditorProps> => {
+  return ({ hook, onChange }) => {
+    const current = hook[actionKey] as
+      | (Partial<Record<U, string>> & { template?: string })
+      | undefined;
+    return (
+      <TemplateNotificationEditor
+        urlLabel={getUrlLabel()}
+        urlPlaceholder={getUrlPlaceholder()}
+        urlValue={current?.[urlField]}
+        onUrlChange={(val) =>
+          onChange({ ...hook, [actionKey]: { ...current, [urlField]: val } })
+        }
+        templateValue={current?.template}
+        onTemplateChange={(template) =>
+          onChange({ ...hook, [actionKey]: { ...current, template } })
+        }
+      />
+    );
+  };
+};
+
+const ShoutrrrHookEditor = createTemplateNotificationEditor(
+  "actionShoutrrr",
+  "shoutrrrUrl",
+  () => m.hooks_field_service_url(),
+  () => m.hooks_form_list_service_url({ service: "Shoutrrr" }),
 );
 
-const DiscordHookEditor: React.FC<HookEditorProps> = ({ hook, onChange }) => (
-  <TemplateNotificationEditor
-    urlLabel={m.hooks_field_webhook_url()}
-    urlPlaceholder={m.hooks_form_list_webhook_url({ service: "Discord" })}
-    urlValue={hook.actionDiscord?.webhookUrl}
-    onUrlChange={(webhookUrl) =>
-      onChange({
-        ...hook,
-        actionDiscord: { ...hook.actionDiscord, webhookUrl },
-      })
-    }
-    templateValue={hook.actionDiscord?.template}
-    onTemplateChange={(template) =>
-      onChange({
-        ...hook,
-        actionDiscord: { ...hook.actionDiscord, template },
-      })
-    }
-  />
+const DiscordHookEditor = createTemplateNotificationEditor(
+  "actionDiscord",
+  "webhookUrl",
+  () => m.hooks_field_webhook_url(),
+  () => m.hooks_form_list_webhook_url({ service: "Discord" }),
 );
 
-const SlackHookEditor: React.FC<HookEditorProps> = ({ hook, onChange }) => (
-  <TemplateNotificationEditor
-    urlLabel={m.hooks_field_webhook_url()}
-    urlPlaceholder={m.hooks_form_list_service_url({ service: "Slack" })}
-    urlValue={hook.actionSlack?.webhookUrl}
-    onUrlChange={(webhookUrl) =>
-      onChange({
-        ...hook,
-        actionSlack: { ...hook.actionSlack, webhookUrl },
-      })
-    }
-    templateValue={hook.actionSlack?.template}
-    onTemplateChange={(template) =>
-      onChange({
-        ...hook,
-        actionSlack: { ...hook.actionSlack, template },
-      })
-    }
-  />
+const SlackHookEditor = createTemplateNotificationEditor(
+  "actionSlack",
+  "webhookUrl",
+  () => m.hooks_field_webhook_url(),
+  () => m.hooks_form_list_service_url({ service: "Slack" }),
 );
 
-const HealthchecksHookEditor: React.FC<HookEditorProps> = ({
-  hook,
-  onChange,
-}) => (
-  <TemplateNotificationEditor
-    urlLabel={m.hooks_field_ping_url()}
-    urlPlaceholder={m.hooks_form_list_ping_url({ service: "Ping" })}
-    urlValue={hook.actionHealthchecks?.webhookUrl}
-    onUrlChange={(webhookUrl) =>
-      onChange({
-        ...hook,
-        actionHealthchecks: { ...hook.actionHealthchecks, webhookUrl },
-      })
-    }
-    templateValue={hook.actionHealthchecks?.template}
-    onTemplateChange={(template) =>
-      onChange({
-        ...hook,
-        actionHealthchecks: { ...hook.actionHealthchecks, template },
-      })
-    }
-  />
+const HealthchecksHookEditor = createTemplateNotificationEditor(
+  "actionHealthchecks",
+  "webhookUrl",
+  () => m.hooks_field_ping_url(),
+  () => m.hooks_form_list_ping_url({ service: "Ping" }),
 );
 
 export const HOOK_TYPES: readonly HookTypeDef[] = [
@@ -221,11 +198,7 @@ export const HOOK_TYPES: readonly HookTypeDef[] = [
   {
     actionKey: "actionDockerLifecycle",
     Icon: FiBox,
-    createTemplate: () => {
-      const created = createDockerLifecycleHook("MODE_STOP_AND_RESTART");
-      delete created.triggers;
-      return created;
-    },
+    createTemplate: () => createDockerLifecycleHook("MODE_STOP_AND_RESTART"),
     supportsOnError: true,
     Editor: DockerLifecycleHookEditor,
   },

@@ -82,13 +82,13 @@ func (r *cancelRegistry) Cancel(opID int64, status v1.OperationStatus) {
 
 // WithOperationCancellation creates a single-op cancelToken, binds opID to it,
 // composes parent with the token's cancellation signal, and returns
-// (ctx, tok, cleanup) where cleanup unbinds opID and detaches the context.
+// (ctx, tok, cleanup) where cleanup releases all bindings and detaches ctx.
 func (r *cancelRegistry) WithOperationCancellation(parent context.Context, opID int64) (context.Context, *cancelToken, func()) {
 	tok := r.NewToken()
 	tok.Bind(opID)
 	ctx, detach := tok.WithContext(parent)
 	return ctx, tok, func() {
-		tok.Unbind(opID)
+		tok.Release()
 		detach()
 	}
 }
@@ -98,6 +98,7 @@ func (r *cancelRegistry) WithOperationCancellation(parent context.Context, opID 
 // Safe for concurrent use across multiple WithContext subscribers.
 type cancelToken struct {
 	reg    *cancelRegistry
+	opIDs  []int64 // guarded by reg.mu
 	mu     sync.Mutex
 	status v1.OperationStatus
 	nextID uint64
@@ -117,7 +118,10 @@ func (t *cancelToken) Bind(opID int64) {
 		set = make(map[*cancelToken]struct{}, 1)
 		t.reg.ops[opID] = set
 	}
-	set[t] = struct{}{}
+	if _, exists := set[t]; !exists {
+		set[t] = struct{}{}
+		t.opIDs = append(t.opIDs, opID)
+	}
 	t.reg.mu.Unlock()
 }
 
@@ -132,6 +136,33 @@ func (t *cancelToken) Unbind(opID int64) {
 			delete(t.reg.ops, opID)
 		}
 	}
+	for i, id := range t.opIDs {
+		if id == opID {
+			last := len(t.opIDs) - 1
+			t.opIDs[i] = t.opIDs[last]
+			t.opIDs = t.opIDs[:last]
+			break
+		}
+	}
+	t.reg.mu.Unlock()
+}
+
+// Release unbinds every opID currently bound to this token from its registry
+// without cancelling the token or clearing its Status. Idempotent and nil-safe.
+func (t *cancelToken) Release() {
+	if t == nil || t.reg == nil {
+		return
+	}
+	t.reg.mu.Lock()
+	for _, opID := range t.opIDs {
+		if set := t.reg.ops[opID]; set != nil {
+			delete(set, t)
+			if len(set) == 0 {
+				delete(t.reg.ops, opID)
+			}
+		}
+	}
+	t.opIDs = nil
 	t.reg.mu.Unlock()
 }
 

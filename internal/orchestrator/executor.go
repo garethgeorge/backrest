@@ -71,8 +71,21 @@ type opSessionConfig struct {
 	RepoID      string
 	PlanID      string
 	Op          *v1.Operation
-	BeforeStart func(*v1.Operation) *v1.Operation // optional retry reset; skipped if pre-cancelled
-	OnClose     func()                            // optional cleanup (e.g. hook Unbind + detach)
+	ForceUpdate bool   // force timestamp refresh & OpLog.Update (e.g. retries)
+	OnClose     func() // optional cleanup (e.g. hook Release + detach)
+}
+
+// persistNewOpLocked stamps an unpersisted operation as INPROGRESS and inserts
+// it into OpLog. Caller must hold o.mu.
+func (o *Orchestrator) persistNewOpLocked(op *v1.Operation) error {
+	if o.OpLog == nil || op == nil || op.Id != 0 {
+		return nil
+	}
+	op.UnixTimeStartMs = o.curTime().UnixMilli()
+	if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
+		op.Status = v1.OperationStatus_STATUS_INPROGRESS
+	}
+	return o.OpLog.Add(op)
 }
 
 // opSession encapsulates the lifecycle of one Operation execution: live log
@@ -89,19 +102,20 @@ type opSession struct {
 	closed    bool
 }
 
-func startOpSession(o *Orchestrator, ctx context.Context, cfg opSessionConfig) (*opSession, error) {
+func (o *Orchestrator) startOpSession(ctx context.Context, cfg opSessionConfig) (*opSession, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	startTime := time.Now()
 
-	// Check explicit pre-cancellation before BeforeStart, timestamp mutation,
-	// or opening a new live log so prior attempt logs/hooks remain intact.
+	// Check explicit pre-cancellation before timestamp mutation or opening a new
+	// live log so prior attempt logs/hooks remain intact (and hook ops that were
+	// already added under o.mu before a concurrent cancel still finalize cleanly).
 	if cancelStatus := cancelStatusFromContext(ctx); cancelStatus != v1.OperationStatus_STATUS_UNKNOWN {
 		l := logging.Logger(contextWithOpLogWriter(ctx, nil), "[tasklog] ").Named(cfg.TaskName)
 		cancelErr := fmt.Errorf("%w: %w", newTaskCancelledError(cancelStatus), context.Canceled)
 		logAndRecordOpResult(ctx, l, cfg, startTime, cancelErr, false)
-		if o != nil && cfg.Op != nil {
+		if cfg.Op != nil {
 			o.finalizeOp(ctx, cfg.Op, cancelErr, cancelStatus, false)
 		}
 		if cfg.OnClose != nil {
@@ -111,10 +125,6 @@ func startOpSession(o *Orchestrator, ctx context.Context, cfg opSessionConfig) (
 	}
 
 	op := cfg.Op
-	if cfg.BeforeStart != nil && op != nil {
-		op = cfg.BeforeStart(op)
-	}
-
 	sess := &opSession{
 		orch:      o,
 		cfg:       cfg,
@@ -122,10 +132,10 @@ func startOpSession(o *Orchestrator, ctx context.Context, cfg opSessionConfig) (
 		startedAt: startTime,
 	}
 
-	if o != nil && op != nil {
+	if op != nil {
 		prevStatus := op.Status
 		prevStart := op.UnixTimeStartMs
-		if prevStatus != v1.OperationStatus_STATUS_INPROGRESS || cfg.BeforeStart != nil || prevStart == 0 {
+		if prevStatus != v1.OperationStatus_STATUS_INPROGRESS || cfg.ForceUpdate || prevStart == 0 {
 			op.UnixTimeStartMs = o.curTime().UnixMilli()
 		}
 		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_UNKNOWN {
@@ -142,15 +152,16 @@ func startOpSession(o *Orchestrator, ctx context.Context, cfg opSessionConfig) (
 			}
 		}
 		if o.OpLog != nil && op.Id != 0 &&
-			(cfg.BeforeStart != nil || sess.logWriter != nil || op.Status != prevStatus || op.UnixTimeStartMs != prevStart) {
+			(cfg.ForceUpdate || sess.logWriter != nil || op.Status != prevStatus || op.UnixTimeStartMs != prevStart) {
 			if err := o.OpLog.Update(op); err != nil {
 				zap.S().Errorf("failed to update operation in oplog: %v", err)
 			}
 		}
 	}
 
-	sess.logger = logging.Logger(contextWithOpLogWriter(ctx, sess.logWriter), "[tasklog] ").Named(cfg.TaskName)
-	sess.ctx = logging.ContextWithLogger(contextWithOpLogWriter(ctx, sess.logWriter), sess.logger)
+	logCtx := contextWithOpLogWriter(ctx, sess.logWriter)
+	sess.logger = logging.Logger(logCtx, "[tasklog] ").Named(cfg.TaskName)
+	sess.ctx = logging.ContextWithLogger(logCtx, sess.logger)
 	return sess, nil
 }
 

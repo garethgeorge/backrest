@@ -20,8 +20,6 @@ type testTaskRunner struct {
 	// Configurable for Run() testing
 	orchestrator       RepoOrchestrator
 	backupPathResolver BackupPathResolver
-	assertedScopes     []v1.Hook_Scope
-	assertInScopeErr   error
 	flowSteps          []Task
 	addFlowStepErr     error
 	reportedOutcomes   []ScopeResult
@@ -91,11 +89,6 @@ func (t *testTaskRunner) UpdateOperation(op ...*v1.Operation) error {
 
 func (t *testTaskRunner) DeleteOperation(id ...int64) error {
 	return t.oplog.Delete(id...)
-}
-
-func (t *testTaskRunner) AssertInScope(scope v1.Hook_Scope) error {
-	t.assertedScopes = append(t.assertedScopes, scope)
-	return t.assertInScopeErr
 }
 
 func (t *testTaskRunner) AddFlowStep(task Task) error {

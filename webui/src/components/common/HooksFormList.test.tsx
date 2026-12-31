@@ -1,11 +1,21 @@
+import { create, toJson } from "@bufbuild/protobuf";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN_HOOK_TYPE_DESCRIPTORS, makeCapabilities } from "../../test/proto";
+import {
+  Hook_Scope,
+  HookSchema,
+  PlanSchema,
+} from "../../../gen/ts/v1/config_pb";
+import { BUILTIN_HOOK_TYPE_DESCRIPTORS, makeCapabilities, makePlan } from "../../test/proto";
 import * as m from "../../paraglide/messages";
 import { HooksFormList, HookFields } from "./HooksFormList";
 import { HOOK_TYPES } from "./hooks/hookRegistry";
-import { HOOK_ACTION_KEYS, hasEmptyEdgeTriggers } from "../../lib/hookSpec";
+import {
+  HOOK_ACTION_KEYS,
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { renderWithProviders } from "../../test/render";
 
 const openAddHookMenu = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -460,5 +470,92 @@ describe("HooksFormList", () => {
         makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
       ),
     ).toBe(true);
+  });
+
+  it("keeps SCOPE_TASK_BACKUP Command hook in edges mode when clearing its last edge", async () => {
+    const onChange = vi.fn();
+    const initial: HookFields[] = [
+      {
+        triggers: [{ scope: "SCOPE_TASK_BACKUP", edges: ["EDGE_ENTER"] }],
+        actionCommand: { command: "echo hi" },
+      },
+    ];
+    const user = pointerFreeUser();
+    renderWithProviders(
+      <HooksFormList context="plan" defaultValue={initial} onChange={onChange} />,
+    );
+
+    const edgesSelect = within(
+      screen.getByTestId("hook-trigger-edges"),
+    ).getByRole("combobox");
+    await user.click(edgesSelect);
+    await user.click(await screen.findByRole("option", { name: /EDGE_ENTER/ }));
+
+    expect(screen.getByTestId("hook-trigger-edges")).toBeInTheDocument();
+    const emitted = onChange.mock.calls.at(-1)![0] as HookFields[];
+    expect(emitted[0].triggers).toEqual([
+      { scope: "SCOPE_TASK_BACKUP", edges: [] },
+    ]);
+    expect(
+      hasEmptyEdgeTriggers(
+        emitted,
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves paired Command bracket mode after alwaysEmitImplicit JSON round-trip", () => {
+    const plan = makePlan({
+      hooks: [
+        create(HookSchema, {
+          triggers: [{ scope: Hook_Scope.TASK_BACKUP }],
+          action: {
+            case: "actionCommand",
+            value: { command: "mount /mnt", exitCommand: "umount /mnt" },
+          },
+        }),
+      ],
+    });
+    const raw = toJson(PlanSchema, plan, { alwaysEmitImplicit: true }) as {
+      hooks?: HookFields[];
+    };
+    const normalized = normalizeLoadedHooks(raw.hooks) ?? [];
+
+    expect(
+      hasEmptyEdgeTriggers(
+        normalized,
+        makeCapabilities({ hookTypes: BUILTIN_HOOK_TYPE_DESCRIPTORS }),
+      ),
+    ).toBe(false);
+
+    renderWithProviders(
+      <HooksFormList context="plan" defaultValue={normalized} />,
+    );
+    expect(screen.getByTestId("hook-command-exit")).toHaveValue("umount /mnt");
+  });
+
+  it("keeps Add Hook options and allows bracket hooks when capabilities is null", async () => {
+    const { user } = renderWithProviders(
+      <HooksFormList context="plan" onChange={vi.fn()} />,
+      { capabilities: null },
+    );
+
+    await openAddHookMenu(user);
+    expect(
+      await screen.findByRole("menuitem", {
+        name: m.repo_hooks_command_label(),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      hasEmptyEdgeTriggers(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionCommand: { command: "mount", exitCommand: "umount" },
+          },
+        ],
+        null,
+      ),
+    ).toBe(false);
   });
 });

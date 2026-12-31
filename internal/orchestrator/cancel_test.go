@@ -232,10 +232,29 @@ func TestCancelNilReceiversAreSafe(t *testing.T) {
 	var nilTok *cancelToken
 	nilTok.Bind(1)
 	nilTok.Unbind(1)
+	nilTok.Release()
 	nilTok.Cancel(v1.OperationStatus_STATUS_USER_CANCELLED)
 	assert.Equal(t, v1.OperationStatus_STATUS_UNKNOWN, nilTok.Status())
 	ctx2, detach := nilTok.WithContext(nil)
 	assert.NoError(t, ctx2.Err())
 	detach()
 	assert.Equal(t, v1.OperationStatus_STATUS_UNKNOWN, cancelStatusFromContext(nil))
+}
+
+func TestCancelTokenRelease(t *testing.T) {
+	t.Parallel()
+	var reg cancelRegistry
+	tok := reg.NewToken()
+	tok.Bind(11)
+	tok.Bind(11) // duplicate bind must not leak on Release
+	tok.Bind(22)
+	assert.True(t, reg.Has(11))
+	assert.True(t, reg.Has(22))
+
+	reg.Cancel(11, v1.OperationStatus_STATUS_USER_CANCELLED)
+	tok.Release()
+	tok.Release() // idempotent
+	assert.False(t, reg.Has(11))
+	assert.False(t, reg.Has(22))
+	assert.Equal(t, v1.OperationStatus_STATUS_USER_CANCELLED, tok.Status())
 }

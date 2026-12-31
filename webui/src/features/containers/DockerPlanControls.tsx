@@ -1152,7 +1152,10 @@ export const DockerHookPresets: React.FC<{
   const appendHook = (mode: DockerLifecycleMode) => {
     if (containerNames.length === 0) return;
     if (hasDockerLifecycleMode(hooks, mode)) return;
-    onChange([...(hooks || []), createDockerLifecycleHook(mode)]);
+    onChange([
+      ...(hooks || []),
+      createDockerLifecycleHook(mode, "SCOPE_TASK_BACKUP"),
+    ]);
   };
 
   return (

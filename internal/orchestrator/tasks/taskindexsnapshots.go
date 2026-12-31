@@ -31,9 +31,6 @@ func NewOneoffIndexSnapshotsTask(repo *v1.Repo, at time.Time) Task {
 		RunAt:   at,
 		ProtoOp: nil,
 		Do: func(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
-			if err := taskRunner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-				return err
-			}
 			return indexSnapshotsHelper(ctx, st, taskRunner)
 		},
 	}

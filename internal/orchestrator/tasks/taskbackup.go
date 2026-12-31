@@ -137,10 +137,6 @@ func (t *BackupTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, e
 }
 
 func (t *BackupTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := runner.AssertInScope(v1.Hook_SCOPE_TASK_BACKUP); err != nil {
-		return err
-	}
-
 	l := runner.Logger(ctx)
 
 	startTime := time.Now()

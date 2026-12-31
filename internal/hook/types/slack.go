@@ -20,10 +20,6 @@ func (slackHandler) Name() string {
 	return "slack"
 }
 
-func (slackHandler) Descriptor() *v1.HookTypeDescriptor {
-	return notificationDescriptor("actionSlack")
-}
-
 func (slackHandler) Execute(ctx context.Context, ev EdgeEvent, cmd *v1.Hook) error {
 	payload, err := hookutil.RenderTemplateOrDefault(cmd.GetActionSlack().GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {

@@ -31,9 +31,6 @@ func NewOneoffForgetSnapshotTask(repo *v1.Repo, planID string, flowID int64, at 
 				panic("forget task with non-forget operation")
 			}
 
-			if err := taskRunner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-				return err
-			}
 			return forgetSnapshotHelper(ctx, st, taskRunner, snapshotID)
 		},
 	}

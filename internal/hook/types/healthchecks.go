@@ -7,11 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/hook/hookutil"
-	"github.com/garethgeorge/backrest/internal/hook/spec"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/secret"
 	"go.uber.org/zap"
@@ -23,28 +21,6 @@ type healthchecksHandler struct {
 
 func (healthchecksHandler) Name() string {
 	return "healthchecks"
-}
-
-func (healthchecksHandler) Descriptor() *v1.HookTypeDescriptor {
-	return &v1.HookTypeDescriptor{
-		ActionName:       "actionHealthchecks",
-		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
-		AllowedScopes:    slices.Clone(spec.ConcreteScopes),
-		DefaultRepoScope: v1.Hook_SCOPE_FLOW,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
-	}
-}
-
-var _ Normalizer = healthchecksHandler{}
-
-func (healthchecksHandler) NormalizeLegacyConditions(h *v1.Hook) (bool, error) {
-	scope, _, err := spec.CollapseBracketScope(spec.ConditionsToTriggers(h.Conditions), v1.Hook_SCOPE_UNSPECIFIED)
-	if err != nil {
-		return true, err
-	}
-	h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
-	h.Conditions = nil
-	return true, nil
 }
 
 func buildHealthchecksPingURL(baseURL string, edge v1.Hook_Edge) (string, error) {

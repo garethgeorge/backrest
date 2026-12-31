@@ -24,17 +24,11 @@ const CONCRETE_HOOK_SCOPES: Hook_Scope[] = ALL_HOOK_SCOPES.filter(
   (s) => s !== Hook_Scope.TASK,
 );
 
-const planScopes = (scopes: Hook_Scope[]): Hook_Scope[] =>
-  scopes.filter(
-    (s) => s !== Hook_Scope.TASK_PRUNE && s !== Hook_Scope.TASK_CHECK,
-  );
-
 const notificationDesc = (actionName: string): HookTypeDescriptor =>
   create(HookTypeDescriptorSchema, {
     actionName,
     triggerMode: HookTypeDescriptor_TriggerMode.EDGES,
     allowedScopes: ALL_HOOK_SCOPES,
-    allowedPlanScopes: planScopes(ALL_HOOK_SCOPES),
     defaultRepoScope: Hook_Scope.TASK,
     defaultPlanScope: Hook_Scope.TASK,
     defaultEdges: [Hook_Edge.EXIT_ERROR],
@@ -46,7 +40,6 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     actionName: "actionCommand",
     triggerMode: HookTypeDescriptor_TriggerMode.FLEXIBLE,
     allowedScopes: ALL_HOOK_SCOPES,
-    allowedPlanScopes: planScopes(ALL_HOOK_SCOPES),
     defaultRepoScope: Hook_Scope.TASK_BACKUP,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
     defaultEdges: [Hook_Edge.ENTER],
@@ -56,7 +49,6 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     actionName: "actionBackgroundCommand",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
     allowedScopes: CONCRETE_HOOK_SCOPES,
-    allowedPlanScopes: planScopes(CONCRETE_HOOK_SCOPES),
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.FLOW,
     available: true,
@@ -68,7 +60,6 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     actionName: "actionHealthchecks",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
     allowedScopes: CONCRETE_HOOK_SCOPES,
-    allowedPlanScopes: planScopes(CONCRETE_HOOK_SCOPES),
     defaultRepoScope: Hook_Scope.FLOW,
     defaultPlanScope: Hook_Scope.TASK_BACKUP,
     available: true,
@@ -77,11 +68,6 @@ export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
     actionName: "actionDockerLifecycle",
     triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
     allowedScopes: [
-      Hook_Scope.TASK_BACKUP,
-      Hook_Scope.FLOW,
-      Hook_Scope.TASK_RESTORE,
-    ],
-    allowedPlanScopes: [
       Hook_Scope.TASK_BACKUP,
       Hook_Scope.FLOW,
       Hook_Scope.TASK_RESTORE,

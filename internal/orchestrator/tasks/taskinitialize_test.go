@@ -508,7 +508,6 @@ func TestPendingInitializeTaskSkipsNotifyErrorOnRetryWithNonEmptyGUID(t *testing
 	var retryErr *TaskRetryError
 	require.ErrorAs(t, err, &retryErr)
 	assert.Equal(t, "placeholder-guid", st.Op.GetRepoGuid())
-	assert.Equal(t, []v1.Hook_Scope{v1.Hook_SCOPE_TASK}, runner.assertedScopes)
 	assert.Equal(t, ScopeStatusRetrying, ClassifyScopeError(context.Background(), err))
 }
 

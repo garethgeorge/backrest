@@ -66,7 +66,6 @@ func (t *CheckTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	return runRepoLogrefTask(ctx, runner, repoLogrefTaskSpec{
 		task:  t,
 		op:    st.Op,
-		scope: v1.Hook_SCOPE_TASK_CHECK,
 		label: "check",
 		attachLogref: func(op *v1.Operation, liveID string) {
 			op.Op = &v1.Operation_OperationCheck{

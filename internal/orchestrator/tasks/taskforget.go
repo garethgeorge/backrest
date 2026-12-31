@@ -165,10 +165,6 @@ func forgetHelper(ctx context.Context, st ScheduledTask, runner TaskRunner, poli
 		return nil
 	}
 
-	if err := runner.AssertInScope(v1.Hook_SCOPE_TASK_FORGET); err != nil {
-		return err
-	}
-
 	r, err := runner.GetRepoOrchestrator(t.RepoID())
 	if err != nil {
 		return fmt.Errorf("get repo %q: %w", t.RepoID(), err)

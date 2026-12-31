@@ -69,9 +69,6 @@ func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, er
 }
 
 func (t *StatsTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-		return err
-	}
 	return statsHelper(ctx, st, runner)
 }
 

@@ -23,10 +23,6 @@ func (telegramHandler) Name() string {
 	return "telegram"
 }
 
-func (telegramHandler) Descriptor() *v1.HookTypeDescriptor {
-	return notificationDescriptor("actionTelegram")
-}
-
 func (telegramHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	t := h.GetActionTelegram()
 

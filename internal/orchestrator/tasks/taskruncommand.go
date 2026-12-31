@@ -37,9 +37,6 @@ func NewOneoffRunCommandTask(repo *v1.Repo, planID string, flowID int64, at time
 				panic("run command task without run_command operation")
 			}
 
-			if err := taskRunner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-				return err
-			}
 			return runCommandHelper(ctx, st, taskRunner, command)
 		},
 	}

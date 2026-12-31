@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -12,14 +11,6 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
-
-type scopedExecOpts struct {
-	stack       *ScopeStack
-	scope       v1.Hook_Scope
-	flowID      int64
-	parentOpID  int64
-	addFlowStep func(tasks.Task) error
-}
 
 // RunTask executes a task attempt directly without scheduler-managed retries.
 func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask) error {
@@ -29,28 +20,15 @@ func (o *Orchestrator) RunTask(parentCtx context.Context, st tasks.ScheduledTask
 
 func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry, allowRetry bool) error {
 	tok := entry.cancel
-	var cleanup func()
 	if tok == nil {
 		tok = o.cancels.NewToken()
-		initialOpID := entry.Op.GetId()
-		tok.Bind(initialOpID)
-		cleanup = func() {
-			tok.Unbind(entry.Op.GetId())
-			if initialOpID != entry.Op.GetId() {
-				tok.Unbind(initialOpID)
-			}
-		}
+		tok.Bind(entry.Op.GetId())
+		defer tok.Release()
 	}
 	flowCtx, detach := tok.WithContext(parentCtx)
-	defer func() {
-		detach()
-		if cleanup != nil {
-			cleanup()
-		}
-	}()
+	defer detach()
 
-	// Capture the clean pre-attempt-1 operation snapshot for all retrying tasks
-	// (both flow and non-flow, e.g. run_command).
+	// Capture the clean pre-attempt-1 operation snapshot for all retrying tasks.
 	if allowRetry && entry.retryCount == 0 && entry.originalOp == nil && entry.Op != nil {
 		entry.originalOp = proto.Clone(entry.Op).(*v1.Operation)
 	}
@@ -63,40 +41,40 @@ func (o *Orchestrator) runEntry(parentCtx context.Context, entry *scheduledEntry
 	if err != nil {
 		return err
 	}
-	stepErr := o.execScopedTask(sess, &entry.ScheduledTask, scopedExecOpts{})
-	return sess.FinishTask(stepErr, allowRetry)
+	defer func() {
+		if !sess.closed {
+			_ = sess.FinishTask(errors.New("task panicked"), false)
+		}
+	}()
+	runner := newTaskRunnerImpl(o, entry.Task, sess.Op())
+	return sess.FinishTask(entry.Task.Run(sess.Ctx(), entry.ScheduledTask, runner), allowRetry)
 }
 
 func (o *Orchestrator) startTaskSession(flowCtx context.Context, st *tasks.ScheduledTask, retryCount int, originalOp *v1.Operation, tok *cancelToken) (*opSession, error) {
 	zap.L().Info("running task", zap.String("task", st.Task.Name()), zap.String("runAt", st.RunAt.Format(time.RFC3339)))
 
-	if o != nil && o.OpLog != nil && st.Op != nil && st.Op.Id == 0 {
-		o.mu.Lock()
-		st.Op.UnixTimeStartMs = o.curTime().UnixMilli()
-		if st.Op.Status == v1.OperationStatus_STATUS_PENDING || st.Op.Status == v1.OperationStatus_STATUS_UNKNOWN {
-			st.Op.Status = v1.OperationStatus_STATUS_INPROGRESS
-		}
-		if err := o.OpLog.Add(st.Op); err != nil {
+	if cancelStatusFromContext(flowCtx) == v1.OperationStatus_STATUS_UNKNOWN {
+		if o.OpLog != nil && st.Op != nil && st.Op.Id == 0 {
+			o.mu.Lock()
+			if err := o.persistNewOpLocked(st.Op); err != nil {
+				o.mu.Unlock()
+				return nil, fmt.Errorf("add operation to oplog: %w", err)
+			}
+			tok.Bind(st.Op.Id)
 			o.mu.Unlock()
-			return nil, fmt.Errorf("add operation to oplog: %w", err)
 		}
-		tok.Bind(st.Op.Id)
-		o.mu.Unlock()
+		if retryCount > 0 && st.Op != nil {
+			st.Op = o.prepareOperationForRetry(st.Op, originalOp, retryCount)
+		}
 	}
 
-	var beforeStart func(*v1.Operation) *v1.Operation
-	if retryCount > 0 {
-		beforeStart = func(op *v1.Operation) *v1.Operation {
-			return o.prepareOperationForRetry(op, originalOp, retryCount)
-		}
-	}
-	sess, err := startOpSession(o, flowCtx, opSessionConfig{
+	sess, err := o.startOpSession(flowCtx, opSessionConfig{
 		TaskName:    st.Task.Name(),
 		TaskType:    st.Task.Type(),
 		RepoID:      st.Task.RepoID(),
 		PlanID:      st.Task.PlanID(),
 		Op:          st.Op,
-		BeforeStart: beforeStart,
+		ForceUpdate: retryCount > 0,
 	})
 	if err != nil {
 		return nil, err
@@ -106,38 +84,38 @@ func (o *Orchestrator) startTaskSession(flowCtx context.Context, st *tasks.Sched
 	return sess, nil
 }
 
-func (o *Orchestrator) execScopedTask(sess *opSession, st *tasks.ScheduledTask, opts scopedExecOpts) error {
-	finished := false
-	var frame *ScopeFrame
-	defer func() {
-		if !finished {
-			panicErr := errors.New("task panicked")
-			if frame != nil {
-				_ = frame.Pop(sess.Ctx(), tasks.ScopeResult{Status: tasks.ScopeStatusError, Err: panicErr})
-			}
-			_ = sess.FinishTask(panicErr, false)
-		}
-	}()
-
+func (o *Orchestrator) execFlowStep(
+	sess *opSession,
+	st *tasks.ScheduledTask,
+	stack *ScopeStack,
+	flowID int64,
+	parentOpID int64,
+	addFlowStep func(tasks.Task) error,
+) error {
 	runner := newTaskRunnerImpl(o, st.Task, sess.Op())
-	runner.addFlowStep = opts.addFlowStep
+	runner.addFlowStep = addFlowStep
 
-	if opts.stack != nil && opts.scope != v1.Hook_SCOPE_UNSPECIFIED {
+	var frame *ScopeFrame
+	if scope := st.Task.Scope(); scope != v1.Hook_SCOPE_UNSPECIFIED {
 		var pushErr error
-		frame, pushErr = opts.stack.Push(sess.Ctx(), scopeSpec{
-			Scope:        opts.scope,
+		frame, pushErr = stack.Push(sess.Ctx(), scopeSpec{
+			Scope:        scope,
 			TaskName:     st.Task.Name(),
 			RepoID:       st.Task.RepoID(),
 			FallbackRepo: st.Task.Repo(),
 			PlanID:       st.Task.PlanID(),
-			FlowID:       opts.flowID,
-			ParentOpID:   opts.parentOpID,
+			FlowID:       flowID,
+			ParentOpID:   parentOpID,
 		})
 		if pushErr != nil {
-			finished = true
 			return pushErr
 		}
-		runner.stack = opts.stack
+		defer func() {
+			if !frame.popped {
+				_ = frame.Pop(sess.Ctx(), tasks.ScopeResult{Status: tasks.ScopeStatusError, Err: errors.New("task panicked")})
+			}
+		}()
+		runner.stack = stack
 		runner.reportOutcome = frame.reportOutcome
 	}
 
@@ -145,9 +123,7 @@ func (o *Orchestrator) execScopedTask(sess *opSession, st *tasks.ScheduledTask, 
 	var popErr error
 	if frame != nil {
 		popErr = frame.Pop(sess.Ctx(), tasks.ScopeResult{Err: runErr})
-		frame = nil
 	}
-	finished = true
 	return combineUnwindErr(runErr, popErr)
 }
 
@@ -198,14 +174,17 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 	if err != nil {
 		return curSess.FinishTask(err, allowRetry)
 	}
-	flowPopped := false
 	defer func() {
-		if !flowPopped {
+		if !flowFrame.popped {
 			_ = flowFrame.Pop(flowCtx, tasks.ScopeResult{Status: tasks.ScopeStatusError, Err: errors.New("flow panicked")})
 		}
 	}()
 
-	var stepErr error
+	var (
+		stepErr          error
+		stepCtx          context.Context
+		stepCancelStatus v1.OperationStatus
+	)
 	for {
 		var added []tasks.Task
 		addFlowStep := func(ft tasks.Task) error {
@@ -215,24 +194,21 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 			return nil
 		}
 
-		stepScope := entry.Task.Scope()
-		var stepStack *ScopeStack
-		if stepScope != v1.Hook_SCOPE_UNSPECIFIED {
-			stepStack = stack
-		}
-		stepParentOpID := effectiveParentOpID(entry.Op, root.Op)
-
-		err := o.execScopedTask(curSess, &entry.ScheduledTask, scopedExecOpts{
-			stack:       stepStack,
-			scope:       stepScope,
-			flowID:      flowID,
-			parentOpID:  stepParentOpID,
-			addFlowStep: addFlowStep,
-		})
-		stepErr = curSess.FinishTask(err, allowRetry)
-		if stepErr != nil {
+		err := o.execFlowStep(curSess, &entry.ScheduledTask, stack, flowID, effectiveParentOpID(entry.Op, root.Op), addFlowStep)
+		if err != nil {
+			// Snapshot cancel state at step exit so a late cancel during slow
+			// flowFrame.Pop cannot rewrite a completed failure into a cancel.
+			stepCtx = curSess.Ctx()
+			if stepCtx.Err() == nil {
+				stepCtx = context.WithoutCancel(stepCtx)
+			} else {
+				stepCancelStatus = cancelStatusFromContext(stepCtx)
+				err = suppressRetryOnCancel(stepCtx, err, stepCancelStatus)
+			}
+			stepErr = err
 			break
 		}
+		_ = curSess.FinishTask(nil, allowRetry)
 
 		// Commit follow-ups and snapshot priorRes strictly after stepErr == nil so
 		// failed/retrying attempts never poison priorRes or allocate entry.flow.
@@ -240,7 +216,7 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 			entry.flow = &flowContinuation{root: entry.ScheduledTask}
 		}
 		if entry.flow != nil {
-			entry.flow.priorRes = flowFrame.childResult
+			entry.flow.priorRes = flowFrame.result
 			entry.flow.steps = append(entry.flow.steps, added...)
 		}
 		if entry.flow == nil || len(entry.flow.steps) == 0 {
@@ -263,22 +239,23 @@ func (o *Orchestrator) runFlow(parentCtx context.Context, flowCtx context.Contex
 		}
 	}
 
-	flowPopped = true
+	classifyCtx := flowCtx
+	if stepCtx != nil {
+		classifyCtx = stepCtx
+	}
 	flowPopErr := flowFrame.Pop(flowCtx, tasks.ScopeResult{
-		Status: tasks.ClassifyScopeError(flowCtx, stepErr),
+		Status: tasks.ClassifyScopeError(classifyCtx, stepErr),
 		Err:    stepErr,
 	})
 	finalErr := combineUnwindErr(stepErr, flowPopErr)
 
-	var origRetry, finalRetry *tasks.TaskRetryError
-	if allowRetry && entry.Op != nil && entry.Op.Status == v1.OperationStatus_STATUS_PENDING &&
-		errors.As(stepErr, &origRetry) && !errors.As(finalErr, &finalRetry) {
-		if entry.Op.DisplayMessage == stepErr.Error() {
-			entry.Op.DisplayMessage = ""
+	if curSess != nil && !curSess.closed {
+		var retryErr *tasks.TaskRetryError
+		if allowRetry && errors.As(finalErr, &retryErr) && curSess.Ctx().Err() != nil {
+			finalErr = curSess.FinishTask(finalErr, allowRetry)
 		} else {
-			entry.Op.DisplayMessage = strings.TrimPrefix(entry.Op.DisplayMessage, stepErr.Error()+"\n\n")
+			curSess.finish(stepCtx, finalErr, stepCancelStatus, allowRetry)
 		}
-		o.finalizeOp(flowCtx, entry.Op, finalErr, cancelStatusFromContext(flowCtx), false)
 	}
 	return finalErr
 }
@@ -291,11 +268,12 @@ func (o *Orchestrator) advanceFlowStep(flowCtx context.Context, entry *scheduled
 	if allowRetry && o.stopped {
 		return false, fmt.Errorf("%w: %w", newTaskCancelledError(v1.OperationStatus_STATUS_SYSTEM_CANCELLED), ErrOrchestratorStopped)
 	}
-	if st := tok.Status(); st != v1.OperationStatus_STATUS_UNKNOWN {
-		return false, fmt.Errorf("%w: %w", newTaskCancelledError(st), context.Canceled)
-	}
 	if err := flowCtx.Err(); err != nil {
-		if st := cancelStatusFromContext(flowCtx); st != v1.OperationStatus_STATUS_UNKNOWN {
+		st := tok.Status()
+		if st == v1.OperationStatus_STATUS_UNKNOWN {
+			st = cancelStatusFromContext(flowCtx)
+		}
+		if st != v1.OperationStatus_STATUS_UNKNOWN {
 			return false, fmt.Errorf("%w: %w", newTaskCancelledError(st), context.Canceled)
 		}
 		return false, err

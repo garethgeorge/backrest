@@ -39,9 +39,6 @@ func NewOneoffInitializeTask(repo *v1.Repo, at time.Time) Task {
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-			if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-				return err
-			}
 			return initializeHelper(ctx, st, runner)
 		},
 	}
@@ -301,9 +298,6 @@ func (t *pendingInitializeTask) Next(now time.Time, _ ScheduleContext) (Schedule
 }
 
 func (t *pendingInitializeTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-		return err
-	}
 	return t.runPendingInitialize(ctx, st, runner)
 }
 

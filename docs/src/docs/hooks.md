@@ -41,6 +41,7 @@ Backrest supports multiple notification services for hook delivery:
 | Discord  | Send notifications to Discord channels | [Discord Webhooks Guide](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) |
 | Slack    | Send notifications to Slack channels   | [Slack Webhooks Guide](https://api.slack.com/messaging/webhooks)                                    |
 | Gotify   | Send notifications via Gotify server   | [Gotify Documentation](https://github.com/gotify/server)                                            |
+| Telegram | Send notifications via Telegram Bot API | [Telegram Bot API](https://core.telegram.org/bots/api)                                              |
 | Shoutrrr | Multi-provider notification service, including [email](#email-notifications-smtp) | [Shoutrrr Documentation](https://shoutrrr.nickfedor.com/latest/services/overview/) |
 | Healthchecks | Ping Healthchecks.io monitoring URLs | [Healthchecks API](https://healthchecks.io/docs/http_api/)                                          |
 | Command  | Execute custom commands (explicit edges or paired enter/exit) | See [command cookbook](../cookbooks/command-hook-examples) |

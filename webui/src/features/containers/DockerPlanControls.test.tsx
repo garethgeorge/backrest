@@ -244,7 +244,9 @@ describe("AddPlanModal multi-container Docker integration", () => {
     ).toHaveTextContent("/var/lib/docker/volumes:/var/lib/docker/volumes:ro");
 
     // Defaults to zero hooks (safe for read-only Docker sockets).
-    expect(screen.queryByTestId("hook-docker-fields")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hook-docker-lifecycle-fields"),
+    ).not.toBeInTheDocument();
 
     // Container already protected in another plan is badged in the picker, yet remains selectable.
     const redisBadge = await screen.findByTestId("docker-picker-badge-redis");

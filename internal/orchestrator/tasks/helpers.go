@@ -97,7 +97,6 @@ func resolveRepoTaskSchedule(sctx ScheduleContext, spec repoTaskScheduleSpec, no
 type repoLogrefTaskSpec struct {
 	task         Task
 	op           *v1.Operation
-	scope        v1.Hook_Scope
 	label        string
 	attachLogref func(op *v1.Operation, liveID string)
 	exec         func(repo RepoOrchestrator, w io.Writer) error
@@ -105,12 +104,8 @@ type repoLogrefTaskSpec struct {
 }
 
 // runRepoLogrefTask executes a repo-level streaming log operation (such as check or prune),
-// handling auto-unlock, logref creation, and operation updates inside its active task scope.
+// handling auto-unlock, logref creation, and operation updates.
 func runRepoLogrefTask(ctx context.Context, runner TaskRunner, spec repoLogrefTaskSpec) error {
-	if err := runner.AssertInScope(spec.scope); err != nil {
-		return err
-	}
-
 	repo, err := runner.GetRepoOrchestrator(spec.task.RepoID())
 	if err != nil {
 		return fmt.Errorf("couldn't get repo %q: %w", spec.task.RepoID(), err)

@@ -153,7 +153,6 @@ func TestFlowScopeVsBackupScopeLifetimeAndIsolation(t *testing.T) {
 
 func TestRunCommandTriggersFlowAndTaskHooks(t *testing.T) {
 	t.Parallel()
-	fakeRestic := writeFakeFlowRestic(t, "")
 
 	var seen []v1.Hook_Scope
 	reg := types.DefaultRegistry().Clone()
@@ -170,8 +169,17 @@ func TestRunCommandTriggersFlowAndTaskHooks(t *testing.T) {
 		cmdHook(v1.Hook_SCOPE_TASK, "task", v1.Hook_ON_ERROR_IGNORE, v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT),
 	}
 
-	orch, _ := newFlowTestOrch(t, fakeRestic, reg, repo1, nil)
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffRunCommandTask(repo1, tasks.PlanForSystemTasks, 0, time.Now(), "version"), time.Now())
+	orch, _ := newFlowTestOrch(t, "", reg, repo1, nil)
+	cmdTask := oneoffTestTask(
+		tasks.TaskTypeRunCommand,
+		v1.Hook_SCOPE_TASK,
+		"run command",
+		repo1,
+		tasks.PlanForSystemTasks,
+		&v1.Operation{Op: &v1.Operation_OperationRunCommand{OperationRunCommand: &v1.OperationRunCommand{Command: "version"}}},
+		func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
+	)
+	st, err := orch.CreateUnscheduledTask(cmdTask, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, orch.RunTask(context.Background(), st))
 	assert.Equal(t, []v1.Hook_Scope{v1.Hook_SCOPE_FLOW, v1.Hook_SCOPE_TASK, v1.Hook_SCOPE_TASK, v1.Hook_SCOPE_FLOW}, seen)
@@ -288,13 +296,7 @@ func TestFollowupRetryContinuesInFlowWithoutRetryingBackupAndStatsSharesFlowID(t
 
 func TestCancelFollowupWaitsForFlowPreservesBackupAndSuppressesFlowError(t *testing.T) {
 	t.Parallel()
-	forgetStarted := filepath.Join(t.TempDir(), "forget-started")
-	fakeRestic := writeFakeFlowRestic(t, `
-  forget)
-    touch "`+forgetStarted+`"
-    exec sleep 30
-    ;;
-`)
+	forgetStarted := make(chan struct{})
 
 	var mu sync.Mutex
 	var flowEdges []v1.Hook_Edge
@@ -321,18 +323,23 @@ func TestCancelFollowupWaitsForFlowPreservesBackupAndSuppressesFlowError(t *test
 	plan1.Paths = []string{t.TempDir()}
 	plan1.Retention = &v1.RetentionPolicy{Policy: &v1.RetentionPolicy_PolicyKeepLastN{PolicyKeepLastN: 1}}
 
-	orch, opLog := newFlowTestOrch(t, fakeRestic, reg, repo1, plan1)
+	orch, opLog := newFlowTestOrch(t, "", reg, repo1, plan1)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go orch.runLoop(ctx)
 
+	forget := oneoffTestTask(tasks.TaskTypeForget, v1.Hook_SCOPE_TASK_FORGET, "forget", repo1, plan1.Id, &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}}, func(ctx context.Context, _ tasks.ScheduledTask, _ tasks.TaskRunner) error {
+		close(forgetStarted)
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	step2 := oneoffTestTask(tasks.TaskTypeStats, v1.Hook_SCOPE_TASK, "step2", repo1, tasks.PlanForSystemTasks, nil, func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
 		step2Ran = true
 		return nil
 	})
 	root := oneoffTestTask(tasks.TaskTypeBackup, v1.Hook_SCOPE_TASK_BACKUP, "root", repo1, plan1.Id, &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}}, func(_ context.Context, _ tasks.ScheduledTask, r tasks.TaskRunner) error {
-		_ = r.AddFlowStep(tasks.NewOneoffForgetTask(repo1, plan1.Id, 0, time.Now()))
+		_ = r.AddFlowStep(forget)
 		return r.AddFlowStep(step2)
 	})
 
@@ -342,10 +349,11 @@ func TestCancelFollowupWaitsForFlowPreservesBackupAndSuppressesFlowError(t *test
 	})
 	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
-		_, statErr := os.Stat(forgetStarted)
-		return statErr == nil
-	}, 5*time.Second, 20*time.Millisecond, "followup forget never started")
+	select {
+	case <-forgetStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("followup forget never started")
+	}
 
 	select {
 	case e := <-done:
@@ -386,12 +394,6 @@ func TestCancelFollowupWaitsForFlowPreservesBackupAndSuppressesFlowError(t *test
 
 func TestDynamicFollowupStepsExecuteAndOplessHooksInheritFlowID(t *testing.T) {
 	t.Parallel()
-	fakeRestic := writeFakeFlowRestic(t, `
-  snapshots)
-    echo 'Fatal: index boom' >&2
-    exit 1
-    ;;
-`)
 
 	var mu sync.Mutex
 	var stepOrder []string
@@ -414,11 +416,16 @@ func TestDynamicFollowupStepsExecuteAndOplessHooksInheritFlowID(t *testing.T) {
 		cmdHook(v1.Hook_SCOPE_TASK, "alert", v1.Hook_ON_ERROR_IGNORE, v1.Hook_EDGE_EXIT_ERROR),
 	}
 	plan1 := makeTestPlan("plan1", repo1.Id)
-	plan1.Paths = []string{t.TempDir()}
 
-	orch, opLog := newFlowTestOrch(t, fakeRestic, reg, repo1, plan1)
+	orch, opLog := newFlowTestOrch(t, "", reg, repo1, plan1)
 
-	st, err := orch.CreateUnscheduledTask(tasks.NewOneoffBackupTask(repo1, plan1, time.Now(), false), time.Now())
+	oplessFail := oneoffTestTask(tasks.TaskTypeIndexSnapshots, v1.Hook_SCOPE_TASK, "index", repo1, tasks.PlanForSystemTasks, nil, func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error {
+		return errors.New("index boom")
+	})
+	rootFail := oneoffTestTask(tasks.TaskTypeBackup, v1.Hook_SCOPE_TASK_BACKUP, "root-fail", repo1, plan1.Id, &v1.Operation{Op: &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}}}, func(_ context.Context, _ tasks.ScheduledTask, r tasks.TaskRunner) error {
+		return r.AddFlowStep(oplessFail)
+	})
+	st, err := orch.CreateUnscheduledTask(rootFail, time.Now())
 	require.NoError(t, err)
 	require.Error(t, orch.RunTask(context.Background(), st))
 	require.True(t, sawIndexErr)
@@ -857,4 +864,40 @@ func TestFlowEdgeCasesAndPanicRecovery(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, v1.OperationStatus_STATUS_SUCCESS, stored.Status)
 	})
+}
+
+func TestStartTaskSessionPreCancelledSkipsOpLogAdd(t *testing.T) {
+	t.Parallel()
+	repo1 := makeTestRepo(t, "repo1")
+	orch, opLog := newFlowTestOrch(t, "", types.DefaultRegistry().Clone(), repo1, nil)
+
+	tok := orch.cancels.NewToken()
+	tok.Cancel(v1.OperationStatus_STATUS_USER_CANCELLED)
+	flowCtx, detach := tok.WithContext(context.Background())
+	defer detach()
+
+	st := tasks.ScheduledTask{
+		Task: oneoffTestTask(tasks.TaskTypeBackup, v1.Hook_SCOPE_TASK_BACKUP, "pre-cancelled", repo1, "plan1", nil, nil),
+		Op: &v1.Operation{
+			InstanceId: "inst1",
+			RepoId:     repo1.Id,
+			PlanId:     "plan1",
+			Op:         &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+		},
+	}
+
+	sess, err := orch.startTaskSession(flowCtx, &st, 0, nil, tok)
+	assert.Nil(t, sess)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, tasks.TaskCancelledError{}))
+	assert.Equal(t, int64(0), st.Op.Id)
+
+	var ops []*v1.Operation
+	require.NoError(t, opLog.Query(oplog.SelectAll, func(op *v1.Operation) error {
+		if op.GetOperationBackup() != nil {
+			ops = append(ops, op)
+		}
+		return nil
+	}))
+	assert.Empty(t, ops)
 }

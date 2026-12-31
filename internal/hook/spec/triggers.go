@@ -18,16 +18,6 @@ var AllScopes = []v1.Hook_Scope{
 	v1.Hook_SCOPE_TASK_RESTORE,
 }
 
-// AllEdges lists every defined non-unspecified lifecycle edge in display order.
-var AllEdges = []v1.Hook_Edge{
-	v1.Hook_EDGE_ENTER,
-	v1.Hook_EDGE_EXIT_SUCCESS,
-	v1.Hook_EDGE_EXIT_WARNING,
-	v1.Hook_EDGE_EXIT_SKIPPED,
-	v1.Hook_EDGE_EXIT_ERROR,
-	v1.Hook_EDGE_EXIT,
-}
-
 // ConcreteScopes lists scopes representing a single execution unit (excluding wildcard SCOPE_TASK).
 var ConcreteScopes = slices.DeleteFunc(slices.Clone(AllScopes), func(s v1.Hook_Scope) bool {
 	return s == v1.Hook_SCOPE_TASK
@@ -82,13 +72,9 @@ func IsTaskScope(scope v1.Hook_Scope) bool {
 	return ok && scope != v1.Hook_SCOPE_UNSPECIFIED && scope != v1.Hook_SCOPE_FLOW
 }
 
-// IsPlanScope reports whether scope can fire for a plan-scoped hook.
-// Repo-only maintenance scopes (prune and check) always run under PlanForSystemTasks.
-func IsPlanScope(scope v1.Hook_Scope) bool {
-	if scope == v1.Hook_SCOPE_FLOW {
-		return true
-	}
-	return IsTaskScope(scope) && scope != v1.Hook_SCOPE_TASK_PRUNE && scope != v1.Hook_SCOPE_TASK_CHECK
+// IsBracketTriggers reports whether triggers specifies a single bracketed scope (empty edges).
+func IsBracketTriggers(triggers []*v1.Hook_ScopeTrigger) bool {
+	return len(triggers) == 1 && triggers[0] != nil && len(triggers[0].Edges) == 0
 }
 
 // CollapseBracketScope resolves triggers onto a single concrete bracket scope.

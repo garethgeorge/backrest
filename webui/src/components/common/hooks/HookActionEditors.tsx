@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   Box,
   Flex,
@@ -102,22 +102,13 @@ const DockerContainerListInput = ({
   onChange: (containers: string[]) => void;
   testId: string;
 }) => {
-  const joined = (containers ?? []).join(", ");
-  const [draft, setDraft] = useState(joined);
-  const lastEmittedRef = useRef(joined);
-
-  useEffect(() => {
-    if (joined !== lastEmittedRef.current) {
-      lastEmittedRef.current = joined;
-      setDraft(joined);
-    }
-  }, [joined]);
+  const [draft, setDraft] = useState<string | null>(null);
 
   return (
     <Field label={m.hooks_docker_containers_label()}>
       <Input
         placeholder={m.hooks_docker_containers_placeholder()}
-        value={draft}
+        value={draft ?? (containers ?? []).join(", ")}
         onChange={(e) => {
           const raw = e.target.value;
           setDraft(raw);
@@ -125,9 +116,9 @@ const DockerContainerListInput = ({
             .split(/[,\n]/)
             .map((s) => s.trim())
             .filter(Boolean);
-          lastEmittedRef.current = parsed.join(", ");
           onChange(parsed);
         }}
+        onBlur={() => setDraft(null)}
         size="sm"
         data-testid={testId}
       />

@@ -36,7 +36,6 @@ type hookBinding struct {
 	hook       *v1.Hook
 	triggers   []*v1.Hook_ScopeTrigger
 	bound      types.BoundHook
-	isPlanHook bool
 }
 
 func combineUnwindErr(primary, unwind error) error {
@@ -49,9 +48,6 @@ func combineUnwindErr(primary, unwind error) error {
 	var retryErr *tasks.TaskRetryError
 	if errors.As(primary, &retryErr) {
 		return fmt.Errorf("%v (teardown failed during unwind: %w)", primary.Error(), unwind)
-	}
-	if errors.Is(primary, tasks.TaskCancelledError{}) {
-		return primary
 	}
 	return multierr.Combine(primary, unwind)
 }
@@ -87,7 +83,7 @@ func (s *ScopeStack) exitContext(baseCtx context.Context) (context.Context, cont
 		baseCtx = context.Background()
 	}
 	detached := context.WithoutCancel(baseCtx)
-	if s == nil || s.rootCtx == nil {
+	if s.rootCtx == nil {
 		return detached, func() {}
 	}
 	ctx, cancel := context.WithCancelCause(detached)
@@ -105,83 +101,52 @@ func (s *ScopeStack) exitContext(baseCtx context.Context) (context.Context, cont
 }
 
 func (s *ScopeStack) curTime() time.Time {
-	if s != nil && s.orch != nil {
-		return s.orch.curTime()
-	}
-	return time.Now()
+	return s.orch.curTime()
 }
 
 func (s *ScopeStack) Top() *ScopeFrame {
-	if s == nil || len(s.frames) == 0 {
+	if len(s.frames) == 0 {
 		return nil
 	}
 	return s.frames[len(s.frames)-1]
 }
 
-// AssertInScope verifies that scope is active on the current top frame
-// (directly or via its specialization chain, e.g. SCOPE_TASK_BACKUP satisfies SCOPE_TASK).
-func (s *ScopeStack) AssertInScope(scope v1.Hook_Scope) error {
-	top := s.Top()
-	if top == nil {
-		return fmt.Errorf("scope %v is not active (empty scope stack)", scope)
-	}
-	if !slices.Contains(spec.ScopeChain(top.scope), scope) {
-		return fmt.Errorf("scope %v is not active (current scope is %v)", scope, top.scope)
-	}
-	return nil
-}
-
 // ScopeFrame represents one active scope (flow or task) with snapshotted hook
 // bindings, entered teardown bindings, and outcome roll-up state.
 type ScopeFrame struct {
-	stack       *ScopeStack
-	scope       v1.Hook_Scope
-	taskName    string
-	planID      string
-	repo        *v1.Repo
-	plan        *v1.Plan
-	flowID      int64
-	parentOpID  int64
-	startedAt   time.Time
-	hooks       []hookBinding // repo hooks (outer) followed by plan hooks (inner)
-	teardowns   []teardownEntry
-	taskResult  tasks.ScopeResult
-	childResult tasks.ScopeResult
-	popped      bool
-}
-
-func chainExtraVars(prev, next func(*tasks.HookVars)) func(*tasks.HookVars) {
-	if prev == nil {
-		return next
-	}
-	if next == nil {
-		return prev
-	}
-	return func(hv *tasks.HookVars) {
-		prev(hv)
-		next(hv)
-	}
+	stack         *ScopeStack
+	scope         v1.Hook_Scope
+	taskName      string
+	planID        string
+	repo          *v1.Repo
+	plan          *v1.Plan
+	flowID        int64
+	parentOpID    int64
+	startedAt     time.Time
+	hooks         []hookBinding // repo hooks (outer) followed by plan hooks (inner)
+	repoHookCount int
+	teardowns     []teardownEntry
+	result        tasks.ScopeResult
+	popped        bool
 }
 
 func (f *ScopeFrame) reportOutcome(res tasks.ScopeResult) {
 	if f == nil {
 		return
 	}
-	prevExtra := f.taskResult.ExtraVars
-	f.taskResult.Merge(res)
-	f.taskResult.ExtraVars = chainExtraVars(prevExtra, res.ExtraVars)
+	f.result.Merge(res)
 }
 
 func (s *ScopeStack) registry() *types.HandlerRegistry {
-	if s.orch != nil && s.orch.hookRegistry != nil {
+	if s.orch.hookRegistry != nil {
 		return s.orch.hookRegistry
 	}
 	return types.DefaultRegistry()
 }
 
-func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBinding, *v1.Repo, *v1.Plan) {
+func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBinding, int, *v1.Repo, *v1.Plan) {
 	if cfg == nil {
-		return nil, sp.FallbackRepo, &v1.Plan{Id: sp.PlanID}
+		return nil, 0, sp.FallbackRepo, &v1.Plan{Id: sp.PlanID}
 	}
 	realPlan := config.FindPlan(cfg, sp.PlanID)
 	plan := realPlan
@@ -191,12 +156,12 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 	repo := config.FindRepo(cfg, sp.RepoID)
 	if repo == nil {
 		// Pending/unsaved repo: keep a hookless frame without failing.
-		return nil, sp.FallbackRepo, plan
+		return nil, 0, sp.FallbackRepo, plan
 	}
 
 	reg := s.registry()
 	var bindings []hookBinding
-	appendFrom := func(hooks []*v1.Hook, ownerKind, ownerID string, isPlan bool) {
+	appendFrom := func(hooks []*v1.Hook, ownerKind, ownerID string) {
 		prefix := fmt.Sprintf("%s/%s/hook", ownerKind, ownerID)
 		for idx, h := range hooks {
 			if h == nil || h.Action == nil {
@@ -221,16 +186,16 @@ func (s *ScopeStack) snapshotBindings(cfg *v1.Config, sp scopeSpec) ([]hookBindi
 				hook:       h,
 				triggers:   triggers,
 				bound:      bound,
-				isPlanHook: isPlan,
 			})
 		}
 	}
 
-	appendFrom(repo.GetHooks(), "repo", repo.Id, false)
+	appendFrom(repo.GetHooks(), "repo", repo.Id)
+	repoHookCount := len(bindings)
 	if realPlan != nil {
-		appendFrom(realPlan.GetHooks(), "plan", realPlan.Id, true)
+		appendFrom(realPlan.GetHooks(), "plan", realPlan.Id)
 	}
-	return bindings, repo, plan
+	return bindings, repoHookCount, repo, plan
 }
 
 func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error) {
@@ -249,24 +214,22 @@ func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error
 		return nil, fmt.Errorf("unsupported scope %v", sp.Scope)
 	}
 
-	var cfg *v1.Config
-	if s.orch != nil {
-		cfg, _ = s.orch.effectiveConfig()
-	}
-	bindings, repo, plan := s.snapshotBindings(cfg, sp)
+	cfg, _ := s.orch.effectiveConfig()
+	bindings, repoHookCount, repo, plan := s.snapshotBindings(cfg, sp)
 
 	frame := &ScopeFrame{
-		stack:      s,
-		scope:      sp.Scope,
-		taskName:   sp.TaskName,
-		planID:     sp.PlanID,
-		repo:       repo,
-		plan:       plan,
-		flowID:     sp.FlowID,
-		parentOpID: sp.ParentOpID,
-		startedAt:  s.curTime(),
-		hooks:      bindings,
-		childResult: tasks.ScopeResult{
+		stack:         s,
+		scope:         sp.Scope,
+		taskName:      sp.TaskName,
+		planID:        sp.PlanID,
+		repo:          repo,
+		plan:          plan,
+		flowID:        sp.FlowID,
+		parentOpID:    sp.ParentOpID,
+		startedAt:     s.curTime(),
+		hooks:         bindings,
+		repoHookCount: repoHookCount,
+		result: tasks.ScopeResult{
 			Status:  sp.InitialResult.Status,
 			Err:     sp.InitialResult.Err,
 			Warning: sp.InitialResult.Warning,
@@ -372,37 +335,10 @@ func exitCandidateEdges(status tasks.ScopeStatus, scopeEntered bool) []v1.Hook_E
 	}
 }
 
-func (f *ScopeFrame) popFromStack() {
-	f.popped = true
-	s := f.stack
-	if s == nil {
-		return
-	}
-	if n := len(s.frames); n > 0 && s.frames[n-1] == f {
-		s.frames = s.frames[:n-1]
-		return
-	}
-	for i := len(s.frames) - 1; i >= 0; i-- {
-		if s.frames[i] == f {
-			s.frames = append(s.frames[:i], s.frames[i+1:]...)
-			return
-		}
-	}
-}
-
-func (f *ScopeFrame) mergeResults(res tasks.ScopeResult) tasks.ScopeResult {
-	merged := f.childResult
-	merged.Merge(f.taskResult)
-	merged.Merge(res)
-	merged.ExtraVars = chainExtraVars(f.taskResult.ExtraVars, res.ExtraVars)
-	merged.Status = merged.Status.Resolve()
-	return merged
-}
-
 func (f *ScopeFrame) rollUpToParent(merged tasks.ScopeResult) {
 	if parent := f.stack.Top(); parent != nil {
 		// Propagate only generic outcome state; never leak task-local ExtraVars.
-		parent.childResult.Merge(tasks.ScopeResult{
+		parent.result.Merge(tasks.ScopeResult{
 			Status:  merged.Status,
 			Err:     merged.Err,
 			Warning: merged.Warning,
@@ -421,9 +357,14 @@ func (f *ScopeFrame) exit(ctx context.Context, res tasks.ScopeResult, scopeEnter
 	if f == nil || f.popped {
 		return nil
 	}
-	f.popFromStack()
+	f.popped = true
+	if n := len(f.stack.frames); n > 0 && f.stack.frames[n-1] == f {
+		f.stack.frames = f.stack.frames[:n-1]
+	}
 
-	merged := f.mergeResults(res)
+	merged := f.result
+	merged.Merge(res)
+	merged.Status = merged.Status.Resolve()
 	if merged.Err != nil && merged.Status < tasks.ScopeStatusRetrying {
 		merged.Status = tasks.ClassifyScopeError(ctx, merged.Err)
 	}
@@ -479,36 +420,22 @@ func (f *ScopeFrame) startHookSession(ctx context.Context, b hookBinding, ev typ
 	o := f.stack.orch
 	op := f.newHookOperation(b, ev)
 
-	var (
-		opCtx   context.Context
-		tok     *cancelToken
-		onClose func()
-	)
-	if o != nil {
-		o.mu.Lock()
-		cfg, err := o.effectiveConfigLocked()
-		if err != nil {
-			o.mu.Unlock()
-			return nil, nil, fmt.Errorf("creating op for hook: %w", err)
-		}
-		op.InstanceId = cfg.GetInstance()
-		if o.OpLog != nil {
-			op.UnixTimeStartMs = o.curTime().UnixMilli()
-			op.Status = v1.OperationStatus_STATUS_INPROGRESS
-			if err := o.OpLog.Add(op); err != nil {
-				o.mu.Unlock()
-				return nil, nil, fmt.Errorf("adding hook op to oplog: %w", err)
-			}
-		}
-		// Bind while still holding o.mu so OpLog subscribers cannot race CancelOperation.
-		opCtx, tok, onClose = o.cancels.WithOperationCancellation(ctx, op.Id)
+	o.mu.Lock()
+	cfg, err := o.effectiveConfigLocked()
+	if err != nil {
 		o.mu.Unlock()
-	} else {
-		tok = &cancelToken{}
-		opCtx, onClose = tok.WithContext(ctx)
+		return nil, nil, fmt.Errorf("creating op for hook: %w", err)
 	}
+	op.InstanceId = cfg.GetInstance()
+	if err := o.persistNewOpLocked(op); err != nil {
+		o.mu.Unlock()
+		return nil, nil, fmt.Errorf("adding hook op to oplog: %w", err)
+	}
+	// Bind while still holding o.mu so OpLog subscribers cannot race CancelOperation.
+	opCtx, tok, onClose := o.cancels.WithOperationCancellation(ctx, op.Id)
+	o.mu.Unlock()
 
-	sess, err := startOpSession(o, opCtx, opSessionConfig{
+	sess, err := o.startOpSession(opCtx, opSessionConfig{
 		TaskName: fmt.Sprintf("run hook %v", b.title),
 		TaskType: tasks.TaskTypeHook,
 		RepoID:   f.repo.GetId(),
@@ -607,13 +534,10 @@ func (f *ScopeFrame) runExitObservers(ctx context.Context, merged *tasks.ScopeRe
 
 	chain := spec.ScopeChain(f.scope)
 	var multiErr error
-	dispatch := func(isPlan bool) {
-		for _, b := range f.hooks {
+	dispatch := func(slice []hookBinding) {
+		for _, b := range slice {
 			if runCtx.Err() != nil {
 				return
-			}
-			if b.isPlanHook != isPlan {
-				continue
 			}
 			matchedScope, matchedEdge := firstMatchingTrigger(b.triggers, chain, candidateEdges)
 			if matchedEdge == v1.Hook_EDGE_UNSPECIFIED {
@@ -627,8 +551,8 @@ func (f *ScopeFrame) runExitObservers(ctx context.Context, merged *tasks.ScopeRe
 		}
 	}
 	// Plan hooks (inner) exit before Repo hooks (outer).
-	dispatch(true)
-	dispatch(false)
+	dispatch(f.hooks[f.repoHookCount:])
+	dispatch(f.hooks[:f.repoHookCount])
 	return multiErr
 }
 

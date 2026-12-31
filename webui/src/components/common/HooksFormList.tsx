@@ -101,14 +101,10 @@ const HookItem = ({
     ? getHookTypeDescriptor(caps, hookType.actionKey)
     : undefined;
   const triggers = hook.triggers ?? [];
-  const [modeOverride, setModeOverride] = useState<
-    EffectiveTriggerMode | undefined
-  >(undefined);
-  const triggerMode = resolveEffectiveTriggerMode(desc, triggers, modeOverride);
+  const triggerMode = resolveEffectiveTriggerMode(desc, triggers);
   const unsupported = desc !== undefined && !desc.available;
 
   const handleToggleMode = (nextMode: EffectiveTriggerMode) => {
-    setModeOverride(nextMode);
     let nextHook: HookFields = {
       ...hook,
       triggers: applyTriggerModeSwitch(triggers, desc, context, nextMode),
@@ -288,10 +284,12 @@ export const HooksFormList = ({
     setHooks(nextHooks);
   };
 
-  const addMenuTypes = HOOK_TYPES.filter((t) => {
-    const desc = getHookTypeDescriptor(caps, t.actionKey);
-    return desc?.available === true;
-  });
+  const hasDescriptors = Boolean(caps?.hookTypes?.length);
+  const addMenuTypes = hasDescriptors
+    ? HOOK_TYPES.filter(
+        (t) => getHookTypeDescriptor(caps, t.actionKey)?.available === true,
+      )
+    : HOOK_TYPES;
 
   return (
     <Stack gap={4} width="full">
@@ -309,9 +307,7 @@ export const HooksFormList = ({
         />
       ))}
 
-      {/* @ts-ignore */}
       <MenuRoot>
-        {/* @ts-ignore */}
         <MenuTrigger asChild>
           <Button
             variant="outline"
@@ -323,11 +319,9 @@ export const HooksFormList = ({
             <FiPlus /> {m.add_plan_modal_field_add_hook()}
           </Button>
         </MenuTrigger>
-        {/* @ts-ignore */}
         <MenuContent zIndex={2000} minW="320px">
           <SimpleGrid columns={2} gap={1.5} p={2}>
             {addMenuTypes.map((type) => (
-              // @ts-ignore
               <MenuItem
                 key={type.actionKey}
                 value={type.actionKey}
@@ -349,7 +343,6 @@ export const HooksFormList = ({
                 >
                   <type.Icon size={14} />
                 </Box>
-                {/* @ts-ignore */}
                 <MenuItemText>{hookActionLabel(type.actionKey)}</MenuItemText>
               </MenuItem>
             ))}

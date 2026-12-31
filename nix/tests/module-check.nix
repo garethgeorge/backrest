@@ -195,6 +195,7 @@ let
               checkPolicy = null;
               hooks = [
                 {
+                  # Keep one legacy conditions-based hook to cover backwards-compatible schema emission.
                   conditions = [ "CONDITION_ANY_ERROR" ];
                   actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
                 }
@@ -222,7 +223,12 @@ let
               };
               hooks = [
                 {
-                  conditions = [ "CONDITION_SNAPSHOT_END" ];
+                  triggers = [
+                    {
+                      scope = "SCOPE_TASK_BACKUP";
+                      edges = [ "EDGE_EXIT" ];
+                    }
+                  ];
                   actionCommand.command = "echo done";
                 }
               ];
@@ -474,6 +480,8 @@ assert lib.elem
           ) and
           (.plans[] | select(.id == "daily") |
             .backup_flags == ["--one-file-system"] and
+            .hooks[0].triggers[0].scope == "SCOPE_TASK_BACKUP" and
+            .hooks[0].triggers[0].edges == ["EDGE_EXIT"] and
             .hooks[0].actionCommand.command == "echo done"
           ) and
           (.plans[] | select(.id == "docker-plan") |

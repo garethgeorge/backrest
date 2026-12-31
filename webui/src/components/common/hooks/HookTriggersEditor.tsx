@@ -6,7 +6,6 @@ import {
 } from "../../../../gen/ts/v1/uiservice_pb";
 import {
   ALL_HOOK_EDGES,
-  WILDCARD_TASK_SCOPE,
   allowedScopeNamesForContext,
   filterBracketScopeNames,
   toEdgeNames,
@@ -76,16 +75,17 @@ const EdgeTriggerRows = ({
   const edgeNames = toEdgeNames(ALL_HOOK_EDGES);
   const fallbackEdges =
     defaultEdges.length > 0 ? defaultEdges : edgeNames.slice(0, 1);
-  const rows =
-    triggers.length > 0
-      ? triggers
-      : [{ scope: allowedScopes[0] ?? WILDCARD_TASK_SCOPE, edges: fallbackEdges }];
+  const rows = triggers;
   const usedScopes = new Set(rows.map((r) => r.scope));
   const unusedScopes = allowedScopes.filter((s) => !usedScopes.has(s));
   const edgeOptions = toEnumOptions(edgeNames, hookEdgeLabel);
 
   const updateRow = (idx: number, patch: Partial<ScopeTriggerFields>) => {
-    onChange(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+    onChange(
+      rows.map((r, i) =>
+        i === idx ? { ...r, edges: r.edges ?? [], ...patch } : r,
+      ),
+    );
   };
 
   return (
@@ -144,7 +144,13 @@ const EdgeTriggerRows = ({
                   size="sm"
                   variant="ghost"
                   colorPalette="red"
-                  onClick={() => onChange(rows.filter((_, i) => i !== idx))}
+                  onClick={() =>
+                    onChange(
+                      rows
+                        .filter((_, i) => i !== idx)
+                        .map((r) => ({ ...r, edges: r.edges ?? [] })),
+                    )
+                  }
                   aria-label={m.hooks_trigger_remove()}
                   data-testid="hook-trigger-remove"
                 >
@@ -210,9 +216,7 @@ export const HookTriggersEditor = ({
   const isFlexible =
     desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE;
   const bracketScopes = filterBracketScopeNames(allowedScopes);
-  const bracketValue = bracketScopes.includes(triggers[0]?.scope ?? "")
-    ? triggers[0].scope
-    : triggers[0]?.scope || bracketScopes[0] || "SCOPE_FLOW";
+  const bracketValue = triggers[0]?.scope ?? "";
 
   const containerTestId = isFlexible
     ? "hook-triggers-flexible"

@@ -44,8 +44,9 @@ type ScopeResult struct {
 	ExtraVars func(*HookVars)
 }
 
-// Merge combines r with other using the ScopeStatus priority lattice while
-// keeping r.ExtraVars strictly local to this scope.
+// Merge combines r with other using the ScopeStatus priority lattice and chains
+// ExtraVars closures in registration order. Callers propagating results upward
+// across scope boundaries must omit ExtraVars.
 func (r *ScopeResult) Merge(other ScopeResult) {
 	if other.Err != nil && (r.Err == nil || other.Status > r.Status) {
 		r.Err = other.Err
@@ -56,6 +57,18 @@ func (r *ScopeResult) Merge(other ScopeResult) {
 			r.Warning = other.Warning
 		} else {
 			r.Warning += "; " + other.Warning
+		}
+	}
+	if other.ExtraVars != nil {
+		prev := r.ExtraVars
+		next := other.ExtraVars
+		if prev == nil {
+			r.ExtraVars = next
+		} else {
+			r.ExtraVars = func(hv *HookVars) {
+				prev(hv)
+				next(hv)
+			}
 		}
 	}
 }

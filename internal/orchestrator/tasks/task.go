@@ -113,8 +113,6 @@ type TaskRunner interface {
 	DeleteOperation(...int64) error
 	// QueryOperations queries the operation log.
 	QueryOperations(oplog.Query, func(*v1.Operation) error) error
-	// AssertInScope verifies that scope is currently active on the enclosing ScopeStack.
-	AssertInScope(scope v1.Hook_Scope) error
 	// AddFlowStep appends a follow-up task to execute sequentially within the active flow.
 	AddFlowStep(task Task) error
 	// ReportOutcome records task-level status, warnings, and scope-local hook variables.

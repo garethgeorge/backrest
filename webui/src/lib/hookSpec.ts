@@ -48,20 +48,16 @@ export interface ShoutrrrHookFields {
   template?: string;
 }
 
-export interface DiscordHookFields {
+export interface WebhookTemplateHookFields {
   webhookUrl?: string;
   template?: string;
 }
 
-export interface SlackHookFields {
-  webhookUrl?: string;
-  template?: string;
-}
+export type DiscordHookFields = WebhookTemplateHookFields;
 
-export interface HealthchecksHookFields {
-  webhookUrl?: string;
-  template?: string;
-}
+export type SlackHookFields = WebhookTemplateHookFields;
+
+export type HealthchecksHookFields = WebhookTemplateHookFields;
 
 export interface TelegramHookFields {
   botToken?: string;
@@ -138,14 +134,18 @@ export const getHookTypeDescriptor = (
 ): HookTypeDescriptor | undefined =>
   caps?.hookTypes?.find((d) => d.actionName === actionName);
 
+const REPO_ONLY_SCOPES = new Set<Hook_Scope>([
+  Hook_Scope.TASK_PRUNE,
+  Hook_Scope.TASK_CHECK,
+]);
+
 export const allowedScopeNamesForContext = (
   desc: HookTypeDescriptor | undefined,
   context?: HookEditorContext,
 ): string[] => {
+  const base = desc?.allowedScopes ?? ALL_HOOK_SCOPES;
   const scopes =
-    context === "plan" && desc && desc.allowedPlanScopes.length > 0
-      ? desc.allowedPlanScopes
-      : (desc?.allowedScopes ?? ALL_HOOK_SCOPES);
+    context === "plan" ? base.filter((s) => !REPO_ONLY_SCOPES.has(s)) : base;
   return scopes
     .map(hookScopeName)
     .filter((name) => name !== "SCOPE_UNSPECIFIED");
@@ -176,14 +176,31 @@ export const defaultTriggersForDescriptor = (
 
 export const isExplicitTriggerSet = (triggers: ScopeTriggerFields[]): boolean =>
   triggers.length > 1 ||
-  triggers.some(
-    (t) => (t.edges?.length ?? 0) > 0 || isWildcardTaskScope(t.scope),
+  triggers.some((t) => Array.isArray(t.edges) || isWildcardTaskScope(t.scope));
+
+// protojson with alwaysEmitImplicit emits edges: [] on bracket hooks; strip
+// empty edges on load so saved paired hooks stay in bracket mode.
+export const normalizeLoadedHooks = (
+  hooks: HookFields[] | undefined,
+): HookFields[] | undefined =>
+  hooks?.map((hook) =>
+    Array.isArray(hook.triggers)
+      ? {
+          ...hook,
+          triggers: hook.triggers.map((t) => {
+            if (Array.isArray(t.edges) && t.edges.length === 0) {
+              const { edges: _, ...rest } = t;
+              return rest;
+            }
+            return t;
+          }),
+        }
+      : hook,
   );
 
 export const resolveEffectiveTriggerMode = (
   desc: HookTypeDescriptor | undefined,
   triggers: ScopeTriggerFields[],
-  userOverride?: EffectiveTriggerMode,
 ): EffectiveTriggerMode => {
   if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.BRACKET) {
     return "bracket";
@@ -192,7 +209,6 @@ export const resolveEffectiveTriggerMode = (
     return "edges";
   }
   if (desc?.triggerMode === HookTypeDescriptor_TriggerMode.FLEXIBLE) {
-    if (userOverride) return userOverride;
     if (triggers.length === 0) return "edges";
     return isExplicitTriggerSet(triggers) ? "edges" : "bracket";
   }
@@ -235,23 +251,30 @@ export const findHookActionKey = (
 export const hasEmptyEdgeTriggers = (
   hooks: HookFields[] | undefined,
   caps: CapabilitiesResponse | null,
-): boolean =>
-  (hooks ?? []).some((hook) => {
+): boolean => {
+  const hasDescriptors = Boolean(caps?.hookTypes?.length);
+  return (hooks ?? []).some((hook) => {
     const actionKey = findHookActionKey(hook);
     if (!actionKey) return false;
-    const desc = getHookTypeDescriptor(caps, actionKey);
     const triggers = hook.triggers ?? [];
+    if (!hasDescriptors) {
+      return triggers.some(
+        (t) => Array.isArray(t.edges) && t.edges.length === 0,
+      );
+    }
+    const desc = getHookTypeDescriptor(caps, actionKey);
     if (resolveEffectiveTriggerMode(desc, triggers) !== "edges") {
       return false;
     }
     return triggers.some((t) => !t.edges || t.edges.length === 0);
   });
+};
 
 export const createDockerLifecycleHook = (
   mode: DockerLifecycleMode,
-  scope = "SCOPE_TASK_BACKUP",
+  scope?: string,
 ): HookFields => ({
-  triggers: [{ scope }],
+  ...(scope ? { triggers: [{ scope }] } : {}),
   onError: "ON_ERROR_FATAL",
   actionDockerLifecycle: {
     mode,

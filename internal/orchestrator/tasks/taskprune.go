@@ -67,7 +67,6 @@ func (t *PruneTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner
 	return runRepoLogrefTask(ctx, runner, repoLogrefTaskSpec{
 		task:  t,
 		op:    st.Op,
-		scope: v1.Hook_SCOPE_TASK_PRUNE,
 		label: "prune",
 		attachLogref: func(op *v1.Operation, liveID string) {
 			op.Op = &v1.Operation_OperationPrune{

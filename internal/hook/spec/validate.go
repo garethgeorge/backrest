@@ -4,44 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
-var (
-	handlerHooksMu       sync.RWMutex
-	handlerDescLookup    func(h *v1.Hook) *v1.HookTypeDescriptor
-	handlerNormalizer    func(h *v1.Hook) (bool, error)
-	handlerActionChecker func(h *v1.Hook) error
-)
-
-// RegisterHandlerHooks registers the descriptor lookup, legacy condition
-// normalizer, and action validator invoked by NormalizeHook and ValidateHook.
-// Called by internal/hook/types during init so hook metadata and action-specific
-// rules live on the handlers without an import cycle.
-func RegisterHandlerHooks(
-	lookup func(h *v1.Hook) *v1.HookTypeDescriptor,
-	normalize func(h *v1.Hook) (bool, error),
-	validate func(h *v1.Hook) error,
-) {
-	handlerHooksMu.Lock()
-	defer handlerHooksMu.Unlock()
-	handlerDescLookup = lookup
-	handlerNormalizer = normalize
-	handlerActionChecker = validate
-}
-
-func currentHandlerHooks() (func(h *v1.Hook) *v1.HookTypeDescriptor, func(h *v1.Hook) (bool, error), func(h *v1.Hook) error) {
-	handlerHooksMu.RLock()
-	defer handlerHooksMu.RUnlock()
-	return handlerDescLookup, handlerNormalizer, handlerActionChecker
-}
-
 // NormalizeHook canonicalizes legacy hook.Conditions into hook.Triggers in place
 // so config boundaries (SetConfig, sync, external configs) do not persist raw
 // deprecated conditions that the WebUI cannot display.
-// BRACKET hooks without a Normalizer retain Conditions so ValidateHook rejects them.
 func NormalizeHook(h *v1.Hook) error {
 	if h == nil || len(h.Conditions) == 0 {
 		return nil
@@ -54,15 +23,12 @@ func NormalizeHook(h *v1.Hook) error {
 			return fmt.Errorf("unknown or unsupported hook condition %v", cond)
 		}
 	}
-	lookup, normalize, _ := currentHandlerHooks()
-	if normalize != nil {
-		if handled, err := normalize(h); handled {
-			return err
+	if s, ok := actionSpecForHook(h); ok {
+		if s.normalize != nil {
+			return s.normalize(h)
 		}
-	}
-	if lookup != nil {
-		if desc := lookup(h); desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
-			return nil
+		if s.desc != nil && s.desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
+			return fmt.Errorf("%s cannot use deprecated conditions; use triggers instead", s.desc.ActionName)
 		}
 	}
 	h.Triggers = ConditionsToTriggers(h.Conditions)
@@ -71,8 +37,8 @@ func NormalizeHook(h *v1.Hook) error {
 }
 
 // ValidateHook validates hook trigger exclusivity, descriptor trigger constraints,
-// and delegates action-specific validation to the registered handler hooks.
-// Unregistered actions (such as proto-only action_webhook) require explicit edges.
+// and action-specific rules. Unregistered actions (such as proto-only
+// action_webhook) require explicit edges.
 func ValidateHook(h *v1.Hook) error {
 	if h == nil {
 		return errors.New("hook must not be null")
@@ -83,15 +49,14 @@ func ValidateHook(h *v1.Hook) error {
 	if _, ok := v1.Hook_OnError_name[int32(h.OnError)]; !ok {
 		return fmt.Errorf("unknown on_error policy %v", h.OnError)
 	}
-
 	if len(h.Conditions) > 0 && len(h.Triggers) > 0 {
 		return errors.New("cannot set both deprecated conditions and triggers")
 	}
 
-	lookup, _, validate := currentHandlerHooks()
+	s, hasSpec := actionSpecForHook(h)
 	var desc *v1.HookTypeDescriptor
-	if lookup != nil {
-		desc = lookup(h)
+	if hasSpec {
+		desc = s.desc
 	}
 	if len(h.Conditions) > 0 && desc != nil && desc.TriggerMode == v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
 		return fmt.Errorf("%s cannot use deprecated conditions; use triggers instead", desc.ActionName)
@@ -124,7 +89,7 @@ func ValidateHook(h *v1.Hook) error {
 		}
 
 		if desc == nil {
-			if lookup != nil && h.Action != nil && len(trig.Edges) == 0 {
+			if h.Action != nil && len(trig.Edges) == 0 {
 				return fmt.Errorf("triggers[%d].edges is required for %s", i, ActionJSONName(h))
 			}
 			continue
@@ -152,8 +117,8 @@ func ValidateHook(h *v1.Hook) error {
 		return errors.New("bracketed triggers (empty edges) must specify a single scope")
 	}
 
-	if validate != nil {
-		if err := validate(h); err != nil {
+	if s.validate != nil {
+		if err := s.validate(h); err != nil {
 			return err
 		}
 	}

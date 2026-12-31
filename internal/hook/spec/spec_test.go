@@ -52,97 +52,82 @@ func TestConditionsToTriggersGroupingAndDedup(t *testing.T) {
 	}
 }
 
-func syntheticDescriptorLookup(h *v1.Hook) *v1.HookTypeDescriptor {
-	switch ActionJSONName(h) {
-	case "actionDockerLifecycle", "actionHealthchecks":
-		return &v1.HookTypeDescriptor{
-			ActionName:    ActionJSONName(h),
-			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET,
-			AllowedScopes: ConcreteScopes,
-		}
-	case "actionCommand":
-		return &v1.HookTypeDescriptor{
-			ActionName:    "actionCommand",
-			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_FLEXIBLE,
-			AllowedScopes: AllScopes,
-		}
-	case "actionDiscord":
-		return &v1.HookTypeDescriptor{
-			ActionName:    "actionDiscord",
-			TriggerMode:   v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
-			AllowedScopes: AllScopes,
-		}
-	default:
-		return nil
-	}
-}
-
-func syntheticHealthchecksNormalizer(h *v1.Hook) (bool, error) {
-	if h.GetActionHealthchecks() == nil {
-		return false, nil
-	}
-	scope, _, err := CollapseBracketScope(ConditionsToTriggers(h.Conditions), v1.Hook_SCOPE_UNSPECIFIED)
-	if err != nil {
-		return true, err
-	}
-	h.Triggers = []*v1.Hook_ScopeTrigger{{Scope: scope}}
-	h.Conditions = nil
-	return true, nil
-}
-
 func TestValidateHook(t *testing.T) {
-	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
-	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, nil)
-
 	cmdAction := &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}}
 	hcAction := &v1.Hook_ActionHealthchecks{ActionHealthchecks: &v1.Hook_Healthchecks{WebhookUrl: "https://hc-ping.com/id"}}
 	edgAction := &v1.Hook_ActionDiscord{ActionDiscord: &v1.Hook_Discord{WebhookUrl: "https://discord.com"}}
 	whAction := &v1.Hook_ActionWebhook{ActionWebhook: &v1.Hook_Webhook{WebhookUrl: "https://example.com"}}
+	flowBracket := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}
+	backupBracket := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}}
 	bkEnter := []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}
 
 	tests := []struct {
 		name    string
 		hook    *v1.Hook
 		wantErr bool
+		check   func(t *testing.T, h *v1.Hook)
 	}{
-		{"nil hook", nil, true},
-		{"empty hook", &v1.Hook{}, false},
-		{"unknown on_error", &v1.Hook{OnError: v1.Hook_OnError(999)}, true},
-		{"legacy actionDocker rejected", &v1.Hook{Triggers: bkEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{}}}, true},
-		{"both conditions and triggers", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, Triggers: bkEnter, Action: cmdAction}, true},
-		{"nil trigger", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{nil}, Action: cmdAction}, true},
-		{"unspecified scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_UNSPECIFIED}}, Action: cmdAction}, true},
-		{"unspecified edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_UNSPECIFIED}}}, Action: cmdAction}, true},
-		{"unknown numeric scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_Scope(999)}}, Action: cmdAction}, true},
-		{"unknown numeric edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_Edge(999)}}}, Action: cmdAction}, true},
-		{"bracket valid", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: hcAction}, false},
-		{"bracket rejects explicit edges", &v1.Hook{Triggers: bkEnter, Action: hcAction}, true},
-		{"bracket rejects SCOPE_TASK", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: hcAction}, true},
-		{"bracket rejects legacy conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, Action: hcAction}, true},
-		{"bracket rejects multiple triggers", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}, {Scope: v1.Hook_SCOPE_TASK_BACKUP}}, Action: hcAction}, true},
-		{"edges mode requires edges", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: edgAction}, true},
-		{"edges mode valid", &v1.Hook{Triggers: bkEnter, Action: edgAction}, false},
-		{"flexible bracket valid", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: cmdAction}, false},
-		{"flexible rejects SCOPE_TASK bracket", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: cmdAction}, true},
-		{"proto-only webhook legacy conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END}, Action: whAction}, false},
-		{"proto-only webhook rejects bracket", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}}, Action: whAction}, true},
+		{"nil hook", nil, true, nil},
+		{"empty hook", &v1.Hook{}, false, nil},
+		{"unknown on_error", &v1.Hook{OnError: v1.Hook_OnError(999)}, true, nil},
+		{"legacy actionDocker rejected", &v1.Hook{Triggers: bkEnter, Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{}}}, true, nil},
+		{"both conditions and triggers", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, Triggers: bkEnter, Action: cmdAction}, true, nil},
+		{"nil trigger", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{nil}, Action: cmdAction}, true, nil},
+		{"unspecified scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_UNSPECIFIED}}, Action: cmdAction}, true, nil},
+		{"unspecified edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_EDGE_UNSPECIFIED}}}, Action: cmdAction}, true, nil},
+		{"unknown numeric scope", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_Scope(999)}}, Action: cmdAction}, true, nil},
+		{"unknown numeric edge", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP, Edges: []v1.Hook_Edge{v1.Hook_Edge(999)}}}, Action: cmdAction}, true, nil},
+		{"bracket valid", &v1.Hook{Triggers: flowBracket, Action: hcAction}, false, nil},
+		{"bracket rejects explicit edges", &v1.Hook{Triggers: bkEnter, Action: hcAction}, true, nil},
+		{"bracket rejects SCOPE_TASK", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: hcAction}, true, nil},
+		{"bracket rejects legacy conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START}, Action: hcAction}, true, nil},
+		{"bracket rejects multiple triggers", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}, {Scope: v1.Hook_SCOPE_TASK_BACKUP}}, Action: hcAction}, true, nil},
+		{"edges mode requires edges", &v1.Hook{Triggers: flowBracket, Action: edgAction}, true, nil},
+		{"edges mode valid", &v1.Hook{Triggers: bkEnter, Action: edgAction}, false, nil},
+		{"flexible bracket valid", &v1.Hook{Triggers: flowBracket, Action: cmdAction}, false, nil},
+		{"flexible rejects SCOPE_TASK bracket", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}}, Action: cmdAction}, true, nil},
+		{"command exit_command with explicit edges", &v1.Hook{Triggers: bkEnter, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}}}, true, nil},
+		{"command exit_command without triggers", &v1.Hook{Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi", ExitCommand: "echo bye"}}}, true, nil},
+		{"command bracket requires script", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "  "}}}, true, nil},
+		{"command bracket exit_command only", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{ExitCommand: "echo done"}}}, false, nil},
+		{"background requires command", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "  "}}}, true, nil},
+		{"background negative ready timeout", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: -1}}}, true, nil},
+		{"background negative stop timeout", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", StopTimeoutSeconds: -1}}}, true, nil},
+		{"background rejects explicit edges", &v1.Hook{Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW, Edges: []v1.Hook_Edge{v1.Hook_EDGE_ENTER}}}, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true"}}}, true, nil},
+		{"background valid", &v1.Hook{Triggers: flowBracket, Action: &v1.Hook_ActionBackgroundCommand{ActionBackgroundCommand: &v1.Hook_BackgroundCommand{Command: "true", ReadyTimeoutSeconds: 15, StopTimeoutSeconds: 5}}}, false, nil},
+		{"docker lifecycle missing mode", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{}}}, true, nil},
+		{"docker lifecycle unknown mode 99", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_Mode(99)}}}, true, nil},
+		{"docker lifecycle negative timeout", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, StopTimeoutSeconds: -1}}}, true, nil},
+		{"docker lifecycle invalid container", &v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"a/b"}}}}, true, nil},
+		{"docker lifecycle rejects explicit edges", &v1.Hook{Triggers: bkEnter, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}}}, true, nil},
+		{
+			"docker lifecycle normalizes containers",
+			&v1.Hook{Triggers: backupBracket, Action: &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART, Containers: []string{"/redis", "redis"}}}},
+			false,
+			func(t *testing.T, h *v1.Hook) {
+				if got := h.GetActionDockerLifecycle().GetContainers(); !slices.Equal(got, []string{"redis"}) {
+					t.Fatalf("containers = %v, want [redis]", got)
+				}
+			},
+		},
+		{"proto-only webhook legacy conditions", &v1.Hook{Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_END}, Action: whAction}, false, nil},
+		{"proto-only webhook rejects bracket", &v1.Hook{Triggers: flowBracket, Action: whAction}, true, nil},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateHook(tc.hook); (err != nil) != tc.wantErr {
+			err := ValidateHook(tc.hook)
+			if (err != nil) != tc.wantErr {
 				t.Fatalf("ValidateHook() err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.check != nil && err == nil {
+				tc.check(t, tc.hook)
 			}
 		})
 	}
 }
 
 func TestNormalizeHookAndCollapseBracketScope(t *testing.T) {
-	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
-	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, nil)
-
 	t.Run("converts lossless conditions and clears field", func(t *testing.T) {
 		h := &v1.Hook{
 			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START, v1.Hook_CONDITION_SNAPSHOT_ERROR},
@@ -176,7 +161,7 @@ func TestNormalizeHookAndCollapseBracketScope(t *testing.T) {
 		if err := NormalizeHook(single); err != nil {
 			t.Fatalf("NormalizeHook(single HC): %v", err)
 		}
-		if len(single.Conditions) != 0 || len(single.Triggers) != 1 || single.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP || len(single.Triggers[0].Edges) != 0 {
+		if len(single.Conditions) != 0 || !IsBracketTriggers(single.Triggers) || single.Triggers[0].Scope != v1.Hook_SCOPE_TASK_BACKUP {
 			t.Fatalf("unexpected normalized HC: %+v", single)
 		}
 
@@ -194,68 +179,16 @@ func TestNormalizeHookAndCollapseBracketScope(t *testing.T) {
 		}
 	})
 
-	t.Run("non-healthchecks bracket hook retains conditions for ValidateHook rejection", func(t *testing.T) {
+	t.Run("non-collapsible bracket hook rejected directly by NormalizeHook", func(t *testing.T) {
 		h := &v1.Hook{
 			Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 			Action:     &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{Mode: v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART}},
 		}
-		if err := NormalizeHook(h); err != nil {
-			t.Fatalf("NormalizeHook should defer bracket rejection to ValidateHook: %v", err)
-		}
-		if len(h.Conditions) == 0 {
-			t.Fatal("expected conditions retained for ValidateHook")
-		}
-		if err := ValidateHook(h); err == nil {
-			t.Fatal("expected ValidateHook to reject legacy conditions on actionDockerLifecycle")
+		if err := NormalizeHook(h); err == nil {
+			t.Fatal("expected NormalizeHook to reject legacy conditions on actionDockerLifecycle")
 		}
 	})
 }
-
-func TestValidateHookDelegatesToActionValidator(t *testing.T) {
-	prevLookup, prevNormalize, prevValidate := currentHandlerHooks()
-	t.Cleanup(func() { RegisterHandlerHooks(prevLookup, prevNormalize, prevValidate) })
-
-	called := 0
-	var retErr error
-	RegisterHandlerHooks(syntheticDescriptorLookup, syntheticHealthchecksNormalizer, func(*v1.Hook) error {
-		called++
-		return retErr
-	})
-
-	bad := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK}},
-		Action:   &v1.Hook_ActionDockerLifecycle{ActionDockerLifecycle: &v1.Hook_DockerLifecycle{}},
-	}
-	if err := ValidateHook(bad); err == nil {
-		t.Fatal("expected generic trigger validation error")
-	}
-	if called != 0 {
-		t.Fatalf("action validator called %d times on invalid triggers, want 0", called)
-	}
-
-	good := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "true"}},
-	}
-	if err := ValidateHook(good); err != nil {
-		t.Fatalf("unexpected ValidateHook error: %v", err)
-	}
-	if called != 1 {
-		t.Fatalf("action validator called %d times, want 1", called)
-	}
-
-	retErr = errSentinel{}
-	if err := ValidateHook(good); err != retErr {
-		t.Fatalf("ValidateHook() err = %v, want %v", err, retErr)
-	}
-	if called != 2 {
-		t.Fatalf("action validator called %d times, want 2", called)
-	}
-}
-
-type errSentinel struct{}
-
-func (errSentinel) Error() string { return "sentinel" }
 
 func TestActionJSONName(t *testing.T) {
 	if got := ActionJSONName(nil); got != "" {
@@ -280,11 +213,11 @@ func TestActionJSONName(t *testing.T) {
 	}
 }
 
-func TestScopeAndEdgeEnumCompleteness(t *testing.T) {
+func TestScopeEnumCompletenessAndDescriptorsCloned(t *testing.T) {
 	for val, name := range v1.Hook_Scope_name {
 		sc := v1.Hook_Scope(val)
 		if sc == v1.Hook_SCOPE_UNSPECIFIED {
-			if IsTaskScope(sc) || IsPlanScope(sc) || len(ScopeChain(sc)) != 0 {
+			if IsTaskScope(sc) || len(ScopeChain(sc)) != 0 {
 				t.Fatalf("SCOPE_UNSPECIFIED must not match scope helpers")
 			}
 			continue
@@ -300,30 +233,27 @@ func TestScopeAndEdgeEnumCompleteness(t *testing.T) {
 			t.Fatalf("ConcreteScopes missing %s", name)
 		}
 		if sc == v1.Hook_SCOPE_FLOW {
-			if IsTaskScope(sc) || !IsPlanScope(sc) {
-				t.Fatalf("SCOPE_FLOW: IsTaskScope=%v IsPlanScope=%v", IsTaskScope(sc), IsPlanScope(sc))
+			if IsTaskScope(sc) {
+				t.Fatalf("SCOPE_FLOW must not match IsTaskScope")
 			}
 		} else if !IsTaskScope(sc) {
 			t.Fatalf("IsTaskScope(%s) = false, want true", name)
-		}
-		wantPlan := sc != v1.Hook_SCOPE_TASK_PRUNE && sc != v1.Hook_SCOPE_TASK_CHECK
-		if got := IsPlanScope(sc); got != wantPlan {
-			t.Fatalf("IsPlanScope(%s) = %v, want %v", name, got, wantPlan)
 		}
 		if chain := ScopeChain(sc); len(chain) == 0 || chain[0] != sc {
 			t.Fatalf("invalid ScopeChain(%s): %v", name, chain)
 		}
 	}
-	if IsTaskScope(v1.Hook_Scope(999)) || IsPlanScope(v1.Hook_Scope(999)) {
+	if IsTaskScope(v1.Hook_Scope(999)) {
 		t.Fatal("unknown numeric scope must return false")
 	}
-	for val, name := range v1.Hook_Edge_name {
-		e := v1.Hook_Edge(val)
-		if e == v1.Hook_EDGE_UNSPECIFIED {
-			continue
-		}
-		if !slices.Contains(AllEdges, e) {
-			t.Fatalf("AllEdges missing %s", name)
-		}
+
+	// Descriptor lookups must return defensive clones.
+	bgDesc := DescriptorForAction("actionBackgroundCommand")
+	if bgDesc == nil || bgDesc.TriggerMode != v1.HookTypeDescriptor_TRIGGER_MODE_BRACKET {
+		t.Fatalf("DescriptorForAction(actionBackgroundCommand) = %v", bgDesc)
+	}
+	bgDesc.ActionName = "mutated"
+	if again := DescriptorForAction("actionBackgroundCommand"); again == nil || again.ActionName != "actionBackgroundCommand" {
+		t.Fatalf("DescriptorForAction did not defensively clone: %v", again)
 	}
 }

@@ -26,10 +26,6 @@ func (shoutrrrHandler) Name() string {
 	return "shoutrrr"
 }
 
-func (shoutrrrHandler) Descriptor() *v1.HookTypeDescriptor {
-	return notificationDescriptor("actionShoutrrr")
-}
-
 func (s shoutrrrHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	if ctx == nil {
 		ctx = context.Background()

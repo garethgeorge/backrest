@@ -46,6 +46,7 @@ import { triggerDownload } from "../../lib/browserUtil";
 import {
   formatHookRunName,
   formatHookTriggerLabel,
+  shouldShowHookDisplayMessage,
 } from "../../lib/hookLabels";
 import { ClearHistoryRequestSchema } from "../../../gen/ts/v1/service_pb";
 import { backrestService, backrestUIService } from "../../api/client";
@@ -489,12 +490,12 @@ export const OperationRow = ({
             operation={operation}
             initOp={initErrorOp}
           />
-        ) : (
+        ) : !hookOp || shouldShowHookDisplayMessage(operation, hookOp) ? (
           <OperationDisplayMessage
             message={operation.displayMessage}
             status={operation.status}
           />
-        )}
+        ) : null}
 
         {bodyItems.length > 0 && (
           <Box mt={2} pl={2}>

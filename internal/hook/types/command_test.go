@@ -858,99 +858,52 @@ func TestCommandHandler_PairedEnterExit(t *testing.T) {
 	}
 
 	logFile := filepath.Join(t.TempDir(), "seq.txt")
-	hook := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-		Action: &v1.Hook_ActionCommand{
-			ActionCommand: &v1.Hook_Command{
-				Command:     fmt.Sprintf(`echo enter >> %q`, logFile),
-				ExitCommand: fmt.Sprintf(`echo exit >> %q`, logFile),
-			},
-		},
+	cases := []struct {
+		name      string
+		cmd       string
+		exitCmd   string
+		wantEdges []v1.Hook_Edge
+		wantLog   string
+	}{
+		{"both", fmt.Sprintf(`echo enter >> %q`, logFile), fmt.Sprintf(`echo exit >> %q`, logFile), []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT}, "enter\nexit"},
+		{"exit-only", "", `echo done`, []v1.Hook_Edge{v1.Hook_EDGE_EXIT}, ""},
+		{"enter-only", "echo hi", "", []v1.Hook_Edge{v1.Hook_EDGE_ENTER}, ""},
+		{"empty-both", "", "", nil, ""},
 	}
-
-	h := commandHandler{}
-	bound := h.Bind(hook, hook.Triggers)
-	ops := &testOpRunner{}
-	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
-		t.Fatalf("OnEdge(EXIT): %v", err)
-	}
-	if len(ops.edges) != 0 {
-		t.Fatalf("OnEdge(EXIT) created ops %v, want none", ops.edges)
-	}
-	if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
-		t.Fatalf("OnEdge(ENTER): %v", err)
-	}
-	if err := bound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
-		t.Fatalf("Teardown: %v", err)
-	}
-	if !slices.Equal(ops.edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT}) {
-		t.Fatalf("ops.edges = %v, want [EDGE_ENTER EDGE_EXIT]", ops.edges)
-	}
-	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatalf("read logFile: %v", err)
-	}
-	if got := strings.TrimSpace(string(raw)); got != "enter\nexit" {
-		t.Fatalf("sequence = %q, want enter\\nexit", got)
-	}
-
-	// exit_command-only bracket creates no Enter op and runs 1 Exit op.
-	exitOnlyLog := filepath.Join(t.TempDir(), "exit-only.txt")
-	exitOnly := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-		Action: &v1.Hook_ActionCommand{
-			ActionCommand: &v1.Hook_Command{
-				ExitCommand: fmt.Sprintf(`echo done >> %q`, exitOnlyLog),
-			},
-		},
-	}
-	exitOnlyBound := h.Bind(exitOnly, exitOnly.Triggers)
-	exitOnlyOps := &testOpRunner{}
-	if err := exitOnlyBound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, exitOnlyOps); err != nil {
-		t.Fatalf("exit-only OnEdge: %v", err)
-	}
-	if len(exitOnlyOps.edges) != 0 {
-		t.Fatalf("exit-only OnEdge created ops %v, want none", exitOnlyOps.edges)
-	}
-	if err := exitOnlyBound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, exitOnlyOps); err != nil {
-		t.Fatalf("exit-only Teardown: %v", err)
-	}
-	if !slices.Equal(exitOnlyOps.edges, []v1.Hook_Edge{v1.Hook_EDGE_EXIT}) {
-		t.Fatalf("exit-only ops = %v, want [EDGE_EXIT]", exitOnlyOps.edges)
-	}
-
-	// command-only bracket creates 1 Enter op and no Exit op.
-	enterOnly := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: "echo hi"}},
-	}
-	enterOnlyBound := h.Bind(enterOnly, enterOnly.Triggers)
-	enterOnlyOps := &testOpRunner{}
-	if err := enterOnlyBound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, enterOnlyOps); err != nil {
-		t.Fatalf("enter-only OnEdge: %v", err)
-	}
-	if err := enterOnlyBound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, enterOnlyOps); err != nil {
-		t.Fatalf("enter-only Teardown: %v", err)
-	}
-	if !slices.Equal(enterOnlyOps.edges, []v1.Hook_Edge{v1.Hook_EDGE_ENTER}) {
-		t.Fatalf("enter-only ops = %v, want [EDGE_ENTER]", enterOnlyOps.edges)
-	}
-
-	// Empty enter / exit scripts are clean no-ops with zero ops created.
-	emptyBoth := &v1.Hook{
-		Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
-		Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{}},
-	}
-	emptyBound := h.Bind(emptyBoth, emptyBoth.Triggers)
-	emptyOps := &testOpRunner{}
-	if err := emptyBound.Binding.OnEdge(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, emptyOps); err != nil {
-		t.Fatalf("empty OnEdge: %v", err)
-	}
-	if err := emptyBound.Binding.Teardown(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, emptyOps); err != nil {
-		t.Fatalf("empty Teardown: %v", err)
-	}
-	if len(emptyOps.edges) != 0 {
-		t.Fatalf("empty bracket ops = %v, want none", emptyOps.edges)
+	var h commandHandler
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hk := &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: tc.cmd, ExitCommand: tc.exitCmd}},
+			}
+			bound := h.Bind(hk, hk.Triggers)
+			ops := &testOpRunner{}
+			if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+				t.Fatalf("OnEdge(EXIT): %v", err)
+			}
+			if len(ops.edges) != 0 {
+				t.Fatalf("OnEdge(EXIT) created ops %v, want none", ops.edges)
+			}
+			if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
+				t.Fatalf("OnEdge(ENTER): %v", err)
+			}
+			if err := bound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+				t.Fatalf("Teardown: %v", err)
+			}
+			if !slices.Equal(ops.edges, tc.wantEdges) {
+				t.Fatalf("ops.edges = %v, want %v", ops.edges, tc.wantEdges)
+			}
+			if tc.wantLog != "" {
+				raw, err := os.ReadFile(logFile)
+				if err != nil {
+					t.Fatalf("read logFile: %v", err)
+				}
+				if got := strings.TrimSpace(string(raw)); got != tc.wantLog {
+					t.Fatalf("sequence = %q, want %q", got, tc.wantLog)
+				}
+			}
+		})
 	}
 }
 

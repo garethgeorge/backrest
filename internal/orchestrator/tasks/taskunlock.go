@@ -28,9 +28,6 @@ func NewOneoffUnlockTask(repo *v1.Repo, at time.Time) Task {
 			},
 		},
 		Do: func(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-			if err := runner.AssertInScope(v1.Hook_SCOPE_TASK); err != nil {
-				return err
-			}
 			return unlockHelper(ctx, st, runner)
 		},
 	}

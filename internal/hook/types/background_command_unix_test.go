@@ -105,11 +105,8 @@ wait
 }
 
 func TestBackgroundCommand_SigkillEscalationOnIgnoreTerm(t *testing.T) {
-	script := `#!/bin/sh
-trap '' TERM
-echo >&"$BACKREST_READY_FD"
-sleep 30
-`
+	gcPidFile := filepath.Join(t.TempDir(), "gc.pid")
+	script := fmt.Sprintf("#!/bin/sh\ntrap '' TERM\n(trap '' TERM; sleep 30) >/dev/null 2>&1 &\necho $! > %q\necho >&\"$BACKREST_READY_FD\"\nsleep 30\n", gcPidFile)
 	h := backgroundCommandHandler{}
 	st, err := h.enter(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, bgHook(script, 5, 1))
 	if err != nil {
@@ -122,6 +119,14 @@ sleep 30
 	}
 	if elapsed := time.Since(start); elapsed > 4*time.Second {
 		t.Fatalf("SIGKILL escalation took too long: %v", elapsed)
+	}
+	if rawPid, readErr := os.ReadFile(gcPidFile); readErr == nil {
+		if gcPid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPid))); convErr == nil {
+			if killErr := syscall.Kill(gcPid, 0); killErr == nil {
+				_ = syscall.Kill(gcPid, syscall.SIGKILL)
+				t.Fatalf("expected grandchild pid %d drained after SIGKILL", gcPid)
+			}
+		}
 	}
 }
 
@@ -325,6 +330,14 @@ func TestBackgroundCommand_LiveCancelEscalatesDuringTeardownAndPrematureExitClea
 		}
 		if elapsed := time.Since(start); elapsed > 3*time.Second {
 			t.Fatalf("group cleanup waited %v instead of honoring ctx cancel", elapsed)
+		}
+		if rawPid, readErr := os.ReadFile(gcPidFile); readErr == nil {
+			if gcPid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPid))); convErr == nil {
+				if killErr := syscall.Kill(gcPid, 0); killErr == nil {
+					_ = syscall.Kill(gcPid, syscall.SIGKILL)
+					t.Fatalf("expected grandchild pid %d drained after SIGKILL during premature exit cleanup", gcPid)
+				}
+			}
 		}
 	})
 }

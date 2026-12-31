@@ -9,9 +9,9 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
 
-// Supported returns false on Windows so BackrestUI.GetCapabilities omits
-// actionBackgroundCommand (BACKREST_READY_FD requires Unix pipe inheritance)
-// while keeping Descriptor available for config validation.
+// Supported returns false on Windows so BackrestUI.GetCapabilities reports
+// Available: false for actionBackgroundCommand (BACKREST_READY_FD requires Unix
+// pipe inheritance) while keeping spec metadata available for config validation.
 func (backgroundCommandHandler) Supported() bool { return false }
 
 func (h backgroundCommandHandler) Bind(_ *v1.Hook, _ []*v1.Hook_ScopeTrigger) BoundHook {

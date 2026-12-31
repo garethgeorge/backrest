@@ -46,7 +46,10 @@ import {
   HooksFormList,
   hooksListTooltipText,
 } from "../../components/common/HooksFormList";
-import { hasEmptyEdgeTriggers } from "../../lib/hookSpec";
+import {
+  hasEmptyEdgeTriggers,
+  normalizeLoadedHooks,
+} from "../../lib/hookSpec";
 import { useShowModal } from "../../components/common/ModalManager";
 import { NumberInputField } from "../../components/common/NumberInput";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
@@ -179,6 +182,14 @@ const NON_PENDING_ERROR_CODES = new Set<ConnectCode>([
 export const isPendingSaveEligibleError = (err: unknown): boolean =>
   err instanceof ConnectError && !NON_PENDING_ERROR_CODES.has(err.code);
 
+const buildInitialRepoFormData = (template: Repo | null) => {
+  const data = toJson(RepoSchema, template ?? repoDefaults, {
+    alwaysEmitImplicit: true,
+  }) as any;
+  data.hooks = normalizeLoadedHooks(data.hooks);
+  return data;
+};
+
 export const AddRepoModal = ({
   template,
   onSaveOverride,
@@ -199,10 +210,8 @@ export const AddRepoModal = ({
   const isPendingRepo = !!template && template.guid === "";
   const canEditCreationFields = !template || isPendingRepo;
 
-  const [formData, setFormData] = useState<any>(
-    template
-      ? toJson(RepoSchema, template, { alwaysEmitImplicit: true })
-      : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
+  const [formData, setFormData] = useState<any>(() =>
+    buildInitialRepoFormData(template),
   );
   const isRustic = isRusticForm(formData);
   const showEngineSelector = rusticAvailable || isRustic;
@@ -224,11 +233,7 @@ export const AddRepoModal = ({
 
   useEffect(() => {
     setInitError(null);
-    setFormData(
-      template
-        ? toJson(RepoSchema, template, { alwaysEmitImplicit: true })
-        : toJson(RepoSchema, repoDefaults, { alwaysEmitImplicit: true }),
-    );
+    setFormData(buildInitialRepoFormData(template));
 
     const templateIsRustic = template?.engine === Repo_Engine.RUSTIC;
     const templateIsSftp = !templateIsRustic && !!template?.uri?.startsWith("sftp:");

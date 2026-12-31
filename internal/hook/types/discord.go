@@ -43,10 +43,6 @@ func (discordHandler) Name() string {
 	return "discord"
 }
 
-func (discordHandler) Descriptor() *v1.HookTypeDescriptor {
-	return notificationDescriptor("actionDiscord")
-}
-
 func (discordHandler) Execute(ctx context.Context, ev EdgeEvent, h *v1.Hook) error {
 	payload, err := hookutil.RenderTemplateOrDefault(h.GetActionDiscord().GetTemplate(), hookutil.DefaultTemplate, ev.Vars)
 	if err != nil {
