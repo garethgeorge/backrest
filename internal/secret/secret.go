@@ -5,15 +5,25 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 )
 
 const maxSecretFileBytes = 1 << 20 // 1 MiB
 
+var validVarNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // Expand resolves ${VAR} environment variable references and ${file:/path}
-// file references in s. Escape literal "${" sequences with "$${".
+// file references in s. Escape literal "${" sequences with "$${"; runs of "$"
+// immediately before "{" escape in pairs ("$$" -> "$"), so "$$${VAR}" expands
+// to a literal "$" followed by the value of VAR and "$$$${VAR}" produces a
+// literal "$${VAR}". Standalone "$" runs not followed by "{" are untouched.
 // Within ${file:...}, one level of ${VAR} expansion is supported in the path
 // (e.g. "${file:${CREDENTIALS_DIRECTORY}/secret}").
+//
+// Variable names must match [A-Za-z_][A-Za-z0-9_]* and must be set in the
+// environment (set-but-empty variables are allowed; unset variables return an
+// error).
 func Expand(s string) (string, error) {
 	return expandString(s, true)
 }
@@ -27,30 +37,47 @@ func expandString(s string, allowFile bool) (string, error) {
 	out.Grow(len(s))
 
 	for i := 0; i < len(s); {
-		if strings.HasPrefix(s[i:], "$${") {
-			out.WriteString("${")
-			i += 3
+		if s[i] != '$' {
+			out.WriteByte(s[i])
+			i++
 			continue
 		}
-		if strings.HasPrefix(s[i:], "${") {
-			closeIdx, ok := findClosingBrace(s, i+1)
-			if !ok {
-				return "", fmt.Errorf("unclosed secret reference starting at index %d", i)
-			}
-			expr := s[i+2 : closeIdx]
-			val, err := evalExpr(expr, allowFile)
-			if err != nil {
-				return "", err
-			}
-			out.WriteString(val)
-			i = closeIdx + 1
+		count, beforeBrace := ScanDollarRun(s, i)
+		if !beforeBrace {
+			out.WriteString(s[i : i+count])
+			i += count
 			continue
 		}
-		out.WriteByte(s[i])
-		i++
+		out.WriteString(strings.Repeat("$", count/2))
+		if count%2 == 0 {
+			out.WriteByte('{')
+			i += count + 1
+			continue
+		}
+		openBrace := i + count
+		closeIdx, ok := findClosingBrace(s, openBrace)
+		if !ok {
+			return "", fmt.Errorf("unclosed secret reference starting at index %d", i+count-1)
+		}
+		expr := s[openBrace+1 : closeIdx]
+		val, err := evalExpr(expr, allowFile)
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(val)
+		i = closeIdx + 1
 	}
 
 	return out.String(), nil
+}
+
+// ScanDollarRun counts consecutive '$' bytes at s[i] and reports whether '{' follows.
+func ScanDollarRun(s string, i int) (count int, beforeBrace bool) {
+	j := i
+	for j < len(s) && s[j] == '$' {
+		j++
+	}
+	return j - i, j < len(s) && s[j] == '{'
 }
 
 func evalExpr(expr string, allowFile bool) (string, error) {
@@ -76,11 +103,20 @@ func evalExpr(expr string, allowFile bool) (string, error) {
 		return readSecretFile(resolvedPath)
 	}
 
-	if strings.ContainsAny(expr, "${}") {
+	if !IsValidVarName(expr) {
 		return "", fmt.Errorf("invalid secret variable reference %q", expr)
 	}
-	val, _ := os.LookupEnv(expr)
+	val, ok := os.LookupEnv(expr)
+	if !ok {
+		return "", fmt.Errorf("environment variable %q is not set", expr)
+	}
 	return val, nil
+}
+
+// IsValidVarName reports whether name is a valid environment variable
+// identifier matching [A-Za-z_][A-Za-z0-9_]*.
+func IsValidVarName(name string) bool {
+	return validVarNameRe.MatchString(name)
 }
 
 func readSecretFile(path string) (string, error) {
@@ -103,14 +139,19 @@ func readSecretFile(path string) (string, error) {
 // HasReferences reports whether s contains at least one unescaped "${" secret reference.
 func HasReferences(s string) bool {
 	for i := 0; i < len(s); {
-		if strings.HasPrefix(s[i:], "$${") {
-			i += 3
+		if s[i] != '$' {
+			i++
 			continue
 		}
-		if strings.HasPrefix(s[i:], "${") {
+		count, beforeBrace := ScanDollarRun(s, i)
+		if !beforeBrace {
+			i += count
+			continue
+		}
+		if count%2 != 0 {
 			return true
 		}
-		i++
+		i += count + 1
 	}
 	return false
 }
@@ -137,49 +178,55 @@ func ValidateSyntax(s string, checkFiles bool) error {
 
 func validateSyntax(s string, allowFile bool, checkFiles bool) error {
 	for i := 0; i < len(s); {
-		if strings.HasPrefix(s[i:], "$${") {
-			i += 3
+		if s[i] != '$' {
+			i++
 			continue
 		}
-		if strings.HasPrefix(s[i:], "${") {
-			closeIdx, ok := findClosingBrace(s, i+1)
-			if !ok {
-				return fmt.Errorf("unclosed secret reference starting at index %d", i)
-			}
-			expr := s[i+2 : closeIdx]
-			if expr == "" {
-				return errors.New("empty secret reference ${}")
-			}
-			if strings.HasPrefix(expr, "file:") {
-				if !allowFile {
-					return errors.New("nested ${file:...} reference is not allowed")
-				}
-				rawPath := strings.TrimPrefix(expr, "file:")
-				if rawPath == "" {
-					return errors.New("empty path in ${file:...} secret reference")
-				}
-				if err := validateSyntax(rawPath, false, false); err != nil {
-					return fmt.Errorf("invalid path in ${file:...} reference: %w", err)
-				}
-				if checkFiles {
-					resolvedPath, err := expandString(rawPath, false)
-					if err != nil {
-						return fmt.Errorf("resolve file secret path: %w", err)
-					}
-					if resolvedPath == "" {
-						return fmt.Errorf("secret file path %q expanded to empty string", rawPath)
-					}
-					if _, err := readSecretFile(resolvedPath); err != nil {
-						return err
-					}
-				}
-			} else if strings.ContainsAny(expr, "${}") {
-				return fmt.Errorf("invalid secret variable reference %q", expr)
-			}
-			i = closeIdx + 1
+		count, beforeBrace := ScanDollarRun(s, i)
+		if !beforeBrace {
+			i += count
 			continue
 		}
-		i++
+		if count%2 == 0 {
+			i += count + 1
+			continue
+		}
+		openBrace := i + count
+		closeIdx, ok := findClosingBrace(s, openBrace)
+		if !ok {
+			return fmt.Errorf("unclosed secret reference starting at index %d", i+count-1)
+		}
+		expr := s[openBrace+1 : closeIdx]
+		if expr == "" {
+			return errors.New("empty secret reference ${}")
+		}
+		if strings.HasPrefix(expr, "file:") {
+			if !allowFile {
+				return errors.New("nested ${file:...} reference is not allowed")
+			}
+			rawPath := strings.TrimPrefix(expr, "file:")
+			if rawPath == "" {
+				return errors.New("empty path in ${file:...} secret reference")
+			}
+			if err := validateSyntax(rawPath, false, false); err != nil {
+				return fmt.Errorf("invalid path in ${file:...} reference: %w", err)
+			}
+			if checkFiles {
+				resolvedPath, err := expandString(rawPath, false)
+				if err != nil {
+					return fmt.Errorf("resolve file secret path: %w", err)
+				}
+				if resolvedPath == "" {
+					return fmt.Errorf("secret file path %q expanded to empty string", rawPath)
+				}
+				if _, err := readSecretFile(resolvedPath); err != nil {
+					return err
+				}
+			}
+		} else if !IsValidVarName(expr) {
+			return fmt.Errorf("invalid secret variable reference %q", expr)
+		}
+		i = closeIdx + 1
 	}
 	return nil
 }

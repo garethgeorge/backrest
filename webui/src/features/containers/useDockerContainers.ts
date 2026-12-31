@@ -1,10 +1,10 @@
 import { create } from "@bufbuild/protobuf";
+import { StateTopic } from "../../../gen/ts/v1/service_pb";
 import {
   type DockerContainer,
   ListDockerContainersRequestSchema,
-  StateTopic,
-} from "../../../gen/ts/v1/service_pb";
-import { backrestService } from "../../api/client";
+} from "../../../gen/ts/v1/uiservice_pb";
+import { backrestUIService } from "../../api/client";
 import { createSyncedResource } from "../../state/syncedResource";
 
 export interface DockerContainersState {
@@ -35,7 +35,7 @@ const dockerContainersResource = createSyncedResource<
   topic: StateTopic.DOCKER_CONTAINERS,
   initialValue: initialData,
   fetch: async (forceRefresh = false) => {
-    const resp = await backrestService.listDockerContainers(
+    const resp = await backrestUIService.listDockerContainers(
       create(ListDockerContainersRequestSchema, { forceRefresh }),
     );
     return {

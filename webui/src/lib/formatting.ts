@@ -23,7 +23,6 @@ const fmtHourMinute = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 
-const timezoneOffsetMs = new Date().getTimezoneOffset() * 60 * 1000;
 // formatTime formats a time as YYYY-MM-DD at HH:MM AM/PM
 export const formatTime = (time: number | string | Date) => {
   if (typeof time === "string") {
@@ -42,10 +41,12 @@ export const localISOTime = (time: number | string | Date) => {
     time = time.getTime();
   }
 
-  const d = new Date();
-  d.setTime(time - timezoneOffsetMs);
-  return d.toISOString();
+  const d = new Date(time);
+  return new Date(time - d.getTimezoneOffset() * 60 * 1000).toISOString();
 };
+
+export const clampPercent = (n: number): number =>
+  Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0;
 
 const fmtDate = new Intl.DateTimeFormat(undefined, {
   year: "numeric",

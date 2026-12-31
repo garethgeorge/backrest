@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,8 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
-	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	"github.com/garethgeorge/backrest/gen/go/v1sync/v1syncconnect"
 	"github.com/garethgeorge/backrest/internal/api"
@@ -40,6 +40,7 @@ import (
 	"github.com/garethgeorge/backrest/internal/rusticinstaller"
 	"github.com/garethgeorge/backrest/webui"
 	"github.com/mattn/go-colorable"
+	atomicfile "github.com/natefinch/atomic"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"golang.org/x/net/http2"
@@ -61,7 +62,7 @@ var (
 // icon. It stays nil in non-tray builds, so this adds no behavior there.
 var onOpLogReady func(*oplog.OpLog)
 
-func runApp() {
+func runApp(parentCtx context.Context) error {
 	flag.Parse()
 	if *printVersion {
 		fmt.Printf("backrest version: %s, commit: %s\n", version, commit)
@@ -92,11 +93,11 @@ func runApp() {
 	}
 	if *installDepsOnly {
 		zap.L().Info("dependencies installed, exiting")
-		return
+		return nil
 	}
 
 	// Setup context and signal handling
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	go onterm(os.Interrupt, cancel)
 	go onterm(os.Interrupt, newForceKillHandler())
@@ -106,8 +107,7 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error initializing config", zap.Error(err))
 	}
-	cfg, err := configMgr.Get()
-	if err != nil {
+	if _, err := configMgr.Get(); err != nil {
 		zap.L().Fatal("error loading config", zap.Error(err))
 	}
 	if configMgr.IsReadOnly() {
@@ -125,7 +125,7 @@ func runApp() {
 		})
 	}
 
-	opLog, opLogStore, err := newOpLog(cfg)
+	opLog, opLogStore, err := newOpLog()
 	if err != nil {
 		zap.L().Fatal("error creating oplog", zap.Error(err))
 	}
@@ -142,12 +142,12 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error creating log store", zap.Error(err))
 	}
-	defer unsubscribeLogStore()
 	defer func() {
 		if err := logStore.Close(); err != nil {
 			zap.L().Warn("error closing log store", zap.Error(err))
 		}
 	}()
+	defer unsubscribeLogStore()
 
 	engines := repo.NewEngineRegistry().Register(repo.EngineRestic, repo.EngineConfig{
 		BinPath:      resticPath,
@@ -162,7 +162,7 @@ func runApp() {
 	dockerClient := docker.NewClientFromEnv()
 	dockerMgr := docker.NewManager(dockerClient, configMgr)
 	hookRegistry := types.DefaultRegistry().Clone()
-	hookRegistry.RegisterHandler(types.NewDockerHandler(dockerClient))
+	hookRegistry.Register(types.NewDockerLifecycleHandler(dockerClient))
 
 	orch, err := orchestrator.NewOrchestratorWithEngines(
 		engines,
@@ -187,6 +187,7 @@ func runApp() {
 	if err != nil {
 		zap.L().Fatal("error creating peer state manager", zap.Error(err))
 	}
+	kvstore.ChmodSqliteFiles(kvdbPath)
 	syncMgr := syncapi.NewSyncManager(configMgr, opLog, orch, peerStateManager)
 	authenticator := newAuthenticator(configMgr)
 
@@ -207,19 +208,40 @@ func runApp() {
 	}()
 
 	// Setup and start HTTP server
-	server := newServer(configMgr, peerStateManager, orch, opLog, logStore, syncMgr, authenticator, dockerMgr)
+	server := newServer(ctx, serverDeps{
+		configMgr:        configMgr,
+		peerStateManager: peerStateManager,
+		orch:             orch,
+		opLog:            opLog,
+		logStore:         logStore,
+		syncMgr:          syncMgr,
+		authenticator:    authenticator,
+		dockerProvider:   dockerMgr,
+	})
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
-		server.Shutdown(context.Background())
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			zap.L().Warn("HTTP server graceful shutdown failed, forcing close", zap.Error(err))
+			_ = server.Close()
+		}
 	}()
 
 	zap.L().Info("starting web server", zap.String("addr", server.Addr))
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err = server.ListenAndServe(); errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	} else if err != nil {
 		zap.L().Error("error starting server", zap.Error(err))
 	}
+	cancel()
+	<-shutdownDone
 	zap.L().Info("HTTP gateway shutdown")
 
 	wg.Wait()
+	return err
 }
 
 func createConfigStore() config.ConfigStore {
@@ -277,20 +299,17 @@ func validateConfigOffline() error {
 	return config.ValidateConfig(cfg)
 }
 
-func newOpLog(cfg *v1.Config) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+func newOpLog() (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
 	oplogFile := filepath.Join(env.DataDir(), "oplog.sqlite")
-	opLog, opstore, err := openOpLog(oplogFile, cfg, oplog.ApplyMigrations)
+	opLog, opstore, err := openOpLog(oplogFile, oplog.ApplyMigrations)
 	if errors.Is(err, sqlitestore.ErrLocked) {
 		zap.L().Fatal("oplog is locked by another instance of backrest", zap.String("data_dir", env.DataDir()))
 	}
 	return opLog, opstore, err
 }
 
-func openOpLog(oplogFile string, cfg *v1.Config, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
+func openOpLog(oplogFile string, applyMigrations func(*oplog.OpLog) error) (*oplog.OpLog, *sqlitestore.SqliteStore, error) {
 	opstore, err := sqlitestore.OpenSqliteStoreWithMigration(oplogFile, func(store *sqlitestore.SqliteStore) error {
-		if err := migratePopulateGuids(store, cfg); err != nil {
-			return fmt.Errorf("populate repo GUIDs: %w", err)
-		}
 		log, err := oplog.NewOpLog(store)
 		if err != nil {
 			return fmt.Errorf("create oplog: %w", err)
@@ -320,20 +339,26 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 	}
 	logstore.MigrateTarLogsInDir(logStore, filepath.Join(env.DataDir(), "rotatinglogs"))
 
-	deleteLogsForOp := func(ops []*v1.Operation, event oplog.OperationEvent) {
-		if event != oplog.OPERATION_DELETED {
-			return
-		}
-		for _, op := range ops {
-			if err := logStore.DeleteWithParent(op.Id); err != nil {
-				zap.L().Warn("error deleting logs for operation", zap.Int64("op_id", op.Id), zap.Error(err))
+	sub := opLog.Subscribe()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ev := range sub.Events() {
+			if ev.Event != oplog.OPERATION_DELETED {
+				continue
+			}
+			for _, op := range ev.Ops {
+				if err := logStore.DeleteWithParent(op.Id); err != nil {
+					zap.L().Warn("error deleting logs for operation", zap.Int64("op_id", op.Id), zap.Error(err))
+				}
 			}
 		}
-	}
-	opLog.Subscribe(oplog.Query{}, &deleteLogsForOp)
+	}()
 
 	unsubscribe := func() {
-		opLog.Unsubscribe(&deleteLogsForOp)
+		opLog.Unsubscribe(sub)
+		wg.Wait()
 	}
 
 	return logStore, unsubscribe, nil
@@ -341,84 +366,98 @@ func newLogStore(opLog *oplog.OpLog) (*logstore.LogStore, func(), error) {
 
 func newAuthenticator(configMgr *config.ConfigManager) *auth.Authenticator {
 	secretFile := filepath.Join(env.DataDir(), "jwt-secret")
-	data, err := os.ReadFile(secretFile)
+	data, err := loadOrCreateJWTSecret(secretFile)
 	if err != nil {
-		zap.L().Info("generating new auth secret")
-		secret := make([]byte, 64)
-		if n, err := rand.Read(secret); err != nil || n != 64 {
-			zap.L().Fatal("error generating secret", zap.Error(err))
-		}
-		if err := os.MkdirAll(env.DataDir(), 0700); err != nil {
-			zap.L().Fatal("error creating data directory", zap.Error(err))
-		}
-		if err := os.WriteFile(secretFile, secret, 0600); err != nil {
-			zap.L().Fatal("error writing secret to file", zap.Error(err))
-		}
-		data = secret
-	} else {
-		zap.L().Debug("loading auth secret from file")
+		zap.L().Fatal("error initializing auth secret", zap.Error(err))
 	}
 	return auth.NewAuthenticator(data, configMgr)
 }
 
-func newServer(
-	configMgr *config.ConfigManager,
-	peerStateManager syncapi.PeerStateManager,
-	orch *orchestrator.Orchestrator,
-	opLog *oplog.OpLog,
-	logStore *logstore.LogStore,
-	syncMgr *syncapi.SyncManager,
-	authenticator *auth.Authenticator,
-	dockerProvider api.DockerProvider,
-) *http.Server {
-	// API Handlers
-	apiBackrestHandler := api.NewBackrestHandler(configMgr, peerStateManager, orch, opLog, logStore, api.WithDockerProvider(dockerProvider))
-	apiAuthenticationHandler := api.NewAuthenticationHandler(authenticator)
-	syncHandler := syncapi.NewBackrestSyncHandler(syncMgr)
-	syncStateHandler := syncapi.NewBackrestSyncStateHandler(syncMgr)
-	downloadHandler := api.NewDownloadHandler(opLog, orch)
+func loadOrCreateJWTSecret(secretFile string) ([]byte, error) {
+	data, err := os.ReadFile(secretFile)
+	if err == nil {
+		if len(data) < 32 {
+			return nil, fmt.Errorf("auth secret %q is too short (%d bytes, minimum 32)", secretFile, len(data))
+		}
+		zap.L().Debug("loading auth secret from file")
+		return data, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read auth secret %q: %w", secretFile, err)
+	}
+	zap.L().Info("generating new auth secret")
+	secret := make([]byte, 64)
+	rand.Read(secret) // never returns an error in Go 1.24+
+	if err := os.MkdirAll(filepath.Dir(secretFile), 0700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	if err := atomicfile.WriteFile(secretFile, bytes.NewReader(secret)); err != nil {
+		return nil, fmt.Errorf("write auth secret: %w", err)
+	}
+	if err := os.Chmod(secretFile, 0600); err != nil {
+		return nil, fmt.Errorf("chmod auth secret: %w", err)
+	}
+	return secret, nil
+}
 
-	// Routing
-	readyHandler := health.ReadyHandler(opLog)
-	rootMux := newRootMux(apiBackrestHandler, apiAuthenticationHandler, syncHandler, syncStateHandler, downloadHandler, authenticator, readyHandler)
+type serverDeps struct {
+	configMgr        *config.ConfigManager
+	peerStateManager syncapi.PeerStateManager
+	orch             *orchestrator.Orchestrator
+	opLog            *oplog.OpLog
+	logStore         *logstore.LogStore
+	syncMgr          *syncapi.SyncManager
+	authenticator    *auth.Authenticator
+	dockerProvider   api.DockerProvider
+}
 
-	var handler http.Handler = rootMux
+func newServer(ctx context.Context, d serverDeps) *http.Server {
+	var handler http.Handler = newRootMux(d)
 	if version == "unknown" { // dev build, enable CORS for local development
-		handler = newCorsMiddleware(rootMux)
+		handler = newCorsMiddleware(handler)
 	}
 
 	return &http.Server{
-		Addr:    env.BindAddress(),
-		Handler: h2c.NewHandler(handler, &http2.Server{}),
+		Addr:              env.BindAddress(),
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		Handler: h2c.NewHandler(handler, &http2.Server{
+			// Ping HTTP/2 peers that have been silent for a while and drop the
+			// connection if they do not answer. Without this, a multihost sync
+			// client that vanishes without closing its connection (sleep, power
+			// loss, network drop) stays "connected" until TCP gives up, which
+			// takes many minutes. The sync client sets the same timeout.
+			ReadIdleTimeout: 60 * time.Second,
+		}),
 	}
 }
 
-func newRootMux(
-	apiBackrestHandler v1connect.BackrestHandler,
-	apiAuthenticationHandler v1connect.AuthenticationHandler,
-	syncHandler v1syncconnect.BackrestSyncServiceHandler,
-	syncStateHandler v1syncconnect.BackrestSyncStateServiceHandler,
-	downloadHandler http.Handler,
-	authenticator *auth.Authenticator,
-	readyHandler http.HandlerFunc,
-) *http.ServeMux {
+func newRootMux(d serverDeps) *http.ServeMux {
 	// Authenticated routes
 	authedMux := http.NewServeMux()
-	backrestPath, backrestHandler := v1connect.NewBackrestHandler(apiBackrestHandler)
-	authedMux.Handle(backrestPath, backrestHandler)
-	syncStatePath, syncStateHandlerUnauthed := v1syncconnect.NewBackrestSyncStateServiceHandler(syncStateHandler)
-	authedMux.Handle(syncStatePath, syncStateHandlerUnauthed)
+	authedMux.Handle(v1connect.NewBackrestHandler(
+		api.NewBackrestHandler(d.configMgr, d.peerStateManager, d.orch, d.opLog, d.logStore, api.WithDockerProvider(d.dockerProvider)),
+	))
+	authedMux.Handle(v1connect.NewBackrestUIHandler(
+		api.NewBackrestUIHandler(d.configMgr, d.orch, d.opLog, d.dockerProvider),
+	))
+	authedMux.Handle(v1syncconnect.NewBackrestSyncStateServiceHandler(
+		syncapi.NewBackrestSyncStateHandler(d.syncMgr),
+	))
+	metric.GetRegistry().SetBuildInfo(version, commit)
 	authedMux.Handle("/metrics", metric.GetRegistry().Handler())
+	authPath, authHandler := v1connect.NewAuthenticationHandler(api.NewAuthenticationHandler(d.authenticator))
+	authedMux.Handle(authPath, authHandler)
 
 	// Unauthenticated routes
 	unauthedMux := http.NewServeMux()
-	authPath, authHandler := v1connect.NewAuthenticationHandler(apiAuthenticationHandler)
-	unauthedMux.Handle(authPath, authHandler)
-	syncPath, syncHandlerUnauthed := v1syncconnect.NewBackrestSyncServiceHandler(syncHandler)
-	unauthedMux.Handle(syncPath, syncHandlerUnauthed)
+	unauthedMux.Handle(v1connect.AuthenticationLoginProcedure, authHandler)
+	unauthedMux.Handle(v1syncconnect.NewBackrestSyncServiceHandler(
+		syncapi.NewBackrestSyncHandler(d.syncMgr),
+	))
 	unauthedMux.HandleFunc("/healthz", health.LivenessHandler)
-	unauthedMux.HandleFunc("/readyz", readyHandler)
-	unauthedMux.Handle("/download/", http.StripPrefix("/download", downloadHandler))
+	unauthedMux.HandleFunc("/readyz", health.ReadyHandler(d.opLog))
+	unauthedMux.Handle("/download/", http.StripPrefix("/download", api.NewDownloadHandler(d.opLog, d.orch)))
 
 	// Root mux to dispatch to authenticated or unauthenticated handlers
 	rootMux := http.NewServeMux()
@@ -435,7 +474,7 @@ func newRootMux(
 		// Check if the mux can provide a handler for the authenticated routes
 		handler, pattern = authedMux.Handler(r)
 		if pattern != "" {
-			auth.RequireAuthentication(handler, authenticator).ServeHTTP(w, r)
+			auth.RequireAuthentication(handler, d.authenticator).ServeHTTP(w, r)
 			return
 		}
 
@@ -500,7 +539,7 @@ func installLoggers(version, commit string) {
 
 	// JSON logging to log directory
 	logsDir := env.LogsPath()
-	if err := os.MkdirAll(logsDir, 0755); err != nil {
+	if err := os.MkdirAll(logsDir, 0700); err != nil {
 		zap.ReplaceGlobals(zap.New(pretty))
 		zap.L().Error("error creating logs directory, will only log to console for now", zap.String("path", logsDir), zap.Error(err))
 		return
@@ -522,42 +561,4 @@ func installLoggers(version, commit string) {
 
 	zap.ReplaceGlobals(zap.New(zapcore.NewTee(pretty, ugly)))
 	zap.L().Info("backrest starting", zap.String("version", version), zap.String("commit", commit), zap.String("log_dir", logsDir))
-}
-
-func migratePopulateGuids(logstore oplog.OpStore, cfg *v1.Config) error {
-	repoToGUID := make(map[string]string)
-	if cfg != nil {
-		for _, repo := range cfg.Repos {
-			if repo.Guid != "" {
-				repoToGUID[repo.Id] = repo.Guid
-			}
-		}
-	}
-	getGuid := func(id string) string {
-		if guid, ok := repoToGUID[id]; ok {
-			return guid
-		}
-		h := sha256.New()
-		h.Write([]byte(id))
-		newGuid := hex.EncodeToString(h.Sum(nil))
-		repoToGUID[id] = newGuid
-		return newGuid
-	}
-
-	migratedOpCount := 0
-	inscopeOperations := 0
-	if err := logstore.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
-		inscopeOperations++
-		if op.RepoGuid != "" {
-			return nil, nil
-		}
-		op.RepoGuid = getGuid(op.RepoId)
-		migratedOpCount++
-		return op, nil
-	}); err != nil {
-		return fmt.Errorf("error populating repo GUIDs for existing operations: %w", err)
-	} else if migratedOpCount > 0 {
-		zap.L().Info("populated repo GUIDs for existing operations", zap.Int("count", migratedOpCount))
-	}
-	return nil
 }

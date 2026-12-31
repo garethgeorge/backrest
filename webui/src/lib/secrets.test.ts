@@ -107,6 +107,50 @@ describe("parseSecretRefs", () => {
       isPureReference: true,
       hasEscapes: false,
     });
+
+    expect(parseSecretRefs("$$${REAL_VAR}")).toEqual({
+      refs: [{ kind: "env", name: "REAL_VAR", raw: "${REAL_VAR}" }],
+      isPureReference: false,
+      hasEscapes: true,
+    });
+
+    expect(parseSecretRefs("$$$${NOT_A_VAR}")).toEqual({
+      refs: [],
+      isPureReference: false,
+      hasEscapes: true,
+    });
+
+    expect(parseSecretRefs("$$${file:/run/secrets/pw}")).toEqual({
+      refs: [
+        {
+          kind: "file",
+          path: "/run/secrets/pw",
+          envVars: [],
+          raw: "${file:/run/secrets/pw}",
+        },
+      ],
+      isPureReference: false,
+      hasEscapes: true,
+    });
+
+    expect(parseSecretRefs("${file:$$${CREDENTIALS_DIRECTORY}/pw}")).toEqual({
+      refs: [
+        {
+          kind: "file",
+          path: "$${CREDENTIALS_DIRECTORY}/pw",
+          envVars: ["CREDENTIALS_DIRECTORY"],
+          raw: "${file:$$${CREDENTIALS_DIRECTORY}/pw}",
+        },
+      ],
+      isPureReference: true,
+      hasEscapes: false,
+    });
+
+    expect(parseSecretRefs("pw$$123")).toEqual({
+      refs: [],
+      isPureReference: false,
+      hasEscapes: false,
+    });
   });
 
   it("detects multiple refs in one string as non-pure", () => {
@@ -140,6 +184,31 @@ describe("parseSecretRefs", () => {
     expect(parseSecretRefs("${BAD$VAR}")).toMatchObject({
       isPureReference: false,
       error: "invalid_var",
+    });
+    expect(parseSecretRefs("p7#x${a b}9kL!")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("p7#x${#!}9kL!")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("${1ABC}")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("$$${1ABC}")).toMatchObject({
+      isPureReference: false,
+      error: "invalid_var",
+    });
+    expect(parseSecretRefs("$$${UNCLOSED")).toMatchObject({
+      isPureReference: false,
+      error: "unclosed",
+    });
+    expect(parseSecretRefs("${_valid_Var_123}")).toEqual({
+      refs: [{ kind: "env", name: "_valid_Var_123", raw: "${_valid_Var_123}" }],
+      isPureReference: true,
+      hasEscapes: false,
     });
   });
 });

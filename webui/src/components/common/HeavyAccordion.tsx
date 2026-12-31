@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AccordionItem,
   AccordionItemContent,
@@ -25,53 +25,28 @@ export const HeavyAccordion = ({
   items,
   defaultExpanded = [],
 }: HeavyAccordionProps) => {
-  const [visitedKeys, setVisitedKeys] = useState<Set<string>>(new Set());
+  const [openKeys, setOpenKeys] = useState<string[]>(() => [...defaultExpanded]);
+  const seenDefaultsRef = useRef<Set<string>>(new Set(defaultExpanded));
 
   useEffect(() => {
-    if (defaultExpanded.length > 0) {
-      setVisitedKeys((prev) => {
-        let changed = false;
-        for (const k of defaultExpanded) {
-          if (!prev.has(k)) {
-            changed = true;
-            break;
-          }
-        }
-        if (changed) {
-          const next = new Set(prev);
-          defaultExpanded.forEach((k) => next.add(k));
-          return next;
-        }
-        return prev;
-      });
+    const newlyExpanded = defaultExpanded.filter(
+      (k) => !seenDefaultsRef.current.has(k),
+    );
+    if (newlyExpanded.length > 0) {
+      newlyExpanded.forEach((k) => seenDefaultsRef.current.add(k));
+      setOpenKeys((prev) => Array.from(new Set([...prev, ...newlyExpanded])));
     }
-  }, [defaultExpanded.join(",")]);
+  }, [defaultExpanded]);
 
-  const handleAccordionChange = (e: { value: string[] }) => {
-    setVisitedKeys((prev) => {
-      let changed = false;
-      for (const k of e.value) {
-        if (!prev.has(k)) {
-          changed = true;
-          break;
-        }
-      }
-      if (changed) {
-        const next = new Set(prev);
-        e.value.forEach((k) => next.add(k));
-        return next;
-      }
-      return prev;
-    });
-  };
+  const openSet = new Set(openKeys);
 
   return (
     <AccordionRoot
       collapsible
       multiple
-      defaultValue={defaultExpanded}
+      value={openKeys}
       variant="plain"
-      onValueChange={handleAccordionChange}
+      onValueChange={(e) => setOpenKeys(e.value)}
     >
       {items.map((item) => (
         <AccordionItem key={item.key} value={item.key} border="none">
@@ -84,9 +59,7 @@ export const HeavyAccordion = ({
             </Flex>
           </AccordionItemTrigger>
           <AccordionItemContent pb={4}>
-            {visitedKeys.has(item.key) || defaultExpanded.includes(item.key)
-              ? item.children
-              : null}
+            {openSet.has(item.key) ? item.children : null}
           </AccordionItemContent>
         </AccordionItem>
       ))}

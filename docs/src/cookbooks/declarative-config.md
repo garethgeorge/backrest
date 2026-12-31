@@ -15,10 +15,10 @@ In this mode:
 1. **Authoritative pure overlay:** Backrest strictly parses and validates the external file on startup (and whenever `SIGHUP` is received), and overlays runtime state on top in memory. Declarative fields and secrets from the external file are **never** written back into `config.json` (`BACKREST_CONFIG`).
 2. **Clean separation of ownership:** Every field follows one of four ownership modes:
    - **`EXTERNAL_CONFIG_EXTERNAL_ONLY` (default):** `instance`, `repos`, `plans`, `auth`, `sync.authorizedClients`, and `sync.knownHosts` (except the pinnable/runtime fields below). Values come solely from the external file and are read-only at runtime. Removing a repository removes its active configuration without deleting historical entries from `oplog.sqlite`.
-   - **`EXTERNAL_CONFIG_RUNTIME_ONLY`:** `modno`, `version`, and `externalConfigState`. Rejected if set in the external file and persisted solely in `config.json`.
+   - **`EXTERNAL_CONFIG_LOCAL_STATE`:** `modno`, `version`, and `externalConfigState`. Rejected if set in the external file and persisted solely in `config.json`.
    - **`EXTERNAL_CONFIG_PINNABLE`:** `sync.identity`, `repos[].guid`, and Docker container runtime metadata (`docker.containers[].composeProject`, `composeService`, `cachedDirectPaths`). Optional in the external file: if specified externally, the external value wins and is locked read-only; if omitted, Backrest discovers/populates and persists it in `config.json` (`sync.identity`, discovered repo GUIDs, cached Docker metadata).
    - **`EXTERNAL_CONFIG_FORBIDDEN`:** dynamic `sync.pairingTokens`, remote-pushed `repos[].originInstanceId`, and `sync.knownHosts[].initialPairingSecret`. Rejected in the external file, cleared on overlay, and blocked on runtime writes.
-3. **Sparse runtime-only `config.json` & disabling guard:** `config.json` only stores `version`, `modno`, `externalConfigState`, and unpinned pinnable fields — declarative edits to the external file on reload do not even need to rewrite `config.json`. Once a `config.json` has been initialized in external config mode (`externalConfigState` present), Backrest refuses to start without `--external-config` (`BACKREST_EXTERNAL_CONFIG`) to protect against accidentally starting an empty/unconfigured mutable instance.
+3. **Sparse local-state `config.json` & disabling guard:** `config.json` only stores `version`, `modno`, `externalConfigState`, and unpinned pinnable fields — declarative edits to the external file on reload do not even need to rewrite `config.json`. Once a `config.json` has been initialized in external config mode (`externalConfigState` present), Backrest refuses to start without `--external-config` (`BACKREST_EXTERNAL_CONFIG`) to protect against accidentally starting an empty/unconfigured mutable instance.
 4. **Read-only UI & API (`config_read_only`):** Mutating configuration RPCs (`SetConfig`, `AddRepo`, `RemoveRepo`, `SetupSftp`, `GeneratePairingToken`), UI edit forms, dynamic peer pairing, and remote config pushes are disabled. Operational actions — running backups, dry runs, checks, prunes, forgets, restores, temporarily pausing/resuming a plan's schedule in memory (not persisted across restarts), browsing snapshots, running commands, viewing logs, and Docker container inspection — remain enabled. Browser-local display preferences (theme and UI language) also remain editable, and secret inputs display hints showing whether a field references `${VAR}` or `${file:/path}`.
 
 ## Validation and Live Reload
@@ -44,7 +44,7 @@ To keep secrets out of immutable Nix store paths or GitOps repositories, Backres
 - `${VAR}` reads the environment variable `VAR` from the Backrest process environment.
 - `${file:/path/to/secret}` reads UTF-8 secret contents from a file (up to 1 MiB) and trims trailing `\r` / `\n`.
 - `${file:${CREDENTIALS_DIRECTORY}/repo-pw}` expands `${VAR}` references inside the file path (compatible with systemd `LoadCredential`).
-- `$${` escapes a literal `${` without expanding.
+- `$${` escapes a literal `${` without expanding; runs of `$` immediately before `{` escape in pairs (`$$` → `$`), so `$$${VAR}` expands to a literal `$` followed by `${VAR}` and `$$$${VAR}` produces a literal `$${VAR}` (standalone `$` or `$$` not followed by `{` are untouched).
 
 Unresolved or unreadable secret references fail repo validation/execution (or offline validation when syntax is invalid). Secret values are redacted from logs and error messages.
 
@@ -92,7 +92,73 @@ If `sync.identity` is omitted from the external config, Backrest generates an id
 
 ## Deployment Examples
 
-### NixOS / systemd (`LoadCredential`)
+### NixOS Module (Recommended)
+
+Backrest provides a declarative NixOS module in its flake (`nixosModules.default`) that generates `/etc/backrest/config.json` (`BACKREST_EXTERNAL_CONFIG`), validates it at build time with `backrest --validate-config --external-config`, wires `*File` options through systemd `LoadCredential`, and triggers `SIGHUP` live reloads on config changes (`reloadTriggers`):
+
+```nix
+# flake.nix inputs: backrest.url = "github:garethgeorge/backrest";
+{
+  imports = [ backrest.nixosModules.default ];
+
+  services.backrest = {
+    enable = true;
+    # Set user/group to "root" if backing up root-owned system directories.
+    user = "root";
+    group = "root";
+
+    # Optional extra LoadCredential entries usable in freeform JSON (e.g. hooks).
+    credentials.discord-hook = "/run/secrets/backrest-discord-webhook";
+
+    settings = {
+      instance = "homeserver";
+      auth.users.admin.passwordBcryptFile = "/run/secrets/backrest-admin-bcrypt";
+
+      # Optional: omit `sync.identityKeyFile` to let Backrest auto-generate and persist
+      # an identity in config.json, or set it for deterministic multihost peering.
+      sync.identityKeyFile = "/run/secrets/backrest-identity-seed";
+
+      repos = {
+        s3-offsite = {
+          s3 = {
+            endpoint = "https://s3.us-west-004.backblazeb2.com";
+            bucket = "my-bucket";
+            prefix = "backrest/homeserver";
+            accessKeyIdFile = "/run/secrets/s3-key-id";
+            secretAccessKeyFile = "/run/secrets/s3-secret-key";
+          };
+          passwordFile = "/run/secrets/backrest-repo-password";
+          # Any other config.proto Repo fields (e.g. hooks, flags, forgetPolicy) pass through directly:
+          hooks = [
+            {
+              triggers = [
+                {
+                  scope = "SCOPE_TASK";
+                  edges = [ "EDGE_EXIT_ERROR" ];
+                }
+              ];
+              actionDiscord.webhookUrl = "\${file:\${CREDENTIALS_DIRECTORY}/discord-hook}";
+            }
+          ];
+        };
+        local-nas = {
+          local.path = "/mnt/nas/backrest";
+          passwordFile = "/run/secrets/backrest-local-password";
+        };
+      };
+
+      plans.system-backups = {
+        repo = "s3-offsite";
+        paths = [ "/var/lib" "/home" ];
+        schedule = { cron = "0 */6 * * *"; clock = "CLOCK_LOCAL"; };
+        retention.policyTimeBucketed = { hourly = 24; daily = 14; monthly = 6; };
+      };
+    };
+  };
+}
+```
+
+### NixOS / Manual systemd (`LoadCredential`)
 
 ```nix
 { pkgs, ... }:

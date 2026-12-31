@@ -40,10 +40,14 @@ func TestMigration007EscapeSecrets(t *testing.T) {
 					"LITERAL_FILE=${file:/tmp/foo}",
 					"NESTED=${a${b}",
 					"UNCLOSED=${oops",
+					"LITERAL_DOLLAR_BEFORE_VAR=$${MY_AWS_KEY}",
+					"TWO_DOLLARS_BEFORE_VAR=$$${MY_AWS_KEY}",
+					"ESCAPED_FILE_WITH_DOLLARS=$${file:/tmp/foo}",
 				},
 				Flags: []string{
 					"--tag=${TAG_VAL}",
 					"--weird=${file:/var/secret}",
+					"--space=${a b}",
 				},
 				Hooks: []*v1.Hook{
 					{
@@ -245,6 +249,21 @@ func TestMigration007EscapeSecrets(t *testing.T) {
 			want: "UNCLOSED=${oops",
 		},
 		{
+			name: "repo env[5] preserves literal dollar before ${VAR}",
+			got:  cfg.Repos[0].Env[5],
+			want: "LITERAL_DOLLAR_BEFORE_VAR=$AKIA123",
+		},
+		{
+			name: "repo env[6] preserves two literal dollars before ${VAR}",
+			got:  cfg.Repos[0].Env[6],
+			want: "TWO_DOLLARS_BEFORE_VAR=$$AKIA123",
+		},
+		{
+			name: "repo env[7] escapes $${file:...}",
+			got:  cfg.Repos[0].Env[7],
+			want: "ESCAPED_FILE_WITH_DOLLARS=$${file:/tmp/foo}",
+		},
+		{
 			name: "repo flags[0] preserves ${VAR}",
 			got:  cfg.Repos[0].Flags[0],
 			want: "--tag=prod",
@@ -253,6 +272,11 @@ func TestMigration007EscapeSecrets(t *testing.T) {
 			name: "repo flags[1] escapes ${file:...}",
 			got:  cfg.Repos[0].Flags[1],
 			want: "--weird=${file:/var/secret}",
+		},
+		{
+			name: "repo flags[2] escapes non-identifier ${a b}",
+			got:  cfg.Repos[0].Flags[2],
+			want: "--space=${a b}",
 		},
 	}
 

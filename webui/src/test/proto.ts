@@ -3,16 +3,80 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   Config,
   ConfigSchema,
+  Hook_Edge,
+  Hook_Scope,
   Plan,
   PlanSchema,
   Repo,
   RepoSchema,
   Repo_Engine,
 } from "../../gen/ts/v1/config_pb";
+import { ALL_HOOK_SCOPES } from "../lib/hookSpec";
 import {
   CapabilitiesResponse,
   CapabilitiesResponseSchema,
-} from "../../gen/ts/v1/service_pb";
+  HookTypeDescriptor,
+  HookTypeDescriptorSchema,
+  HookTypeDescriptor_TriggerMode,
+} from "../../gen/ts/v1/uiservice_pb";
+
+const CONCRETE_HOOK_SCOPES: Hook_Scope[] = ALL_HOOK_SCOPES.filter(
+  (s) => s !== Hook_Scope.TASK,
+);
+
+const notificationDesc = (actionName: string): HookTypeDescriptor =>
+  create(HookTypeDescriptorSchema, {
+    actionName,
+    triggerMode: HookTypeDescriptor_TriggerMode.EDGES,
+    allowedScopes: ALL_HOOK_SCOPES,
+    defaultRepoScope: Hook_Scope.TASK_BACKUP,
+    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    defaultEdges: [Hook_Edge.EXIT],
+    available: true,
+  });
+
+export const BUILTIN_HOOK_TYPE_DESCRIPTORS: HookTypeDescriptor[] = [
+  create(HookTypeDescriptorSchema, {
+    actionName: "actionCommand",
+    triggerMode: HookTypeDescriptor_TriggerMode.FLEXIBLE,
+    allowedScopes: ALL_HOOK_SCOPES,
+    defaultRepoScope: Hook_Scope.TASK_BACKUP,
+    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    defaultEdges: [Hook_Edge.ENTER],
+    available: true,
+  }),
+  create(HookTypeDescriptorSchema, {
+    actionName: "actionBackgroundCommand",
+    triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
+    allowedScopes: CONCRETE_HOOK_SCOPES,
+    defaultRepoScope: Hook_Scope.FLOW,
+    defaultPlanScope: Hook_Scope.FLOW,
+    available: true,
+  }),
+  ...["actionShoutrrr", "actionDiscord", "actionGotify", "actionSlack", "actionTelegram"].map(
+    notificationDesc,
+  ),
+  create(HookTypeDescriptorSchema, {
+    actionName: "actionHealthchecks",
+    triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
+    allowedScopes: CONCRETE_HOOK_SCOPES,
+    defaultRepoScope: Hook_Scope.FLOW,
+    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    available: true,
+  }),
+  create(HookTypeDescriptorSchema, {
+    actionName: "actionDockerLifecycle",
+    triggerMode: HookTypeDescriptor_TriggerMode.BRACKET,
+    allowedScopes: [
+      Hook_Scope.TASK_BACKUP,
+      Hook_Scope.FLOW,
+      Hook_Scope.TASK_RESTORE,
+    ],
+    defaultRepoScope: Hook_Scope.FLOW,
+    defaultPlanScope: Hook_Scope.TASK_BACKUP,
+    available: true,
+  }),
+];
 
 /** A configured instance: shouldShowSettings(makeConfig()) === false. */
 export const makeConfig = (
@@ -56,12 +120,14 @@ export const makeCapabilities = ({
   resticVersion = "",
   rusticVersion = "",
   configReadOnly = false,
+  hookTypes = BUILTIN_HOOK_TYPE_DESCRIPTORS,
 }: {
   resticAvailable?: boolean;
   rusticAvailable?: boolean;
   resticVersion?: string;
   rusticVersion?: string;
   configReadOnly?: boolean;
+  hookTypes?: HookTypeDescriptor[];
 } = {}): CapabilitiesResponse =>
   create(CapabilitiesResponseSchema, {
     engines: [
@@ -77,6 +143,7 @@ export const makeCapabilities = ({
       },
     ],
     configReadOnly,
+    hookTypes,
   });
 
 /**

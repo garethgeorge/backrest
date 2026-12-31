@@ -5,22 +5,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "../plans/AddPlanModal";
+import {
+  DockerContainerBanner,
+  DockerHookPresets,
+  DockerMountScopeSection,
+  hasDockerLifecycleMode,
+  setAutoSyncInTarget,
+} from "./DockerPlanControls";
 import { useShowModal } from "../../components/common/ModalManager";
 import { renderWithProviders } from "../../test/render";
 import { makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import {
   DockerContainerSchema,
   DockerMount_AccessMode,
   ListDockerContainersResponseSchema,
   type DockerContainer,
-} from "../../../gen/ts/v1/service_pb";
+} from "../../../gen/ts/v1/uiservice_pb";
 import {
   ConfigSchema,
   DockerPlanConfigSchema,
-  Hook_Condition,
-  Hook_Docker_Action,
+  Hook_DockerLifecycle_Mode,
   Hook_OnError,
+  Hook_Scope,
   type Config,
   type Plan,
 } from "../../../gen/ts/v1/config_pb";
@@ -170,7 +177,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -237,7 +244,9 @@ describe("AddPlanModal multi-container Docker integration", () => {
     ).toHaveTextContent("/var/lib/docker/volumes:/var/lib/docker/volumes:ro");
 
     // Defaults to zero hooks (safe for read-only Docker sockets).
-    expect(screen.queryByTestId("hook-docker-fields")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hook-docker-lifecycle-fields"),
+    ).not.toBeInTheDocument();
 
     // Container already protected in another plan is badged in the picker, yet remains selectable.
     const redisBadge = await screen.findByTestId("docker-picker-badge-redis");
@@ -277,11 +286,13 @@ describe("AddPlanModal multi-container Docker integration", () => {
     await user.click(extraExcludeBtn);
     expect(extraExcludeBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Add first-class stateful Stop / Start ActionDocker hooks; button disables to prevent duplicates.
+    // Add first-class paired DockerLifecycle hook; button disables to prevent duplicates.
     const stopStartBtn = screen.getByTestId("docker-add-stop-start-hooks");
     await user.click(stopStartBtn);
-    const dockerHookCards = await screen.findAllByTestId("hook-docker-fields");
-    expect(dockerHookCards).toHaveLength(2);
+    const dockerHookCards = await screen.findAllByTestId(
+      "hook-docker-lifecycle-fields",
+    );
+    expect(dockerHookCards).toHaveLength(1);
     expect(stopStartBtn).toBeDisabled();
 
     // Save the plan.
@@ -311,29 +322,18 @@ describe("AddPlanModal multi-container Docker integration", () => {
     );
     expect(savedWorker?.cachedDirectPaths).toEqual(["/userdata/worker/data"]);
 
-    expect(savedPlan!.hooks).toHaveLength(2);
-    expect(savedPlan!.hooks[0].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_START,
-    ]);
+    expect(savedPlan!.hooks).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers).toHaveLength(1);
+    expect(savedPlan!.hooks[0].triggers[0].scope).toBe(Hook_Scope.TASK_BACKUP);
+    expect(savedPlan!.hooks[0].triggers[0].edges).toEqual([]);
     expect(savedPlan!.hooks[0].onError).toBe(Hook_OnError.FATAL);
-    expect(savedPlan!.hooks[0].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[0].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[0].action.value.action).toBe(
-        Hook_Docker_Action.STOP,
+    expect(savedPlan!.hooks[0].action.case).toBe("actionDockerLifecycle");
+    if (savedPlan!.hooks[0].action.case === "actionDockerLifecycle") {
+      expect(savedPlan!.hooks[0].action.value.mode).toBe(
+        Hook_DockerLifecycle_Mode.STOP_AND_RESTART,
       );
       expect(savedPlan!.hooks[0].action.value.stopTimeoutSeconds).toBe(10);
-    }
-
-    expect(savedPlan!.hooks[1].conditions).toEqual([
-      Hook_Condition.SNAPSHOT_END,
-    ]);
-    expect(savedPlan!.hooks[1].onError).toBe(Hook_OnError.IGNORE);
-    expect(savedPlan!.hooks[1].action.case).toBe("actionDocker");
-    if (savedPlan!.hooks[1].action.case === "actionDocker") {
-      expect(savedPlan!.hooks[1].action.value.action).toBe(
-        Hook_Docker_Action.START,
-      );
-      expect(savedPlan!.hooks[1].action.value.onlyRestoreAffected).toBe(true);
+      expect(savedPlan!.hooks[0].action.value.onlyRestoreAffected).toBe(true);
     }
   });
 
@@ -341,7 +341,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pgContainer = makePgContainer();
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -411,7 +411,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
 
   it("does not query local Docker or overwrite paths during remote multihost plan edits", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const listMock = vi.mocked(backrestService.listDockerContainers);
+    const listMock = vi.mocked(backrestUIService.listDockerContainers);
     listMock.mockClear();
 
     const remotePlan = makePlan({
@@ -533,7 +533,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -628,7 +628,7 @@ describe("AddPlanModal multi-container Docker integration", () => {
       ],
     });
 
-    vi.mocked(backrestService.listDockerContainers).mockResolvedValue(
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
       create(ListDockerContainersResponseSchema, {
         available: true,
         serverVersion: "29.0.0",
@@ -714,5 +714,259 @@ describe("AddPlanModal multi-container Docker integration", () => {
     const savedTarget = savedPlan.docker!.containers[0];
     expect(savedTarget.mountDestinations).toEqual(["/data"]);
     expect(savedTarget.excludedMountDestinations).toEqual(["/scratch"]);
+  });
+
+  it("toggles container picker checkboxes when clicking visible checkmark controls or container labels", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pgContainer = makePgContainer();
+    const redisContainer = create(DockerContainerSchema, {
+      id: "cid-redis",
+      name: "redis",
+      image: "redis:7",
+      state: "running",
+      mounts: [
+        {
+          type: "bind",
+          source: "/srv/redis/data",
+          destination: "/data",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+          resolvedPath: "/userdata/redis/data",
+          recommended: true,
+        },
+      ],
+    });
+    const workerContainer = create(DockerContainerSchema, {
+      id: "cid-worker",
+      name: "worker",
+      image: "worker:1",
+      state: "running",
+      mounts: [
+        {
+          type: "bind",
+          source: "/srv/worker/data",
+          destination: "/work",
+          rw: true,
+          accessMode: DockerMount_AccessMode.ACCESS_DIRECT,
+          resolvedPath: "/userdata/worker/data",
+          recommended: true,
+        },
+      ],
+    });
+
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [pgContainer, redisContainer, workerContainer],
+      }),
+    );
+
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [],
+    });
+
+    renderWithProviders(
+      <CreateModalHarness initialContainers={[pgContainer]} />,
+      { config },
+    );
+
+    const filterInput = await screen.findByTestId("docker-picker-filter");
+    const redisRow = await screen.findByTestId("docker-picker-row-redis");
+    const workerRow = await screen.findByTestId("docker-picker-row-worker");
+    const pgRow = screen.getByTestId("docker-picker-row-pg-main");
+
+    // Ensure FieldContext does not bind checkboxes to the filter input or share one id.
+    const checkboxInputs = [pgRow, redisRow, workerRow].map((row) =>
+      within(row).getByRole("checkbox"),
+    );
+    const checkboxLabels = [pgRow, redisRow, workerRow].map(
+      (row) => row.querySelector("label")!,
+    );
+    const ids = checkboxInputs.map((input) => input.id);
+    expect(new Set(ids).size).toBe(3);
+    for (let i = 0; i < checkboxInputs.length; i++) {
+      expect(checkboxInputs[i].id).toBeTruthy();
+      expect(checkboxInputs[i].id).not.toBe(filterInput.id);
+      expect(checkboxLabels[i]).toHaveAttribute("for", checkboxInputs[i].id);
+    }
+
+    // Click the visible checkmark control (not the hidden input) to select redis.
+    const redisControl = redisRow.querySelector('[data-part="control"]')!;
+    expect(redisControl).toBeTruthy();
+    await user.click(redisControl);
+    expect(
+      await screen.findByTestId("docker-selected-container-redis"),
+    ).toBeInTheDocument();
+    expect(within(redisRow).getByRole("checkbox")).toBeChecked();
+
+    // Click the visible container label text to select worker.
+    await user.click(within(workerRow).getByText("worker"));
+    expect(
+      await screen.findByTestId("docker-selected-container-worker"),
+    ).toBeInTheDocument();
+    expect(within(workerRow).getByRole("checkbox")).toBeChecked();
+
+    // Clicking the visible checkmark control again unselects redis.
+    await user.click(redisControl);
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("docker-selected-container-redis"),
+      ).not.toBeInTheDocument();
+    });
+    expect(within(redisRow).getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("toggles individual manual-mode mount checkboxes via visible controls without id collision", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const pgContainer = makePgContainer();
+
+    vi.mocked(backrestUIService.listDockerContainers).mockResolvedValue(
+      create(ListDockerContainersResponseSchema, {
+        available: true,
+        serverVersion: "29.0.0",
+        containers: [pgContainer],
+      }),
+    );
+
+    const config = makeConfig({
+      repos: [makeRepo({ id: "r1", guid: "g1" })],
+      plans: [],
+    });
+
+    renderWithProviders(
+      <CreateModalHarness initialContainers={[pgContainer]} />,
+      { config },
+    );
+
+    const autoSyncToggle = await screen.findByTestId(
+      "docker-auto-sync-toggle-pg-main",
+    );
+    await user.click(autoSyncToggle);
+
+    const dataRow = await screen.findByTestId(
+      "docker-mount-row-pg-main-/var/lib/postgresql/data",
+    );
+    const extraRow = screen.getByTestId(
+      "docker-mount-row-pg-main-/var/lib/postgresql/extra",
+    );
+
+    const dataInput = within(dataRow).getByRole("checkbox");
+    const extraInput = within(extraRow).getByRole("checkbox");
+    expect(dataInput.id).toBeTruthy();
+    expect(extraInput.id).toBeTruthy();
+    expect(dataInput.id).not.toBe(extraInput.id);
+    expect(dataRow.querySelector("label")).toHaveAttribute("for", dataInput.id);
+    expect(extraRow.querySelector("label")).toHaveAttribute(
+      "for",
+      extraInput.id,
+    );
+    expect(dataInput).toBeChecked();
+    expect(extraInput).toBeChecked();
+
+    const extraControl = extraRow.querySelector('[data-part="control"]')!;
+    await user.click(extraControl);
+
+    expect(extraInput).not.toBeChecked();
+    expect(dataInput).toBeChecked();
+  });
+
+  it("truncates long Docker image names gracefully while preserving full text and tooltip", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const longImage =
+      "ghcr.io/organization/very-long-service-name/subpath:v1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const container = create(DockerContainerSchema, {
+      id: "cid-long-img",
+      name: "app-long-img",
+      image: longImage,
+      state: "running",
+      mounts: [],
+    });
+
+    renderWithProviders(
+      <DockerContainerBanner
+        dockerCfg={{ containers: [{ containerName: "app-long-img" }] }}
+        containersByName={{ "app-long-img": container }}
+      />,
+    );
+
+    const imageCode = screen.getByTestId("docker-banner-image-app-long-img");
+    expect(imageCode).toHaveTextContent(longImage);
+
+    const codeStyle = getComputedStyle(imageCode);
+    expect(codeStyle.overflow).toBe("hidden");
+    expect(codeStyle.maxWidth).toBe("100%");
+    expect(codeStyle.minWidth === "0" || codeStyle.minWidth === "0px").toBe(
+      true,
+    );
+
+    const innerSpan = imageCode.querySelector("span");
+    expect(innerSpan).not.toBeNull();
+    const spanStyle = getComputedStyle(innerSpan!);
+    expect(spanStyle.display).toBe("block");
+    expect(spanStyle.overflow).toBe("hidden");
+    expect(spanStyle.textOverflow).toBe("ellipsis");
+    expect(spanStyle.whiteSpace).toBe("nowrap");
+
+    // Hovering reveals the full image name in the tooltip.
+    await user.hover(imageCode);
+    await waitFor(() => {
+      const matches = screen.getAllByText(longImage);
+      expect(matches.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("deduplicates Docker lifecycle presets", () => {
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_STOP_AND_RESTART" },
+          },
+        ],
+        "MODE_STOP_AND_RESTART",
+      ),
+    ).toBe(true);
+    expect(
+      hasDockerLifecycleMode(
+        [
+          {
+            triggers: [{ scope: "SCOPE_TASK_BACKUP" }],
+            actionDockerLifecycle: { mode: "MODE_PAUSE_AND_UNPAUSE" },
+          },
+        ],
+        "MODE_STOP_AND_RESTART",
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves non-ACCESS_DIRECT rules, omits /etc/localtime hints, and disables duplicate lifecycle preset", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const mounts = [
+      { type: "bind", source: "/srv/data", destination: "/data", rw: true, accessMode: DockerMount_AccessMode.ACCESS_DIRECT, resolvedPath: "/srv/data", recommended: true },
+      { type: "volume", name: "scratch", source: "/var/lib/docker/volumes/scratch/_data", destination: "/scratch", rw: true, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /scratch" },
+      { type: "bind", source: "/etc/localtime", destination: "/etc/localtime", rw: false, accessMode: DockerMount_AccessMode.ACCESS_NEEDS_MOUNT, mountHint: "Mount /etc/localtime" },
+    ];
+    const container = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts });
+    const manual = setAutoSyncInTarget({ containerName: "app-r", autoSyncMounts: true, mountDestinations: ["/pinned-offline"], excludedMountDestinations: ["/scratch"] }, container, false);
+    expect(manual.mountDestinations).toEqual(["/data", "/pinned-offline"]);
+    expect(manual.excludedMountDestinations).toEqual(["/scratch"]);
+    const reEnabled = setAutoSyncInTarget(manual, container, true);
+    expect(reEnabled.mountDestinations).toEqual(["/pinned-offline"]);
+    expect(reEnabled.excludedMountDestinations).toEqual(["/scratch"]);
+
+    const noDirect = create(DockerContainerSchema, { id: "cid-r", name: "app-r", state: "running", mounts: mounts.slice(1) });
+    const onHooksChange = vi.fn();
+    renderWithProviders(<>
+      <DockerMountScopeSection dockerCfg={{ containers: [{ containerName: "app-r", autoSyncMounts: true }] }} availableContainers={[noDirect]} containersByName={{ "app-r": noDirect }} onChange={vi.fn()} />
+      <DockerHookPresets containerNames={["app-r"]} hooks={[]} onChange={onHooksChange} />
+    </>);
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).toHaveTextContent("Mount /scratch");
+    expect(screen.getByTestId("docker-no-direct-mounts-hints")).not.toHaveTextContent("Mount /etc/localtime");
+    await user.click(screen.getByTestId("docker-add-stop-start-hooks"));
+    expect(onHooksChange.mock.calls[0][0].map((h: any) => h.actionDockerLifecycle?.mode)).toEqual(["MODE_STOP_AND_RESTART"]);
   });
 });

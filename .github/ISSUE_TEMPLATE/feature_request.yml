@@ -1,0 +1,47 @@
+name: Feature request
+description: Propose a new feature or enhancement for Backrest
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For early or open-ended brainstorming, please start in [Discussions → Ideas](https://github.com/garethgeorge/backrest/discussions/categories/ideas). Please search open Issues first — many requests are already tracked.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What workflow gap or pain point does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or UX you'd like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context, workarounds, or mockups
+      description: Optional — share alternatives you've tried, screenshots, or related issues.
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Contribution interest
+      options:
+        - I'd like to open a PR for this
+        - I can help test a beta/PR
+        - Just suggesting the idea
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I searched existing Issues and Discussions to avoid duplicates.
+          required: true

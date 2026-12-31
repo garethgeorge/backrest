@@ -21,22 +21,32 @@ import (
 )
 
 var (
-	emptyProfileOnce sync.Once
+	emptyProfileMu   sync.Mutex
 	emptyProfilePath string
-	emptyProfileErr  error
 )
 
 func getEmptyProfilePath() (string, error) {
-	emptyProfileOnce.Do(func() {
-		f, err := os.CreateTemp("", "backrest-rustic-empty-*.toml")
-		if err != nil {
-			emptyProfileErr = fmt.Errorf("create empty rustic profile: %w", err)
-			return
+	emptyProfileMu.Lock()
+	defer emptyProfileMu.Unlock()
+
+	if emptyProfilePath != "" {
+		if info, err := os.Stat(emptyProfilePath); err == nil && !info.IsDir() {
+			return emptyProfilePath, nil
 		}
-		_ = f.Close()
-		emptyProfilePath = f.Name()
-	})
-	return emptyProfilePath, emptyProfileErr
+		emptyProfilePath = ""
+	}
+
+	f, err := os.CreateTemp("", "backrest-rustic-empty-*.toml")
+	if err != nil {
+		return "", fmt.Errorf("create empty rustic profile: %w", err)
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("close empty rustic profile: %w", err)
+	}
+	emptyProfilePath = name
+	return emptyProfilePath, nil
 }
 
 // Repo wraps the rustic CLI for a specific repository URI and configuration.
@@ -131,11 +141,18 @@ func withStdOutTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
 }
 
 func withAllTo(writer io.Writer) func(cmd *exec.Cmd, opts *outputOpts) {
+	if writer == nil {
+		return func(cmd *exec.Cmd, opts *outputOpts) {}
+	}
 	return func(cmd *exec.Cmd, opts *outputOpts) {
 		sw := &ioutil.SynchronizedWriter{W: writer}
 		opts.stdErrWriters = append(opts.stdErrWriters, sw)
 		opts.stdOutWriters = append(opts.stdOutWriters, sw)
 	}
+}
+
+func (r *Repo) resolveOutput(opts ...GenericOption) io.Writer {
+	return restic.ResolveGenericOpts(append(slices.Clone(r.opts), opts...)...).Output()
 }
 
 func withLogWriterFromContext(ctx context.Context) func(cmd *exec.Cmd, opts *outputOpts) {
@@ -170,7 +187,7 @@ func (r *Repo) handleOutput(cmd *exec.Cmd, opts ...func(cmd *exec.Cmd, opts *out
 }
 
 func (r *Repo) executeAndCaptureJSON(ctx context.Context, subcommandArgs []string, positionalArgs []string, opts ...GenericOption) ([]byte, *exec.Cmd, error) {
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	stdoutOutput := bytes.NewBuffer(nil)
 
 	cmd := r.commandWithContext(ctx, subcommandArgs, positionalArgs, opts...)
@@ -194,7 +211,7 @@ func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
 	}
 
 	output := bytes.NewBuffer(nil)
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"cat", "config"}, nil, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -209,7 +226,7 @@ func (r *Repo) existsLocked(ctx context.Context, opts ...GenericOption) error {
 	}
 
 	var cfg restic.RepoConfig
-	if _, _, err := parseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
+	if _, _, err := restic.ParseJSONSkippingWarnings(output.Bytes(), &cfg); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 	}
 
@@ -239,8 +256,8 @@ func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {
 
 	cmd := r.commandWithContext(ctx, []string{"init"}, nil, opts...)
 	output := bytes.NewBuffer(nil)
-	errorCollector := errorMessageCollector{}
-	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withLogWriterFromContext(ctx))
+	errorCollector := restic.ErrorMessageCollector{}
+	r.handleOutput(cmd, withAllTo(&errorCollector), withStdOutTo(output), withAllTo(r.resolveOutput(opts...)), withLogWriterFromContext(ctx))
 
 	if err := cmd.Run(); err != nil {
 		combined := strings.ToLower(output.String())
@@ -256,25 +273,13 @@ func (r *Repo) Init(ctx context.Context, opts ...GenericOption) error {
 	return r.existsLocked(ctx, opts...)
 }
 
-// Backup runs `rustic backup --json-progress` on paths.
-func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...GenericOption) (*restic.BackupProgressEntry, error) {
-	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("path %s does not exist: %w", p, err)
-		}
-	}
-
-	var positional []string
-	if len(paths) > 0 {
-		positional = append([]string{"--"}, paths...)
-	}
-
+func (r *Repo) runDualPipeCommand(ctx context.Context, subcommandArgs []string, positionalArgs []string, scanStream func(io.Reader) error, opts ...GenericOption) (*exec.Cmd, error, error) {
 	logger := restic.LoggerFromContext(ctx)
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmdCtx = restic.ContextWithLogger(cmdCtx, nil)
 
-	cmd := r.commandWithContext(cmdCtx, []string{"backup", "--json-progress", "--progress-interval", "500ms"}, positional, opts...)
+	cmd := r.commandWithContext(cmdCtx, subcommandArgs, positionalArgs, opts...)
 	if logger != nil {
 		_, _ = fmt.Fprintf(logger, "command: %q\n", cmd)
 	}
@@ -283,24 +288,43 @@ func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func
 	errReader, errWriter := nio.Pipe(buffer.New(8 * 1024))
 	r.handleOutput(cmd, withStdOutTo(outWriter), withStdErrTo(errWriter))
 
-	parser := newBackupProgressParser(logger, progressCallback)
-
 	var wg sync.WaitGroup
 	var outScanErr, errScanErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		outScanErr = parser.scanStream(outReader)
-	}()
-	go func() {
-		defer wg.Done()
-		errScanErr = parser.scanStream(errReader)
-	}()
+	startScanner := func(rd io.ReadCloser, dst *error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer rd.Close()
+			if *dst = scanStream(rd); *dst != nil {
+				cancel()
+			}
+		}()
+	}
+	startScanner(outReader, &outScanErr)
+	startScanner(errReader, &errScanErr)
 
 	cmdErr := cmd.Run()
 	_ = outWriter.Close()
 	_ = errWriter.Close()
 	wg.Wait()
+	return cmd, cmdErr, errors.Join(outScanErr, errScanErr)
+}
+
+// Backup runs `rustic backup --json-progress` on paths.
+func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...GenericOption) (*restic.BackupProgressEntry, error) {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return nil, fmt.Errorf("path %q does not exist: %w", p, err)
+		}
+	}
+
+	var positional []string
+	if len(paths) > 0 {
+		positional = append([]string{"--"}, paths...)
+	}
+
+	parser := newBackupProgressParser(restic.LoggerFromContext(ctx), progressCallback)
+	cmd, cmdErr, scanErr := r.runDualPipeCommand(ctx, []string{"backup", "--json-progress", "--progress-interval", "500ms"}, positional, parser.scanStream, opts...)
 
 	parser.mu.Lock()
 	summary := parser.summary
@@ -309,13 +333,13 @@ func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func
 	parser.mu.Unlock()
 
 	if cmdErr != nil {
-		if code, ok := exitCode(cmdErr); ok && code == 3 {
+		if code, ok := exitCode(cmdErr); ok && code == 3 && scanErr == nil {
 			return summary, newCmdError(cmd, fmt.Errorf("%w: %w", restic.ErrPartialBackup, parser.nonJSON.AddOutputToError(cmdErr)))
 		}
-		return summary, newCmdError(cmd, parser.nonJSON.AddOutputToError(fmt.Errorf("%w: %w", restic.ErrBackupFailed, errors.Join(cmdErr, fatalErr))))
+		return summary, newCmdError(cmd, parser.nonJSON.AddOutputToError(fmt.Errorf("%w: %w", restic.ErrBackupFailed, errors.Join(cmdErr, fatalErr, scanErr))))
 	}
 
-	if scanErr := errors.Join(outScanErr, errScanErr); scanErr != nil {
+	if scanErr != nil {
 		return summary, newCmdError(cmd, parser.nonJSON.AddOutputToError(scanErr))
 	}
 	if fatalErr != nil {
@@ -336,10 +360,13 @@ func (r *Repo) Snapshots(ctx context.Context, opts ...GenericOption) ([]*restic.
 	}
 
 	var snapshots []*restic.Snapshot
-	if _, _, err := parseJSONSkippingWarnings(stdoutBytes, &snapshots); err != nil {
+	if _, _, err := restic.ParseJSONSkippingWarnings(stdoutBytes, &snapshots); err != nil {
 		return nil, newCmdError(cmd, fmt.Errorf("command output is not valid JSON: %w", err))
 	}
 	for _, s := range snapshots {
+		if s == nil {
+			return nil, fmt.Errorf("invalid snapshot: unexpected null entry")
+		}
 		if err := s.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid snapshot: %w", err)
 		}
@@ -385,7 +412,7 @@ func (r *Repo) Forget(ctx context.Context, policy *restic.RetentionPolicy, opts 
 
 // ForgetSnapshot removes a specific snapshot by ID.
 func (r *Repo) ForgetSnapshot(ctx context.Context, snapshotId string, opts ...GenericOption) error {
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, []string{"forget"}, []string{snapshotId}, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -406,7 +433,7 @@ func (r *Repo) Check(ctx context.Context, checkOutput io.Writer, opts ...Generic
 
 func (r *Repo) runSimpleCommand(ctx context.Context, args []string, outputWriter io.Writer, opts ...GenericOption) error {
 	cmd := r.commandWithContext(ctx, args, nil, opts...)
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	// Capture combined stdout+stderr because rustic writes log::info! messages to stderr.
 	if outputWriter != nil {
 		r.handleOutput(cmd, withAllTo(outputWriter), withAllTo(&errorCollector), withLogWriterFromContext(ctx))
@@ -421,52 +448,17 @@ func (r *Repo) runSimpleCommand(ctx context.Context, args []string, outputWriter
 
 // Restore restores snapshotSpec (e.g. "<id>" or "<id>:path/in/snap") into target.
 func (r *Repo) Restore(ctx context.Context, snapshotSpec string, target string, callback func(*restic.RestoreProgressEntry), opts ...GenericOption) (*restic.RestoreProgressEntry, error) {
-	logger := restic.LoggerFromContext(ctx)
-	cmdCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmdCtx = restic.ContextWithLogger(cmdCtx, nil)
-
-	cmd := r.commandWithContext(
-		cmdCtx,
-		[]string{"restore", "--json-progress", "--progress-interval", "500ms"},
-		[]string{snapshotSpec, target},
-		opts...,
-	)
-	if logger != nil {
-		_, _ = fmt.Fprintf(logger, "command: %q\n", cmd)
-	}
-
-	outReader, outWriter := nio.Pipe(buffer.New(8 * 1024))
-	errReader, errWriter := nio.Pipe(buffer.New(8 * 1024))
-	r.handleOutput(cmd, withStdOutTo(outWriter), withStdErrTo(errWriter))
-
-	parser := newRestoreProgressParser(logger, callback)
-
-	var wg sync.WaitGroup
-	var outScanErr, errScanErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		outScanErr = parser.scanStream(outReader)
-	}()
-	go func() {
-		defer wg.Done()
-		errScanErr = parser.scanStream(errReader)
-	}()
-
+	parser := newRestoreProgressParser(restic.LoggerFromContext(ctx), callback)
 	startTime := time.Now()
-	cmdErr := cmd.Run()
-	_ = outWriter.Close()
-	_ = errWriter.Close()
-	wg.Wait()
+	cmd, cmdErr, scanErr := r.runDualPipeCommand(ctx, []string{"restore", "--json-progress", "--progress-interval", "500ms"}, []string{snapshotSpec, target}, parser.scanStream, opts...)
 	elapsed := time.Since(startTime)
 
 	parser.mu.Lock()
 	fatalErr := parser.fatalErr
 	parser.mu.Unlock()
 
-	if cmdErr != nil || fatalErr != nil || outScanErr != nil || errScanErr != nil {
-		combined := errors.Join(cmdErr, fatalErr, outScanErr, errScanErr)
+	if cmdErr != nil || fatalErr != nil || scanErr != nil {
+		combined := errors.Join(cmdErr, fatalErr, scanErr)
 		return nil, newCmdError(cmd, parser.nonJSON.AddOutputToError(fmt.Errorf("%w: %w", restic.ErrRestoreFailed, combined)))
 	}
 
@@ -487,7 +479,7 @@ func (r *Repo) Dump(ctx context.Context, snapshotId string, filePath string, out
 	if logWriter == nil {
 		logWriter = io.Discard
 	}
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	r.handleOutput(cmd, withStdOutTo(output), withStdErrTo(logWriter), withStdErrTo(&errorCollector))
 	if err := cmd.Run(); err != nil {
 		return errorCollector.AddCmdOutputToError(cmd, err)
@@ -511,7 +503,7 @@ func (r *Repo) Stats(ctx context.Context, opts ...GenericOption) (*restic.RepoSt
 // AddTags adds tags to the specified snapshots.
 func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string, opts ...GenericOption) error {
 	args := []string{"tag", "--add", strings.Join(tags, ",")}
-	errorCollector := errorMessageCollector{}
+	errorCollector := restic.ErrorMessageCollector{}
 	cmd := r.commandWithContext(ctx, args, snapshotIDs, opts...)
 	r.handleOutput(cmd, withAllTo(&errorCollector), withLogWriterFromContext(ctx))
 	if err := cmd.Run(); err != nil {
@@ -522,6 +514,9 @@ func (r *Repo) AddTags(ctx context.Context, snapshotIDs []string, tags []string,
 
 // Unlock is a no-op because rustic uses lock-free append-only repository semantics.
 func (r *Repo) Unlock(ctx context.Context, opts ...GenericOption) error {
+	if out := r.resolveOutput(opts...); out != nil {
+		_, _ = io.WriteString(out, "rustic repositories are lock-free; no unlock required\n")
+	}
 	return nil
 }
 
@@ -576,4 +571,5 @@ var (
 	WithEnviron           = restic.WithEnviron
 	WithPropagatedEnvVars = restic.WithPropagatedEnvVars
 	WithPrefixCommand     = restic.WithPrefixCommand
+	WithOutput            = restic.WithOutput
 )

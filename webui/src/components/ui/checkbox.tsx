@@ -11,7 +11,12 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
   function Checkbox(props, ref) {
     const { icon, children, inputProps, rootRef, ...rest } = props;
     return (
-      <ChakraCheckbox.Root ref={rootRef} {...rest}>
+      <ChakraCheckbox.Root
+        ref={rootRef}
+        cursor="pointer"
+        _disabled={{ cursor: "not-allowed" }}
+        {...rest}
+      >
         <ChakraCheckbox.HiddenInput ref={ref} {...inputProps} />
         {/* @ts-ignore */}
         <ChakraCheckbox.Control>
@@ -19,7 +24,9 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
         </ChakraCheckbox.Control>
         {children != null && (
           // @ts-ignore
-          <ChakraCheckbox.Label>{children}</ChakraCheckbox.Label>
+          <ChakraCheckbox.Label flex="1" minW={0}>
+            {children}
+          </ChakraCheckbox.Label>
         )}
       </ChakraCheckbox.Root>
     );

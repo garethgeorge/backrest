@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/hashicorp/go-multierror"
-	_ "github.com/ncruces/go-sqlite3/driver"
 	"go.uber.org/zap"
 )
 
@@ -42,12 +42,12 @@ type LogStore struct {
 }
 
 func NewLogStore(dir string) (*LogStore, error) {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create dir: %v", err)
 	}
 
 	dbpath := filepath.Join(dir, "logs.sqlite")
-	dbpool, err := sql.Open("sqlite3", dbpath)
+	dbpool, err := kvstore.OpenSqlitePool(dbpath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite pool: %v", err)
 	}
@@ -61,22 +61,28 @@ func NewLogStore(dir string) (*LogStore, error) {
 		refcount:      make(map[string]int),
 	}
 	if err := ls.init(); err != nil {
+		_ = dbpool.Close()
 		return nil, fmt.Errorf("init log store: %v", err)
 	}
+	kvstore.ChmodSqliteFiles(dbpath)
 
 	return ls, nil
 }
 
 func (ls *LogStore) init() error {
-	if err := os.MkdirAll(ls.inprogressDir, 0755); err != nil {
+	if err := os.MkdirAll(ls.inprogressDir, 0700); err != nil {
 		return fmt.Errorf("create inprogress dir: %v", err)
 	}
 
-	// The script from the original implementation is broken out into individual statements
-	// so that it can be executed with the standard database/sql ExecContext.
+	// Set auto_vacuum before enabling WAL or creating tables so a fresh database enables it.
+	if _, err := ls.dbpool.ExecContext(context.Background(), `PRAGMA auto_vacuum = 1;`); err != nil {
+		return fmt.Errorf("set auto_vacuum pragma: %v", err)
+	}
+	if err := kvstore.ConfigureSqlitePool(ls.dbpool); err != nil {
+		return fmt.Errorf("configure sqlite pool: %v", err)
+	}
+
 	initializationStatements := []string{
-		`PRAGMA auto_vacuum = 1;`,
-		`PRAGMA journal_mode=WAL;`,
 		`CREATE TABLE IF NOT EXISTS logs (
 			id TEXT PRIMARY KEY,
 			expiration_ts_unix INTEGER DEFAULT 0, -- unix timestamp of when the log will expire
@@ -86,6 +92,7 @@ func (ls *LogStore) init() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS logs_data_fname_idx ON logs (data_fname);`,
 		`CREATE INDEX IF NOT EXISTS logs_expiration_ts_unix_idx ON logs (expiration_ts_unix);`,
+		`CREATE INDEX IF NOT EXISTS logs_owner_opid_idx ON logs (owner_opid, id);`,
 		`CREATE TABLE IF NOT EXISTS version_info (
 			version INTEGER NOT NULL
 		);`,
@@ -145,8 +152,8 @@ func (ls *LogStore) Create(id string, parentOpID int64, ttl time.Duration) (io.W
 	ls.mu.Lock(id)
 	defer ls.mu.Unlock(id)
 
-	// potentially prune any expired logs
-	if _, err := ls.dbpool.ExecContext(context.Background(), "DELETE FROM logs WHERE expiration_ts_unix < ? AND expiration_ts_unix != 0", time.Now().Unix()); err != nil {
+	// potentially prune any expired finalized logs
+	if _, err := ls.dbpool.ExecContext(context.Background(), "DELETE FROM logs WHERE expiration_ts_unix < ? AND expiration_ts_unix != 0 AND data_fname IS NULL", time.Now().Unix()); err != nil {
 		return nil, fmt.Errorf("prune expired logs: %v", err)
 	}
 
@@ -156,7 +163,8 @@ func (ls *LogStore) Create(id string, parentOpID int64, ttl time.Duration) (io.W
 		return nil, fmt.Errorf("generate random bytes: %v", err)
 	}
 	fname := hex.EncodeToString(randBytes) + ".log"
-	f, err := os.Create(filepath.Join(ls.inprogressDir, fname))
+	fpath := filepath.Join(ls.inprogressDir, fname)
+	f, err := os.OpenFile(fpath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %v", err)
 	}
@@ -167,6 +175,8 @@ func (ls *LogStore) Create(id string, parentOpID int64, ttl time.Duration) (io.W
 	}
 
 	if _, err := ls.dbpool.ExecContext(context.Background(), "INSERT INTO logs (id, expiration_ts_unix, owner_opid, data_fname) VALUES (?, ?, ?, ?)", id, expire_ts_unix, parentOpID, fname); err != nil {
+		_ = f.Close()
+		_ = os.Remove(fpath)
 		return nil, fmt.Errorf("insert log: %v", err)
 	}
 
@@ -243,7 +253,7 @@ func (ls *LogStore) Open(id string) (io.ReadCloser, error) {
 			return nil, fmt.Errorf("create gzip reader: %v", err)
 		}
 
-		return gzr, nil
+		return io.NopCloser(gzr), nil
 	} else {
 		return nil, errors.New("log has no associated data. This shouldn't be possible")
 	}
@@ -359,7 +369,7 @@ func (ls *LogStore) finalizeLogFile(id string, fname string) error {
 		return fmt.Errorf("compress log: %v", e)
 	}
 	if e := gzw.Close(); e != nil {
-		return fmt.Errorf("close gzip writer: %v", err)
+		return fmt.Errorf("close gzip writer: %w", e)
 	}
 
 	res, err := ls.dbpool.ExecContext(context.Background(), "UPDATE logs SET data_fname = NULL, data_gz = ? WHERE id = ?", dataGz.Bytes(), id)
@@ -409,22 +419,25 @@ func (w *writer) Write(p []byte) (n int, err error) {
 }
 
 func (w *writer) Close() error {
-	err := w.f.Close()
+	var err error
 
 	w.onClose.Do(func() {
 		w.ls.mu.Lock(w.id)
 		defer w.ls.mu.Unlock(w.id)
-		defer w.ls.notify(w.id)
+
+		if e := w.f.Close(); e != nil {
+			err = multierror.Append(err, e)
+		}
 
 		if e := w.ls.finalizeLogFile(w.id, w.fname); e != nil {
 			err = multierror.Append(err, fmt.Errorf("finalize %v: %w", w.fname, e))
-		} else {
-			w.ls.refcount[w.id]--
 		}
 
-		// manually close all subscribers and delete the subscriber entry from the map; there are no more writes coming.
+		// Decrement refcount unconditionally, close all subscribers, and delete
+		// the subscriber entry from the map; there are no more writes coming.
 		w.ls.trackingMu.Lock()
-		if w.ls.refcount[w.id] == 0 {
+		w.ls.refcount[w.id]--
+		if w.ls.refcount[w.id] <= 0 {
 			delete(w.ls.refcount, w.id)
 		}
 		subs := w.ls.subscribers[w.id]
@@ -433,6 +446,7 @@ func (w *writer) Close() error {
 		}
 		delete(w.ls.subscribers, w.id)
 		w.ls.trackingMu.Unlock()
+
 		w.ls.maybeReleaseTempFile(w.id, w.fname)
 	})
 
@@ -452,8 +466,14 @@ var _ io.ReadCloser = (*reader)(nil)
 
 func (r *reader) Read(p []byte) (n int, err error) {
 	r.ls.mu.RLock(r.id)
+	select {
+	case <-r.closed:
+		r.ls.mu.RUnlock(r.id)
+		return 0, io.EOF
+	default:
+	}
 	n, err = r.f.Read(p)
-	if err == io.EOF {
+	if n == 0 && err == io.EOF {
 		waiter := r.ls.subscribe(r.id)
 		r.ls.mu.RUnlock(r.id)
 		if waiter != nil {
@@ -464,6 +484,12 @@ func (r *reader) Read(p []byte) (n int, err error) {
 			}
 		}
 		r.ls.mu.RLock(r.id)
+		select {
+		case <-r.closed:
+			r.ls.mu.RUnlock(r.id)
+			return 0, io.EOF
+		default:
+		}
 		n, err = r.f.Read(p)
 	}
 	r.ls.mu.RUnlock(r.id)
@@ -475,12 +501,13 @@ func (r *reader) Close() error {
 	r.ls.mu.Lock(r.id)
 	defer r.ls.mu.Unlock(r.id)
 
-	err := r.f.Close()
-
+	var err error
 	r.onClose.Do(func() {
+		err = r.f.Close()
+
 		r.ls.trackingMu.Lock()
 		r.ls.refcount[r.id]--
-		if r.ls.refcount[r.id] == 0 {
+		if r.ls.refcount[r.id] <= 0 {
 			delete(r.ls.refcount, r.id)
 		}
 		r.ls.trackingMu.Unlock()

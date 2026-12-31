@@ -25,6 +25,7 @@ func TestExpand(t *testing.T) {
 	}
 
 	t.Setenv("BACKREST_TEST_VAR", "hello")
+	t.Setenv("BACKREST_TEST_EMPTY", "")
 	t.Setenv("BACKREST_TEST_CREDS", credsDir)
 
 	tests := []struct {
@@ -49,9 +50,29 @@ func TestExpand(t *testing.T) {
 			want:  "prefix-hello-suffix",
 		},
 		{
-			name:  "unset env var expands to empty",
-			input: "val=${BACKREST_DEFINITELY_UNSET_XYZ}",
+			name:  "set but empty env var expands to empty",
+			input: "val=${BACKREST_TEST_EMPTY}",
 			want:  "val=",
+		},
+		{
+			name:    "unset env var returns error",
+			input:   "val=${BACKREST_DEFINITELY_UNSET_XYZ}",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name with space returns error",
+			input:   "p7#x${a b}9kL!",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name with punctuation returns error",
+			input:   "p7#x${#!}9kL!",
+			wantErr: true,
+		},
+		{
+			name:    "invalid var name starting with digit returns error",
+			input:   "${1ABC}",
+			wantErr: true,
 		},
 		{
 			name:  "file expansion trims trailing CRLF",
@@ -68,6 +89,13 @@ func TestExpand(t *testing.T) {
 			input: "$${BACKREST_TEST_VAR} and ${BACKREST_TEST_VAR}",
 			want:  "${BACKREST_TEST_VAR} and hello",
 		},
+		{name: "triple dollar expands var after literal dollar", input: "$$${BACKREST_TEST_VAR}", want: "$hello"},
+		{name: "quadruple dollar produces literal $${...}", input: "$$$${BACKREST_TEST_VAR}", want: "$${BACKREST_TEST_VAR}"},
+		{name: "quintuple dollar expands var after two literal dollars", input: "$$$$${BACKREST_TEST_VAR}", want: "$$hello"},
+		{name: "triple dollar expands file reference after literal dollar", input: "$$${file:" + pwFile + "}", want: "$super-secret"},
+		{name: "double dollar not before brace stays literal", input: "pw$$123", want: "pw$$123"},
+		{name: "triple dollar invalid var returns error", input: "$$${1ABC}", wantErr: true},
+		{name: "triple dollar unclosed reference returns error", input: "$$${UNCLOSED", wantErr: true},
 		{
 			name:    "unclosed reference returns error",
 			input:   "${BACKREST_TEST_VAR",
@@ -145,6 +173,23 @@ func TestValidateSyntax(t *testing.T) {
 	if err := ValidateSyntax("$${file:"+missing+"}", true); err != nil {
 		t.Fatalf("escaped $${file:...} should not fail checkFiles=true, got: %v", err)
 	}
+	if err := ValidateSyntax("$$$${file:"+missing+"}", true); err != nil {
+		t.Fatalf("escaped $$$${file:...} should not fail checkFiles=true, got: %v", err)
+	}
+	if err := ValidateSyntax("$$${file:"+missing+"}", true); err == nil {
+		t.Fatal("ValidateSyntax(checkFiles=true) expected error for missing $$${file:...}")
+	}
+	if err := ValidateSyntax("${file:$$${UNSET_CREDS_DIR}/secret}", false); err != nil {
+		t.Fatalf("ValidateSyntax(checkFiles=false) with $$${VAR} inside file path unexpected error: %v", err)
+	}
+	for _, invalid := range []string{"${a b}", "${#!}", "${1ABC}", "${bad-var}", "$$${1ABC}"} {
+		if err := ValidateSyntax(invalid, false); err == nil {
+			t.Fatalf("ValidateSyntax(%q) expected error for invalid variable name", invalid)
+		}
+	}
+	if err := ValidateSyntax("${_valid_Var_123}", false); err != nil {
+		t.Fatalf("ValidateSyntax(${_valid_Var_123}) unexpected error: %v", err)
+	}
 }
 
 func TestHasReferencesAndIsPureReference(t *testing.T) {
@@ -158,9 +203,14 @@ func TestHasReferencesAndIsPureReference(t *testing.T) {
 		{input: "$2b$10$abc", wantRefs: false, wantPure: false},
 		{input: "$${VAR}", wantRefs: false, wantPure: false},
 		{input: "$${VAR}$${OTHER}", wantRefs: false, wantPure: false},
+		{input: "$$${VAR}", wantRefs: true, wantPure: false},
+		{input: "$$$${VAR}", wantRefs: false, wantPure: false},
+		{input: "$$$${ESC}${VAR}", wantRefs: true, wantPure: false},
+		{input: "pw$$123", wantRefs: false, wantPure: false},
 		{input: "${VAR}", wantRefs: true, wantPure: true},
 		{input: "${file:/run/secrets/pw}", wantRefs: true, wantPure: true},
 		{input: "${file:${CREDENTIALS_DIRECTORY}/pw}", wantRefs: true, wantPure: true},
+		{input: "${file:$$${CREDENTIALS_DIRECTORY}/pw}", wantRefs: true, wantPure: true},
 		{input: "${file:$${escaped}/pw}", wantRefs: true, wantPure: true},
 		{input: "prefix-${VAR}", wantRefs: true, wantPure: false},
 		{input: "${VAR}-suffix", wantRefs: true, wantPure: false},

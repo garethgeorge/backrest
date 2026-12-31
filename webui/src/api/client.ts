@@ -3,6 +3,7 @@ import { createConnectTransport } from "@connectrpc/connect-web";
 import { createClient } from "@connectrpc/connect";
 import { Authentication } from "../../gen/ts/v1/authentication_pb";
 import { Backrest } from "../../gen/ts/v1/service_pb";
+import { BackrestUI } from "../../gen/ts/v1/uiservice_pb";
 import { BackrestSyncStateService } from "../../gen/ts/v1sync/syncservice_pb";
 import { backendUrl } from "../state/buildcfg";
 
@@ -34,6 +35,8 @@ const transport = createConnectTransport({
 export const authenticationService = createClient(Authentication, transport);
 
 export const backrestService = createClient(Backrest, transport);
+
+export const backrestUIService = createClient(BackrestUI, transport);
 
 export const syncStateService = createClient(
   BackrestSyncStateService,

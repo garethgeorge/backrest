@@ -18,12 +18,13 @@ import {
   FiMoreHorizontal,
 } from "react-icons/fi";
 import { useShowModal } from "../../components/common/ModalManager";
+import { triggerDownload } from "../../lib/browserUtil";
 import {
   formatBytes,
   formatRestoreTargetPath,
 } from "../../lib/formatting";
-import { URIAutocomplete } from "../../components/common/URIAutocomplete";
-import { backrestService } from "../../api/client";
+import { HighlightedInput } from "../../components/common/HighlightedField";
+import { backrestService, backrestUIService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
 import { SegmentedControl } from "../../components/common/SegmentedControl";
 import { StatusPill } from "../../components/common/StatusPill";
@@ -94,10 +95,15 @@ interface SnapshotNode {
 }
 
 const normalizePathKey = (rawPath: string): string => {
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed === "/") return "/";
-  return trimmed.replace(/\/+$/, "") || "/";
+  if (!rawPath || !rawPath.trim()) return "/";
+  if (rawPath === "/") return "/";
+  if (rawPath === "//") return "//";
+  const stripped = rawPath.replace(/\/+$/, "");
+  return stripped || (rawPath.startsWith("//") ? "//" : "/");
 };
+
+const isDirEntry = (entry: LsEntry | undefined): boolean =>
+  entry?.type === "dir" || entry?.type === "directory";
 
 const containerStateTone = (state: string | undefined) => {
   if (!state) return "warn";
@@ -214,11 +220,13 @@ export const SnapshotBrowser = ({
 
   const requestEpochRef = useRef(0);
   const inFlightPathsRef = useRef<Set<string>>(new Set());
+  const loadedPathsRef = useRef<Set<string>>(new Set());
   const autoExpandedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     requestEpochRef.current += 1;
     inFlightPathsRef.current.clear();
+    loadedPathsRef.current.clear();
     autoExpandedKeysRef.current.clear();
     setLoadedEntriesByPath({});
     setLoadedSelfEntryByPath({});
@@ -229,7 +237,7 @@ export const SnapshotBrowser = ({
   const loadPath = useCallback(
     async (snapshotPath: string) => {
       const normKey = normalizePathKey(snapshotPath);
-      if (inFlightPathsRef.current.has(normKey)) {
+      if (inFlightPathsRef.current.has(normKey) || loadedPathsRef.current.has(normKey)) {
         return;
       }
 
@@ -269,14 +277,10 @@ export const SnapshotBrowser = ({
           return entryNorm !== baseNorm && entryPath.length > baseNorm.length;
         });
 
-        const storedChildren =
-          children.length === 0 && selfEntry?.type === "file"
-            ? [selfEntry]
-            : children;
-
+        loadedPathsRef.current.add(normKey);
         setLoadedEntriesByPath((prev) => ({
           ...prev,
-          [normKey]: storedChildren,
+          [normKey]: children,
         }));
         if (selfEntry) {
           setLoadedSelfEntryByPath((prev) => ({
@@ -288,7 +292,7 @@ export const SnapshotBrowser = ({
         if (epoch === requestEpochRef.current) {
           alerts.error(
             m.snapshot_browser_failed_to_load_snapshot_files_message({
-              message: e.message,
+              message: e?.message || String(e),
             }),
           );
         }
@@ -371,7 +375,7 @@ export const SnapshotBrowser = ({
       return entries.map((entry) => {
         const entryPath = entry.path!;
         const nodeKey = prefixKeys ? `${parentKey}::${entryPath}` : entryPath;
-        const isLeaf = entry.type === "file";
+        const isLeaf = !isDirEntry(entry);
         return {
           key: nodeKey,
           kind: "entry",
@@ -386,30 +390,25 @@ export const SnapshotBrowser = ({
       });
     };
 
+    const mountProps = (key: string, path: string, name: string) => {
+      const self = loadedSelfEntryByPath[normalizePathKey(path)];
+      const isLeaf = self !== undefined && !isDirEntry(self);
+      const entry = self ?? create(LsEntrySchema, { path, name, type: "dir" });
+      return { key, kind: "mount" as const, snapshotPath: path, isLeaf, children: isLeaf ? undefined : buildChildNodes(key, path, true), entry };
+    };
+
     if (effectiveViewMode === "containers" && dockerModel) {
       const nodes: SnapshotNode[] = dockerModel.groups.map((group) => {
         const containerKey = `container:${group.containerName}`;
         const children: SnapshotNode[] = [];
 
         for (const mt of group.mounts) {
-          const mountKey = `${containerKey}::mount:${mt.destination ?? ""}::${mt.snapshotPath}`;
-          const mountEntry =
-            loadedSelfEntryByPath[normalizePathKey(mt.snapshotPath)] ??
-            create(LsEntrySchema, {
-              path: mt.snapshotPath,
-              name: mt.destination || mt.snapshotPath,
-              type: "dir",
-            });
+          const mp = mountProps(`${containerKey}::mount:${mt.destination ?? ""}::${mt.snapshotPath}`, mt.snapshotPath, mt.destination || mt.snapshotPath);
           children.push({
-            key: mountKey,
-            kind: "mount",
-            snapshotPath: mt.snapshotPath,
-            isLeaf: false,
-            children: buildChildNodes(mountKey, mt.snapshotPath, true),
-            entry: mountEntry,
+            ...mp,
             title: (
               <FileNode
-                entry={mountEntry}
+                entry={mp.entry}
                 snapshotOpId={snapshotOpId}
                 titleContent={
                   mt.destination ? (
@@ -490,24 +489,12 @@ export const SnapshotBrowser = ({
             </Text>
           ),
           children: dockerModel.otherPaths.map((p) => {
-            const mountKey = `other-paths::mount::${p}`;
-            const mountEntry =
-              loadedSelfEntryByPath[normalizePathKey(p)] ??
-              create(LsEntrySchema, {
-                path: p,
-                name: p,
-                type: "dir",
-              });
+            const mp = mountProps(`other-paths::mount::${p}`, p, p);
             return {
-              key: mountKey,
-              kind: "mount",
-              snapshotPath: p,
-              isLeaf: false,
-              children: buildChildNodes(mountKey, p, true),
-              entry: mountEntry,
+              ...mp,
               title: (
                 <FileNode
-                  entry={mountEntry}
+                  entry={mp.entry}
                   snapshotOpId={snapshotOpId}
                   titleContent={
                     <Code fontSize="xs" minW={0} truncate>
@@ -526,7 +513,7 @@ export const SnapshotBrowser = ({
 
     const rootEntry = create(LsEntrySchema, {
       path: "/",
-      type: "directory",
+      type: "dir",
       name: "/",
     });
     return [
@@ -625,13 +612,12 @@ export const SnapshotBrowser = ({
                       cursor="pointer"
                       onClick={(e: any) => {
                         e.stopPropagation();
-                        if (isLoading) return;
                         const newExpanded = new Set(expandedKeys);
                         if (newExpanded.has(node.key)) {
                           newExpanded.delete(node.key);
                         } else {
                           newExpanded.add(node.key);
-                          if (node.snapshotPath) {
+                          if (node.snapshotPath && !isLoading) {
                             void loadPath(node.snapshotPath);
                           }
                         }
@@ -714,11 +700,9 @@ const FileNode = ({
   )!;
 
   const doDownload = () => {
-    backrestService
+    backrestUIService
       .getDownloadURL({ opId: snapshotOpId!, filePath: entry.path! })
-      .then((resp) => {
-        window.open(resp.value, "_blank");
-      })
+      .then((resp) => triggerDownload(resp.value))
       .catch((e) => {
         alerts.error(
           m.snapshot_browser_failed_to_fetch_download_url_message({
@@ -905,10 +889,11 @@ export const RestoreModal = ({
         </Text>
 
         <Field label={m.snapshot_browser_restore_to_path()}>
-          <URIAutocomplete
+          <HighlightedInput
+            autocomplete="path"
             placeholder={m.snapshot_browser_restoring_to_downloads()}
             value={target}
-            onChange={(val: string) => setTarget(val || "")}
+            onValueChange={(val) => setTarget(val || "")}
           />
         </Field>
       </Stack>

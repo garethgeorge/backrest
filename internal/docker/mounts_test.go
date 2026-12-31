@@ -73,6 +73,8 @@ func TestTranslateHostPath(t *testing.T) {
 			wantPath:    "/userdata/sub",
 			wantOK:      true,
 		},
+		{name: "windows host bind matches case-insensitively and preserves suffix casing", hostPath: `c:\SRV\DATA\SubDir\File.txt`, inContainer: true, wantPath: "/userdata/SubDir/File.txt", wantOK: true},
+		{name: "windows exact host bind matches case-insensitively", hostPath: `c:\SRV\Data`, inContainer: true, wantPath: "/userdata", wantOK: true},
 	}
 
 	for _, tc := range tests {

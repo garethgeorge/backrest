@@ -33,7 +33,7 @@ func newTestTask(onRun func() error, onNext func(curTime time.Time) *time.Time) 
 	}
 }
 
-func (t *testTask) Next(curTime time.Time, runner tasks.TaskRunner) (tasks.ScheduledTask, error) {
+func (t *testTask) Next(curTime time.Time, sctx tasks.ScheduleContext) (tasks.ScheduledTask, error) {
 	at := t.onNext(curTime)
 	if at == nil {
 		return tasks.NeverScheduledTask, nil
@@ -100,50 +100,110 @@ func TestTaskScheduling(t *testing.T) {
 func TestTaskRescheduling(t *testing.T) {
 	t.Parallel()
 
-	// Arrange
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Run("unmanaged ScheduleTask runs strictly once", func(t *testing.T) {
+		t.Parallel()
 
-	orch := newTestOrchestrator(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+		orch := newTestOrchestrator(t)
 
-	go func() {
-		defer wg.Done()
-		orch.Run(ctx)
-	}()
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			orch.Run(ctx)
+		}()
 
-	// Act
-	count := 0
-	ranTimes := 0
+		nextCount := 0
+		ranTimes := 0
+		done := make(chan struct{})
 
-	orch.ScheduleTask(newTestTask(
-		func() error {
-			ranTimes += 1
-			if ranTimes == 10 {
-				cancel()
-			}
-			return nil
-		},
-		func(t time.Time) *time.Time {
-			if count < 10 {
-				count += 1
-				return &t
-			}
-			return nil
-		},
-	), tasks.TaskPriorityDefault)
+		if _, err := orch.ScheduleTask(newTestTask(
+			func() error {
+				ranTimes++
+				return nil
+			},
+			func(cur time.Time) *time.Time {
+				nextCount++
+				return &cur
+			},
+		), tasks.TaskPriorityDefault, func(error) {
+			close(done)
+		}); err != nil {
+			t.Fatalf("ScheduleTask: %v", err)
+		}
 
-	wg.Wait()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for one-off task callback")
+		}
 
-	if count != 10 {
-		t.Errorf("expected 10 Next calls, got %d", count)
-	}
+		// Give the loop a brief moment to verify no re-enqueue occurs.
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		wg.Wait()
 
-	if ranTimes != 10 {
-		t.Errorf("expected 10 Run calls, got %d", ranTimes)
-	}
+		if nextCount != 1 {
+			t.Errorf("expected 1 Next call for unmanaged task, got %d", nextCount)
+		}
+		if ranTimes != 1 {
+			t.Errorf("expected 1 Run call for unmanaged task, got %d", ranTimes)
+		}
+	})
+
+	t.Run("managed periodic task reschedules after completion", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		orch := newTestOrchestrator(t)
+
+		nextCount := 0
+		ranTimes := 0
+		managedTask := newTestTask(
+			func() error {
+				ranTimes++
+				if ranTimes == 10 {
+					cancel()
+				}
+				return nil
+			},
+			func(cur time.Time) *time.Time {
+				if nextCount < 10 {
+					nextCount++
+					return &cur
+				}
+				return nil
+			},
+		)
+		key := managedTaskKey{taskType: "test_periodic", targetID: "target1"}
+		spec := managedTaskSpec{
+			Key:      key,
+			Task:     managedTask,
+			Priority: tasks.TaskPriorityDefault,
+			Policy:   schedulePeriodic,
+		}
+		orch.mu.Lock()
+		orch.reconcileSchedulesLocked([]managedTaskSpec{spec})
+		_, _, err := orch.enqueueLocked(spec.Task, spec.Priority, orch.schedules[key], orch.curTime(), time.Time{}, nil)
+		orch.mu.Unlock()
+		if err != nil {
+			t.Fatalf("enqueueLocked: %v", err)
+		}
+
+		orch.runLoop(ctx)
+		orch.shutdownQueue(ctx)
+
+		if nextCount != 10 {
+			t.Errorf("expected 10 Next calls, got %d", nextCount)
+		}
+		if ranTimes != 10 {
+			t.Errorf("expected 10 Run calls, got %d", ranTimes)
+		}
+	})
 }
 
 func TestTaskRetry(t *testing.T) {
@@ -215,28 +275,26 @@ func TestSchedulerWait(t *testing.T) {
 	t.Parallel()
 
 	// Arrange
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	orch := newTestOrchestrator(t)
-	orch.taskQueue.Reset()
+	orch.queue.Reset()
 
 	ran := make(chan struct{})
-	didRun := false
 	orch.ScheduleTask(newTestTask(
 		func() error {
 			close(ran)
 			return nil
 		},
 		func(t time.Time) *time.Time {
-			if didRun {
-				return nil
-			}
 			t = t.Add(100 * time.Millisecond)
-			didRun = true
 			return &t
 		},
 	), tasks.TaskPriorityDefault)
 
 	// Act
-	go orch.Run(context.Background())
+	go orch.Run(ctx)
 
 	// Assert
 	select {

@@ -1,14 +1,20 @@
 package resticinstaller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
+	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/garethgeorge/backrest/internal/platformutil"
 )
+
+const versionCmdTimeout = 10 * time.Second
 
 // GetResticVersion returns the version reported by the restic binary at binary.
 func GetResticVersion(binary string) (string, error) {
@@ -16,7 +22,10 @@ func GetResticVersion(binary string) (string, error) {
 }
 
 func getResticVersion(binary string) (string, error) {
-	cmd := exec.Command(binary, "version")
+	ctx, cancel := context.WithTimeout(context.Background(), versionCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "version")
+	platformutil.SetPlatformOptions(cmd)
 	out, err := cmd.Output()
 	// check if error is a binary not found error
 	if err != nil {

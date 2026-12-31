@@ -1221,6 +1221,37 @@ describe("SettingsModal (multihost permissions)", () => {
 
     expect(
       await screen.findByTestId("settings-user-password-secret-hint-0"),
-    ).toHaveTextContent("File: /run/secrets/admin-bcrypt");
+    ).toHaveTextContent(
+      "Will be read as a file reference (/run/secrets/admin-bcrypt); type $${ for a literal ${",
+    );
+  });
+
+  it("rejects whitespace/cleared passwords before hashing and syncs saved users", async () => {
+    primeDefaults();
+    const errorSpy = vi.spyOn(alerts, "error");
+    const first = renderWithProviders(<SettingsModal />, { config: makeFirstRunConfig() });
+    await first.user.type(await screen.findByPlaceholderText(instancePlaceholder), "my-instance");
+    await first.user.click(screen.getByRole("button", { name: m.settings_auth_add_user() }));
+    await first.user.type(screen.getByPlaceholderText(m.login_username_placeholder()), "alice");
+    await first.user.type(screen.getByPlaceholderText(m.login_password_placeholder()), "   ");
+    await first.user.click(getSaveButton());
+    await waitFor(() => expect(String(errorSpy.mock.calls.at(-1)?.[0])).toContain(m.settings_auth_password_required()));
+    expect(authenticationService.hashPassword).not.toHaveBeenCalled();
+    expect(backrestService.setConfig).not.toHaveBeenCalled();
+    first.unmount();
+
+    errorSpy.mockClear();
+    vi.mocked(authenticationService.hashPassword).mockResolvedValue(create(StringValueSchema, { value: "hashed-alice" }));
+    vi.mocked(backrestService.setConfig).mockImplementation(async (c: any) => c);
+    const { user } = renderWithProviders(<SettingsModal />, { config: makeConfig({ auth: { disabled: false, users: [{ name: "alice", password: { case: "passwordBcrypt", value: "existing-hash" } }] } }) });
+    const pw = await screen.findByPlaceholderText(m.login_password_placeholder());
+    await user.clear(pw);
+    await user.click(getSaveButton());
+    await waitFor(() => expect(String(errorSpy.mock.calls.at(-1)?.[0])).toContain(m.settings_auth_password_required()));
+    expect(authenticationService.hashPassword).not.toHaveBeenCalled();
+    await user.type(pw, "new-pw");
+    await user.click(getSaveButton());
+    await waitFor(() => expect(pw).toHaveValue("hashed-alice"));
+    expect(getSaveButton()).toBeDisabled();
   });
 });

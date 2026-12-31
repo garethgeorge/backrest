@@ -12,12 +12,12 @@ enum ExternalConfigMode {
   // and never written back to config.json.
   EXTERNAL_CONFIG_EXTERNAL_ONLY = 0;
 
-  // Owned exclusively by Backrest at runtime (e.g. modno, version,
-  // external_config_state). Rejected in external file; persisted in config.json.
-  EXTERNAL_CONFIG_RUNTIME_ONLY = 1;
+  // Owned and persisted by Backrest in config.json (e.g. modno, version,
+  // external_config_state). Rejected if set in the external file.
+  EXTERNAL_CONFIG_LOCAL_STATE = 1;
 
   // Optional in external file; if set externally, pinned and read-only;
-  // if omitted, runtime populates and maintains it in config.json.
+  // if omitted, Backrest populates and persists it in config.json.
   EXTERNAL_CONFIG_PINNABLE = 2;
 
   // Rejected in external file, cleared on overlay, and rejected on runtime writes.

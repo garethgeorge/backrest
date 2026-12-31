@@ -54,6 +54,8 @@ message Operation {
     OperationRunHook operation_run_hook = 106;
     OperationCheck operation_check = 107;
     OperationRunCommand operation_run_command = 108;
+    OperationUnlock operation_unlock = 109;
+    OperationInitialize operation_initialize = 110;
   } 
 }
 
@@ -117,6 +119,27 @@ message OperationCheck {
   string output_logref = 2; // logref of the check output.
 }
 
+// OperationUnlock tracks a repository unlock operation.
+message OperationUnlock {
+  string output_logref = 1; // logref of the unlock output.
+}
+
+// OperationInitialize tracks a repository initialization or discovery operation.
+message OperationInitialize {
+  enum Action {
+    ACTION_UNKNOWN = 0;
+    ACTION_INITIALIZED = 1;        // Created and initialized a new repository.
+    ACTION_CONNECTED_EXISTING = 2; // Discovered and connected to an already-initialized repository.
+  }
+
+  Action action = 1;
+  string repository_id = 2;  // Repository ID/GUID when resolved.
+  string repository_uri = 3; // Repository URI probed or initialized.
+  int32 error_code = 4;      // Exit code from the last failed attempt (0 when unset or succeeded).
+  string error_message = 5;  // Parsed human-readable error message from the last failed attempt (empty on success).
+  string output_logref = 6;  // Optional logref for non-JSON / engine output (e.g. rustic plain-text output or unexpected warnings); raw JSON lives in Operation.logref.
+}
+
 // OperationRunCommand tracks a long running command. Commands are grouped into a flow ID for each session.
 message OperationRunCommand {
   string command = 1;
@@ -139,7 +162,12 @@ message OperationStats {
 // OperationRunHook tracks a hook that was run.
 message OperationRunHook {
   int64 parent_op = 4; // ID of the operation that ran the hook.
-  string name = 1; // description of the hook that was run. typically repo/hook_idx or plan/hook_idx.
+  string name = 1; // legacy/human-readable identifier (kept populated for logs and older sync peers).
   string output_logref = 2; // logref of the hook's output. DEPRECATED.
-  Hook.Condition condition = 3; // triggering condition of the hook.
+  Hook.Condition condition = 3; // triggering condition of the hook (populated when a legacy equivalent exists).
+  Hook.Scope scope = 5; // triggering scope of the hook.
+  Hook.Edge edge = 6; // triggering edge of the hook.
+  string action_name = 7; // protojson Hook.action oneof name (e.g. "actionCommand", "actionDockerLifecycle").
+  string owner_id = 8; // ID of the repo or plan that owns this hook.
+  int32 hook_index = 9; // 0-based index of the hook in its owner's hooks list.
 }

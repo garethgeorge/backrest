@@ -4,7 +4,6 @@ import type { GroupProps, InputProps } from "@chakra-ui/react";
 import {
   Box,
   IconButton,
-  Input,
   mergeRefs,
   useControllableState,
 } from "@chakra-ui/react";
@@ -12,10 +11,15 @@ import * as React from "react";
 import { LuEye, LuEyeOff } from "react-icons/lu";
 import { InputGroup } from "./input-group";
 import { isSealedSecret } from "../../lib/secrets";
+import {
+  HighlightedInput,
+  type HighlightedInputProps,
+} from "../common/HighlightedField";
 import { SecretRefHint } from "../common/SecretRefHint";
 
 import * as m from "../../paraglide/messages";
-export interface PasswordInputProps extends InputProps {
+export interface PasswordInputProps extends Omit<InputProps, "size" | "variant"> {
+  size?: HighlightedInputProps["size"];
   rootProps?: GroupProps;
   attach?: React.ReactNode;
   showSecretRefHint?: boolean;
@@ -66,8 +70,9 @@ export const PasswordInput = React.forwardRef<
       }
       {...(showSecretRefHint ? undefined : rootProps)}
     >
-      <Input
+      <HighlightedInput
         {...rest}
+        highlight={showSecretRefHint ? "secret-ref" : undefined}
         disabled={disabled}
         value={sealed ? "" : value}
         placeholder={sealed ? m.password_input_sealed_placeholder() : placeholder}
@@ -84,7 +89,7 @@ export const PasswordInput = React.forwardRef<
   return (
     <Box width="full" {...rootProps}>
       {inputGroup}
-      <SecretRefHint value={value} testId={secretRefTestId} />
+      <SecretRefHint value={value} testId={secretRefTestId} warnOnReference />
     </Box>
   );
 });

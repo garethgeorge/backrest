@@ -157,7 +157,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 
 	backupTask := &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "oneoff backup plan1",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -177,7 +177,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 	// Non-interactive follow-up forget task (mirrors BackupTask scheduling forget).
 	forgetTask := &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "forget",
+			TaskType:   tasks.TaskTypeForget,
 			TaskName:   "followup forget plan1",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -197,7 +197,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 	// Non-interactive follow-up index_snapshots task with Op == nil.
 	indexTask := &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType: "index_snapshots",
+			TaskType: tasks.TaskTypeIndexSnapshots,
 			TaskName: "followup index snapshots",
 			TaskRepo: repo1,
 		},
@@ -214,7 +214,7 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 	// Restore targeting an unassociated/historical plan while repo1 still exists.
 	restoreTask := &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "restore",
+			TaskType:   tasks.TaskTypeRestore,
 			TaskName:   "oneoff restore",
 			TaskRepo:   repo1,
 			TaskPlanID: tasks.PlanForUnassociatedOperations,
@@ -247,10 +247,10 @@ func TestQueuedOneoffTasksSurviveClockJumpAndConfigChange(t *testing.T) {
 	}
 
 	// Verify no duplicate default tasks exist in the queue and one-off ops remain pending.
-	queued := orch.taskQueue.GetAll()
+	queued := orch.queue.GetAll()
 	defaultCount := 0
 	for _, c := range queued {
-		if c.isDefault {
+		if c.isManaged() {
 			defaultCount++
 		}
 	}
@@ -336,7 +336,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 
 	backupPlan1OpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "backup plan1",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -355,7 +355,7 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 
 	backupPlan2OpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "backup plan2",
 			TaskRepo:   repo1,
 			TaskPlanID: plan2.Id,
@@ -370,32 +370,21 @@ func TestQueuedOneoffTaskCancelledWhenTargetPlanOrRepoRemoved(t *testing.T) {
 
 	// Restore and forget_snapshot for plan1 should survive plan1 removal (snapshot lives in repo1)
 	// and only be cancelled when repo1 itself is removed.
-	restoreOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:   "restore",
-			TaskName:   "restore from plan1",
-			TaskRepo:   repo1,
-			TaskPlanID: plan1.Id,
-		},
-		RunAt:   time.Now(),
-		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationRestore{OperationRestore: &v1.OperationRestore{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
-	}, tasks.TaskPriorityInteractive, func(err error) { restoreRepo1Cb <- err })
+	snapID := strings.Repeat("a", 64)
+	restoreOpID, err := orch.ScheduleTask(
+		tasks.NewOneoffRestoreTask(repo1, plan1.Id, 0, time.Now(), snapID, "/", t.TempDir()),
+		tasks.TaskPriorityInteractive,
+		func(err error) { restoreRepo1Cb <- err },
+	)
 	if err != nil {
 		t.Fatalf("ScheduleTask(restore): %v", err)
 	}
 
-	forgetSnapOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{
-			TaskType:   "forget_snapshot",
-			TaskName:   "forget snapshot from plan1",
-			TaskRepo:   repo1,
-			TaskPlanID: plan1.Id,
-		},
-		RunAt:   time.Now(),
-		ProtoOp: &v1.Operation{Op: &v1.Operation_OperationForget{OperationForget: &v1.OperationForget{}}},
-		Do:      func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
-	}, tasks.TaskPriorityInteractive, func(err error) { forgetSnapRepo1Cb <- err })
+	forgetSnapOpID, err := orch.ScheduleTask(
+		tasks.NewOneoffForgetSnapshotTask(repo1, plan1.Id, 0, time.Now(), snapID),
+		tasks.TaskPriorityInteractive,
+		func(err error) { forgetSnapRepo1Cb <- err },
+	)
 	if err != nil {
 		t.Fatalf("ScheduleTask(forget_snapshot): %v", err)
 	}
@@ -517,7 +506,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 
 	cancelOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "cancelled queued backup",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -532,7 +521,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 
 	shutdownOpID, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "shutdown queued backup",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -569,8 +558,8 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 
 	// Also verify cancelling a queued default scheduled task preserves its default flag across resets.
 	var defaultBackupOpID int64
-	for _, c := range orch.taskQueue.GetAll() {
-		if c.isDefault && c.Task.Type() == "backup" && c.Op != nil {
+	for _, c := range orch.queue.GetAll() {
+		if c.isManaged() && c.Task.Type() == tasks.TaskTypeBackup && c.Op != nil {
 			defaultBackupOpID = c.Op.GetId()
 			break
 		}
@@ -585,8 +574,8 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 		t.Fatalf("rescheduleOnClockJump: %v", err)
 	}
 	defaultBackups := 0
-	for _, c := range orch.taskQueue.GetAll() {
-		if c.Task.Type() == "backup" && c.isDefault {
+	for _, c := range orch.queue.GetAll() {
+		if c.Task.Type() == tasks.TaskTypeBackup && c.isManaged() {
 			defaultBackups++
 		}
 	}
@@ -618,7 +607,7 @@ func TestQueuedTaskCancelledViaCancelOperationAndShutdown(t *testing.T) {
 
 	// Scheduling after shutdown must fail immediately rather than enqueueing an orphaned task.
 	if _, err := orch.ScheduleTask(&tasks.GenericOneoffTask{
-		BaseTask: tasks.BaseTask{TaskType: "backup", TaskName: "post-shutdown", TaskRepo: repo1, TaskPlanID: plan1.Id},
+		BaseTask: tasks.BaseTask{TaskType: tasks.TaskTypeBackup, TaskName: "post-shutdown", TaskRepo: repo1, TaskPlanID: plan1.Id},
 		RunAt:    time.Now(),
 		Do:       func(context.Context, tasks.ScheduledTask, tasks.TaskRunner) error { return nil },
 	}, tasks.TaskPriorityInteractive); !errors.Is(err, ErrOrchestratorStopped) {
@@ -657,7 +646,7 @@ func TestRetriedOneoffTaskSurvivesClockJump(t *testing.T) {
 
 	task := &tasks.GenericOneoffTask{
 		BaseTask: tasks.BaseTask{
-			TaskType:   "backup",
+			TaskType:   tasks.TaskTypeBackup,
 			TaskName:   "retried oneoff backup",
 			TaskRepo:   repo1,
 			TaskPlanID: plan1.Id,
@@ -737,6 +726,8 @@ func TestBuiltinOneoffTasksPreservedAcrossScheduleDefaultTasks(t *testing.T) {
 		{"force_forget", tasks.NewScheduledForgetTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityForget},
 		{"force_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, true), tasks.TaskPriorityInteractive | tasks.TaskPriorityStats},
 		{"followup_stats", tasks.NewStatsTask(repo1, tasks.PlanForSystemTasks, false), tasks.TaskPriorityStats},
+		{"oneoff_unlock", tasks.NewOneoffUnlockTask(repo1, now), tasks.TaskPriorityUnlock},
+		{"oneoff_initialize", tasks.NewOneoffInitializeTask(repo1, now), tasks.TaskPriorityInteractive},
 	}
 
 	var cbCount atomic.Int32
@@ -758,8 +749,8 @@ func TestBuiltinOneoffTasksPreservedAcrossScheduleDefaultTasks(t *testing.T) {
 
 	// Verify all preserved non-default tasks are still present in taskQueue.
 	nonDefault := 0
-	for _, c := range orch.taskQueue.GetAll() {
-		if !c.isDefault {
+	for _, c := range orch.queue.GetAll() {
+		if !c.isManaged() {
 			nonDefault++
 		}
 	}

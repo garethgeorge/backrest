@@ -53,6 +53,7 @@ import { uiBuildVersion } from "../state/buildcfg";
 import { ActivityBar } from "../components/layout/ActivityBar";
 import {
   IconForResource,
+  PendingResourceIcon,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../components/layout/SidebarNavRow";
@@ -60,7 +61,12 @@ import LogoSvg from "../../assets/logo.svg";
 import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
-import { backrestService, syncStateService, setAuthToken } from "../api/client";
+import {
+  backrestService,
+  backrestUIService,
+  syncStateService,
+  setAuthToken,
+} from "../api/client";
 import {
   canMutateConfig,
   useCapabilities,
@@ -194,6 +200,7 @@ const RemoteRepoViewContainer = () => {
           sel={create(OpSelectorSchema, {
             originalInstanceKeyid: peerState?.peerKeyid,
             repoGuid: peerRepo.guid,
+            repoId: peerRepo.guid ? undefined : peerRepo.id,
           })}
         />
       ) : (
@@ -368,19 +375,24 @@ const PeerInstanceSection = ({
         <>
           {peerState.knownRepos.map((repo: RepoMetadata) => {
             const repoPath = `/peer/${peerState.peerInstanceId}/repo/${repo.id}`;
-            const editableRepo = remoteConfig?.repos?.find(
-              (r: Repo) => r.guid === repo.guid,
+            const isPending = !repo.guid;
+            const editableRepo = remoteConfig?.repos?.find((r: Repo) =>
+              repo.guid ? r.guid === repo.guid : r.id === repo.id,
             );
             return (
               <PeerNavItem
-                key={repo.guid}
+                key={repo.id}
                 icon={
-                  <IconForResource
-                    selector={create(OpSelectorSchema, {
-                      originalInstanceKeyid: peerState.peerKeyid,
-                      repoGuid: repo.guid,
-                    })}
-                  />
+                  isPending ? (
+                    <PendingResourceIcon />
+                  ) : (
+                    <IconForResource
+                      selector={create(OpSelectorSchema, {
+                        originalInstanceKeyid: peerState.peerKeyid,
+                        repoGuid: repo.guid,
+                      })}
+                    />
+                  )
                 }
                 typeLabel="repo"
                 name={repo.id}
@@ -449,6 +461,7 @@ const SidebarPlanItem = React.memo(
     onNav: (path: string) => void;
     onEdit: (plan: Plan) => void;
   }) => {
+    const isPending = repoGuid === "";
     const sel = useMemo(
       () =>
         create(OpSelectorSchema, {
@@ -462,10 +475,14 @@ const SidebarPlanItem = React.memo(
     return (
       <SidebarNavRow
         icon={
-          <IconForResource
-            selector={sel}
-            manualOnly={plan.schedule?.schedule.case === "disabled"}
-          />
+          isPending ? (
+            <PendingResourceIcon />
+          ) : (
+            <IconForResource
+              selector={sel}
+              manualOnly={plan.schedule?.schedule.case === "disabled"}
+            />
+          )
         }
         label={plan.id}
         tooltipContent={plan.id}
@@ -496,6 +513,7 @@ const SidebarRepoItem = React.memo(
     onNav: (path: string) => void;
     onEdit: (repo: Repo) => void;
   }) => {
+    const isPending = !repo.guid;
     const sel = useMemo(
       () =>
         create(OpSelectorSchema, {
@@ -507,7 +525,13 @@ const SidebarRepoItem = React.memo(
     const repoPath = `/repo/${repo.id}`;
     return (
       <SidebarNavRow
-        icon={<IconForResource selector={sel} />}
+        icon={
+          isPending ? (
+            <PendingResourceIcon />
+          ) : (
+            <IconForResource selector={sel} />
+          )
+        }
         label={repo.id}
         subtitle={repo.originInstanceId || undefined}
         tooltipContent={repo.uri}
@@ -1176,16 +1200,20 @@ export const AuthenticationBoundary = ({
           backrestService.getConfig({}, { signal: attemptController.signal }),
           timeoutPromise,
         ])) as Config;
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
         if (signal.aborted) return;
         setConfig(config);
-        const caps = await backrestService
-          .getCapabilities({}, { signal: attemptController.signal })
+        const caps = await backrestUIService
+          .getCapabilities({}, { signal })
           .catch(() => null);
         if (signal.aborted) return;
         if (caps) {
           setCapabilities(caps);
         }
-        if (!caps?.configReadOnly && shouldShowSettings(config)) {
+        if (caps && !caps.configReadOnly && shouldShowSettings(config)) {
           const { SettingsModal } =
             await import("../features/settings/SettingsModal");
           if (signal.aborted) return;

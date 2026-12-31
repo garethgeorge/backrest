@@ -22,16 +22,18 @@ const STOP_GRACE_MS = 5_000;
  * through the `backrest` fixture in ./fixtures.ts.
  */
 export class BackrestInstance {
-  /** Base URL of the instance, e.g. "http://127.0.0.1:41234". */
-  readonly url: string;
   /** Temporary directory holding all state for this instance. */
   readonly dataDir: string;
   /** Path of the instance's config.json. */
   readonly configFile: string;
 
+  private _url: string;
   private proc: ChildProcess;
   private logBuf: string[] = [];
   private stopped = false;
+  private readonly binPath: string;
+  private readonly env: Record<string, string> | undefined;
+  private readonly readinessTimeoutMs: number;
 
   private constructor(
     url: string,
@@ -39,12 +41,23 @@ export class BackrestInstance {
     configFile: string,
     proc: ChildProcess,
     logBuf: string[],
+    binPath: string,
+    env: Record<string, string> | undefined,
+    readinessTimeoutMs: number,
   ) {
-    this.url = url;
+    this._url = url;
     this.dataDir = dataDir;
     this.configFile = configFile;
     this.proc = proc;
     this.logBuf = logBuf;
+    this.binPath = binPath;
+    this.env = env;
+    this.readinessTimeoutMs = readinessTimeoutMs;
+  }
+
+  /** Base URL of the instance, e.g. "http://127.0.0.1:41234". */
+  get url(): string {
+    return this._url;
   }
 
   static async start(opts?: BackrestStartOptions): Promise<BackrestInstance> {
@@ -58,19 +71,53 @@ export class BackrestInstance {
 
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'backrest-e2e-'));
     const configFile = path.join(dataDir, 'config.json');
+    const logBuf: string[] = [];
 
+    try {
+      const { url, proc } = await BackrestInstance.spawnProcess(
+        binPath,
+        dataDir,
+        configFile,
+        readinessTimeoutMs,
+        opts?.env,
+        logBuf,
+      );
+      return new BackrestInstance(
+        url,
+        dataDir,
+        configFile,
+        proc,
+        logBuf,
+        binPath,
+        opts?.env,
+        readinessTimeoutMs,
+      );
+    } catch (err) {
+      await fs.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  private static async spawnProcess(
+    binPath: string,
+    dataDir: string,
+    configFile: string,
+    readinessTimeoutMs: number,
+    env: Record<string, string> | undefined,
+    logBuf: string[],
+  ): Promise<{ url: string; proc: ChildProcess }> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= SPAWN_ATTEMPTS; attempt++) {
       const port = await getFreePort();
       const addr = `127.0.0.1:${port}`;
       const url = `http://${addr}`;
-      const logBuf: string[] = [];
+      const startIdx = logBuf.length;
 
       const proc = spawn(
         binPath,
         ['-data-dir', dataDir, '-config-file', configFile, '-bind-address', addr],
         {
-          env: { ...process.env, ...opts?.env },
+          env: { ...process.env, ...env },
           stdio: ['ignore', 'pipe', 'pipe'],
         },
       );
@@ -99,14 +146,14 @@ export class BackrestInstance {
       }
 
       if (ready) {
-        return new BackrestInstance(url, dataDir, configFile, proc, logBuf);
+        return { url, proc };
       }
 
-      // Early exit (e.g. lost the bind race for the port) or readiness timeout:
+      // Early exit (e.g. lost the bind race for the port, or fatal startup error) or readiness timeout:
       // kill and retry on a fresh port.
       lastError = new Error(
         `backrest did not become ready on ${addr} (attempt ${attempt}/${SPAWN_ATTEMPTS}, ` +
-          `exited=${exited})\n--- logs ---\n${logBuf.join('')}`,
+          `exited=${exited})\n--- logs ---\n${logBuf.slice(startIdx).join('')}`,
       );
       if (!exited) {
         proc.kill('SIGKILL');
@@ -114,22 +161,33 @@ export class BackrestInstance {
       }
     }
 
-    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => {});
     throw lastError;
+  }
+
+  /** Restarts the server process against the same data directory and config file. */
+  async restart(): Promise<void> {
+    if (this.stopped) {
+      throw new Error('cannot restart a stopped BackrestInstance');
+    }
+    await terminateProcess(this.proc);
+    this.logBuf.push('\n--- backrest restarted ---\n');
+    const { url, proc } = await BackrestInstance.spawnProcess(
+      this.binPath,
+      this.dataDir,
+      this.configFile,
+      this.readinessTimeoutMs,
+      this.env,
+      this.logBuf,
+    );
+    this._url = url;
+    this.proc = proc;
   }
 
   /** SIGTERM, escalating to SIGKILL after 5s; then removes the temp data dir. */
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.proc.exitCode === null && this.proc.signalCode === null) {
-      this.proc.kill('SIGTERM');
-      const exited = await waitForExit(this.proc, STOP_GRACE_MS);
-      if (!exited) {
-        this.proc.kill('SIGKILL');
-        await waitForExit(this.proc, STOP_GRACE_MS);
-      }
-    }
+    await terminateProcess(this.proc);
     await fs.rm(this.dataDir, { recursive: true, force: true }).catch(() => {});
   }
 
@@ -162,6 +220,17 @@ export class BackrestInstance {
    */
   repoPath(name: string): string {
     return path.join(this.dataDir, 'repos', name);
+  }
+}
+
+async function terminateProcess(proc: ChildProcess): Promise<void> {
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.kill('SIGTERM');
+    const exited = await waitForExit(proc, STOP_GRACE_MS);
+    if (!exited) {
+      proc.kill('SIGKILL');
+      await waitForExit(proc, STOP_GRACE_MS);
+    }
   }
 }
 
