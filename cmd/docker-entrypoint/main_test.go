@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"io/fs"
 	"maps"
 	"strings"
 	"testing"
@@ -110,6 +112,104 @@ func TestApplyDockerEnvDefaults(t *testing.T) {
 			for _, sub := range tc.wantWarnSubstr {
 				if !strings.Contains(out, sub) {
 					t.Errorf("stderr missing %q, got:\n%s", sub, out)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyFileEnvVars(t *testing.T) {
+	files := map[string]string{
+		"/run/secrets/pw":     "hunter2\n",
+		"/run/secrets/key":    "AKIA123\r\n",
+		"/run/secrets/other":  "other",
+		"/run/secrets/broken": "",
+	}
+	readFile := func(p string) (string, error) {
+		if p == "/run/secrets/denied" {
+			return "", fmt.Errorf("open %q: %w", p, fs.ErrPermission)
+		}
+		v, ok := files[p]
+		if !ok {
+			return "", fmt.Errorf("open %q: %w", p, fs.ErrNotExist)
+		}
+		return v, nil
+	}
+
+	tests := []struct {
+		name    string
+		environ []string
+		initial map[string]string
+		want    map[string]string
+		absent  []string
+		wantErr bool
+	}{
+		{
+			name:    "sets variable from file and strips trailing newline",
+			environ: []string{"DB_PASSWORD_FILE=/run/secrets/pw", "AWS_SECRET_ACCESS_KEY_FILE=/run/secrets/key"},
+			want: map[string]string{
+				"DB_PASSWORD":           "hunter2",
+				"AWS_SECRET_ACCESS_KEY": "AKIA123",
+			},
+		},
+		{
+			name:    "explicit variable wins over file",
+			environ: []string{"DB_PASSWORD_FILE=/run/secrets/pw"},
+			initial: map[string]string{"DB_PASSWORD": "direct"},
+			want:    map[string]string{"DB_PASSWORD": "direct"},
+		},
+		{
+			name:    "empty variable is filled from file",
+			environ: []string{"MY_SECRET_FILE=/run/secrets/other"},
+			initial: map[string]string{"MY_SECRET": ""},
+			want:    map[string]string{"MY_SECRET": "other"},
+		},
+		{
+			name:    "native RESTIC_PASSWORD_FILE is left alone",
+			environ: []string{"RESTIC_PASSWORD_FILE=/run/secrets/pw"},
+			absent:  []string{"RESTIC_PASSWORD"},
+		},
+		{
+			name:    "native RUSTIC_PASSWORD_FILE is left alone",
+			environ: []string{"RUSTIC_PASSWORD_FILE=/run/secrets/pw"},
+			absent:  []string{"RUSTIC_PASSWORD"},
+		},
+		{
+			name:    "missing file is skipped, not an error",
+			environ: []string{"SSL_CERT_FILE=/etc/ssl/certs/absent.pem"},
+			absent:  []string{"SSL_CERT"},
+		},
+		{
+			name:    "unreadable file is an error",
+			environ: []string{"DB_PASSWORD_FILE=/run/secrets/denied"},
+			absent:  []string{"DB_PASSWORD"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			envMap := maps.Clone(tc.initial)
+			if envMap == nil {
+				envMap = map[string]string{}
+			}
+			err := applyFileEnvVars(
+				tc.environ,
+				readFile,
+				func(k, v string) error { envMap[k] = v; return nil },
+				func(k string) string { return envMap[k] },
+			)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("applyFileEnvVars() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			for k, want := range tc.want {
+				if got := envMap[k]; got != want {
+					t.Errorf("env[%q] = %q, want %q", k, got, want)
+				}
+			}
+			for _, k := range tc.absent {
+				if v, ok := envMap[k]; ok {
+					t.Errorf("env[%q] = %q, want unset", k, v)
 				}
 			}
 		})
