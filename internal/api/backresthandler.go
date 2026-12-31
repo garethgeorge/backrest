@@ -729,9 +729,13 @@ func (s *BackrestHandler) GetOperationEvents(ctx context.Context, req *connect.R
 }
 
 func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Request[v1.GetOperationsRequest]) (*connect.Response[v1.OperationList], error) {
-	q, err := protoutil.OpSelectorToQuery(req.Msg.Selector)
-	if err != nil {
-		return nil, err
+	var q oplog.Query
+	if req.Msg.Selector != nil {
+		var err error
+		q, err = protoutil.OpSelectorToQuery(req.Msg.Selector)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
 	}
 	if req.Msg.LastN != 0 {
 		q.Reversed = true
@@ -743,8 +747,7 @@ func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Reques
 		ops = append(ops, op)
 		return nil
 	}
-	err = s.oplog.Query(q, opCollector)
-	if err != nil {
+	if err := s.oplog.Query(q, opCollector); err != nil {
 		return nil, fmt.Errorf("failed to get operations: %w", err)
 	}
 
@@ -992,7 +995,7 @@ func (s *BackrestHandler) ClearHistory(ctx context.Context, req *connect.Request
 
 	q, err := protoutil.OpSelectorToQuery(req.Msg.Selector)
 	if err != nil {
-		return nil, err
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	if err := s.oplog.Query(q, opCollector); err != nil {
 		return nil, fmt.Errorf("failed to get operations to delete: %w", err)

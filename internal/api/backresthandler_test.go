@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path"
@@ -24,6 +27,7 @@ import (
 
 	"connectrpc.com/connect"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/gen/go/v1/v1connect"
 	syncapi "github.com/garethgeorge/backrest/internal/api/syncapi"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
@@ -4991,4 +4995,170 @@ func TestDoRepoTask_ForgetPolicyPreconditions(t *testing.T) {
 			t.Fatalf("fp=%v: code=%v (err=%v), want FailedPrecondition", fp, connect.CodeOf(err), err)
 		}
 	}
+}
+
+func TestGetOperations_OptionalSelector(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sut := createSystemUnderTest(t, createConfigManager(&v1.Config{
+		Version:  migrations.CurrentVersion,
+		Modno:    1,
+		Instance: "test",
+	}))
+
+	baseMs := time.Now().UnixMilli()
+	op1 := &v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "repo-1",
+		RepoGuid:        "guid-1",
+		PlanId:          "plan-1",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: baseMs - 3000,
+		UnixTimeEndMs:   baseMs - 2500,
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+	op2 := &v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "repo-1",
+		RepoGuid:        "guid-1",
+		PlanId:          "plan-1",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: baseMs - 2000,
+		UnixTimeEndMs:   baseMs - 1500,
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+	op3 := &v1.Operation{
+		InstanceId:      "test",
+		RepoId:          "repo-1",
+		RepoGuid:        "guid-1",
+		PlanId:          "plan-2",
+		Status:          v1.OperationStatus_STATUS_SUCCESS,
+		UnixTimeStartMs: baseMs - 1000,
+		UnixTimeEndMs:   baseMs - 500,
+		Op:              &v1.Operation_OperationBackup{OperationBackup: &v1.OperationBackup{}},
+	}
+	if err := sut.oplog.Add(op1, op2, op3); err != nil {
+		t.Fatalf("oplog.Add() error = %v", err)
+	}
+
+	assertIDs := func(t *testing.T, got []*v1.Operation, want ...int64) {
+		t.Helper()
+		var gotIDs []int64
+		for _, op := range got {
+			gotIDs = append(gotIDs, op.Id)
+		}
+		if !slices.Equal(gotIDs, want) {
+			t.Fatalf("operation IDs = %v, want %v", gotIDs, want)
+		}
+	}
+
+	t.Run("nil selector returns all operations sorted by id", func(t *testing.T) {
+		resp, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{}))
+		if err != nil {
+			t.Fatalf("GetOperations(nil selector) error = %v", err)
+		}
+		assertIDs(t, resp.Msg.Operations, op1.Id, op2.Id, op3.Id)
+	})
+
+	t.Run("nil selector with lastN returns last N operations sorted by id", func(t *testing.T) {
+		resp, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{LastN: 2}))
+		if err != nil {
+			t.Fatalf("GetOperations(nil selector, lastN=2) error = %v", err)
+		}
+		assertIDs(t, resp.Msg.Operations, op2.Id, op3.Id)
+	})
+
+	t.Run("empty selector returns all operations", func(t *testing.T) {
+		resp, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{
+			Selector: &v1.OpSelector{},
+		}))
+		if err != nil {
+			t.Fatalf("GetOperations(empty selector) error = %v", err)
+		}
+		assertIDs(t, resp.Msg.Operations, op1.Id, op2.Id, op3.Id)
+	})
+
+	t.Run("invalid selector returns CodeInvalidArgument", func(t *testing.T) {
+		_, err := sut.handler.GetOperations(ctx, connect.NewRequest(&v1.GetOperationsRequest{
+			Selector: &v1.OpSelector{
+				Ids:    []int64{op1.Id},
+				PlanId: proto.String("plan-1"),
+			},
+		}))
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("GetOperations(invalid selector) code = %v (err=%v), want %v", got, err, connect.CodeInvalidArgument)
+		}
+	})
+
+	t.Run("HTTP JSON requests with omitted or null selector succeed", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.Handle(v1connect.NewBackrestHandler(sut.handler))
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+
+		cases := []struct {
+			name    string
+			body    string
+			wantIDs []string
+		}{
+			{
+				name:    "empty object",
+				body:    `{}`,
+				wantIDs: []string{fmt.Sprint(op1.Id), fmt.Sprint(op2.Id), fmt.Sprint(op3.Id)},
+			},
+			{
+				name:    "lastN without selector",
+				body:    `{"lastN": 1}`,
+				wantIDs: []string{fmt.Sprint(op3.Id)},
+			},
+			{
+				name:    "null selector",
+				body:    `{"selector": null}`,
+				wantIDs: []string{fmt.Sprint(op1.Id), fmt.Sprint(op2.Id), fmt.Sprint(op3.Id)},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				resp, err := srv.Client().Post(
+					srv.URL+v1connect.BackrestGetOperationsProcedure,
+					"application/json",
+					strings.NewReader(tc.body),
+				)
+				if err != nil {
+					t.Fatalf("POST GetOperations error = %v", err)
+				}
+				defer resp.Body.Close()
+
+				if resp.StatusCode != http.StatusOK {
+					body, _ := io.ReadAll(resp.Body)
+					t.Fatalf("POST GetOperations(%s) status = %d, body = %s", tc.body, resp.StatusCode, body)
+				}
+				var decoded struct {
+					Operations []struct {
+						ID string `json:"id"`
+					} `json:"operations"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				var gotIDs []string
+				for _, op := range decoded.Operations {
+					gotIDs = append(gotIDs, op.ID)
+				}
+				if !slices.Equal(gotIDs, tc.wantIDs) {
+					t.Fatalf("POST GetOperations(%s) IDs = %v, want %v", tc.body, gotIDs, tc.wantIDs)
+				}
+			})
+		}
+	})
+
+	t.Run("ClearHistory with nil selector returns CodeInvalidArgument and preserves operations", func(t *testing.T) {
+		_, err := sut.handler.ClearHistory(ctx, connect.NewRequest(&v1.ClearHistoryRequest{}))
+		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+			t.Fatalf("ClearHistory(nil selector) code = %v (err=%v), want %v", got, err, connect.CodeInvalidArgument)
+		}
+		assertIDs(t, getOperations(t, sut.oplog), op1.Id, op2.Id, op3.Id)
+	})
 }
