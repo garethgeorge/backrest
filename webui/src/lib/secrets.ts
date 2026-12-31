@@ -15,12 +15,21 @@ export type SecretSyntaxErrorCode =
   | "nested_file"
   | "invalid_var";
 
+export interface SecretSpan {
+  start: number;
+  end: number;
+  kind: "secret" | "escape" | "error";
+  error?: SecretSyntaxErrorCode;
+}
+
 export interface ParsedSecretRefs {
   refs: SecretRef[];
   isPureReference: boolean;
   hasEscapes: boolean;
   error?: SecretSyntaxErrorCode;
 }
+
+type SecretToken = SecretSpan & { ref?: SecretRef };
 
 const VALID_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -46,14 +55,8 @@ function findClosingBrace(s: string, openBraceIdx: number): number {
 function parseSegment(
   s: string,
   allowFile: boolean,
-): {
-  refs: SecretRef[];
-  hasEscapes: boolean;
-  unescaped: string;
-  error?: SecretSyntaxErrorCode;
-} {
-  const refs: SecretRef[] = [];
-  let hasEscapes = false;
+): { tokens: SecretToken[]; unescaped: string } {
+  const tokens: SecretToken[] = [];
   let unescaped = "";
 
   for (let i = 0; i < s.length; ) {
@@ -74,56 +77,108 @@ function parseSegment(
     }
     const pairs = Math.floor(count / 2);
     if (pairs > 0) {
-      hasEscapes = true;
       unescaped += "$".repeat(pairs);
     }
     if (count % 2 === 0) {
+      tokens.push({ start: i, end: j + 1, kind: "escape" });
       unescaped += "{";
       i = j + 1;
       continue;
     }
     const refStart = j - 1;
+    if (pairs > 0) {
+      tokens.push({ start: i, end: refStart, kind: "escape" });
+    }
     const closeIdx = findClosingBrace(s, j);
     if (closeIdx === -1) {
-      return { refs, hasEscapes, unescaped, error: "unclosed" };
+      tokens.push({
+        start: refStart,
+        end: s.length,
+        kind: "error",
+        error: "unclosed",
+      });
+      break;
     }
     const raw = s.slice(refStart, closeIdx + 1);
     const expr = s.slice(j + 1, closeIdx);
+    let errCode: SecretSyntaxErrorCode | undefined;
+    let parsedRef: SecretRef | undefined;
+
     if (expr === "") {
-      return { refs, hasEscapes, unescaped, error: "empty" };
-    }
-    if (expr.startsWith("file:")) {
+      errCode = "empty";
+    } else if (expr.startsWith("file:")) {
       if (!allowFile) {
-        return { refs, hasEscapes, unescaped, error: "nested_file" };
+        errCode = "nested_file";
+      } else {
+        const rawPath = expr.slice("file:".length);
+        if (rawPath === "") {
+          errCode = "empty_file_path";
+        } else {
+          const nested = parseSegment(rawPath, false);
+          const nestedErr = nested.tokens.find((t) => t.kind === "error")?.error;
+          if (nestedErr) {
+            errCode = nestedErr;
+          } else {
+            const envVars = nested.tokens
+              .map((t) => t.ref)
+              .filter(
+                (r): r is Extract<SecretRef, { kind: "env" }> => r?.kind === "env",
+              )
+              .map((r) => r.name);
+            parsedRef = {
+              kind: "file",
+              path: nested.unescaped,
+              envVars,
+              raw,
+            };
+          }
+        }
       }
-      const rawPath = expr.slice("file:".length);
-      if (rawPath === "") {
-        return { refs, hasEscapes, unescaped, error: "empty_file_path" };
-      }
-      const nested = parseSegment(rawPath, false);
-      if (nested.error) {
-        return { refs, hasEscapes, unescaped, error: nested.error };
-      }
-      const envVars = nested.refs
-        .filter((r): r is Extract<SecretRef, { kind: "env" }> => r.kind === "env")
-        .map((r) => r.name);
-      refs.push({
-        kind: "file",
-        path: nested.unescaped,
-        envVars,
-        raw,
+    } else if (!VALID_VAR_NAME_RE.test(expr)) {
+      errCode = "invalid_var";
+    } else {
+      parsedRef = { kind: "env", name: expr, raw };
+    }
+
+    if (errCode) {
+      tokens.push({
+        start: refStart,
+        end: closeIdx + 1,
+        kind: "error",
+        error: errCode,
       });
     } else {
-      if (!VALID_VAR_NAME_RE.test(expr)) {
-        return { refs, hasEscapes, unescaped, error: "invalid_var" };
-      }
-      refs.push({ kind: "env", name: expr, raw });
+      tokens.push({
+        start: refStart,
+        end: closeIdx + 1,
+        kind: "secret",
+        ref: parsedRef,
+      });
     }
+
     unescaped += raw;
     i = closeIdx + 1;
   }
 
-  return { refs, hasEscapes, unescaped };
+  return { tokens, unescaped };
+}
+
+/**
+ * Returns non-overlapping byte-accurate spans for ${VAR}, ${file:...},
+ * dollar-parity escapes before "{", and syntax errors using the same grammar
+ * as backend internal/secret/secret.go. Sealed AEAD tokens and strings without
+ * "$" return [].
+ */
+export function scanSecretSpans(value: unknown): SecretSpan[] {
+  if (
+    typeof value !== "string" ||
+    value === "" ||
+    !value.includes("$") ||
+    isSealedSecret(value)
+  ) {
+    return [];
+  }
+  return parseSegment(value, true).tokens.map(({ ref: _, ...span }) => span);
 }
 
 /**
@@ -137,24 +192,28 @@ export function parseSecretRefs(value: unknown): ParsedSecretRefs {
     return { refs: [], isPureReference: false, hasEscapes: false };
   }
 
-  const parsed = parseSegment(value, true);
-  if (parsed.error) {
-    return {
-      refs: parsed.refs,
-      isPureReference: false,
-      hasEscapes: parsed.hasEscapes,
-      error: parsed.error,
-    };
+  const { tokens } = parseSegment(value, true);
+  const refs: SecretRef[] = [];
+  let hasEscapes = false;
+  let error: SecretSyntaxErrorCode | undefined;
+
+  for (const tok of tokens) {
+    if (tok.kind === "error") {
+      error = tok.error;
+      break;
+    }
+    if (tok.kind === "escape") {
+      hasEscapes = true;
+    } else if (tok.ref) {
+      refs.push(tok.ref);
+    }
+  }
+
+  if (error) {
+    return { refs, isPureReference: false, hasEscapes, error };
   }
 
   const isPureReference =
-    parsed.refs.length === 1 &&
-    !parsed.hasEscapes &&
-    parsed.refs[0].raw === value;
-
-  return {
-    refs: parsed.refs,
-    isPureReference,
-    hasEscapes: parsed.hasEscapes,
-  };
+    refs.length === 1 && !hasEscapes && refs[0].raw === value;
+  return { refs, isPureReference, hasEscapes };
 }

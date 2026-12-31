@@ -23,9 +23,9 @@ func notificationDescriptor(actionName string) *v1.HookTypeDescriptor {
 		ActionName:       actionName,
 		TriggerMode:      v1.HookTypeDescriptor_TRIGGER_MODE_EDGES,
 		AllowedScopes:    slices.Clone(AllScopes),
-		DefaultRepoScope: v1.Hook_SCOPE_TASK,
-		DefaultPlanScope: v1.Hook_SCOPE_TASK,
-		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_EXIT_ERROR},
+		DefaultRepoScope: v1.Hook_SCOPE_TASK_BACKUP,
+		DefaultPlanScope: v1.Hook_SCOPE_TASK_BACKUP,
+		DefaultEdges:     []v1.Hook_Edge{v1.Hook_EDGE_EXIT},
 	}
 }
 

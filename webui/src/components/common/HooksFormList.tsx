@@ -1,34 +1,26 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Box, Button, SimpleGrid, Stack, Text } from "@chakra-ui/react";
 import {
-  Box,
-  Button,
-  Card,
-  Flex,
-  HStack,
-  IconButton,
-  SimpleGrid,
-  Stack,
-  Text,
-  useControllableState,
-} from "@chakra-ui/react";
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
 import {
-  FiChevronDown,
-  FiChevronUp,
-  FiPlus,
-  FiTrash2,
-} from "react-icons/fi";
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { FiPlus } from "react-icons/fi";
 import { useCapabilities } from "../../app/provider";
 import {
-  applyTriggerModeSwitch,
   defaultTriggersForDescriptor,
   getHookTypeDescriptor,
-  resolveEffectiveTriggerMode,
-  type EffectiveTriggerMode,
-  type HookEditorContext,
-  type HookFields,
-  type ScopeTriggerFields,
 } from "../../lib/hookSpec";
-import { hookActionLabel } from "../../lib/hookLabels";
 import * as m from "../../paraglide/messages";
 import { Link } from "../ui/link";
 import {
@@ -38,11 +30,15 @@ import {
   MenuRoot,
   MenuTrigger,
 } from "../ui/menu";
-import { ItemOnErrorSelector } from "./hooks/HookActionEditors";
-import { HookTriggersEditor } from "./hooks/HookTriggersEditor";
-import { HOOK_TYPES, findHookType, type HookTypeDef } from "./hooks/hookRegistry";
+import { HOOK_TYPES } from "./hooks/HookActionFields";
+import { HookRow } from "./hooks/HookRow";
+import type {
+  HookEditorContext,
+  HookFields,
+  InheritedRepoHookCount,
+} from "./hooks/types";
 
-export type { HookFields, ScopeTriggerFields, HookEditorContext };
+export type { HookEditorContext, HookFields };
 
 export const hooksListTooltipText = (
   <Text as="span">
@@ -66,289 +62,260 @@ export const hooksListTooltipText = (
   </Text>
 );
 
-interface RowKeyState {
-  keys: number[];
-  nextId: number;
-}
-
-const initRowKeys = (count: number): RowKeyState => ({
-  keys: Array.from({ length: count }, (_, i) => i),
-  nextId: count,
-});
-
-const HookItem = ({
-  index,
-  total,
-  hook,
-  context,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
-  onChange,
-}: {
-  index: number;
-  total: number;
-  hook: HookFields;
-  context?: HookEditorContext;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
-  onRemove: () => void;
-  onChange: (h: HookFields) => void;
-}) => {
-  const caps = useCapabilities();
-  const hookType = findHookType(hook);
-  const desc = hookType
-    ? getHookTypeDescriptor(caps, hookType.actionKey)
-    : undefined;
-  const triggers = hook.triggers ?? [];
-  const triggerMode = resolveEffectiveTriggerMode(desc, triggers);
-  const unsupported = desc !== undefined && !desc.available;
-
-  const handleToggleMode = (nextMode: EffectiveTriggerMode) => {
-    let nextHook: HookFields = {
-      ...hook,
-      triggers: applyTriggerModeSwitch(triggers, desc, context, nextMode),
-    };
-    if (hookType?.onTriggerModeChange) {
-      nextHook = hookType.onTriggerModeChange(nextHook, nextMode);
-    }
-    onChange(nextHook);
-  };
-
-  return (
-    <Card.Root size="sm" variant="outline" width="full">
-      <Card.Header pb={2}>
-        <Flex align="center" justify="space-between" gap={2}>
-          <Text fontWeight="bold">
-            {m.hooks_form_list_hook()} {index + 1}:{" "}
-            {hookType ? hookActionLabel(hookType.actionKey) : "Unknown"}
-          </Text>
-          <HStack gap={0.5}>
-            <IconButton
-              size="xs"
-              variant="ghost"
-              disabled={index === 0}
-              onClick={onMoveUp}
-              aria-label={m.hooks_move_up()}
-              data-testid="hook-move-up"
-            >
-              <FiChevronUp />
-            </IconButton>
-            <IconButton
-              size="xs"
-              variant="ghost"
-              disabled={index === total - 1}
-              onClick={onMoveDown}
-              aria-label={m.hooks_move_down()}
-              data-testid="hook-move-down"
-            >
-              <FiChevronDown />
-            </IconButton>
-            <IconButton
-              size="xs"
-              variant="ghost"
-              colorPalette="red"
-              onClick={onRemove}
-              aria-label={m.hooks_form_list_remove_hook()}
-              data-testid="hook-remove"
-            >
-              <FiTrash2 />
-            </IconButton>
-          </HStack>
-        </Flex>
-      </Card.Header>
-      <Card.Body gap={3}>
-        {unsupported && (
-          <Text
-            fontSize="xs"
-            color="fg.warning"
-            data-testid="hook-unsupported-warning"
-          >
-            {m.hooks_unsupported_on_platform()}
-          </Text>
-        )}
-
-        <HookTriggersEditor
-          desc={desc}
-          triggers={triggers}
-          triggerMode={triggerMode}
-          context={context}
-          pairedToggle={hookType?.pairedToggle}
-          onToggleMode={hookType?.pairedToggle ? handleToggleMode : undefined}
-          onChange={(nextTriggers) => onChange({ ...hook, triggers: nextTriggers })}
-        />
-
-        {hookType ? (
-          <>
-            <hookType.Editor
-              hook={hook}
-              triggerMode={triggerMode}
-              onChange={onChange}
-            />
-            {hookType.supportsOnError && (
-              <ItemOnErrorSelector hook={hook} onChange={onChange} />
-            )}
-          </>
-        ) : (
-          <Text>{m.hooks_form_list_unknown_hook_type()}</Text>
-        )}
-      </Card.Body>
-    </Card.Root>
-  );
-};
-
 interface HooksFormListProps {
   value?: HookFields[];
   defaultValue?: HookFields[];
   onChange?: (value: HookFields[]) => void;
   context?: HookEditorContext;
+  readOnly?: boolean;
+  inheritedRepoHookCount?: InheritedRepoHookCount;
 }
 
 /**
- * HooksFormList is a UI component for editing a list of hooks that can apply either at the repo level or at the plan level.
+ * HooksFormList renders a compact, reorderable, single-expand accordion of
+ * repository or plan hooks with progressive disclosure for secondary options.
  */
 export const HooksFormList = ({
   value,
   defaultValue = [],
   onChange,
   context,
+  readOnly = false,
+  inheritedRepoHookCount,
 }: HooksFormListProps) => {
   const caps = useCapabilities();
-  const [hooks, setHooks] = useControllableState({
-    value,
-    defaultValue,
-    onChange,
-  });
-  const hookList = hooks || [];
-  const [rowState, setRowState] = useState<RowKeyState>(() =>
-    initRowKeys(hookList.length),
+  const [internalHooks, setInternalHooks] = useState<HookFields[]>(defaultValue);
+  const isControlled = value !== undefined;
+  const hookList = isControlled ? value : internalHooks;
+
+  // Start row keys at 1 so @dnd-kit never receives a falsy ID (0).
+  const nextRowKeyRef = useRef(1);
+  const rowKeysRef = useRef<number[]>([]);
+  while (rowKeysRef.current.length < hookList.length) {
+    rowKeysRef.current.push(nextRowKeyRef.current++);
+  }
+  if (rowKeysRef.current.length > hookList.length) {
+    rowKeysRef.current = rowKeysRef.current.slice(0, hookList.length);
+  }
+
+  const [expandedKey, setExpandedKey] = useState<number | null>(null);
+  const prevHooksRef = useRef<HookFields[]>(hookList);
+
+  const commitHooks = (next: HookFields[], nextKeys = rowKeysRef.current) => {
+    rowKeysRef.current = nextKeys;
+    prevHooksRef.current = next;
+    if (!isControlled) {
+      setInternalHooks(next);
+    }
+    onChange?.(next);
+  };
+
+  // Auto-expand hooks appended externally (e.g. DockerHookPresets) without
+  // expanding full replacements or initial mounts.
+  useEffect(() => {
+    const prev = prevHooksRef.current;
+    prevHooksRef.current = hookList;
+    if (prev === hookList) return;
+    const isPrefixAppend =
+      hookList.length > prev.length &&
+      prev.every((h, i) => hookList[i] === prev[i]);
+    if (isPrefixAppend && !readOnly) {
+      setExpandedKey(rowKeysRef.current[hookList.length - 1] ?? null);
+    }
+  }, [hookList, readOnly]);
+
+  const effectiveExpandedKey =
+    expandedKey !== null && rowKeysRef.current.includes(expandedKey)
+      ? expandedKey
+      : null;
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
 
-  // Sync row keys in an effect when hooks are appended/truncated externally.
-  useEffect(() => {
-    setRowState((prev) => {
-      if (prev.keys.length === hookList.length) return prev;
-      if (prev.keys.length > hookList.length) {
-        return { ...prev, keys: prev.keys.slice(0, hookList.length) };
-      }
-      const added = hookList.length - prev.keys.length;
-      return {
-        keys: [
-          ...prev.keys,
-          ...Array.from({ length: added }, (_, i) => prev.nextId + i),
-        ],
-        nextId: prev.nextId + added,
-      };
-    });
-  }, [hookList.length]);
-
-  const addHook = (type: HookTypeDef) => {
-    const desc = getHookTypeDescriptor(caps, type.actionKey);
-    const created = type.createTemplate();
-    created.triggers = defaultTriggersForDescriptor(desc, context);
-    setRowState((prev) => ({
-      keys: [...prev.keys, prev.nextId],
-      nextId: prev.nextId + 1,
-    }));
-    setHooks([...hookList, created]);
+  const addHook = (template: HookFields, oneofKey: string) => {
+    if (readOnly) return;
+    const desc = getHookTypeDescriptor(caps, oneofKey);
+    const cloned = JSON.parse(JSON.stringify(template)) as HookFields;
+    cloned.triggers = defaultTriggersForDescriptor(desc, context);
+    const newKey = nextRowKeyRef.current++;
+    setExpandedKey(newKey);
+    commitHooks([...hookList, cloned], [...rowKeysRef.current, newKey]);
   };
 
   const removeHook = (index: number) => {
-    const nextHooks = hookList.filter((_, i) => i !== index);
-    setRowState((prev) => ({
-      ...prev,
-      keys: prev.keys.filter((_, i) => i !== index),
-    }));
-    setHooks(nextHooks);
+    if (readOnly) return;
+    const removedKey = rowKeysRef.current[index];
+    if (expandedKey === removedKey) {
+      setExpandedKey(null);
+    }
+    commitHooks(
+      hookList.filter((_, i) => i !== index),
+      rowKeysRef.current.filter((_, i) => i !== index),
+    );
   };
 
   const updateHook = (index: number, newHook: HookFields) => {
-    const nextHooks = [...hookList];
-    nextHooks[index] = newHook;
-    setHooks(nextHooks);
+    if (readOnly) return;
+    commitHooks(hookList.map((h, i) => (i === index ? newHook : h)));
   };
 
-  const moveHook = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= hookList.length) return;
-    const nextHooks = [...hookList];
-    [nextHooks[index], nextHooks[target]] = [
-      nextHooks[target],
-      nextHooks[index],
-    ];
-    setRowState((prev) => {
-      const keys = [...prev.keys];
-      [keys[index], keys[target]] = [keys[target], keys[index]];
-      return { ...prev, keys };
-    });
-    setHooks(nextHooks);
+  const reorderHooks = (from: number, to: number) => {
+    if (
+      readOnly ||
+      from < 0 ||
+      to < 0 ||
+      from >= hookList.length ||
+      to >= hookList.length ||
+      from === to
+    ) {
+      return;
+    }
+    commitHooks(
+      arrayMove(hookList, from, to),
+      arrayMove(rowKeysRef.current, from, to),
+    );
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    reorderHooks(
+      rowKeysRef.current.indexOf(Number(active.id)),
+      rowKeysRef.current.indexOf(Number(over.id)),
+    );
   };
 
   const hasDescriptors = Boolean(caps?.hookTypes?.length);
   const addMenuTypes = hasDescriptors
     ? HOOK_TYPES.filter(
-        (t) => getHookTypeDescriptor(caps, t.actionKey)?.available === true,
+        (t) => getHookTypeDescriptor(caps, t.oneofKey)?.available === true,
       )
     : HOOK_TYPES;
 
   return (
-    <Stack gap={4} width="full">
-      {hookList.map((hook, index) => (
-        <HookItem
-          key={rowState.keys[index] ?? rowState.nextId + (index - rowState.keys.length)}
-          index={index}
-          total={hookList.length}
-          hook={hook}
-          context={context}
-          onMoveUp={() => moveHook(index, -1)}
-          onMoveDown={() => moveHook(index, 1)}
-          onRemove={() => removeHook(index)}
-          onChange={(updated) => updateHook(index, updated)}
-        />
-      ))}
+    <Stack gap={2.5} width="full">
+      {inheritedRepoHookCount && inheritedRepoHookCount.count > 0 && (
+        <Text
+          fontSize="xs"
+          color="fg.muted"
+          data-testid="hooks-inherited-repo-note"
+        >
+          {inheritedRepoHookCount.count === 1
+            ? m.hooks_inherited_repo_one({
+                repo: inheritedRepoHookCount.repoId,
+              })
+            : m.hooks_inherited_repo_other({
+                count: String(inheritedRepoHookCount.count),
+                repo: inheritedRepoHookCount.repoId,
+              })}
+        </Text>
+      )}
 
-      <MenuRoot>
-        <MenuTrigger asChild>
-          <Button
-            variant="outline"
-            borderStyle="dashed"
-            size="sm"
-            width="full"
-            data-testid="hooks-add"
-          >
-            <FiPlus /> {m.add_plan_modal_field_add_hook()}
-          </Button>
-        </MenuTrigger>
-        <MenuContent zIndex={2000} minW="320px">
-          <SimpleGrid columns={2} gap={1.5} p={2}>
-            {addMenuTypes.map((type) => (
-              <MenuItem
-                key={type.actionKey}
-                value={type.actionKey}
-                onClick={(e: React.MouseEvent) => {
-                  e.stopPropagation();
-                  addHook(type);
-                }}
-                cursor="pointer"
-                justifyContent="flex-start"
-                gap={2}
-                borderRadius="md"
-                _hover={{ bg: "bg.muted" }}
-              >
-                <Box
-                  color="fg.muted"
-                  display="inline-flex"
-                  flexShrink={0}
-                  aria-hidden="true"
+      {hookList.length > 0 && (
+        <Text fontSize="xs" color="fg.muted" data-testid="hooks-ordering-note">
+          {m.hooks_ordering_note()}
+        </Text>
+      )}
+
+      {readOnly && hookList.length === 0 && (
+        <Text fontSize="sm" color="fg.muted" fontStyle="italic">
+          {m.hooks_empty_readonly()}
+        </Text>
+      )}
+
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={() => {
+          if (effectiveExpandedKey !== null) setExpandedKey(null);
+        }}
+        onDragEnd={handleDragEnd}
+      >
+        <SortableContext
+          items={rowKeysRef.current}
+          strategy={verticalListSortingStrategy}
+        >
+          <Stack gap={2} width="full">
+            {hookList.map((hook, index) => {
+              const rowKey = rowKeysRef.current[index];
+              const isExpanded = effectiveExpandedKey === rowKey;
+              return (
+                <HookRow
+                  key={rowKey}
+                  rowKey={rowKey}
+                  index={index}
+                  total={hookList.length}
+                  hook={hook}
+                  context={context}
+                  readOnly={readOnly}
+                  isExpanded={isExpanded}
+                  onToggleExpand={() =>
+                    setExpandedKey(isExpanded ? null : rowKey)
+                  }
+                  onMoveUp={() => reorderHooks(index, index - 1)}
+                  onMoveDown={() => reorderHooks(index, index + 1)}
+                  onRemove={() => removeHook(index)}
+                  onChange={(updated) => updateHook(index, updated)}
+                />
+              );
+            })}
+          </Stack>
+        </SortableContext>
+      </DndContext>
+
+      {!readOnly && (
+        /* @ts-ignore */
+        <MenuRoot>
+          {/* @ts-ignore */}
+          <MenuTrigger asChild>
+            <Button
+              variant="outline"
+              borderStyle="dashed"
+              size="sm"
+              width="full"
+              data-testid="hooks-add"
+            >
+              <FiPlus /> {m.add_plan_modal_field_add_hook()}
+            </Button>
+          </MenuTrigger>
+          {/* @ts-ignore */}
+          <MenuContent zIndex={2000} minW="320px">
+            <SimpleGrid columns={2} gap={1.5} p={2}>
+              {addMenuTypes.map((type) => (
+                // @ts-ignore
+                <MenuItem
+                  key={type.oneofKey}
+                  value={type.oneofKey}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    addHook(type.template, type.oneofKey);
+                  }}
+                  cursor="pointer"
+                  justifyContent="flex-start"
+                  gap={2}
+                  borderRadius="md"
+                  _hover={{ bg: "bg.muted" }}
                 >
-                  <type.Icon size={14} />
-                </Box>
-                <MenuItemText>{hookActionLabel(type.actionKey)}</MenuItemText>
-              </MenuItem>
-            ))}
-          </SimpleGrid>
-        </MenuContent>
-      </MenuRoot>
+                  <Box
+                    color="fg.muted"
+                    display="inline-flex"
+                    flexShrink={0}
+                    aria-hidden="true"
+                  >
+                    {type.icon}
+                  </Box>
+                  {/* @ts-ignore */}
+                  <MenuItemText>{type.name()}</MenuItemText>
+                </MenuItem>
+              ))}
+            </SimpleGrid>
+          </MenuContent>
+        </MenuRoot>
+      )}
     </Stack>
   );
 };

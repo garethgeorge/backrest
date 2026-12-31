@@ -134,7 +134,7 @@ export const SidebarNavRow = ({
           flexShrink={0}
           opacity={{ base: 0.75, lg: 0 }}
           _groupHover={{ opacity: 1 }}
-          _focusWithin={{ opacity: 1 }}
+          css={{ "&:has(:focus-visible)": { opacity: 1 } }}
           transition="opacity 0.2s"
         >
           <IconButton
@@ -142,7 +142,12 @@ export const SidebarNavRow = ({
             variant="ghost"
             aria-label={editLabel}
             title={editLabel}
-            onClick={onEdit}
+            onClick={(e) => {
+              if (e.detail > 0) {
+                e.currentTarget.blur();
+              }
+              onEdit(e);
+            }}
           >
             {editIcon ?? <FiEdit2 />}
           </IconButton>

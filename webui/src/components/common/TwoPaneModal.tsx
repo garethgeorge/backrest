@@ -17,6 +17,7 @@ export interface SectionDef {
   id: string;
   label: string;
   icon: React.ReactElement | IconType;
+  badge?: React.ReactNode;
 }
 
 // --- TwoPaneModal props ---
@@ -280,6 +281,15 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                             })}
                       </Box>
                       <Text flex={1}>{s.label}</Text>
+                      {s.badge !== undefined && s.badge !== null && (
+                        <Box
+                          as="span"
+                          flexShrink={0}
+                          data-testid={`two-pane-nav-badge-${s.id}`}
+                        >
+                          {s.badge}
+                        </Box>
+                      )}
                     </chakra.button>
                   );
                 })}
