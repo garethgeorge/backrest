@@ -168,4 +168,38 @@ describe("HighlightedField", () => {
     expect(codeEl?.querySelector("div")).toBeNull();
     expect(codeEl?.textContent).toBe('{\n  "id": "demo"\n}');
   });
+
+  it("renders warning and error feedback from validate with aria attributes", () => {
+    const validate = (value: string) => {
+      if (value === "warn") {
+        return { severity: "warning" as const, message: "trim me" };
+      }
+      if (value === "err") {
+        return { severity: "error" as const, message: "bad value" };
+      }
+      return null;
+    };
+
+    renderWithProviders(
+      <>
+        <HighlightedInput value="warn" validate={validate} data-testid="w" />
+        <HighlightedInput value="err" validate={validate} data-testid="e" />
+        <HighlightedInput value="ok" validate={validate} data-testid="o" />
+      </>,
+    );
+
+    const warnInput = screen.getByTestId("w");
+    expect(warnInput).toHaveAccessibleDescription("trim me");
+    expect(warnInput).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("trim me")).toHaveAttribute("role", "status");
+
+    const errInput = screen.getByTestId("e");
+    expect(errInput).toHaveAccessibleDescription("bad value");
+    expect(errInput).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("bad value")).toHaveAttribute("role", "alert");
+
+    const okInput = screen.getByTestId("o");
+    expect(okInput).not.toHaveAccessibleDescription();
+    expect(okInput).not.toHaveAttribute("aria-invalid");
+  });
 });

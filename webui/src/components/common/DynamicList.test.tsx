@@ -121,4 +121,35 @@ describe("DynamicList", () => {
       "Env: SECRET_VAL",
     );
   });
+
+  it("renders warning and error feedback from validateItem with aria attributes", () => {
+    renderWithProviders(
+      <DynamicList
+        label="Values"
+        items={["warn", "err", "ok"]}
+        onUpdate={vi.fn()}
+        validateItem={(value) => {
+          if (value === "warn") {
+            return { severity: "warning", message: "trim me" };
+          }
+          if (value === "err") {
+            return { severity: "error", message: "bad value" };
+          }
+          return null;
+        }}
+      />,
+    );
+
+    const inputs = screen.getAllByRole("textbox");
+    expect(inputs[0]).toHaveAccessibleDescription("trim me");
+    expect(inputs[0]).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("trim me")).toHaveAttribute("role", "status");
+
+    expect(inputs[1]).toHaveAccessibleDescription("bad value");
+    expect(inputs[1]).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("bad value")).toHaveAttribute("role", "alert");
+
+    expect(inputs[2]).not.toHaveAccessibleDescription();
+    expect(inputs[2]).not.toHaveAttribute("aria-invalid");
+  });
 });

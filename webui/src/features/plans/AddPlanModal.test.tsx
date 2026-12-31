@@ -360,13 +360,14 @@ describe("AddPlanModal", () => {
 
     await screen.findByText(m.add_plan_modal_title_update());
     const path = screen.getByDisplayValue("/my files");
-    expect(screen.getAllByText(warning)).toHaveLength(2);
+    expect(path).not.toHaveAccessibleDescription(warning);
     expect(
       screen.getByPlaceholderText(m.add_plan_modal_field_excludes()),
     ).toHaveAccessibleDescription(warning);
     expect(
       screen.getByPlaceholderText(m.add_plan_modal_field_iexcludes()),
     ).toHaveAccessibleDescription(warning);
+
     path.focus();
     await user.paste(" ");
     expect(path).toHaveAccessibleDescription(warning);

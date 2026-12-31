@@ -61,7 +61,10 @@ import {
   normalizeLoadedHooks,
 } from "../../lib/hookSpec";
 import { DynamicList } from "../../components/common/DynamicList";
-import { HighlightedCode } from "../../components/common/HighlightedField";
+import {
+  HighlightedCode,
+  type InputValidator,
+} from "../../components/common/HighlightedField";
 import { backupFlagAutocompleteProvider } from "../../lib/autocompleteProviders";
 import {
   ReadOnlyFieldset,
@@ -136,6 +139,14 @@ const buildInitialPlanFormData = (
   }
   return base;
 };
+
+const warnOuterWhitespace: InputValidator = (value) =>
+  value !== value.trim()
+    ? {
+        severity: "warning",
+        message: m.add_plan_modal_whitespace_warning(),
+      }
+    : null;
 
 export const AddPlanModal = ({
   template,
@@ -652,10 +663,10 @@ export const AddPlanModal = ({
             ) : (
               <DynamicList
                 label={m.add_plan_modal_field_paths()}
-                whitespaceWarning={m.add_plan_modal_whitespace_warning()}
                 tooltip={m.add_plan_modal_field_paths_tooltip()}
                 items={getField(["paths"]) || []}
                 onUpdate={(items: string[]) => updateField(["paths"], items)}
+                validateItem={warnOuterWhitespace}
                 required
                 autocomplete="path"
                 placeholder={m.add_plan_modal_field_paths()}
@@ -665,9 +676,9 @@ export const AddPlanModal = ({
 
             <DynamicList
               label={m.add_plan_modal_field_excludes()}
-              whitespaceWarning={m.add_plan_modal_whitespace_warning()}
               items={getField(["excludes"]) || []}
               onUpdate={(items: string[]) => updateField(["excludes"], items)}
+              validateItem={warnOuterWhitespace}
               autocomplete="path"
               highlightMode="glob"
               tooltip={
@@ -688,9 +699,9 @@ export const AddPlanModal = ({
 
             <DynamicList
               label={m.add_plan_modal_field_iexcludes()}
-              whitespaceWarning={m.add_plan_modal_whitespace_warning()}
               items={getField(["iexcludes"]) || []}
               onUpdate={(items: string[]) => updateField(["iexcludes"], items)}
+              validateItem={warnOuterWhitespace}
               autocomplete="path"
               highlightMode="glob"
               tooltip={

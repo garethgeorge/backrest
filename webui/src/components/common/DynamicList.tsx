@@ -26,7 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Button } from "../ui/button";
-import { HighlightedInput } from "./HighlightedField";
+import { HighlightedInput, type InputValidator } from "./HighlightedField";
 import { SecretRefHint } from "./SecretRefHint";
 import type { HighlightedInputAutocomplete } from "../../lib/autocompleteProviders";
 import type { HighlightMode } from "../../lib/highlightGrammars";
@@ -41,7 +41,7 @@ interface DynamicListProps {
   autocomplete?: HighlightedInputAutocomplete;
   highlightMode?: HighlightMode;
   showSecretRefHint?: boolean;
-  whitespaceWarning?: string;
+  validateItem?: InputValidator;
   /**
    * data-testid prefix for e2e tests. When set, the container gets
    * `${testId}`, each item's input gets `${testId}-input` and the add
@@ -63,7 +63,7 @@ export const DynamicList = ({
   autocomplete,
   highlightMode,
   showSecretRefHint = false,
-  whitespaceWarning,
+  validateItem,
   testId,
 }: DynamicListProps) => {
   const sensors = useSensors(
@@ -152,14 +152,6 @@ export const DynamicList = ({
             {items.map((item: string, index: number) => {
               // Fallback if IDs are out of sync temporarily (should fix next render)
               const id = ids[index] || `temp-${index}`;
-              const warningId =
-                whitespaceWarning && item !== item.trim()
-                  ? `whitespace-${id}`
-                  : undefined;
-              const inputProps = {
-                "data-testid": testId ? `${testId}-input` : undefined,
-                "aria-describedby": warningId,
-              };
               return (
                 <SortableItem key={id} id={id} index={index}>
                   <HStack gap={2} width="full" align="flex-start">
@@ -170,23 +162,14 @@ export const DynamicList = ({
                         autocomplete={autocomplete}
                         highlight={highlightMode}
                         highlightSecrets={showSecretRefHint}
+                        validate={validateItem}
                         value={item}
                         onValueChange={(val: string) =>
                           handleChange(index, val)
                         }
                         placeholder={placeholder}
-                        {...inputProps}
+                        data-testid={testId ? `${testId}-input` : undefined}
                       />
-                      {warningId && (
-                        <CText
-                          id={warningId}
-                          role="status"
-                          fontSize="xs"
-                          color="orange.fg"
-                        >
-                          {whitespaceWarning}
-                        </CText>
-                      )}
                       {showSecretRefHint && (
                         <SecretRefHint
                           value={item}
