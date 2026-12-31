@@ -21,6 +21,7 @@
   "add_plan_modal_field_add": "Add",
   "add_plan_modal_field_add_hook": "Add Hook",
   "add_plan_modal_field_paths_tooltip": "Paths to include in snapshots created by this plan",
+  "add_plan_modal_whitespace_warning": "Leading or trailing whitespace will be kept. Remove it if unintended.",
   "add_plan_modal_validation_paths_required": "Please enter at least one path to backup",
   "add_plan_modal_validation_paths_valid_required": "Please enter at least one valid path to backup",
   "add_plan_modal_field_excludes": "Excludes",

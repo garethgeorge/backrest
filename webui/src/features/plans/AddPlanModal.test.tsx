@@ -342,6 +342,49 @@ describe("AddPlanModal", () => {
     expect(screen.getByText(m.app_menu_add_plan())).toBeInTheDocument();
   });
 
+  it("warns about outer whitespace without changing paths or excludes", async () => {
+    const plan = makePlan({
+      id: "p1",
+      repo: "r1",
+      paths: ["/my files"],
+      excludes: [" *.tmp"],
+      iexcludes: ["*.LOG "],
+    });
+    const config = configWithRepo({ plans: [plan] });
+    vi.mocked(backrestService.setConfig).mockImplementation(
+      async (c) => c as Config,
+    );
+    renderModal({ config, template: plan });
+    const user = newUser();
+    const warning = m.add_plan_modal_whitespace_warning();
+
+    await screen.findByText(m.add_plan_modal_title_update());
+    const path = screen.getByDisplayValue("/my files");
+    expect(path).not.toHaveAccessibleDescription(warning);
+    expect(
+      screen.getByPlaceholderText(m.add_plan_modal_field_excludes()),
+    ).toHaveAccessibleDescription(warning);
+    expect(
+      screen.getByPlaceholderText(m.add_plan_modal_field_iexcludes()),
+    ).toHaveAccessibleDescription(warning);
+
+    path.focus();
+    await user.paste(" ");
+    expect(path).toHaveAccessibleDescription(warning);
+    await user.keyboard("{Backspace}");
+    expect(path).not.toHaveAccessibleDescription(warning);
+    await user.paste(" ");
+    await submit(user);
+
+    await waitFor(() =>
+      expect(backrestService.setConfig).toHaveBeenCalledTimes(1),
+    );
+    const saved = vi.mocked(backrestService.setConfig).mock.calls[0][0] as Config;
+    expect(saved.plans[0].paths).toEqual(["/my files "]);
+    expect(saved.plans[0].excludes).toEqual([" *.tmp"]);
+    expect(saved.plans[0].iexcludes).toEqual(["*.LOG "]);
+  });
+
   it("enables path autocompletion on Excludes and Case-insensitive Excludes inputs", async () => {
     vi.mocked(backrestUIService.pathAutocomplete).mockImplementation(
       async (req: any) => {

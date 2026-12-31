@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,6 +10,7 @@ import React, {
 import {
   Box,
   Input,
+  Text,
   Textarea,
   createListCollection,
   mergeRefs,
@@ -495,12 +497,22 @@ function useAutocompleteProvider(
   return { collection, onInput, onOpen };
 }
 
+export interface InputValidationFeedback {
+  severity: "warning" | "error";
+  message: string;
+}
+
+export type InputValidator = (
+  value: string,
+) => InputValidationFeedback | null | undefined;
+
 export interface HighlightedInputProps
   extends Omit<InputProps, "size" | "variant"> {
   size?: HighlightInputSize;
   highlight?: HighlightMode;
   highlightSecrets?: boolean;
   autocomplete?: HighlightedInputAutocomplete;
+  validate?: InputValidator;
   onValueChange?: (value: string) => void;
 }
 
@@ -688,25 +700,40 @@ export const HighlightedInput = React.forwardRef<
   HTMLInputElement,
   HighlightedInputProps
 >(function HighlightedInput(props, ref) {
+  const generatedId = useId();
+  const { validate, ...inputProps } = props;
   const strValue =
-    typeof props.value === "string"
-      ? props.value
-      : props.value == null
+    typeof inputProps.value === "string"
+      ? inputProps.value
+      : inputProps.value == null
         ? ""
-        : String(props.value);
+        : String(inputProps.value);
 
-  if (props.autocomplete) {
-    return (
+  const feedback = validate?.(strValue) ?? null;
+  const feedbackId = feedback ? generatedId : undefined;
+  const describedBy =
+    [inputProps["aria-describedby"], feedbackId].filter(Boolean).join(" ") ||
+    undefined;
+  const controlProps: Omit<HighlightedInputProps, "validate"> = feedback
+    ? {
+        ...inputProps,
+        "aria-describedby": describedBy,
+        "aria-invalid":
+          feedback.severity === "error" ? true : inputProps["aria-invalid"],
+      }
+    : inputProps;
+
+  let control: React.ReactElement;
+  if (controlProps.autocomplete) {
+    control = (
       <ComboboxHighlightedInput
         ref={ref}
-        {...props}
-        autocomplete={props.autocomplete}
+        {...controlProps}
+        autocomplete={controlProps.autocomplete}
         strValue={strValue}
       />
     );
-  }
-
-  if (!props.highlight) {
+  } else if (!controlProps.highlight) {
     const {
       autocomplete: _ac,
       highlight: _hl,
@@ -714,8 +741,8 @@ export const HighlightedInput = React.forwardRef<
       onValueChange,
       onChange,
       ...rest
-    } = props;
-    return (
+    } = controlProps;
+    control = (
       <Input
         ref={ref}
         {...rest}
@@ -725,15 +752,36 @@ export const HighlightedInput = React.forwardRef<
         }}
       />
     );
+  } else {
+    control = (
+      <PlainHighlightedInput
+        ref={ref}
+        {...controlProps}
+        highlight={controlProps.highlight}
+        strValue={strValue}
+      />
+    );
+  }
+
+  if (!validate) {
+    return control;
   }
 
   return (
-    <PlainHighlightedInput
-      ref={ref}
-      {...props}
-      highlight={props.highlight}
-      strValue={strValue}
-    />
+    <Box width="full">
+      {control}
+      {feedback && (
+        <Text
+          id={feedbackId}
+          role={feedback.severity === "error" ? "alert" : "status"}
+          fontSize="xs"
+          color={feedback.severity === "error" ? "fg.error" : "orange.fg"}
+          mt={1}
+        >
+          {feedback.message}
+        </Text>
+      )}
+    </Box>
   );
 });
 

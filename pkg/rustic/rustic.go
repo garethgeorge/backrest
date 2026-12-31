@@ -314,7 +314,7 @@ func (r *Repo) runDualPipeCommand(ctx context.Context, subcommandArgs []string, 
 func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...GenericOption) (*restic.BackupProgressEntry, error) {
 	for _, p := range paths {
 		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("path %s does not exist: %w", p, err)
+			return nil, fmt.Errorf("path %q does not exist: %w", p, err)
 		}
 	}
 

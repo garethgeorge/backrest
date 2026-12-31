@@ -26,7 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Button } from "../ui/button";
-import { HighlightedInput } from "./HighlightedField";
+import { HighlightedInput, type InputValidator } from "./HighlightedField";
 import { SecretRefHint } from "./SecretRefHint";
 import type { HighlightedInputAutocomplete } from "../../lib/autocompleteProviders";
 import type { HighlightMode } from "../../lib/highlightGrammars";
@@ -41,6 +41,7 @@ interface DynamicListProps {
   autocomplete?: HighlightedInputAutocomplete;
   highlightMode?: HighlightMode;
   showSecretRefHint?: boolean;
+  validateItem?: InputValidator;
   /**
    * data-testid prefix for e2e tests. When set, the container gets
    * `${testId}`, each item's input gets `${testId}-input` and the add
@@ -62,6 +63,7 @@ export const DynamicList = ({
   autocomplete,
   highlightMode,
   showSecretRefHint = false,
+  validateItem,
   testId,
 }: DynamicListProps) => {
   const sensors = useSensors(
@@ -160,6 +162,7 @@ export const DynamicList = ({
                         autocomplete={autocomplete}
                         highlight={highlightMode}
                         highlightSecrets={showSecretRefHint}
+                        validate={validateItem}
                         value={item}
                         onValueChange={(val: string) =>
                           handleChange(index, val)
