@@ -194,7 +194,7 @@ func openAndValidateStore(db string, dblock *flock.Flock, allowBackup bool, post
 		return nil, fmt.Errorf("stat sqlite db %q: %w", db, err)
 	}
 
-	dbpool, err := sql.Open("sqlite3", db)
+	dbpool, err := kvstore.OpenSqlitePool(db)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite pool: %w", err)
 	}
