@@ -23,6 +23,7 @@ import {
   formatBytes,
   formatRestoreTargetPath,
 } from "../../lib/formatting";
+import { Checkbox } from "../../components/ui/checkbox";
 import { HighlightedInput } from "../../components/common/HighlightedField";
 import { backrestService, backrestUIService } from "../../api/client";
 import { ConfirmButton } from "../../components/common/SpinButton";
