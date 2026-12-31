@@ -27,7 +27,7 @@ func ValidateOperation(op *v1.Operation) error {
 	if op.Modno == 0 {
 		return errModnoRequired
 	}
-	if op.RepoGuid == "" {
+	if op.RepoGuid == "" && op.GetOperationInitialize() == nil {
 		return errRepoGUIDRequired
 	}
 	if op.FlowId == 0 {

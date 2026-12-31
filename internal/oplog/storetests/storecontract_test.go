@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -648,6 +649,214 @@ func TestTransform(t *testing.T) {
 	}
 }
 
+func TestQueryByRepoID_PendingInitIsolation(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		store := store
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			log, err := oplog.NewOpLog(store)
+			if err != nil {
+				t.Fatalf("error creating oplog: %v", err)
+			}
+
+			seed := []*v1.Operation{
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "",
+					UnixTimeStartMs: 1000,
+					DisplayMessage:  "pending-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-b",
+					RepoGuid:        "",
+					UnixTimeStartMs: 2000,
+					DisplayMessage:  "pending-b-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst1",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "guid-a",
+					UnixTimeStartMs: 3000,
+					DisplayMessage:  "active-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+				{
+					InstanceId:      "inst2",
+					PlanId:          "_system_",
+					RepoId:          "pending-a",
+					RepoGuid:        "",
+					UnixTimeStartMs: 4000,
+					DisplayMessage:  "other-inst-pending-a-init",
+					Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+				},
+			}
+			for _, op := range seed {
+				if err := log.Add(proto.Clone(op).(*v1.Operation)); err != nil {
+					t.Fatalf("add %q: %v", op.DisplayMessage, err)
+				}
+			}
+
+			queryMsgs := func(q oplog.Query) []string {
+				var ops []*v1.Operation
+				if err := log.Query(q, func(op *v1.Operation) error {
+					ops = append(ops, op)
+					return nil
+				}); err != nil {
+					t.Fatalf("query: %v", err)
+				}
+				return collectMessages(ops)
+			}
+
+			// Pending repo isolation: instance + empty repo_guid + repo_id returns only pending-a for inst1.
+			pendingAQuery := oplog.Query{}.SetInstanceID("inst1").SetRepoGUID("").SetRepoID("pending-a")
+			if got := queryMsgs(pendingAQuery); !slices.Equal(got, []string{"pending-a-init"}) {
+				t.Errorf("pending-a query got %v, want [pending-a-init]", got)
+			}
+
+			// Verify QueryMetadata also filters by RepoID accurately.
+			var metaRepoIDs []string
+			if err := log.QueryMetadata(pendingAQuery, func(m oplog.OpMetadata) error {
+				metaRepoIDs = append(metaRepoIDs, m.RepoID+":"+m.RepoGUID+":"+m.InstanceID)
+				return nil
+			}); err != nil {
+				t.Fatalf("query metadata: %v", err)
+			}
+			if !slices.Equal(metaRepoIDs, []string{"pending-a::inst1"}) {
+				t.Errorf("pending-a QueryMetadata got %v, want [pending-a::inst1]", metaRepoIDs)
+			}
+
+			// RepoID alone returns all ops for pending-a regardless of RepoGuid/InstanceId.
+			if got := queryMsgs(oplog.Query{}.SetRepoID("pending-a")); !slices.Equal(got, []string{"pending-a-init", "active-a-init", "other-inst-pending-a-init"}) {
+				t.Errorf("SetRepoID(pending-a) got %v, want [pending-a-init active-a-init other-inst-pending-a-init]", got)
+			}
+
+			// Backwards compatibility with DeprecatedRepoID.
+			depID := "pending-b"
+			if got := queryMsgs(oplog.Query{DeprecatedRepoID: &depID}.SetRepoGUID("")); !slices.Equal(got, []string{"pending-b-init"}) {
+				t.Errorf("DeprecatedRepoID(pending-b) got %v, want [pending-b-init]", got)
+			}
+		})
+	}
+}
+
+func TestTransformNotifications(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		store := store
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			log, err := oplog.NewOpLog(store)
+			if err != nil {
+				t.Fatalf("error creating oplog: %v", err)
+			}
+
+			opA := &v1.Operation{
+				InstanceId:      "inst1",
+				PlanId:          "_system_",
+				RepoId:          "pending-a",
+				RepoGuid:        "",
+				UnixTimeStartMs: 1000,
+				DisplayMessage:  "init-a",
+				Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+			}
+			opB := &v1.Operation{
+				InstanceId:      "inst1",
+				PlanId:          "_system_",
+				RepoId:          "pending-b",
+				RepoGuid:        "",
+				UnixTimeStartMs: 2000,
+				DisplayMessage:  "init-b",
+				Op:              &v1.Operation_OperationInitialize{OperationInitialize: &v1.OperationInitialize{}},
+			}
+			if err := log.Add(opA, opB); err != nil {
+				t.Fatalf("add ops: %v", err)
+			}
+			initialModnoA := opA.Modno
+
+			sub := log.Subscribe()
+			defer log.Unsubscribe(sub)
+
+			// 1. No-op transform (returns nil, nil) must not emit notifications.
+			if err := log.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
+				return nil, nil
+			}); err != nil {
+				t.Fatalf("no-op transform: %v", err)
+			}
+			if evs := sub.Drain(); len(evs) != 0 {
+				t.Fatalf("expected 0 events for no-op transform, got %d", len(evs))
+			}
+
+			// 2. Failing transform after mutating an earlier row must roll back and emit 0 notifications.
+			boom := errors.New("transform failed")
+			seen := 0
+			err = log.Transform(oplog.Query{}.SetRepoGUID(""), func(op *v1.Operation) (*v1.Operation, error) {
+				seen++
+				if seen == 1 {
+					op.RepoGuid = "should-rollback"
+					return op, nil
+				}
+				return nil, boom
+			})
+			if !errors.Is(err, boom) {
+				t.Fatalf("expected transform error %v, got %v", boom, err)
+			}
+			if evs := sub.Drain(); len(evs) != 0 {
+				t.Fatalf("expected 0 events when transform errors, got %d", len(evs))
+			}
+			gotAfterErr, err := log.Get(opA.Id)
+			if err != nil {
+				t.Fatalf("get opA after failed transform: %v", err)
+			}
+			if gotAfterErr.RepoGuid != "" {
+				t.Fatalf("expected opA RepoGuid rolled back to empty, got %q", gotAfterErr.RepoGuid)
+			}
+
+			// 3. Backfilling RepoGuid emits OPERATION_UPDATED with post-commit Modno and updated RepoGuid.
+			if err := log.Transform(oplog.Query{}.SetRepoGUID("").SetRepoID("pending-a"), func(op *v1.Operation) (*v1.Operation, error) {
+				op.RepoGuid = "guid-a"
+				return op, nil
+			}); err != nil {
+				t.Fatalf("backfill transform: %v", err)
+			}
+
+			events := sub.Drain()
+			if len(events) != 1 {
+				t.Fatalf("expected 1 event, got %d", len(events))
+			}
+			if events[0].Event != oplog.OPERATION_UPDATED {
+				t.Errorf("event = %v, want OPERATION_UPDATED", events[0].Event)
+			}
+			if len(events[0].Ops) != 1 || events[0].Ops[0].Id != opA.Id || events[0].Ops[0].RepoGuid != "guid-a" {
+				t.Fatalf("unexpected ops: %+v", events[0].Ops)
+			}
+			// Mutate delivered op to verify aliasing isolation from the store.
+			events[0].Ops[0].DisplayMessage = "mutated-by-subscriber"
+
+			storedA, err := log.Get(opA.Id)
+			if err != nil {
+				t.Fatalf("get opA: %v", err)
+			}
+			if storedA.RepoGuid != "guid-a" {
+				t.Fatalf("stored opA RepoGuid = %q, want guid-a", storedA.RepoGuid)
+			}
+			if storedA.DisplayMessage != "init-a" {
+				t.Fatalf("stored opA DisplayMessage was corrupted by subscriber mutation: %q", storedA.DisplayMessage)
+			}
+			if events[0].Ops[0].Modno != storedA.Modno || events[0].Ops[0].Modno <= initialModnoA {
+				t.Errorf("notified Modno = %d, want post-commit Modno %d (> %d)", events[0].Ops[0].Modno, storedA.Modno, initialModnoA)
+			}
+		})
+	}
+}
+
 func TestDelete(t *testing.T) {
 	t.Parallel()
 	for name, store := range StoresForTest(t) {
@@ -672,6 +881,12 @@ func TestDelete(t *testing.T) {
 
 			if err := log.Delete(op.Id); err != nil {
 				t.Fatalf("error deleting operation: %s", err)
+			}
+
+			dup := proto.Clone(op).(*v1.Operation)
+			dup.Id, dup.Modno, dup.FlowId = 0, 0, 0
+			if err := log.Add(dup); err != nil || log.Delete(dup.Id, dup.Id) != nil {
+				t.Fatalf("Add/Delete duplicate IDs failed: %v", err)
 			}
 
 			var ops []*v1.Operation
@@ -795,6 +1010,55 @@ func TestQueryMetadata(t *testing.T) {
 				InstanceID:     "instance1",
 			}); diff != "" {
 				t.Errorf("unexpected diff: %v", diff)
+			}
+		})
+	}
+}
+
+func TestQueryPaginationOrderingAndParity(t *testing.T) {
+	t.Parallel()
+	for name, store := range StoresForTest(t) {
+		t.Run(name, func(t *testing.T) {
+			log, _ := oplog.NewOpLog(store)
+			for i, ms := range []int64{3000, 1000, 2000, 2000} {
+				if err := log.Add(&v1.Operation{UnixTimeStartMs: ms, PlanId: "p", RepoId: "r", RepoGuid: "r", InstanceId: "i", DisplayMessage: []string{"t3", "t1", "t2a", "t2b"}[i], Op: &v1.Operation_OperationBackup{}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			qMsgs := func(q oplog.Query) (out []string, ids []int64) {
+				_ = log.Query(q, func(op *v1.Operation) error {
+					out, ids = append(out, op.DisplayMessage), append(ids, op.Id)
+					return nil
+				})
+				return out, ids
+			}
+			if got, _ := qMsgs(oplog.SelectAll); !slices.Equal(got, []string{"t1", "t2a", "t2b", "t3"}) {
+				t.Errorf("ASC = %v", got)
+			}
+			rev := oplog.Query{}.SetReversed(true).SetOffset(1).SetLimit(2)
+			got, wantIDs := qMsgs(rev)
+			var metaIDs []int64
+			if err := log.QueryMetadata(rev, func(m oplog.OpMetadata) error { metaIDs = append(metaIDs, m.ID); return nil }); !slices.Equal(got, []string{"t2b", "t2a"}) || err != nil || !slices.Equal(metaIDs, wantIDs) {
+				t.Errorf("DESC page = %v meta=%v err=%v", got, metaIDs, err)
+			}
+			if got, _ := qMsgs(oplog.Query{OpIDs: []int64{}}); len(got) != 4 {
+				t.Errorf("empty OpIDs len = %d, want 4", len(got))
+			}
+			n := 0
+			if err := log.QueryMetadata(oplog.SelectAll, func(oplog.OpMetadata) error { n++; return oplog.ErrStopIteration }); err != nil || n != 1 {
+				t.Errorf("QueryMetadata stop = (%d, %v)", n, err)
+			}
+			for _, want := range []int{2, 4} {
+				n = 0
+				if err := log.Transform(oplog.SelectAll, func(op *v1.Operation) (*v1.Operation, error) {
+					if n++; want == 2 && n == 2 {
+						return nil, oplog.ErrStopIteration
+					}
+					op.UnixTimeStartMs += 50000
+					return op, nil
+				}); err != nil || n != want {
+					t.Fatalf("Transform(%d) = (%d, %v)", want, n, err)
+				}
 			}
 		})
 	}

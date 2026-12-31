@@ -1447,6 +1447,17 @@ func TestSyncClient_PostPairingReconnectIdempotency(t *testing.T) {
 		// Exercise post-handshake client handlers (OnPeerConfirmed no-op + HandleSetConfig no-op)
 		// on the newly reconnected SyncClient session.
 		newHandle.SendSetConfig(&v1sync.SyncStreamItem_SyncActionSetConfig{})
+		// Ensure the process clock has advanced past prevHb before sending the
+		// barrier heartbeat; on Windows, time.Now() has ~15.6ms timer resolution,
+		// so a heartbeat processed in the same tick as OnConnectionEstablished
+		// would leave LastHeartbeat equal to prevHb.
+		for !time.Now().After(prevHb) {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("cycle %d: timed out waiting for clock to advance past prevHb: %v", cycle, ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
 		newHandle.stream.Send(&v1sync.SyncStreamItem{
 			Action: &v1sync.SyncStreamItem_Heartbeat{
 				Heartbeat: &v1sync.SyncStreamItem_SyncActionHeartbeat{},
@@ -1572,6 +1583,135 @@ func TestExternalConfigDisablesDynamicPairingAndRemoteSetConfig(t *testing.T) {
 		clientHandler.OnPeerConfirmed()
 		if !clientHandler.pairingSecretCleared {
 			t.Fatal("expected pairingSecretCleared=true without modifying config")
+		}
+	})
+}
+
+func TestSyncClient_HandleSetConfig_IgnoresPendingReposAndNoEmptyGuidCollision(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RECEIVE_SHARED_REPOS skips incoming pending repo without colliding with local pending repo", func(t *testing.T) {
+		t.Parallel()
+
+		identity, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatalf("GeneratePrivateKey: %v", err)
+		}
+		hubKey, err := cryptoutil.GeneratePrivateKey()
+		if err != nil {
+			t.Fatalf("GeneratePrivateKey(hub): %v", err)
+		}
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Modno:    1,
+					Instance: "spoke-1",
+					Multihost: &v1.Multihost{
+						Identity: identity,
+						KnownHosts: []*v1.Multihost_Peer{
+							{
+								InstanceId:  "hub-1",
+								Keyid:       hubKey.Keyid,
+								InstanceUrl: "http://127.0.0.1:9898",
+								Permissions: []*v1.Multihost_Permission{
+									{Type: v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS, Scopes: []string{"*"}},
+								},
+							},
+						},
+					},
+					Repos: []*v1.Repo{
+						{Id: "local-pending", Uri: "/tmp/local-pending", Guid: "", Password: "local-secret"},
+					},
+				},
+			},
+		}
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{Type: v1.Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS, Scopes: []string{"*"}},
+		})
+		if err != nil {
+			t.Fatalf("NewPermissionSet: %v", err)
+		}
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         &SyncManager{configMgr: cfgMgr},
+			peer:        &v1.Multihost_Peer{InstanceId: "hub-1", Keyid: hubKey.Keyid},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+
+		activeGUID := cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)
+		err = clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{Id: "remote-pending", Uri: "/tmp/remote-pending", Guid: "", OriginInstanceId: "hub-1", Shared: true},
+				{Id: "remote-active", Uri: "/tmp/remote-active", Guid: activeGUID, OriginInstanceId: "hub-1", Shared: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("HandleSetConfig() unexpected error = %v", err)
+		}
+
+		cfg, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatalf("cfgMgr.Get: %v", err)
+		}
+		if len(cfg.Repos) != 2 {
+			t.Fatalf("expected 2 repos (local-pending + remote-active), got %d: %+v", len(cfg.Repos), cfg.Repos)
+		}
+		if cfg.Repos[0].Id != "local-pending" || cfg.Repos[0].Password != "local-secret" || cfg.Repos[0].OriginInstanceId != "" {
+			t.Fatalf("local-pending was modified or stomped: %+v", cfg.Repos[0])
+		}
+		if cfg.Repos[1].Id != "remote-active" || cfg.Repos[1].Guid != activeGUID {
+			t.Fatalf("expected remote-active added cleanly, got %+v", cfg.Repos[1])
+		}
+	})
+
+	t.Run("READ_WRITE_CONFIG does not overwrite local pending repo on empty GUID match", func(t *testing.T) {
+		t.Parallel()
+
+		cfgMgr := &config.ConfigManager{
+			Store: &config.MemoryStore{
+				Config: &v1.Config{
+					Version:  migrations.CurrentVersion,
+					Modno:    5,
+					Instance: "spoke-1",
+					Repos: []*v1.Repo{
+						{Id: "local-pending", Uri: "/tmp/local-pending", Guid: "", Password: "local-secret"},
+					},
+				},
+			},
+		}
+		perms, err := permissions.NewPermissionSet([]*v1.Multihost_Permission{
+			{Type: v1.Multihost_Permission_PERMISSION_READ_WRITE_CONFIG, Scopes: []string{"*"}},
+		})
+		if err != nil {
+			t.Fatalf("NewPermissionSet: %v", err)
+		}
+		clientHandler := &syncSessionHandlerClient{
+			mgr:         &SyncManager{configMgr: cfgMgr},
+			peer:        &v1.Multihost_Peer{InstanceId: "hub-1", Keyid: "k-hub"},
+			permissions: perms,
+			l:           zap.NewNop(),
+		}
+
+		err = clientHandler.HandleSetConfig(context.Background(), nil, &v1sync.SyncStreamItem_SyncActionSetConfig{
+			Repos: []*v1.Repo{
+				{Id: "remote-pending", Uri: "/tmp/remote-pending", Guid: "", OriginInstanceId: "hub-1", Shared: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("HandleSetConfig() unexpected error = %v", err)
+		}
+
+		cfg, err := cfgMgr.Get()
+		if err != nil {
+			t.Fatalf("cfgMgr.Get: %v", err)
+		}
+		if cfg.Modno != 5 {
+			t.Fatalf("expected Modno unchanged (5) when only pending repo was skipped, got %d", cfg.Modno)
+		}
+		if len(cfg.Repos) != 1 || cfg.Repos[0].Id != "local-pending" || cfg.Repos[0].Password != "local-secret" {
+			t.Fatalf("local-pending was stomped: %+v", cfg.Repos)
 		}
 	})
 }

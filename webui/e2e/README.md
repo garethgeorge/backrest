@@ -6,12 +6,12 @@ the UI with Playwright.
 
 ## Running locally
 
-The repo's nix dev shell provides everything (pnpm, node, go, and the
+The repo's `#e2e` nix dev shell provides everything (pnpm, node, go, and the
 Playwright browser bundle via `PLAYWRIGHT_BROWSERS_PATH` — stock Playwright
 browser downloads do not run on NixOS):
 
 ```sh
-nix develop           # then:
+nix develop .#e2e     # then:
 cd webui
 pnpm run e2e          # headless
 ```
@@ -105,8 +105,11 @@ pnpm run e2e          # headless
 | `view-tab-stats`                                     | Repo view only: "Stats" tab trigger                                                                             |
 | `hooks-add`                                          | `HooksFormList`: "Add Hook" button (opens the hook-type menu)                                                   |
 | `hook-command`                                       | `HooksFormList`: command hook's script `Textarea`                                                               |
-| `hook-conditions`                                    | `HooksFormList`: conditions select trigger (wrapping `Box`, repeats per hook)                                   |
-| `hook-remove`                                        | `HooksFormList`: remove-hook `IconButton` (repeats per hook; use `.nth()`/`.last()`)                            |
+| `hook-triggers-bracket` / `hook-triggers-flexible` / `hook-triggers-edges` | `HooksFormList`: descriptor-driven trigger editor container (repeats per hook) |
+| `hook-trigger-row` / `hook-trigger-scope` / `hook-trigger-edges` | `HooksFormList`: scope and edge selector wrappers within a trigger row |
+| `hook-trigger-add` / `hook-trigger-remove` / `hook-command-paired-mode` | `HooksFormList`: multi-trigger add/remove buttons and Command paired enter/exit toggle |
+| `hook-move-up` / `hook-move-down` / `hook-remove` | `HooksFormList`: hook ordering and delete controls |
+| `hook-docker-lifecycle-fields` / `hook-background-command-fields` | `HooksFormList`: paired Docker lifecycle and background command field groups |
 
 `data-op-type` / `data-status` values come from the UI's display helpers
 (`displayTypeToString` / `nameForStatus`) and are the (en-US) display strings:

@@ -7,12 +7,18 @@ import * as m from "../../paraglide/messages";
 import { AddPlanModal } from "./AddPlanModal";
 import { renderWithProviders } from "../../test/render";
 import { makeCapabilities, makeConfig, makePlan, makeRepo } from "../../test/proto";
-import { backrestService } from "../../api/client";
+import { backrestService, backrestUIService } from "../../api/client";
 import { alerts } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { StringListSchema } from "../../../gen/ts/types/value_pb";
-import type { CapabilitiesResponse } from "../../../gen/ts/v1/service_pb";
-import type { Config, Plan } from "../../../gen/ts/v1/config_pb";
+import type { CapabilitiesResponse } from "../../../gen/ts/v1/uiservice_pb";
+import {
+  HookSchema,
+  Hook_Edge,
+  Hook_Scope,
+  type Config,
+  type Plan,
+} from "../../../gen/ts/v1/config_pb";
 
 // --- Harness -----------------------------------------------------------------
 // AddPlanModal closes itself by calling showModal(null). Rendering it through the
@@ -112,7 +118,7 @@ describe("AddPlanModal", () => {
   beforeEach(() => {
     // The paths field uses URIAutocomplete which calls pathAutocomplete while
     // typing; give it a resolving stub so keystrokes don't throw.
-    vi.mocked(backrestService.pathAutocomplete).mockResolvedValue(
+    vi.mocked(backrestUIService.pathAutocomplete).mockResolvedValue(
       create(StringListSchema, {}),
     );
   });
@@ -379,7 +385,7 @@ describe("AddPlanModal", () => {
   });
 
   it("enables path autocompletion on Excludes and Case-insensitive Excludes inputs", async () => {
-    vi.mocked(backrestService.pathAutocomplete).mockImplementation(
+    vi.mocked(backrestUIService.pathAutocomplete).mockImplementation(
       async (req: any) => {
         if (req?.value === "/var/") {
           return create(StringListSchema, { values: ["log", "cache"] });
@@ -410,12 +416,11 @@ describe("AddPlanModal", () => {
       }),
     );
     const excludesInput = within(excludesGroup).getByRole("combobox");
-    excludesInput.focus();
-    await user.paste("/var");
-    await waitFor(() => expect(excludesInput).toHaveValue("/var"));
-    await user.paste("/");
+    await user.click(excludesInput);
+    await user.paste("/var/");
+    await waitFor(() => expect(excludesInput).toHaveValue("/var/"));
     await waitFor(() =>
-      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+      expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/var/",
       }),
     );
@@ -431,12 +436,11 @@ describe("AddPlanModal", () => {
       }),
     );
     const iexcludesInput = within(iexcludesGroup).getByRole("combobox");
-    iexcludesInput.focus();
-    await user.paste("/tmp");
-    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp"));
-    await user.paste("/");
+    await user.click(iexcludesInput);
+    await user.paste("/tmp/");
+    await waitFor(() => expect(iexcludesInput).toHaveValue("/tmp/"));
     await waitFor(() =>
-      expect(backrestService.pathAutocomplete).toHaveBeenCalledWith({
+      expect(backrestUIService.pathAutocomplete).toHaveBeenCalledWith({
         value: "/tmp/",
       }),
     );
@@ -483,7 +487,12 @@ describe("AddPlanModal", () => {
     expect(nameEl.closest("fieldset")).toBeDisabled();
 
     await user.click(screen.getByText(m.add_plan_modal_preview_json()));
-    expect(screen.getByText(/"id": "daily-plan"/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, el) =>
+          el?.tagName === "CODE" && /"id": "daily-plan"/.test(el.textContent ?? ""),
+      ),
+    ).toBeInTheDocument();
 
     const closeButtons = screen.getAllByRole("button", {
       name: m.button_close(),
@@ -495,5 +504,128 @@ describe("AddPlanModal", () => {
         screen.queryByText(m.add_plan_modal_title_view()),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("badges pending repos in the repository selector and displays a warning hint when selected", async () => {
+    const config = makeConfig({
+      repos: [
+        makeRepo({ id: "active-repo", guid: "g1" }),
+        makeRepo({ id: "pending-repo", guid: "" }),
+      ],
+    });
+    renderModal({ config });
+    const user = newUser();
+
+    await screen.findByText(m.app_menu_add_plan());
+    const trigger = screen.getByRole("combobox", {
+      name: m.add_plan_modal_field_repository(),
+    });
+    await user.click(trigger);
+
+    const activeOption = await screen.findByRole("option", {
+      name: "active-repo",
+    });
+    expect(activeOption).not.toHaveTextContent(
+      m.repo_badge_pending_initialization(),
+    );
+
+    const pendingOption = screen.getByRole("option", {
+      name: new RegExp(
+        `pending-repo.*${m.repo_badge_pending_initialization()}`,
+      ),
+    });
+    expect(pendingOption).toBeInTheDocument();
+
+    await user.click(pendingOption);
+
+    const hint = await screen.findByTestId("add-plan-pending-repo-hint");
+    expect(hint).toHaveTextContent(
+      m.plan_repo_pending_banner({ repo: "pending-repo" }),
+    );
+  });
+
+  it("allows sub-hourly plan when repo forget is scheduled, flags empty repo, and rejects bare --", async () => {
+    const repo = makeRepo({ id: "r-forget", guid: "g1", forgetPolicy: { schedule: { schedule: { case: "cron", value: "0 2 * * *" } }, retention: { policy: { case: "policyKeepLastN", value: 10 } } } });
+    const plan = makePlan({ id: "sub", repo: "r-forget", paths: ["/data"], schedule: { schedule: { case: "cron", value: "*/15 * * * *" } }, retention: { policy: { case: "policyTimeBucketed", value: { hourly: 24, daily: 30, monthly: 12, keepLastN: 0 } } } });
+    vi.mocked(backrestService.setConfig).mockImplementation(async (c: any) => c);
+    const { unmount } = renderModal({ config: makeConfig({ repos: [repo], plans: [plan] }), template: plan });
+    const user = newUser();
+    expect(await screen.findByText(m.add_plan_modal_retention_managed_by_repo())).toBeInTheDocument();
+    await submit(user);
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalledTimes(1));
+    unmount();
+
+    vi.mocked(backrestService.setConfig).mockClear();
+    const errorSpy = vi.spyOn(alerts, "error");
+    const cfg = configWithRepo();
+    renderModal({ config: cfg });
+    await screen.findByText(m.app_menu_add_plan());
+    await typeName(user, cfg, "flag-plan");
+    await submit(user);
+    expect(await screen.findByText(m.add_plan_modal_validation_repository_required())).toBeInTheDocument();
+    await selectRepo(user, "r1");
+    await addPath(user, "/data");
+    const flagsGroup = screen.getByRole("group", { name: m.add_plan_modal_field_backup_flags() });
+    await user.click(within(flagsGroup).getByRole("button", { name: m.add_plan_modal_field_add() }));
+    const flagInput = within(flagsGroup).getByRole("combobox");
+    flagInput.focus();
+    await user.paste("--");
+    await submit(user);
+    await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    expect(backrestService.setConfig).not.toHaveBeenCalled();
+    await user.clear(flagInput);
+    flagInput.focus();
+    await user.paste("  --one-file-system  ");
+    await submit(user);
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows Hooks nav badge, inherited repo hook note, and read-only hook inspection", async () => {
+    const repo = makeRepo({
+      id: "hooked-repo",
+      guid: "g1",
+      hooks: [
+        create(HookSchema, {
+          triggers: [{ scope: Hook_Scope.FLOW }],
+          action: {
+            case: "actionHealthchecks",
+            value: { webhookUrl: "https://hc-ping.com/demo" },
+          },
+        }),
+      ],
+    });
+    const plan = makePlan({
+      id: "hooked-plan",
+      repo: "hooked-repo",
+      paths: ["/data"],
+      hooks: [
+        create(HookSchema, {
+          triggers: [
+            { scope: Hook_Scope.TASK_BACKUP, edges: [Hook_Edge.ENTER] },
+          ],
+          action: {
+            case: "actionCommand",
+            value: { command: "echo plan" },
+          },
+        }),
+      ],
+    });
+    renderModal({
+      config: makeConfig({ repos: [repo], plans: [plan] }),
+      template: plan,
+      capabilities: makeCapabilities({ configReadOnly: true }),
+    });
+    const user = newUser();
+
+    expect(
+      await screen.findByTestId("two-pane-nav-badge-hooks"),
+    ).toHaveTextContent("1");
+    expect(screen.getByTestId("hooks-inherited-repo-note")).toHaveTextContent(
+      m.hooks_inherited_repo_one({ repo: "hooked-repo" }),
+    );
+    const toggle = screen.getByTestId("hook-row-toggle");
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    expect(screen.getByTestId("hook-command").closest("fieldset")).toBeDisabled();
   });
 });

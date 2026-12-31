@@ -1,4 +1,10 @@
 #!/bin/bash
+{
+# The rest of this script is one group in braces. bash reads a group up to its
+# closing brace before it runs any of it. Piped in from curl, a download that
+# stops early is then a syntax error and nothing runs. Read line by line, bash
+# would run the part that arrived: it could remove the previous installation
+# and stop before the new one is in place.
 set -euo pipefail
 
 # Detect curl-piped invocation (e.g. `curl ... | bash` or `curl ... | sudo bash`).
@@ -583,6 +589,11 @@ acquire_binary() {
         exit 1
       fi
       echo "Using local binary from $SCRIPT_DIR/backrest"
+      cleanup_stage_tmpdir
+      STAGE_TMPDIR="$(mktemp -d)"
+      trap cleanup_stage_tmpdir EXIT
+      cp "$SCRIPT_DIR/backrest" "$STAGE_TMPDIR/backrest"
+      RELEASE_BINARY="$STAGE_TMPDIR/backrest"
       ;;
     source)
       echo "Building from source..."
@@ -620,10 +631,11 @@ acquire_binary() {
       arch="$(uname -m)"
 
       case "$arch" in
-        x86_64)        arch="x86_64" ;;
-        aarch64|arm64) arch="arm64" ;;
-        armv6l)        arch="armv6" ;;
-        armv7l)        arch="armv7" ;;
+        x86_64)              arch="x86_64" ;;
+        i386|i486|i586|i686) arch="i386" ;;
+        aarch64|arm64)       arch="arm64" ;;
+        armv6l)              arch="armv6" ;;
+        armv7l)              arch="armv7" ;;
         *)
           echo "Error: unsupported architecture: $arch"
           exit 1
@@ -675,6 +687,18 @@ run_for_bin_dir() {
   else
     sudo "$@"
   fi
+}
+
+check_bin_dir_writable() {
+  local probe
+  if ! run_for_bin_dir mkdir -p "$BIN_DIR" 2>/dev/null || \
+     ! probe="$(run_for_bin_dir mktemp "$BIN_DIR/.backrest-install-probe.XXXXXX" 2>/dev/null)"; then
+    echo "Error: failed to install backrest into '$BIN_DIR'." >&2
+    echo "If '$BIN_DIR' is on a read-only filesystem (e.g. SteamOS), re-run with:" >&2
+    echo "  --bin-dir \"\$HOME/.local/bin\" (or BACKREST_BIN_DIR=\"\$HOME/.local/bin\")" >&2
+    return 1
+  fi
+  run_for_bin_dir rm -f "$probe" 2>/dev/null || true
 }
 
 install_binary() {
@@ -984,10 +1008,13 @@ acquire_binary "$ACQUISITION_MODE"
 if [ -n "${RELEASE_BINARY:-}" ]; then
   chmod 755 "$RELEASE_BINARY"
   if ! "$RELEASE_BINARY" --version >/dev/null 2>&1; then
-    echo "Error: the downloaded backrest binary does not run on this system."
+    echo "Error: the acquired backrest binary does not run on this system."
     exit 1
   fi
 fi
+
+# Verify destination writability before tearing down any existing installation.
+check_bin_dir_writable
 
 # Announce auto-detected / defaulted Linux install mode
 if [ "$OS" = "Linux" ] && [ -z "$INSTALL_MODE" ]; then
@@ -1045,3 +1072,4 @@ if ! is_in_path "$BIN_DIR"; then
   echo "Add it to your shell profile (e.g. ~/.bashrc or ~/.zshrc) to invoke 'backrest' directly:"
   echo "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
+}

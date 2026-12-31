@@ -1,7 +1,6 @@
 package repo
 
 import (
-	"bufio"
 	"context"
 	"io"
 
@@ -19,9 +18,11 @@ func forwardResticLogs(ctx context.Context) (context.Context, func()) {
 	logger := logging.Logger(ctx, "[restic] ")
 
 	pr, pw := io.Pipe()
+	done := make(chan struct{})
 
 	go func() {
-		scanner := bufio.NewScanner(pr)
+		defer close(done)
+		scanner := restic.NewLineScanner(pr)
 		for scanner.Scan() {
 			logger.Sugar().Debugf("%s", scanner.Text())
 		}
@@ -33,9 +34,10 @@ func forwardResticLogs(ctx context.Context) (context.Context, func()) {
 
 	limitWriter := &ioutil.LimitWriter{W: pw, N: 64 * 1024}
 	return restic.ContextWithLogger(ctx, limitWriter), func() {
+		pw.Close()
+		<-done
 		if limitWriter.D > 0 {
 			logger.Sugar().Debugf("... Output truncated, %d bytes dropped\n", limitWriter.D)
 		}
-		pw.Close()
 	}
 }

@@ -1,6 +1,10 @@
-# Multihost Sync
+# Multihost Sync (Experimental)
 
 Backrest supports syncing configuration and operation history between multiple instances. This allows you to monitor and manage backups across several machines from a single Backrest installation.
+
+::: warning Experimental Feature
+Multihost Sync is currently **experimental** and under active development. The sync protocol and permission model may change in incompatible ways between releases, and connecting multiple Backrest instances over a network comes with additional security risk — we recommend only pairing instances that you own and trust, and not relying on peer permissions as a hard security boundary between untrusted parties. See [SECURITY.md](https://github.com/garethgeorge/backrest/blob/main/SECURITY.md) for Backrest's threat model and experimental feature policy.
+:::
 
 ## Concepts
 

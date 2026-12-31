@@ -9,7 +9,7 @@ import {
 import { Button } from "../ui/button";
 import { CloseButton } from "../ui/close-button";
 import { IconType } from "react-icons";
-import { FiAlertCircle, FiCheck, FiLoader } from "react-icons/fi";
+import { FiAlertCircle, FiCheck } from "react-icons/fi";
 
 import * as m from "../../paraglide/messages";
 // --- Section definition ---
@@ -17,6 +17,7 @@ export interface SectionDef {
   id: string;
   label: string;
   icon: React.ReactElement | IconType;
+  badge?: React.ReactNode;
 }
 
 // --- TwoPaneModal props ---
@@ -51,6 +52,9 @@ interface TwoPaneModalProps {
   extraActions?: React.ReactNode;
   onSubmit?: () => void;
   submitLabel?: string;
+  submitColorPalette?: string;
+  submitIcon?: React.ReactNode;
+  submitTitle?: string;
   cancelLabel?: string;
   submitting?: boolean;
   submitDisabled?: boolean;
@@ -89,6 +93,9 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   extraActions,
   onSubmit,
   submitLabel,
+  submitColorPalette,
+  submitIcon,
+  submitTitle,
   cancelLabel,
   submitting = false,
   submitDisabled = false,
@@ -99,16 +106,15 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
   footer,
   width = "900px",
 }) => {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const [activeSection, setActiveSection] = useState(sections[0]?.id || "");
 
   // Scroll-spy
   useEffect(() => {
-    const root = scrollRef.current;
-    if (!root) return;
+    if (!isOpen || !scrollEl) return;
     const onScroll = () => {
-      const top = root.scrollTop;
+      const top = scrollEl.scrollTop;
       let current = sections[0]?.id || "";
       for (const s of sections) {
         const el = sectionRefs.current[s.id];
@@ -117,18 +123,23 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
       }
       setActiveSection(current);
     };
-    root.addEventListener("scroll", onScroll, { passive: true });
+    scrollEl.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
-    return () => root.removeEventListener("scroll", onScroll);
-  }, [sections]);
+    return () => scrollEl.removeEventListener("scroll", onScroll);
+  }, [isOpen, scrollEl, sections]);
 
-  const scrollTo = useCallback((id: string) => {
-    const el = sectionRefs.current[id];
-    const root = scrollRef.current;
-    if (!el || !root) return;
-    root.scrollTo({ top: Math.max(0, el.offsetTop - 16), behavior: "smooth" });
-    setActiveSection(id);
-  }, []);
+  const scrollTo = useCallback(
+    (id: string) => {
+      const el = sectionRefs.current[id];
+      if (!el || !scrollEl) return;
+      scrollEl.scrollTo({
+        top: Math.max(0, el.offsetTop - 16),
+        behavior: "smooth",
+      });
+      setActiveSection(id);
+    },
+    [scrollEl],
+  );
 
   // Provide ref-registration function to children via context
   const registerRef = useCallback((id: string, el: HTMLElement | null) => {
@@ -270,6 +281,15 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                             })}
                       </Box>
                       <Text flex={1}>{s.label}</Text>
+                      {s.badge !== undefined && s.badge !== null && (
+                        <Box
+                          as="span"
+                          flexShrink={0}
+                          data-testid={`two-pane-nav-badge-${s.id}`}
+                        >
+                          {s.badge}
+                        </Box>
+                      )}
                     </chakra.button>
                   );
                 })}
@@ -277,7 +297,7 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
 
               {/* Scrolling content */}
               <Box
-                ref={scrollRef}
+                ref={setScrollEl}
                 position="relative"
                 flex={1}
                 minW={0}
@@ -329,11 +349,14 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   {!readOnly && !hideSubmit && (
                     <Button
                       size="sm"
+                      colorPalette={submitColorPalette}
+                      title={submitTitle}
                       loading={submitting}
                       disabled={submitDisabled}
                       onClick={onSubmit}
                       data-testid={submitTestId}
                     >
+                      {submitIcon}
                       {submitLabel ?? m.add_plan_modal_button_submit()}
                     </Button>
                   )}
@@ -429,20 +452,15 @@ export const TwoPaneModal: React.FC<TwoPaneModalProps> = ({
                   size="sm"
                   data-testid={saveTestId}
                   onClick={onSave}
+                  loading={saving}
+                  loadingText={m.two_pane_modal_saving()}
                   disabled={!dirty || saveDisabled || errorCount > 0}
-                  opacity={!dirty || saveDisabled || errorCount > 0 ? 0.5 : 1}
+                  opacity={
+                    !dirty || saveDisabled || errorCount > 0 || saving ? 0.5 : 1
+                  }
                 >
-                  {saving ? (
-                    <>
-                      <FiLoader size={12} className="spin" />
-                      {m.two_pane_modal_saving()}
-                    </>
-                  ) : (
-                    <>
-                      <FiCheck size={12} />
-                      {m.two_pane_modal_save_changes()}
-                    </>
-                  )}
+                  <FiCheck size={12} />
+                  {m.two_pane_modal_save_changes()}
                 </Button>
               </Flex>
             )}

@@ -1,15 +1,19 @@
 {
   "name": "Backrest Dev",
-  "build": {
-    "dockerfile": "Dockerfile",
-    "context": ".."
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "remoteUser": "vscode",
+  "features": {
+    "ghcr.io/devcontainers/features/nix:1": {
+      "multiUser": true,
+      "extraNixConfig": "experimental-features = nix-command flakes\nsandbox = false",
+      "packages": "direnv,nix-direnv"
+    }
   },
-  "runArgs": [
-    "--cap-add=SYS_PTRACE",
-    "--security-opt",
-    "seccomp=unconfined"
+  "postCreateCommand": [
+    "bash",
+    "-lc",
+    "mkdir -p ~/.config/direnv && for rc in /nix/var/nix/profiles/default/share/nix-direnv/direnvrc ~/.nix-profile/share/nix-direnv/direnvrc; do if [ -f \"$rc\" ]; then grep -Fq \"$rc\" ~/.config/direnv/direnvrc 2>/dev/null || printf 'source \"%s\"\\n' \"$rc\" >> ~/.config/direnv/direnvrc; break; fi; done && (grep -Fq 'direnv hook bash' ~/.bashrc 2>/dev/null || printf 'eval \"$(direnv hook bash)\"\\n' >> ~/.bashrc) && (grep -Fq 'direnv hook zsh' ~/.zshrc 2>/dev/null || printf 'eval \"$(direnv hook zsh)\"\\n' >> ~/.zshrc) && direnv allow"
   ],
-  "postCreateCommand": "direnv allow",
   "customizations": {
     "vscode": {
       "settings": {
@@ -24,6 +28,5 @@
         "esbenp.prettier-vscode"
       ]
     }
-  },
-  "remoteUser": "vscode"
+  }
 }

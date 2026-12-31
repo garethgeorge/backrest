@@ -43,7 +43,11 @@ if ! grep -q '^# Main$' "$INSTALL_SH"; then
   echo "Error: expected '# Main' marker not found in $INSTALL_SH" >&2
   exit 1
 fi
-sed '/^# Main$/,$d' "$INSTALL_SH" > "$LIB_INSTALL"
+# install.sh is one brace group, so the extract ends inside it: close the group.
+{
+  sed '/^# Main$/,$d' "$INSTALL_SH"
+  echo '}'
+} > "$LIB_INSTALL"
 
 # =============================================================================
 # Lightweight mock binaries & safety wrappers
@@ -126,7 +130,7 @@ case "$cmd" in
     done
     exit 0
     ;;
-  env|mkdir|install)
+  env|mkdir|install|mktemp)
     last_arg="${!#}"
     run_with_sandbox_write "$last_arg" "$@"
     exit $?
@@ -1436,6 +1440,40 @@ test_e2e_version_flag() {
   assert_contains "$out" "--version <tag>" "--help documents --version"
 }
 
+test_e2e_local_in_place_readonly_and_i386() {
+  setup_case "e2e_local_ro_i386"
+  local bin_dir="$CASE_HOME/.local/bin" desktop_file="$XDG_CONFIG_HOME/autostart/backrest.desktop" out rc
+  mkdir -p "$bin_dir"
+  cp "$INSTALL_SH" "$bin_dir/install.sh" && chmod +x "$bin_dir/install.sh"
+  make_mock_backrest "$bin_dir/backrest" "v2.0.0-inplace"
+  "$bin_dir/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-local >/dev/null
+  assert_executable "$bin_dir/backrest" "in-place local install preserves binary"
+  assert_eq "v2.0.0-inplace" "$("$bin_dir/backrest" --version)" "in-place local install version"
+
+  local orig_desktop; orig_desktop="$(cat "$desktop_file")"
+  make_mock_backrest "$CASE_STAGE/backrest" "v3.0.0-new"
+  chmod 555 "$bin_dir"; : > "$MOCK_LOG"; rc=0
+  out="$("$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-local 2>&1)" || rc=$?
+  chmod 755 "$bin_dir"
+  assert_eq "1" "$rc" "unwritable BIN_DIR exits 1"
+  assert_contains "$out" "failed to install backrest into '$bin_dir'" "unwritable BIN_DIR error"
+  assert_eq "v2.0.0-inplace" "$("$bin_dir/backrest" --version)" "existing binary preserved on unwritable BIN_DIR"
+  assert_eq "$orig_desktop" "$(cat "$desktop_file")" "existing desktop preserved on unwritable BIN_DIR"
+  assert_not_contains "$(cat "$MOCK_LOG")" "pkill" "remove_all not called when BIN_DIR is unwritable"
+
+  local i686_bin="$CASE_DIR/i686_bin" real_uname tarball="$CASE_RELEASE/backrest_Linux_i386.tar.gz"
+  real_uname="$(PATH="$ORIG_PATH" command -v uname)"
+  mkdir -p "$i686_bin"
+  printf '#!/usr/bin/env bash\n[ "${1:-}" = "-m" ] && echo i686 || exec "%s" "$@"\n' "$real_uname" > "$i686_bin/uname"
+  chmod +x "$i686_bin/uname"
+  make_release_tarball "v2.1.0-i386" "$tarball"
+  export MOCK_RELEASE_TARBALL="$tarball" MOCK_CURL_EXPECTED_SUFFIX="/backrest_Linux_i386.tar.gz"
+  : > "$MOCK_LOG"
+  PATH="$i686_bin:$PATH" "$CASE_STAGE/install.sh" --experimental-linux-tray --bin-dir "$bin_dir" --from-release >/dev/null
+  assert_eq "v2.1.0-i386" "$("$bin_dir/backrest" --version)" "i686 release binary installed"
+  assert_mock_logged "$MOCK_LOG" "/backrest_Linux_i386.tar.gz" "i686 fetched backrest_Linux_i386.tar.gz"
+}
+
 # =============================================================================
 # Execute suite
 # =============================================================================
@@ -1454,6 +1492,7 @@ run_test "e2e: explicit BACKREST_BIN_DIR and --bin-dir=<dir> with spaces" test_e
 run_test "e2e: --help usage output and invalid --bin-dir failures" test_e2e_help_and_invalid_bin_dir
 run_test "e2e: staged upgrade preserves existing binary/service on download or validation failure" test_e2e_staged_upgrade_preserves_existing_on_failure
 run_test "e2e: --version and BACKREST_VERSION tag selection and validation" test_e2e_version_flag
+run_test "e2e: in-place local staging, unwritable BIN_DIR guard, and i386 arch" test_e2e_local_in_place_readonly_and_i386
 
 echo ""
 echo "Summary: ${PASS_COUNT}/${TOTAL_COUNT} passed (${FAIL_COUNT} failed)"

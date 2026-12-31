@@ -1,7 +1,6 @@
 package rustic
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -13,24 +12,19 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/garethgeorge/backrest/pkg/restic"
 )
-
-type rusticBackupJSONLine struct {
-	restic.BackupProgressEntry
-	Code int `json:"code"`
-}
 
 // backupProgressParser consumes stdout and stderr streams from
 // `rustic backup --json-progress` and forwards status, error, and summary events.
 type backupProgressParser struct {
 	mu       sync.Mutex
+	cbMu     sync.Mutex
 	logger   io.Writer
 	callback func(*restic.BackupProgressEntry)
 
-	nonJSON    errorMessageCollector
+	nonJSON    restic.ErrorMessageCollector
 	summary    *restic.BackupProgressEntry
 	gotSummary bool
 	fatalErr   error
@@ -44,8 +38,7 @@ func newBackupProgressParser(logger io.Writer, callback func(*restic.BackupProgr
 }
 
 func (p *backupProgressParser) scanStream(r io.Reader) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	scanner := restic.NewLineScanner(r)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		p.processLine(line)
@@ -60,7 +53,7 @@ func (p *backupProgressParser) processLine(line []byte) {
 		return
 	}
 
-	var parsed rusticBackupJSONLine
+	var parsed restic.BackupProgressEntry
 	if err := json.Unmarshal(trimmed, &parsed); err != nil {
 		p.recordNonJSON(line)
 		return
@@ -80,12 +73,12 @@ func (p *backupProgressParser) processLine(line []byte) {
 		}
 		p.mu.Lock()
 		if p.fatalErr == nil {
-			p.fatalErr = errors.New(msg)
+			p.fatalErr = &ErrorWithOutput{Err: errors.New(msg), Code: parsed.Code}
 		}
 		p.mu.Unlock()
 		return
 	case "status", "summary", "verbose_status", "error":
-		entry := parsed.BackupProgressEntry
+		entry := parsed
 		if entry.MessageType == "error" {
 			// Ensure Error is a map with "message" so protoutil.BackupProgressEntryToBackupError works cleanly.
 			if s, ok := entry.Error.(string); ok {
@@ -105,7 +98,9 @@ func (p *backupProgressParser) processLine(line []byte) {
 		cb := p.callback
 		p.mu.Unlock()
 		if cb != nil {
+			p.cbMu.Lock()
 			cb(&entry)
+			p.cbMu.Unlock()
 		}
 	default:
 		p.recordNonJSON(line)
@@ -141,10 +136,11 @@ var restoreFilesRe = regexp.MustCompile(`^Files:\s+(\d+)\s+to restore`)
 // and synthesizes a final summary entry because rustic omits one.
 type restoreProgressParser struct {
 	mu       sync.Mutex
+	cbMu     sync.Mutex
 	logger   io.Writer
 	callback func(*restic.RestoreProgressEntry)
 
-	nonJSON           errorMessageCollector
+	nonJSON           restic.ErrorMessageCollector
 	totalFiles        int64
 	totalBytes        int64
 	bytesRestored     int64
@@ -161,8 +157,7 @@ func newRestoreProgressParser(logger io.Writer, callback func(*restic.RestorePro
 }
 
 func (p *restoreProgressParser) scanStream(r io.Reader) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	scanner := restic.NewLineScanner(r)
 	for scanner.Scan() {
 		p.processLine(scanner.Bytes())
 	}
@@ -204,7 +199,7 @@ func (p *restoreProgressParser) processLine(line []byte) {
 		}
 		p.mu.Lock()
 		if p.fatalErr == nil {
-			p.fatalErr = errors.New(msg)
+			p.fatalErr = &ErrorWithOutput{Err: errors.New(msg), Code: parsed.Code}
 		}
 		p.mu.Unlock()
 	case "status", "summary", "verbose_status", "error":
@@ -240,7 +235,9 @@ func (p *restoreProgressParser) processLine(line []byte) {
 		p.mu.Unlock()
 
 		if cb != nil {
+			p.cbMu.Lock()
 			cb(&entry)
+			p.cbMu.Unlock()
 		}
 	default:
 		p.recordNonJSON(line)
@@ -294,7 +291,7 @@ type rusticForgetGroup struct {
 // parseForgetOutput parses JSON output from `rustic forget --json`.
 func parseForgetOutput(data []byte) (*restic.ForgetResult, error) {
 	var groups []rusticForgetGroup
-	if _, _, err := parseJSONSkippingWarnings(data, &groups); err != nil {
+	if _, _, err := restic.ParseJSONSkippingWarnings(data, &groups); err != nil {
 		return nil, fmt.Errorf("parse forget JSON: %w", err)
 	}
 	res := &restic.ForgetResult{}
@@ -340,7 +337,7 @@ func normalizeSnapshotDir(dirPath string) string {
 // and reconstructs full paths and basenames expected by Backrest's SnapshotBrowser.
 func parseLsOutput(data []byte, dirPath string) ([]*restic.LsEntry, error) {
 	var nodes []rusticLsNode
-	if _, _, err := parseJSONSkippingWarnings(data, &nodes); err != nil {
+	if _, _, err := restic.ParseJSONSkippingWarnings(data, &nodes); err != nil {
 		return nil, fmt.Errorf("parse ls JSON: %w", err)
 	}
 
@@ -400,7 +397,7 @@ type rusticRepoInfo struct {
 // parseRepoInfoOutput computes restic.RepoStats from `rustic repoinfo --json`.
 func parseRepoInfoOutput(data []byte) (*restic.RepoStats, error) {
 	var info rusticRepoInfo
-	if _, _, err := parseJSONSkippingWarnings(data, &info); err != nil {
+	if _, _, err := restic.ParseJSONSkippingWarnings(data, &info); err != nil {
 		return nil, fmt.Errorf("parse repoinfo JSON: %w", err)
 	}
 
@@ -448,28 +445,4 @@ func parseRepoInfoOutput(data []byte) (*restic.RepoStats, error) {
 		TotalBlobCount:         totalBlobCount,
 		SnapshotsCount:         snapshotsCount,
 	}, nil
-}
-
-func parseJSONSkippingWarnings(stdOutBytes []byte, result any) ([]byte, bool, error) {
-	firstErr := json.Unmarshal(stdOutBytes, result)
-	if firstErr == nil {
-		return stdOutBytes, false, nil
-	}
-
-	trimmed := bytes.TrimRightFunc(stdOutBytes, unicode.IsSpace)
-	skipped := false
-	for len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, result); err == nil {
-			return trimmed, skipped, nil
-		}
-
-		newlineIdx := bytes.IndexByte(trimmed, '\n')
-		if newlineIdx == -1 {
-			break
-		}
-		trimmed = trimmed[newlineIdx+1:]
-		skipped = true
-	}
-
-	return nil, skipped, firstErr
 }

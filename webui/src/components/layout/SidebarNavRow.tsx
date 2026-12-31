@@ -1,11 +1,18 @@
 import React from "react";
 import { Box, Flex, IconButton, Text, chakra } from "@chakra-ui/react";
 import { keyframes } from "@emotion/react";
-import { FiAlertTriangle, FiCheckCircle, FiEdit2, FiLoader } from "react-icons/fi";
+import {
+  FiAlertTriangle,
+  FiCheckCircle,
+  FiClock,
+  FiEdit2,
+  FiLoader,
+} from "react-icons/fi";
 import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
 import type { OpSelector } from "../../../gen/ts/v1/service_pb";
 import { colorForStatus } from "../../api/flowDisplayAggregator";
 import { useResourceStatus } from "../../api/resourceStatus";
+import * as m from "../../paraglide/messages";
 import { Tooltip } from "../ui/tooltip";
 
 const spin = keyframes`
@@ -127,7 +134,7 @@ export const SidebarNavRow = ({
           flexShrink={0}
           opacity={{ base: 0.75, lg: 0 }}
           _groupHover={{ opacity: 1 }}
-          _focusWithin={{ opacity: 1 }}
+          css={{ "&:has(:focus-visible)": { opacity: 1 } }}
           transition="opacity 0.2s"
         >
           <IconButton
@@ -135,7 +142,12 @@ export const SidebarNavRow = ({
             variant="ghost"
             aria-label={editLabel}
             title={editLabel}
-            onClick={onEdit}
+            onClick={(e) => {
+              if (e.detail > 0) {
+                e.currentTarget.blur();
+              }
+              onEdit(e);
+            }}
           >
             {editIcon ?? <FiEdit2 />}
           </IconButton>
@@ -144,6 +156,20 @@ export const SidebarNavRow = ({
     </Flex>
   );
 };
+
+export const PendingResourceIcon = () => (
+  <Box
+    as="span"
+    display="inline-flex"
+    alignItems="center"
+    color="orange.fg"
+    title={m.repo_badge_pending_initialization()}
+    aria-label={m.repo_badge_pending_initialization()}
+    data-testid="resource-status-pending"
+  >
+    <FiClock />
+  </Box>
+);
 
 export const IconForResource = React.memo(
   ({ selector }: { selector: OpSelector }) => {

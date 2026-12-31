@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -620,7 +621,7 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "valid action_docker hook normalizes explicit containers",
+			name: "valid action_docker_lifecycle hook normalizes explicit containers",
 			plan: &v1.Plan{
 				Id:   "docker-hook-ok",
 				Repo: "repo1",
@@ -631,10 +632,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action:             v1.Hook_Docker_ACTION_STOP,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:               v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
 								Containers:         []string{"/postgres", "postgres"},
 								StopTimeoutSeconds: 15,
 							},
@@ -644,16 +645,16 @@ func TestValidateDockerPlan(t *testing.T) {
 			},
 			check: func(t *testing.T, plan *v1.Plan) {
 				t.Helper()
-				got := plan.Hooks[0].GetActionDocker().GetContainers()
+				got := plan.Hooks[0].GetActionDockerLifecycle().GetContainers()
 				if !sliceEqual(got, []string{"postgres"}) {
 					t.Fatalf("expected deduplicated normalized hook containers [postgres], got %v", got)
 				}
 			},
 		},
 		{
-			name: "action_docker hook with ACTION_UNKNOWN rejected",
+			name: "action_docker_lifecycle hook with MODE_UNSPECIFIED rejected",
 			plan: &v1.Plan{
-				Id:   "docker-hook-bad-action",
+				Id:   "docker-hook-bad-mode",
 				Repo: "repo1",
 				Docker: &v1.DockerPlanConfig{
 					Containers: []*v1.DockerContainerTarget{
@@ -662,10 +663,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action: v1.Hook_Docker_ACTION_UNKNOWN,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode: v1.Hook_DockerLifecycle_MODE_UNSPECIFIED,
 							},
 						},
 					},
@@ -674,7 +675,7 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "action_docker hook with negative timeout rejected",
+			name: "action_docker_lifecycle hook with negative timeout rejected",
 			plan: &v1.Plan{
 				Id:   "docker-hook-bad-timeout",
 				Repo: "repo1",
@@ -685,10 +686,10 @@ func TestValidateDockerPlan(t *testing.T) {
 				},
 				Hooks: []*v1.Hook{
 					{
-						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
-						Action: &v1.Hook_ActionDocker{
-							ActionDocker: &v1.Hook_Docker{
-								Action:             v1.Hook_Docker_ACTION_STOP,
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:               v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
 								StopTimeoutSeconds: -1,
 							},
 						},
@@ -698,9 +699,33 @@ func TestValidateDockerPlan(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "action_docker hook with traversal container rejected",
+			name: "action_docker_lifecycle hook with traversal container rejected",
 			plan: &v1.Plan{
 				Id:   "docker-hook-bad-container",
+				Repo: "repo1",
+				Docker: &v1.DockerPlanConfig{
+					Containers: []*v1.DockerContainerTarget{
+						{ContainerName: "postgres", AutoSyncMounts: true},
+					},
+				},
+				Hooks: []*v1.Hook{
+					{
+						Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_TASK_BACKUP}},
+						Action: &v1.Hook_ActionDockerLifecycle{
+							ActionDockerLifecycle: &v1.Hook_DockerLifecycle{
+								Mode:       v1.Hook_DockerLifecycle_MODE_STOP_AND_RESTART,
+								Containers: []string{".."},
+							},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "legacy action_docker hook rejected",
+			plan: &v1.Plan{
+				Id:   "docker-hook-legacy",
 				Repo: "repo1",
 				Docker: &v1.DockerPlanConfig{
 					Containers: []*v1.DockerContainerTarget{
@@ -712,8 +737,7 @@ func TestValidateDockerPlan(t *testing.T) {
 						Conditions: []v1.Hook_Condition{v1.Hook_CONDITION_SNAPSHOT_START},
 						Action: &v1.Hook_ActionDocker{
 							ActionDocker: &v1.Hook_Docker{
-								Action:     v1.Hook_Docker_ACTION_STOP,
-								Containers: []string{".."},
+								Action: v1.Hook_Docker_ACTION_STOP,
 							},
 						},
 					},
@@ -738,5 +762,152 @@ func TestValidateDockerPlan(t *testing.T) {
 				tc.check(t, tc.plan)
 			}
 		})
+	}
+}
+
+func TestValidateInstanceIDsAndGenericIDs(t *testing.T) {
+	t.Parallel()
+
+	id, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := cryptoutil.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validGUID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	tests := []struct {
+		name    string
+		cfg     *v1.Config
+		wantErr bool
+	}{
+		{
+			name: "instance ID with spaces is accepted",
+			cfg: &v1.Config{
+				Instance: "Unraid Backrest Server",
+			},
+		},
+		{
+			name: "multihost peer instance IDs with spaces are accepted",
+			cfg: &v1.Config{
+				Instance: "Primary Backup Server",
+				Multihost: &v1.Multihost{
+					Identity: id,
+					AuthorizedClients: []*v1.Multihost_Peer{
+						{InstanceId: "Office Desktop Client", Keyid: clientKey.Keyid},
+					},
+					KnownHosts: []*v1.Multihost_Peer{
+						{InstanceId: "Offsite Storage Host", Keyid: hostKey.Keyid, InstanceUrl: "http://offsite:9898"},
+					},
+				},
+			},
+		},
+		{
+			name: "whitespace-only instance ID is rejected",
+			cfg: &v1.Config{
+				Instance: "   ",
+			},
+			wantErr: true,
+		},
+		{
+			name: "instance ID with tab is rejected",
+			cfg: &v1.Config{
+				Instance: "Server\t1",
+			},
+			wantErr: true,
+		},
+		{
+			name: "instance ID with comma is rejected",
+			cfg: &v1.Config{
+				Instance: "Server,1",
+			},
+			wantErr: true,
+		},
+		{
+			name: "repo ID with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Repos: []*v1.Repo{
+					{Id: "my repo", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "plan ID with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Repos: []*v1.Repo{
+					{Id: "repo1", Uri: "file:///tmp/repo", Guid: validGUID},
+				},
+				Plans: []*v1.Plan{
+					{Id: "my plan", Repo: "repo1", Paths: []string{"/data"}},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "auth user name with spaces is rejected",
+			cfg: &v1.Config{
+				Instance: "Valid Server",
+				Auth: &v1.Auth{
+					Users: []*v1.User{
+						{Name: "admin user", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$hash"}},
+					},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateConfig(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateConfigAuthEnvHooksAndPercents(t *testing.T) {
+	const guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	repoCfg := func(mut func(*v1.Repo)) *v1.Config {
+		r := &v1.Repo{Id: "repo1", Uri: "file:///tmp/repo", Guid: guid}
+		mut(r)
+		return &v1.Config{Instance: "test", Repos: []*v1.Repo{r}}
+	}
+	invalid := []*v1.Config{
+		{Instance: "test", Auth: &v1.Auth{Users: []*v1.User{
+			{Name: "admin", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$h1"}},
+			{Name: "admin", Password: &v1.User_PasswordBcrypt{PasswordBcrypt: "$2a$10$h2"}},
+		}}},
+		repoCfg(func(r *v1.Repo) { r.Env = []string{"=value"} }),
+		repoCfg(func(r *v1.Repo) { r.Env = []string{"  =value"} }),
+		repoCfg(func(r *v1.Repo) { r.Hooks = []*v1.Hook{{Action: &v1.Hook_ActionDocker{ActionDocker: &v1.Hook_Docker{Action: 99}}}} }),
+	}
+	for _, cfg := range invalid {
+		if ValidateConfig(cfg) == nil {
+			t.Errorf("expected error for %v", cfg)
+		}
+	}
+	if err := ValidateConfig(repoCfg(func(r *v1.Repo) {
+		r.PrunePolicy = &v1.PrunePolicy{MaxUnusedPercent: 100}
+		r.CheckPolicy = &v1.CheckPolicy{Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: 0}}
+	})); err != nil {
+		t.Errorf("valid percent bounds rejected: %v", err)
+	}
+	for _, bad := range []float64{-1, 100.1, math.NaN()} {
+		p := repoCfg(func(r *v1.Repo) { r.PrunePolicy = &v1.PrunePolicy{MaxUnusedPercent: bad} })
+		c := repoCfg(func(r *v1.Repo) { r.CheckPolicy = &v1.CheckPolicy{Mode: &v1.CheckPolicy_ReadDataSubsetPercent{ReadDataSubsetPercent: bad}} })
+		if ValidateConfig(p) == nil || ValidateConfig(c) == nil {
+			t.Errorf("expected error for percentage=%v", bad)
+		}
 	}
 }

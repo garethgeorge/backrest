@@ -9,11 +9,12 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { formatBytes, formatDate, formatTime } from "../../lib/formatting";
-import { Box, SimpleGrid, Text } from "@chakra-ui/react";
+import { Box, Center, SimpleGrid, Spinner, Text } from "@chakra-ui/react";
 import { EmptyState } from "../../components/ui/empty-state";
 import { Operation, OperationStats } from "../../../gen/ts/v1/operations_pb";
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { getOperations } from "../../api/oplog";
+import { selectorKey } from "../../api/resourceStatus";
 import {
   GetOperationsRequestSchema,
   OpSelector,
@@ -190,25 +191,37 @@ const StatChartCard = ({
 
 export const StatsPanel = ({ selector }: { selector: OpSelector }) => {
   const [operations, setOperations] = useState<Operation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const key = selectorKey(selector);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
     const req = create(GetOperationsRequestSchema, {
       selector,
     });
 
     getOperations(req)
       .then((res) => {
+        if (cancelled) return;
         const ops = res.filter((op) => {
           return op.op.case === "operationStats";
         });
         setOperations(ops);
+        setLoading(false);
       })
       .catch((e) => {
+        if (cancelled) return;
         alerts.error(
           formatErrorAlert(e, m.stats_panel_failed_to_fetch_operations()),
         );
+        setLoading(false);
       });
-  }, [JSON.stringify(selector)]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
 
   const statsOperations = operations.filter((v) => {
     return v.op.case === "operationStats" && v.op.value.stats;
@@ -216,6 +229,8 @@ export const StatsPanel = ({ selector }: { selector: OpSelector }) => {
 
   const dataset: StatsPoint[] = statsOperations
     .map((op) => {
+      const timestampMs =
+        op.unixTimeEndMs > 0n ? op.unixTimeEndMs : op.unixTimeStartMs;
       const stats = (op.op.value! as OperationStats).stats!;
       const totalSizeBytes = Number(stats.totalSize);
       const uncompressedBytes = Number(stats.totalUncompressedSize);
@@ -227,14 +242,17 @@ export const StatsPanel = ({ selector }: { selector: OpSelector }) => {
             ? uncompressedBytes / totalSizeBytes
             : 1;
       return {
-        time: Number(op.unixTimeEndMs!),
+        time: Number(timestampMs),
         totalSizeBytes,
         compressionRatio,
         snapshotCount: Number(stats.snapshotCount),
         totalBlobCount: Number(stats.totalBlobCount),
       };
     })
+    .filter((p) => p.time > 0)
     .sort((a, b) => a.time - b.time);
+
+  if (loading) return <Center py={8}><Spinner size="lg" /></Center>;
 
   if (dataset.length === 0) {
     return (

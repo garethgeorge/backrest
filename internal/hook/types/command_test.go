@@ -20,16 +20,7 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
-	"go.uber.org/zap"
 )
-
-type stubTaskRunner struct {
-	tasks.TaskRunner
-}
-
-func (stubTaskRunner) Logger(ctx context.Context) *zap.Logger {
-	return zap.NewNop()
-}
 
 func commandHook(tmpl string) *v1.Hook {
 	return &v1.Hook{
@@ -57,8 +48,6 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 		t.Skip("skipping POSIX sh test on windows")
 	}
 
-	rawErr := `open 'file'; $(touch /tmp/should-not-run); "quoted"`
-
 	t.Run("raw_fields_preserved_without_auto_quoting", func(t *testing.T) {
 		t.Parallel()
 		vars := tasks.HookVars{
@@ -69,7 +58,7 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 
 		var logBuf bytes.Buffer
 		ctx := logging.ContextWithWriter(context.Background(), &logBuf)
-		if err := (commandHandler{}).Execute(ctx, commandHook(`printf '%s' "{{ .Error }}"`), vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (commandHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(`printf '%s' "{{ .Error }}"`)); err != nil {
 			t.Fatalf("Execute() error: %v", err)
 		}
 		if got := strings.TrimSpace(extractOutputLines(logBuf.String())); got != vars.Error {
@@ -93,7 +82,7 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 
 		var logBuf bytes.Buffer
 		ctx := logging.ContextWithWriter(context.Background(), &logBuf)
-		if err := (commandHandler{}).Execute(ctx, commandHook("printf '%s' {{ .ShellEscape .Error }}"), &vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (commandHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook("printf '%s' {{ .ShellEscape .Error }}")); err != nil {
 			t.Fatalf("Execute() error: %v\nlog:\n%s", err, logBuf.String())
 		}
 		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
@@ -111,7 +100,7 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 		t.Parallel()
 		rec, handler := makeRecordingCommandHandler("linux", nil)
 		vars := tasks.HookVars{Error: "simple-err"}
-		if err := handler.Execute(context.Background(), commandHook(`curl -d '{"err":"{{ .Error }}"}' http://example.com`), vars, nil, v1.Hook_CONDITION_ANY_ERROR); err != nil {
+		if err := handler.Execute(context.Background(), EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(`curl -d '{"err":"{{ .Error }}"}' http://example.com`)); err != nil {
 			t.Fatalf("Execute() error: %v", err)
 		}
 		want := `curl -d '{"err":"simple-err"}' http://example.com`
@@ -119,8 +108,6 @@ func TestCommandHandler_ExplicitShellEscapeAndRawDefaults(t *testing.T) {
 			t.Fatalf("stdin = %q, want %q", rec.stdinBody, want)
 		}
 	})
-
-	_ = rawErr
 }
 
 func TestCommandHandlerExecuteWithoutLogContext(t *testing.T) {
@@ -128,9 +115,10 @@ func TestCommandHandlerExecuteWithoutLogContext(t *testing.T) {
 		t.Skip("skipping POSIX sh test on windows")
 	}
 
-	err := (commandHandler{}).Execute(context.Background(), commandHook("echo {{ .ShellEscape .Error }}"), tasks.HookVars{
-		Error: "simple error",
-	}, nil, v1.Hook_CONDITION_ANY_ERROR)
+	err := (commandHandler{}).Execute(context.Background(), EdgeEvent{
+		Edge: v1.Hook_EDGE_EXIT_ERROR,
+		Vars: tasks.HookVars{Error: "simple error"},
+	}, commandHook("echo {{ .ShellEscape .Error }}"))
 	if err != nil {
 		t.Fatalf("Execute() without logger in context returned error: %v", err)
 	}
@@ -147,7 +135,6 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 		Error:   rawErr,
 	}
 
-	runner := stubTaskRunner{}
 	ctx := context.Background()
 
 	t.Run("healthchecks_summary_and_custom_error", func(t *testing.T) {
@@ -168,7 +155,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 					},
 				},
 			}
-			if err := (healthchecksHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+			if err := (healthchecksHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, h); err != nil {
 				t.Fatalf("healthchecksHandler.Execute() error: %v", err)
 			}
 		}
@@ -205,7 +192,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (discordHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (discordHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, h); err != nil {
 			t.Fatalf("discordHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(content, "Error: "+rawErr) {
@@ -234,7 +221,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (slackHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (slackHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, h); err != nil {
 			t.Fatalf("slackHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(text, "Error: "+rawErr) {
@@ -264,7 +251,7 @@ func TestNotificationHooksReceiveUnescapedError(t *testing.T) {
 				},
 			},
 		}
-		if err := (gotifyHandler{}).Execute(ctx, h, vars, runner, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := (gotifyHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, h); err != nil {
 			t.Fatalf("gotifyHandler.Execute() error: %v", err)
 		}
 		if !strings.Contains(message, "Error: "+rawErr) {
@@ -362,7 +349,7 @@ if (-not $status.results) {
 		var logBuf bytes.Buffer
 		ctx := logging.ContextWithWriter(context.Background(), &logBuf)
 
-		if err := handler.Execute(ctx, commandHook(multilineIf), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START); err != nil {
+		if err := handler.Execute(ctx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, commandHook(multilineIf)); err != nil {
 			t.Fatalf("Execute() error: %v", err)
 		}
 		if rec.hasStdin {
@@ -390,7 +377,7 @@ if (-not $status.results) {
 		t.Parallel()
 		boom := errors.New("exit status 1")
 		rec, handler := makeRecordingCommandHandler("windows", boom)
-		err := handler.Execute(context.Background(), commandHook("Write-Error 'fail'; exit 1"), tasks.HookVars{}, nil, v1.Hook_CONDITION_ANY_ERROR)
+		err := handler.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook("Write-Error 'fail'; exit 1"))
 		if !errors.Is(err, boom) {
 			t.Fatalf("Execute() err = %v, want %v", err, boom)
 		}
@@ -499,7 +486,7 @@ if (-not $status.results) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rec, handler := makeRecordingCommandHandler(tc.goos, nil)
-			if err := handler.Execute(context.Background(), commandHook(tc.tmpl), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+			if err := handler.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, commandHook(tc.tmpl)); err != nil {
 				t.Fatalf("Execute() error: %v", err)
 			}
 			if rec.hasStdin {
@@ -584,7 +571,7 @@ if (-not $status.results) {
 			t.Parallel()
 			rec, handler := makeRecordingCommandHandler(tc.goos, nil)
 			vars := tasks.HookVars{Error: "a'b"}
-			if err := handler.Execute(context.Background(), commandHook(tc.tmpl), vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+			if err := handler.Execute(context.Background(), EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(tc.tmpl)); err != nil {
 				t.Fatalf("Execute() error: %v", err)
 			}
 			if rec.scriptFilePath != "" {
@@ -607,7 +594,7 @@ if (-not $status.results) {
 		tmpl := "{{ if .Error }}#!pwsh\n{{ else }}#!/bin/sh\n{{ end }}echo {{ .ShellEscape .Error }}"
 
 		recPS, handlerPS := makeRecordingCommandHandler("linux", nil)
-		if err := handlerPS.Execute(context.Background(), commandHook(tmpl), tasks.HookVars{Error: "a'b"}, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+		if err := handlerPS.Execute(context.Background(), EdgeEvent{Vars: tasks.HookVars{Error: "a'b"}, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(tmpl)); err != nil {
 			t.Fatalf("Execute() pwsh error: %v", err)
 		}
 		if got := strings.TrimPrefix(string(recPS.scriptFileBytes), utf8BOM); got != "echo 'a''b'" {
@@ -615,7 +602,7 @@ if (-not $status.results) {
 		}
 
 		recSH, handlerSH := makeRecordingCommandHandler("linux", nil)
-		if err := handlerSH.Execute(context.Background(), commandHook(tmpl), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_END); err != nil {
+		if err := handlerSH.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, commandHook(tmpl)); err != nil {
 			t.Fatalf("Execute() sh error: %v", err)
 		}
 		if !slices.Equal(recSH.args, []string{"/bin/sh"}) || recSH.stdinBody != "echo ''" {
@@ -626,7 +613,7 @@ if (-not $status.results) {
 	t.Run("empty_shebang_returns_error", func(t *testing.T) {
 		t.Parallel()
 		_, handler := makeRecordingCommandHandler("linux", nil)
-		if err := handler.Execute(context.Background(), commandHook("#!   \necho hi"), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_END); err == nil {
+		if err := handler.Execute(context.Background(), EdgeEvent{Edge: v1.Hook_EDGE_EXIT}, commandHook("#!   \necho hi")); err == nil {
 			t.Fatalf("expected error for empty shebang")
 		}
 	})
@@ -673,8 +660,16 @@ func TestCommandHandler_PowerShellShellEscape(t *testing.T) {
 				rec, handler := makeRecordingCommandHandler(target.goos, nil)
 				wrapped := vf.wrap(vars)
 				tmpl := target.prefix + "$err = {{ .ShellEscape .Error }}\n$sum = {{ .ShellEscape .Summary }}"
-				if err := handler.Execute(context.Background(), commandHook(tmpl), wrapped, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
-					t.Fatalf("Execute() error: %v", err)
+				if vf.name == "value" {
+					if err := handler.Execute(context.Background(), EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(tmpl)); err != nil {
+						t.Fatalf("Execute() error: %v", err)
+					}
+				} else {
+					command, _, err := renderAndParseCommand(tmpl, wrapped, target.goos, true)
+					if err != nil {
+						t.Fatalf("renderAndParseCommand() error: %v", err)
+					}
+					rec.scriptFileBytes = append([]byte(utf8BOM), command...)
 				}
 				body := strings.TrimPrefix(string(rec.scriptFileBytes), utf8BOM)
 				if !strings.Contains(body, "$err = 'open ''file''\u2019\u2019s \u2018\u2018dir\u2018\u2018: $(calc); `id`\nline2 Café'") {
@@ -730,7 +725,7 @@ cat "$file"
 	hookScript := fmt.Sprintf("#!%s\nif ($true) {\n  echo {{ .ShellEscape .Summary }}\n}", fakePwsh)
 	var logBuf bytes.Buffer
 	ctx := logging.ContextWithWriter(context.Background(), &logBuf)
-	if err := (commandHandler{}).Execute(ctx, commandHook(hookScript), &vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err != nil {
+	if err := (commandHandler{}).Execute(ctx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(hookScript)); err != nil {
 		t.Fatalf("Execute() error: %v\nlog:\n%s", err, logBuf.String())
 	}
 
@@ -760,7 +755,7 @@ cat "$file"
 	}
 	var failLog bytes.Buffer
 	failCtx := logging.ContextWithWriter(context.Background(), &failLog)
-	if err := (commandHandler{}).Execute(failCtx, commandHook(fmt.Sprintf("#!%s\necho hi", failWrapper)), &vars, nil, v1.Hook_CONDITION_SNAPSHOT_ERROR); err == nil {
+	if err := (commandHandler{}).Execute(failCtx, EdgeEvent{Vars: vars, Edge: v1.Hook_EDGE_EXIT_ERROR}, commandHook(fmt.Sprintf("#!%s\necho hi", failWrapper))); err == nil {
 		t.Fatalf("expected error from failing pwsh execution")
 	}
 	assertTempScriptCleaned(t, failLog.String())
@@ -805,7 +800,7 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 
 		errCh := make(chan error, 1)
 		go func() {
-			errCh <- (commandHandler{}).Execute(ctx, commandHook(script), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+			errCh <- (commandHandler{}).Execute(ctx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, commandHook(script))
 		}()
 
 		deadline := time.Now().Add(5 * time.Second)
@@ -847,7 +842,7 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		err := (commandHandler{}).Execute(ctx, commandHook(fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker)), tasks.HookVars{}, nil, v1.Hook_CONDITION_SNAPSHOT_START)
+		err := (commandHandler{}).Execute(ctx, EdgeEvent{Edge: v1.Hook_EDGE_ENTER}, commandHook(fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker)))
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
 		}
@@ -855,4 +850,67 @@ func TestCommandHandler_ContextCancellationKillsProcess(t *testing.T) {
 			t.Fatalf("expected marker %q not to exist for pre-cancelled context, stat err=%v", marker, statErr)
 		}
 	})
+}
+
+func TestCommandHandler_PairedEnterExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping POSIX sh test on windows")
+	}
+
+	logFile := filepath.Join(t.TempDir(), "seq.txt")
+	cases := []struct {
+		name      string
+		cmd       string
+		exitCmd   string
+		wantEdges []v1.Hook_Edge
+		wantLog   string
+	}{
+		{"both", fmt.Sprintf(`echo enter >> %q`, logFile), fmt.Sprintf(`echo exit >> %q`, logFile), []v1.Hook_Edge{v1.Hook_EDGE_ENTER, v1.Hook_EDGE_EXIT}, "enter\nexit"},
+		{"exit-only", "", `echo done`, []v1.Hook_Edge{v1.Hook_EDGE_EXIT}, ""},
+		{"enter-only", "echo hi", "", []v1.Hook_Edge{v1.Hook_EDGE_ENTER}, ""},
+		{"empty-both", "", "", nil, ""},
+	}
+	var h commandHandler
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hk := &v1.Hook{
+				Triggers: []*v1.Hook_ScopeTrigger{{Scope: v1.Hook_SCOPE_FLOW}},
+				Action:   &v1.Hook_ActionCommand{ActionCommand: &v1.Hook_Command{Command: tc.cmd, ExitCommand: tc.exitCmd}},
+			}
+			bound := h.Bind(hk, hk.Triggers)
+			ops := &testOpRunner{}
+			if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+				t.Fatalf("OnEdge(EXIT): %v", err)
+			}
+			if len(ops.edges) != 0 {
+				t.Fatalf("OnEdge(EXIT) created ops %v, want none", ops.edges)
+			}
+			if err := bound.Binding.OnEdge(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_ENTER}, ops); err != nil {
+				t.Fatalf("OnEdge(ENTER): %v", err)
+			}
+			if err := bound.Binding.Teardown(context.Background(), EdgeEvent{Scope: v1.Hook_SCOPE_FLOW, Edge: v1.Hook_EDGE_EXIT}, ops); err != nil {
+				t.Fatalf("Teardown: %v", err)
+			}
+			if !slices.Equal(ops.edges, tc.wantEdges) {
+				t.Fatalf("ops.edges = %v, want %v", ops.edges, tc.wantEdges)
+			}
+			if tc.wantLog != "" {
+				raw, err := os.ReadFile(logFile)
+				if err != nil {
+					t.Fatalf("read logFile: %v", err)
+				}
+				if got := strings.TrimSpace(string(raw)); got != tc.wantLog {
+					t.Fatalf("sequence = %q, want %q", got, tc.wantLog)
+				}
+			}
+		})
+	}
+}
+
+func TestPreparePowerShellArgsValueFlags(t *testing.T) {
+	in := []string{"pwsh", "-WindowStyle", "Hidden", "-WorkingDirectory", "/tmp", "-OutputFormat:Text", "-ExecutionPolicy", "AllSigned"}
+	got, ok := preparePowerShellArgs(in, 0)
+	if !ok || !slices.Equal(got, in) {
+		t.Fatalf("preparePowerShellArgs() = (%v, %v), want (%v, true)", got, ok, in)
+	}
 }

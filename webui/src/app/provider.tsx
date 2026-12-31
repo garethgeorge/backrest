@@ -10,7 +10,8 @@ import React, {
 } from "react";
 import { useUserPreferences } from "../lib/userPreferences";
 import { Config, Repo, Repo_Engine } from "../../gen/ts/v1/config_pb";
-import { CapabilitiesResponse, StateTopic } from "../../gen/ts/v1/service_pb";
+import { StateTopic } from "../../gen/ts/v1/service_pb";
+import { CapabilitiesResponse } from "../../gen/ts/v1/uiservice_pb";
 import { backrestService } from "../api/client";
 import { subscribeStateTopic } from "../state/stateEvents";
 
@@ -73,7 +74,9 @@ export const useReposByGuid = (): Map<string, Repo> => {
   if (!config) return EMPTY_REPOS_BY_GUID;
   let byGuid = reposByGuidCache.get(config);
   if (!byGuid) {
-    byGuid = new Map(config.repos.map((r) => [r.guid, r]));
+    byGuid = new Map(
+      config.repos.filter((r) => Boolean(r.guid)).map((r) => [r.guid, r]),
+    );
     reposByGuidCache.set(config, byGuid);
   }
   return byGuid;

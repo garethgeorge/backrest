@@ -1,0 +1,84 @@
+name: Bug report
+description: Report a reproducible bug in Backrest
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For Docker mounts/`docker.sock`, env vars, reverse proxy, or restic/rclone setup help, please use [Discussions → Q&A](https://github.com/garethgeorge/backrest/discussions/categories/q-a).
+
+        For undisclosed security vulnerabilities, use [Private Vulnerability Reporting](https://github.com/garethgeorge/backrest/security/advisories/new) instead (see `SECURITY.md`).
+
+  - type: input
+    id: version
+    attributes:
+      label: Backrest version
+      description: Output of `backrest --version` or the version in the top-left corner of the WebUI. Do not write "latest". If this started after an upgrade, include the previous version too.
+      placeholder: e.g. v1.15.1 (upgraded from v1.14.1)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - Docker / Podman (alpine / scratch / Compose / Unraid / NAS)
+        - install.sh (systemd / OpenRC / launchd)
+        - Windows installer (Backrest-setup.exe)
+        - macOS .app bundle
+        - Homebrew / Nix / third-party package (AUR, etc.)
+        - Built from source / Other
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture, browser, and reverse proxy
+      description: Include browser if this is a WebUI issue, and reverse proxy / HTTP version if applicable.
+      placeholder: e.g. Ubuntu 24.04 x86_64 · Safari 18 · nginx (HTTP/2)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe observed behavior vs. what you expected. Mention it here if you are using the experimental `rustic` engine.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce. Include a sanitized `config.json`, `docker-compose.yml`, reverse proxy config, or relevant env vars if applicable.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs & error output
+      description: |
+        - **Operation logs:** WebUI → failed operation → **View Logs**
+        - **Process logs:** `~/.local/share/backrest/processlogs/backrest.log` (Linux/macOS), `%APPDATA%\backrest\data\processlogs\backrest.log` (Windows), or `docker logs backrest` / `/data/processlogs/backrest.log` (Docker)
+        - **WebUI bugs:** include browser console / Network tab errors if any.
+
+        **Redact passwords, API keys, repo keys, and webhook URLs before pasting.**
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I searched existing Issues & Discussions and redacted all passwords, tokens, and private keys.
+          required: true
+        - label: I confirm this is not an undisclosed security vulnerability (use Private Vulnerability Reporting instead).
+          required: true

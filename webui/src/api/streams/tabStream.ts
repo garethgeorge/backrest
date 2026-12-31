@@ -282,8 +282,13 @@ class TabStreamImpl<T> implements TabStream<T> {
     // visibilitychange flaps) while keeping the first reconnect immediate.
     let lastConnectAt = 0;
     let rapidReconnects = 0;
+    let consecutiveFailures = 0;
     const rapidWindowMs = Math.min(this.backoffMs, 1_000);
     const baseCooldownMs = Math.min(this.backoffMs, 100);
+    const maxBackoffMs = Math.max(
+      this.backoffMs,
+      Math.min(60_000, this.backoffMs * 16),
+    );
 
     while (!signal.aborted) {
       if (!eligibility.eligible) {
@@ -307,6 +312,8 @@ class TabStreamImpl<T> implements TabStream<T> {
       }
 
       lastConnectAt = Date.now();
+      const connectedAt = lastConnectAt;
+      let receivedMessage = false;
 
       // Aborts the connection when eligibility may have been lost or on
       // teardown; the loop re-checks the real state either way.
@@ -320,6 +327,8 @@ class TabStreamImpl<T> implements TabStream<T> {
         this.deliverConnectOrResync(); // rule 3: reload around every gap
         if (conn.signal.aborted) continue;
         for await (const msg of this.opts.connect(conn.signal)) {
+          receivedMessage = true;
+          consecutiveFailures = 0;
           this.deliverMessage(msg);
           if (conn.signal.aborted) break;
         }
@@ -339,17 +348,28 @@ class TabStreamImpl<T> implements TabStream<T> {
       if (signal.aborted || !eligibility.eligible || conn.signal.aborted) {
         continue;
       }
+      if (receivedMessage || Date.now() - connectedAt >= this.backoffMs) {
+        consecutiveFailures = 0;
+      } else {
+        consecutiveFailures++;
+      }
+      const delayMs = Math.min(
+        maxBackoffMs,
+        this.backoffMs * 2 ** Math.min(Math.max(0, consecutiveFailures - 1), 10),
+      );
       const backoffAbort = new AbortController();
       const abortBackoff = () => backoffAbort.abort();
       signal.addEventListener("abort", abortBackoff, { once: true });
       eligibility.onChange = abortBackoff;
       try {
-        await abortableDelay(this.backoffMs, backoffAbort.signal);
+        await abortableDelay(delayMs, backoffAbort.signal);
       } finally {
         eligibility.onChange = null;
         signal.removeEventListener("abort", abortBackoff);
       }
-      if (!backoffAbort.signal.aborted) {
+      if (backoffAbort.signal.aborted) {
+        consecutiveFailures = 0;
+      } else {
         lastConnectAt = 0;
         rapidReconnects = 0;
       }

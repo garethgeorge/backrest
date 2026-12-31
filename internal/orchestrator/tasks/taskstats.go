@@ -19,20 +19,23 @@ type StatsTask struct {
 func NewStatsTask(repo *v1.Repo, planID string, force bool) Task {
 	return &StatsTask{
 		BaseTask: BaseTask{
-			TaskType:   TaskTypeStats,
-			TaskName:   fmt.Sprintf("stats for repo %q", repo.Id),
-			TaskRepo:   repo,
-			TaskPlanID: planID,
+			TaskType:     TaskTypeStats,
+			TaskName:     fmt.Sprintf("stats for repo %q", repo.Id),
+			TaskRepo:     repo,
+			TaskPlanID:   planID,
+			PlanOptional: true,
+			TaskScope:    v1.Hook_SCOPE_TASK,
 		},
 		force: force,
 	}
 }
 
-func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error) {
+func (t *StatsTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
+	if t.didRun {
+		return NeverScheduledTask, nil
+	}
+
 	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
 		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
@@ -43,25 +46,18 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 	}
 
 	// check last stats time
-	var lastRan time.Time
-	if err := runner.QueryOperations(oplog.Query{}.
-		SetInstanceID(runner.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
-		SetRepoGUID(t.Repo().GetGuid()).
-		SetReversed(true), func(op *v1.Operation) error {
-		if op.Status == v1.OperationStatus_STATUS_PENDING || op.Status == v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-			return nil
-		}
-		if _, ok := op.Op.(*v1.Operation_OperationStats); ok && op.UnixTimeEndMs != 0 {
-			lastRan = time.Unix(0, op.UnixTimeEndMs*int64(time.Millisecond))
-			return oplog.ErrStopIteration
-		}
-		return nil
-	}); err != nil {
-		return NeverScheduledTask, fmt.Errorf("finding last check run time: %w", err)
+	lastRan, err := findLastCompletedOpTime(sctx, oplog.Query{}.
+		SetInstanceID(sctx.InstanceID()). // note: this means that stats tasks run by remote instances are ignored.
+		SetRepoGUID(t.Repo().GetGuid()),
+		func(op *v1.Operation) bool { _, ok := op.Op.(*v1.Operation_OperationStats); return ok },
+	)
+	if err != nil {
+		return NeverScheduledTask, fmt.Errorf("finding last stats run time: %w", err)
 	}
+	t.didRun = true
 
 	// Runs at most once per day.
-	if time.Since(lastRan) < 24*time.Hour {
+	if !lastRan.IsZero() && now.Sub(lastRan) < 24*time.Hour {
 		return NeverScheduledTask, nil
 	}
 	return ScheduledTask{
@@ -73,11 +69,7 @@ func (t *StatsTask) Next(now time.Time, runner TaskRunner) (ScheduledTask, error
 }
 
 func (t *StatsTask) Run(ctx context.Context, st ScheduledTask, runner TaskRunner) error {
-	if err := NotifyError(ctx, runner, st.Task.Name(), statsHelper(ctx, st, runner)); err != nil {
-		return err
-	}
-
-	return nil
+	return statsHelper(ctx, st, runner)
 }
 
 func statsHelper(ctx context.Context, st ScheduledTask, taskRunner TaskRunner) error {
