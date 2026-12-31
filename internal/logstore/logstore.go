@@ -17,7 +17,6 @@ import (
 
 	"github.com/garethgeorge/backrest/internal/kvstore"
 	"github.com/hashicorp/go-multierror"
-	_ "github.com/ncruces/go-sqlite3/driver"
 	"go.uber.org/zap"
 )
 
@@ -48,7 +47,7 @@ func NewLogStore(dir string) (*LogStore, error) {
 	}
 
 	dbpath := filepath.Join(dir, "logs.sqlite")
-	dbpool, err := sql.Open("sqlite3", dbpath)
+	dbpool, err := kvstore.OpenSqlitePool(dbpath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite pool: %v", err)
 	}
@@ -75,11 +74,15 @@ func (ls *LogStore) init() error {
 		return fmt.Errorf("create inprogress dir: %v", err)
 	}
 
-	// The script from the original implementation is broken out into individual statements
-	// so that it can be executed with the standard database/sql ExecContext.
+	// Set auto_vacuum before enabling WAL or creating tables so a fresh database enables it.
+	if _, err := ls.dbpool.ExecContext(context.Background(), `PRAGMA auto_vacuum = 1;`); err != nil {
+		return fmt.Errorf("set auto_vacuum pragma: %v", err)
+	}
+	if err := kvstore.ConfigureSqlitePool(ls.dbpool); err != nil {
+		return fmt.Errorf("configure sqlite pool: %v", err)
+	}
+
 	initializationStatements := []string{
-		`PRAGMA auto_vacuum = 1;`,
-		`PRAGMA journal_mode=WAL;`,
 		`CREATE TABLE IF NOT EXISTS logs (
 			id TEXT PRIMARY KEY,
 			expiration_ts_unix INTEGER DEFAULT 0, -- unix timestamp of when the log will expire
@@ -89,6 +92,7 @@ func (ls *LogStore) init() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS logs_data_fname_idx ON logs (data_fname);`,
 		`CREATE INDEX IF NOT EXISTS logs_expiration_ts_unix_idx ON logs (expiration_ts_unix);`,
+		`CREATE INDEX IF NOT EXISTS logs_owner_opid_idx ON logs (owner_opid, id);`,
 		`CREATE TABLE IF NOT EXISTS version_info (
 			version INTEGER NOT NULL
 		);`,
