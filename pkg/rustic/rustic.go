@@ -312,15 +312,14 @@ func (r *Repo) runDualPipeCommand(ctx context.Context, subcommandArgs []string, 
 
 // Backup runs `rustic backup --json-progress` on paths.
 func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func(*restic.BackupProgressEntry), opts ...GenericOption) (*restic.BackupProgressEntry, error) {
-	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("path %s does not exist: %w", p, err)
-		}
+	existing, skipped := restic.FilterExistingBackupPaths(paths, progressCallback)
+	if len(paths) > 0 && len(existing) == 0 {
+		return nil, fmt.Errorf("none of the backup paths exist: %s", strings.Join(skipped, ", "))
 	}
 
 	var positional []string
-	if len(paths) > 0 {
-		positional = append([]string{"--"}, paths...)
+	if len(existing) > 0 {
+		positional = append([]string{"--"}, existing...)
 	}
 
 	parser := newBackupProgressParser(restic.LoggerFromContext(ctx), progressCallback)
@@ -349,6 +348,11 @@ func (r *Repo) Backup(ctx context.Context, paths []string, progressCallback func
 		return summary, newCmdError(cmd, parser.nonJSON.AddOutputToError(errors.New("no summary event found")))
 	}
 
+	if len(skipped) > 0 {
+		// The snapshot was created, but it does not cover every configured
+		// path, so report it the same way as a partial backup.
+		return summary, restic.ErrPartialBackup
+	}
 	return summary, nil
 }
 
