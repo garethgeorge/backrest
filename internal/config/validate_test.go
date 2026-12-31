@@ -2,6 +2,8 @@ package config
 
 import (
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
@@ -439,6 +441,28 @@ func TestValidateRepoWithoutInlinePassword(t *testing.T) {
 				t.Errorf("ValidateConfig() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidatePlanPreservesWhitespace(t *testing.T) {
+	plan := &v1.Plan{
+		Id:        "plan",
+		Repo:      "repo",
+		Paths:     []string{" /data/with space", "/data/compose.yml "},
+		Excludes:  []string{" *.tmp", " "},
+		Iexcludes: []string{"*.LOG\t"},
+	}
+	cfg := &v1.Config{
+		Instance: "test",
+		Repos:    []*v1.Repo{{Id: "repo", Uri: "file:///tmp/repo", Guid: strings.Repeat("a", 64)}},
+		Plans:    []*v1.Plan{plan},
+	}
+	paths, excludes, iexcludes := slices.Clone(plan.Paths), slices.Clone(plan.Excludes), slices.Clone(plan.Iexcludes)
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Paths, paths) || !slices.Equal(plan.Excludes, excludes) || !slices.Equal(plan.Iexcludes, iexcludes) {
+		t.Errorf("validation changed paths or excludes: %q, %q, %q", plan.Paths, plan.Excludes, plan.Iexcludes)
 	}
 }
 
