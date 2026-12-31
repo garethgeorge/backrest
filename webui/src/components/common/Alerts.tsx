@@ -3,7 +3,7 @@ import { toaster } from "../ui/toaster";
 import * as m from "../../paraglide/messages";
 
 export const alerts = {
-  error: (content: any, duration = 5000) => {
+  error: (content: any, duration = Infinity) => {
     toaster.create({
       title: content,
       type: "error",
