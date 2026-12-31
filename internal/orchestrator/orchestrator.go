@@ -409,51 +409,6 @@ func (o *Orchestrator) initializeRepo(ctx context.Context, r *v1.Repo, deleteFai
 	return guid, nil
 }
 
-// SchedulePendingInitialize refreshes config from ConfigManager and supersedes
-// any queued or in-flight managed InitializeTask for repo.Id with an ephemeral
-// allowInit=true task.
-func (o *Orchestrator) SchedulePendingInitialize(repo *v1.Repo) error {
-	if repo == nil || repo.GetId() == "" {
-		return errors.New("repo is required")
-	}
-	if repo.GetGuid() != "" {
-		return fmt.Errorf("repo %q already has a guid", repo.GetId())
-	}
-	if repo.GetOriginInstanceId() != "" {
-		return fmt.Errorf("cannot initialize remote repo %q", repo.GetId())
-	}
-	repo = proto.Clone(repo).(*v1.Repo)
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	if o.configMgr != nil {
-		cfg, err := o.configMgr.Get()
-		if err != nil {
-			return fmt.Errorf("get config: %w", err)
-		}
-		if err := o.applyConfigLocked(cfg, false); err != nil {
-			return err
-		}
-	}
-
-	if o.stopped {
-		return fmt.Errorf("schedule pending initialize %q: %w", repo.GetId(), ErrOrchestratorStopped)
-	}
-
-	currentPending := findRepoByID(o.pendingRepos, repo.GetId())
-	if currentPending != nil {
-		repo = proto.Clone(currentPending).(*v1.Repo)
-	}
-	if (o.configMgr != nil && currentPending == nil) || o.OpLog == nil {
-		return nil
-	}
-
-	initTask := tasks.NewPendingInitializeTask(repo, true, o.initRetryInitialBackoff, o.initRetryMaxBackoff)
-	spec := newInitializeSpec(o.config.GetInstance(), repo, initTask)
-	return o.supersedeScheduleLocked(spec.Key, spec)
-}
-
 func (o *Orchestrator) curTime() time.Time {
 	if o.now != nil {
 		return o.now()

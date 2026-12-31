@@ -1143,63 +1143,6 @@ func TestRunLoopDeclinedRetryWrapsCallbackErrorAsCancelled(t *testing.T) {
 	}
 }
 
-func TestSchedulePendingInitializeBridgesDequeueToRunWindow(t *testing.T) {
-	t.Parallel()
-
-	pendingRepo := &v1.Repo{Id: "pending1", Uri: "/tmp/pending1", AutoInitialize: false}
-	cfg := &v1.Config{
-		Instance: "inst1",
-		Repos:    []*v1.Repo{pendingRepo},
-	}
-	orch, _, opLog := newTestOrchestratorWithOpLog(t, cfg)
-
-	initial := queuedInitTasks(orch, "pending1")
-	if len(initial) != 1 {
-		t.Fatalf("expected 1 initial managed init task, got %d", len(initial))
-	}
-	dequeued := initial[0]
-	oldOpID := dequeued.Op.GetId()
-
-	// Simulate runLoop dequeuing the default init task before RunTask starts.
-	orch.queue.Remove(dequeued)
-
-	// Supersede while the default init task is in the dequeue-to-run window.
-	if err := orch.SchedulePendingInitialize(pendingRepo); err != nil {
-		t.Fatalf("SchedulePendingInitialize: %v", err)
-	}
-
-	// Replacement task must be queued with a new op ID and updated schedule slot.
-	queued := queuedInitTasks(orch, "pending1")
-	if len(queued) != 1 || queued[0].Op.GetId() == oldOpID {
-		t.Fatalf("expected 1 replacement init task (op != %d), got %+v", oldOpID, queued)
-	}
-	replacementOpID := queued[0].Op.GetId()
-
-	// Running the dequeued superseded job must abort immediately with STATUS_SYSTEM_CANCELLED
-	// and must not disturb the replacement schedule slot.
-	runErr := orch.runJob(context.Background(), dequeued, true)
-	if !errors.Is(runErr, tasks.TaskCancelledError{}) {
-		t.Fatalf("runJob(superseded) error = %v, want TaskCancelledError", runErr)
-	}
-	orch.handleCompletion(context.Background(), dequeued, runErr)
-
-	oldOp, err := opLog.Get(oldOpID)
-	if err != nil {
-		t.Fatalf("opLog.Get(%d): %v", oldOpID, err)
-	}
-	if oldOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-		t.Fatalf("superseded op status = %v, want STATUS_SYSTEM_CANCELLED", oldOp.Status)
-	}
-	if !strings.Contains(oldOp.DisplayMessage, "note: task was cancelled by system") {
-		t.Fatalf("superseded op DisplayMessage = %q, want system cancel note", oldOp.DisplayMessage)
-	}
-
-	after := queuedInitTasks(orch, "pending1")
-	if len(after) != 1 || after[0].Op.GetId() != replacementOpID {
-		t.Fatalf("expected replacement init op %d intact after superseded completion, got %+v", replacementOpID, after)
-	}
-}
-
 func TestWatchConfigChangesExitsOnClosedChannel(t *testing.T) {
 	t.Parallel()
 	orch, _, _ := newTestOrchestratorWithOpLog(t, &v1.Config{Instance: "inst1", Repos: []*v1.Repo{makeTestRepo(t, "repo1")}})
@@ -1356,10 +1299,10 @@ func TestManagedOneShotHaltedLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("SchedulePendingInitialize task preserved across unrelated reload and replaced on repo URI change", func(t *testing.T) {
+	t.Run("AutoInitialize change replaces init task, preserved across unrelated reload, and replaced on repo URI change", func(t *testing.T) {
 		t.Parallel()
 
-		pending := &v1.Repo{Id: "pending1", Uri: "/tmp/p1", Password: "pw"}
+		pending := &v1.Repo{Id: "pending1", Uri: "/tmp/p1", Password: "pw", AutoInitialize: false}
 		cfg := &v1.Config{
 			Instance: "inst1",
 			Repos:    []*v1.Repo{makeTestRepo(t, "active1"), pending},
@@ -1371,21 +1314,24 @@ func TestManagedOneShotHaltedLifecycle(t *testing.T) {
 		initialTask := orch.schedules[key].spec.Task
 		orch.mu.Unlock()
 
-		if err := orch.SchedulePendingInitialize(pending); err != nil {
-			t.Fatalf("SchedulePendingInitialize: %v", err)
+		// Flipping AutoInitialize in config replaces the managed init task.
+		autoInitCfg := proto.Clone(cfg).(*v1.Config)
+		config.FindRepo(autoInitCfg, "pending1").AutoInitialize = true
+		if err := orch.applyConfig(autoInitCfg); err != nil {
+			t.Fatalf("applyConfig(autoInit): %v", err)
 		}
 		orch.mu.Lock()
-		supersededTask := orch.schedules[key].spec.Task
+		updatedTask := orch.schedules[key].spec.Task
 		orch.mu.Unlock()
-		if supersededTask == nil || supersededTask == initialTask {
-			t.Fatal("expected SchedulePendingInitialize to install a superseding task")
+		if updatedTask == nil || updatedTask == initialTask {
+			t.Fatal("expected AutoInitialize config change to install a replacement task")
 		}
-		if inits := queuedInitTasks(orch, "pending1"); len(inits) != 1 || inits[0].Task != supersededTask {
-			t.Fatalf("expected 1 queued init job with superseded task, got %+v", inits)
+		if inits := queuedInitTasks(orch, "pending1"); len(inits) != 1 || inits[0].Task != updatedTask {
+			t.Fatalf("expected 1 queued init job with replacement task, got %+v", inits)
 		}
 
-		// Unrelated config reload preserves the superseding slot.spec.Task and its queued job.
-		unrelated := proto.Clone(cfg).(*v1.Config)
+		// Unrelated config reload preserves the slot.spec.Task and its queued job.
+		unrelated := proto.Clone(autoInitCfg).(*v1.Config)
 		unrelated.Repos = append(unrelated.Repos, makeTestRepo(t, "active2"))
 		if err := orch.applyConfig(unrelated); err != nil {
 			t.Fatalf("applyConfig(unrelated): %v", err)
@@ -1393,14 +1339,14 @@ func TestManagedOneShotHaltedLifecycle(t *testing.T) {
 		orch.mu.Lock()
 		afterUnrelatedTask := orch.schedules[key].spec.Task
 		orch.mu.Unlock()
-		if afterUnrelatedTask != supersededTask {
-			t.Fatal("expected superseding task to be preserved across unrelated config reload")
+		if afterUnrelatedTask != updatedTask {
+			t.Fatal("expected replacement task to be preserved across unrelated config reload")
 		}
-		if after := queuedInitTasks(orch, "pending1"); len(after) != 1 || after[0].Task != supersededTask {
-			t.Fatalf("expected queued superseding init job preserved across unrelated reload, got %+v", after)
+		if after := queuedInitTasks(orch, "pending1"); len(after) != 1 || after[0].Task != updatedTask {
+			t.Fatalf("expected queued replacement init job preserved across unrelated reload, got %+v", after)
 		}
 
-		// Editing pending1's URI replaces the superseding task with a fresh config-derived task.
+		// Editing pending1's URI replaces the task with a fresh config-derived task.
 		edited := proto.Clone(unrelated).(*v1.Config)
 		config.FindRepo(edited, "pending1").Uri = "/tmp/p2"
 		if err := orch.applyConfig(edited); err != nil {
@@ -1409,8 +1355,8 @@ func TestManagedOneShotHaltedLifecycle(t *testing.T) {
 		orch.mu.Lock()
 		afterEditTask := orch.schedules[key].spec.Task
 		orch.mu.Unlock()
-		if afterEditTask == nil || afterEditTask == supersededTask {
-			t.Fatal("expected superseding task to be replaced after pending repo URI change")
+		if afterEditTask == nil || afterEditTask == updatedTask {
+			t.Fatal("expected task to be replaced after pending repo URI change")
 		}
 		if after := queuedInitTasks(orch, "pending1"); len(after) != 1 || after[0].Task != afterEditTask {
 			t.Fatalf("expected 1 queued init job with replacement task after URI change, got %+v", after)

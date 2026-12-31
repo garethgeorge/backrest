@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,7 +18,6 @@ import (
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/config/migrations"
-	"github.com/garethgeorge/backrest/internal/cryptoutil"
 	"github.com/garethgeorge/backrest/internal/logstore"
 	"github.com/garethgeorge/backrest/internal/metric"
 	"github.com/garethgeorge/backrest/internal/oplog"
@@ -27,7 +25,6 @@ import (
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/garethgeorge/backrest/internal/resticinstaller"
 	"github.com/garethgeorge/backrest/internal/testutil"
-	"github.com/garethgeorge/backrest/pkg/restic"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -498,7 +495,7 @@ esac
 	}
 }
 
-func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t *testing.T) {
+func TestAutoInitializeConfigChangeReplacesDiscoveryTaskAndPersistsAcrossRestart(t *testing.T) {
 	t.Parallel()
 
 	resticBin, err := resticinstaller.FindOrInstallResticBinary()
@@ -507,13 +504,13 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 	}
 	flags := []string{"--no-cache", "--insecure-no-password"}
 
-	t.Run("supersedes default discovery-only task with allowInit=true", func(t *testing.T) {
+	t.Run("flipping AutoInitialize from false to true replaces discovery-only task and initializes repo", func(t *testing.T) {
 		t.Parallel()
 
 		repoDir := t.TempDir()
 		cfg := &v1.Config{
 			Version:  migrations.CurrentVersion,
-			Instance: "ephemeral-inst",
+			Instance: "autoinit-flip-inst",
 			Repos: []*v1.Repo{
 				{Id: "ui-pending", Uri: repoDir, Flags: flags, AutoInitialize: false},
 			},
@@ -543,7 +540,7 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 		}
 		ctx := startTestOrchestrator(t, orch)
 
-		// Default task (allowInit=false) must NOT initialize repoDir.
+		// Default task (AutoInitialize=false) must NOT initialize repoDir.
 		testutil.Try(t, ctx, func() error {
 			var sawDisabled bool
 			if err := opLog.Query(oplog.Query{}.SetRepoID("ui-pending"), func(op *v1.Operation) error {
@@ -560,15 +557,22 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			return nil
 		})
 
-		// SchedulePendingInitialize supersedes default task with ephemeral allowInit=true.
-		if err := orch.SchedulePendingInitialize(cfg.Repos[0]); err != nil {
-			t.Fatalf("SchedulePendingInitialize: %v", err)
+		// Enabling AutoInitialize in config + RefreshConfig replaces the discovery-only spec.
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			config.FindRepo(c, "ui-pending").AutoInitialize = true
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatalf("RefreshConfig: %v", err)
 		}
 
 		testutil.Try(t, ctx, func() error {
 			r := config.FindRepo(orch.Config(), "ui-pending")
 			if r == nil || r.Guid == "" {
-				return errors.New("waiting for ui-pending initialization via ephemeral task")
+				return errors.New("waiting for ui-pending initialization via AutoInitialize=true")
 			}
 			if config.FindPlan(orch.Config(), "plan1") == nil {
 				return errors.New("waiting for plan1 activation")
@@ -581,12 +585,12 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			t.Fatal(err)
 		}
 		saved := config.FindRepo(persisted, "ui-pending")
-		if saved == nil || saved.Guid == "" || saved.AutoInitialize {
-			t.Fatalf("expected persisted Guid with AutoInitialize=false untouched, got %+v", saved)
+		if saved == nil || saved.Guid == "" || !saved.AutoInitialize {
+			t.Fatalf("expected persisted Guid with AutoInitialize=true preserved, got %+v", saved)
 		}
 	})
 
-	t.Run("ephemeral task survives unrelated config edit but falls back to discovery-only on restart", func(t *testing.T) {
+	t.Run("AutoInitialize=true managed task survives unrelated config edit, clock jump, and restart", func(t *testing.T) {
 		t.Parallel()
 
 		emptyDir := t.TempDir()
@@ -616,18 +620,25 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 		}
 		initialOpID := initialInits[0].Op.GetId()
 
-		// Queue ephemeral allowInit=true without running orch.Run().
-		if err := orch.SchedulePendingInitialize(cfg.Repos[1]); err != nil {
-			t.Fatalf("SchedulePendingInitialize: %v", err)
+		// Flip AutoInitialize=true in config + RefreshConfig without running orch.Run().
+		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+			config.FindRepo(c, "ui-pending").AutoInitialize = true
+			c.Modno++
+			return c, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.RefreshConfig(); err != nil {
+			t.Fatalf("RefreshConfig: %v", err)
 		}
 		inits := queuedInitTasks(orch, "ui-pending")
 		if len(inits) != 1 || !inits[0].isManaged() || inits[0].Op.GetId() == initialOpID {
-			t.Fatalf("expected 1 replacement managed ephemeral init task (op != %d), got %d", initialOpID, len(inits))
+			t.Fatalf("expected 1 replacement managed init task (op != %d), got %d", initialOpID, len(inits))
 		}
-		ephemeralOpID := inits[0].Op.GetId()
+		replacementOpID := inits[0].Op.GetId()
 
-		// Unrelated config change (adding active2) + clock jump must preserve the ephemeral task
-		// without adding a duplicate default task.
+		// Unrelated config change (adding active2) + clock jump must preserve the managed task
+		// without adding a duplicate task.
 		if err := cfgMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
 			c.Repos = append(c.Repos, makeTestRepo(t, "active2"))
 			c.Modno++
@@ -642,12 +653,12 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 			t.Fatalf("rescheduleOnClockJump: %v", err)
 		}
 		initsAfter := queuedInitTasks(orch, "ui-pending")
-		if len(initsAfter) != 1 || !initsAfter[0].isManaged() || initsAfter[0].Op.GetId() != ephemeralOpID {
-			t.Fatalf("expected exact same ephemeral init task preserved across unrelated edits, got %d tasks", len(initsAfter))
+		if len(initsAfter) != 1 || !initsAfter[0].isManaged() || initsAfter[0].Op.GetId() != replacementOpID {
+			t.Fatalf("expected exact same managed init task preserved across unrelated edits, got %d tasks", len(initsAfter))
 		}
 
-		// Simulate restart: new Orchestrator with the same configMgr (AutoInitialize=false).
-		// It must fall back to discovery-only (allowInit=false) and NOT initialize emptyDir.
+		// Simulate restart: new Orchestrator with the same configMgr (AutoInitialize=true).
+		// It must still initialize emptyDir since AutoInitialize is persisted in config.
 		restartedOpLog, err := oplog.NewOpLog(memstore.NewMemStore())
 		if err != nil {
 			t.Fatal(err)
@@ -658,30 +669,17 @@ func TestSchedulePendingInitializeSupersedesDefaultAndIsEphemeralAcrossRestart(t
 		}
 		restartedInits := queuedInitTasks(restarted, "ui-pending")
 		if len(restartedInits) != 1 || !restartedInits[0].isManaged() {
-			t.Fatalf("expected 1 managed discovery-only init task after restart, got %d", len(restartedInits))
+			t.Fatalf("expected 1 managed init task after restart, got %d", len(restartedInits))
 		}
 
 		ctx := startTestOrchestrator(t, restarted)
 		testutil.Try(t, ctx, func() error {
-			var sawDisabled bool
-			if err := restartedOpLog.Query(oplog.Query{}.SetRepoID("ui-pending"), func(op *v1.Operation) error {
-				if op.GetOperationInitialize() != nil && strings.Contains(op.DisplayMessage, "auto-initialize disabled") {
-					sawDisabled = true
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			if !sawDisabled {
-				return errors.New("waiting for discovery-only probe on restart")
+			r := config.FindRepo(restarted.Config(), "ui-pending")
+			if r == nil || r.Guid == "" {
+				return errors.New("waiting for ui-pending initialization after restart")
 			}
 			return nil
 		})
-
-		r := restic.NewRepo(resticBin, emptyDir, restic.WithFlags(flags...))
-		if err := r.Exists(context.Background()); !errors.Is(err, restic.ErrRepoNotFound) {
-			t.Fatalf("expected emptyDir to remain uninitialized after restart, got %v", err)
-		}
 	})
 }
 
@@ -1073,119 +1071,6 @@ exit 0
 	})
 }
 
-func TestSchedulePendingInitializeSupersedesInFlightTask(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping POSIX fake restic script test on windows")
-	}
-
-	const wantGUID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	dir := t.TempDir()
-	inFlightMarker := filepath.Join(dir, "in_flight")
-	initedMarker := filepath.Join(dir, "inited")
-	fakeRestic := filepath.Join(dir, "restic")
-
-	// First `cat` call blocks (simulating slow probe on default allowInit=false task) until cancelled.
-	// Subsequent `cat` exits 10 (ErrRepoNotFound) until `init` runs; `init` succeeds; then `cat` returns wantGUID.
-	script := `#!/bin/sh
-case "$1" in
-  cat)
-    if [ -f "` + initedMarker + `" ]; then
-      echo '{"id":"` + wantGUID + `","version":2}'
-      exit 0
-    fi
-    if [ ! -f "` + inFlightMarker + `" ]; then
-      touch "` + inFlightMarker + `"
-      sleep 30
-      exit 1
-    fi
-    exit 10
-    ;;
-  init)
-    touch "` + initedMarker + `"
-    echo "initialized"
-    exit 0
-    ;;
-  snapshots)
-    echo "[]"
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeRestic, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "supersede-inflight",
-		Repos: []*v1.Repo{
-			{Id: "repo1", Uri: t.TempDir(), Password: "pw", AutoInitialize: false},
-		},
-	}
-	cfgMgr := &config.ConfigManager{Store: &config.MemoryStore{Config: cfg}}
-	opLog, err := oplog.NewOpLog(memstore.NewMemStore())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ls, err := logstore.NewLogStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ls.Close() })
-
-	orch, err := NewOrchestrator(fakeRestic, cfgMgr, opLog, ls, withTestInitBackoff(50*time.Millisecond, 200*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialInits := queuedInitTasks(orch, "repo1")
-	if len(initialInits) != 1 {
-		t.Fatalf("expected 1 initial init task, got %d", len(initialInits))
-	}
-	supersededOpID := initialInits[0].Op.GetId()
-
-	ctx := startTestOrchestrator(t, orch)
-
-	// Wait for default discovery-only task to be in-flight.
-	testutil.Try(t, ctx, func() error {
-		if _, err := os.Stat(inFlightMarker); err != nil {
-			return errors.New("waiting for default task to enter restic")
-		}
-		return nil
-	})
-
-	// Supersede the in-flight default task with ephemeral allowInit=true.
-	// It should cancel the hanging default probe immediately and initialize the repo.
-	if err := orch.SchedulePendingInitialize(cfg.Repos[0]); err != nil {
-		t.Fatalf("SchedulePendingInitialize: %v", err)
-	}
-
-	testutil.Try(t, ctx, func() error {
-		r := config.FindRepo(orch.Config(), "repo1")
-		if r == nil || r.Guid != wantGUID {
-			return errors.New("waiting for ephemeral allowInit=true task to initialize repo1")
-		}
-		return nil
-	})
-
-	supersededOp, err := opLog.Get(supersededOpID)
-	if err != nil {
-		t.Fatalf("opLog.Get(supersededOpID): %v", err)
-	}
-	if supersededOp.Status != v1.OperationStatus_STATUS_SYSTEM_CANCELLED {
-		t.Fatalf("expected superseded op status STATUS_SYSTEM_CANCELLED, got %v", supersededOp.Status)
-	}
-	if strings.Contains(supersededOp.DisplayMessage, "cancelled by user request") {
-		t.Fatalf("expected system-cancelled op message not to claim user request, got %q", supersededOp.DisplayMessage)
-	}
-	if !strings.Contains(supersededOp.DisplayMessage, "cancelled by system") {
-		t.Fatalf("expected system-cancelled op message to note system cancellation, got %q", supersededOp.DisplayMessage)
-	}
-}
-
 func TestSyncMetricSeriesRetainsPendingRepoAndPeerPendingRepoSkipsInit(t *testing.T) {
 	// Not t.Parallel() because metric.GetRegistry() is process-global.
 	activeRepo := makeTestRepo(t, "metric-active-repo")
@@ -1464,28 +1349,6 @@ esac
 	}
 	if got := strings.TrimSpace(string(rawInitCount)); got != "1" {
 		t.Fatalf("expected restic init to run once (attempt 1 only), got %q", got)
-	}
-}
-
-func TestSchedulePendingInitializeValidation(t *testing.T) {
-	t.Parallel()
-
-	activeRepo := makeTestRepo(t, "active")
-	cfg := &v1.Config{
-		Version:  migrations.CurrentVersion,
-		Instance: "val-inst",
-		Repos:    []*v1.Repo{activeRepo},
-	}
-	orch, _, _ := newTestOrchestratorWithOpLog(t, cfg)
-
-	if err := orch.SchedulePendingInitialize(nil); err == nil {
-		t.Fatal("expected error for nil repo")
-	}
-	if err := orch.SchedulePendingInitialize(&v1.Repo{Id: "active", Guid: cryptoutil.MustRandomID(cryptoutil.DefaultIDBits)}); err == nil {
-		t.Fatal("expected error for repo with non-empty guid")
-	}
-	if err := orch.SchedulePendingInitialize(&v1.Repo{Id: "peer", OriginInstanceId: "peer-1"}); err == nil {
-		t.Fatal("expected error for remote repo")
 	}
 }
 

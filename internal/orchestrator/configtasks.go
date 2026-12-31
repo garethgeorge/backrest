@@ -30,7 +30,7 @@ const (
 	schedulePeriodic schedulePolicy = iota
 	// scheduleOneShot tasks schedule once, retry on TaskRetryError, are
 	// preserved across clock jumps, and halt once they finish terminally or are
-	// explicitly cancelled (until their config spec changes or is superseded).
+	// explicitly cancelled (until their config spec changes).
 	scheduleOneShot
 )
 
@@ -136,15 +136,6 @@ func reposEqual(a, b []*v1.Repo) bool {
 		}
 	}
 	return true
-}
-
-func findRepoByID(repos []*v1.Repo, repoID string) *v1.Repo {
-	for _, r := range repos {
-		if r.GetId() == repoID {
-			return r
-		}
-	}
-	return nil
 }
 
 // buildConfigTasks maps an active configuration (with pending repos already

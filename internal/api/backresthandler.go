@@ -399,8 +399,8 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo is required"))
 	}
 	newRepo := proto.Clone(req.Msg.GetRepo()).(*v1.Repo)
-	newRepo.AutoInitialize = false
 	skipInit := req.Msg.GetSkipInit()
+	newRepo.AutoInitialize = skipInit
 
 	// Single candidate config clone for write-policy check, validation, and I/O.
 	currentCfg, err := s.config.Get()
@@ -446,15 +446,15 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 
 	if skipInit {
 		newRepo.Guid = ""
+		newRepo.AutoInitialize = true
 	} else {
 		guid, err := s.resolveRepoGUID(ctx, c, oldRepoPre, newRepo)
 		if err != nil {
 			return nil, err
 		}
 		newRepo.Guid = guid
+		newRepo.AutoInitialize = false
 	}
-
-	newRepo.AutoInitialize = false
 
 	// Commit atomically, rejecting concurrent creation/removal or invalid transitions.
 	zap.L().Debug("updating config")
@@ -487,15 +487,10 @@ func (s *BackrestHandler) AddRepo(ctx context.Context, req *connect.Request[v1.A
 	// RepoOrchestrator instances holding an old URI are invalidated immediately
 	// and pending/active tasks are reconciled.
 	if s.orchestrator != nil {
-		if skipInit {
-			if err := s.orchestrator.SchedulePendingInitialize(newRepo); err != nil {
-				zap.S().Errorf("orchestrator failed to schedule pending initialize after AddRepo: %v", err)
-			}
-		} else {
-			if err := s.orchestrator.RefreshConfig(); err != nil {
-				zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
-			}
-
+		if err := s.orchestrator.RefreshConfig(); err != nil {
+			zap.S().Errorf("orchestrator failed to apply config after AddRepo: %v", err)
+		}
+		if !skipInit {
 			// index snapshots for the newly added repository.
 			zap.L().Debug("scheduling index snapshots task")
 			s.orchestrator.ScheduleTask(tasks.NewOneoffIndexSnapshotsTask(newRepo, time.Now()), tasks.TaskPriorityInteractive+tasks.TaskPriorityIndexSnapshots)

@@ -73,38 +73,6 @@ type discardedJob struct {
 	err error
 }
 
-// supersedeScheduleLocked replaces the schedule slot at key with spec, pruning
-// any queued job and cancelling any in-flight job with STATUS_SYSTEM_CANCELLED
-// before immediately enqueuing spec.
-// Caller must hold o.mu.
-func (o *Orchestrator) supersedeScheduleLocked(key managedTaskKey, spec managedTaskSpec) error {
-	o.pruneQueueLocked(func(j *jobHandle) error {
-		if j.slot != nil && j.slot.spec.Key == key {
-			return fmt.Errorf("%w: superseded by updated managed task", tasks.TaskCancelledError{})
-		}
-		return nil
-	})
-
-	if o.schedules == nil {
-		o.schedules = make(map[managedTaskKey]*scheduleSlot)
-	}
-	slot := o.schedules[key]
-	if slot == nil {
-		slot = &scheduleSlot{spec: spec}
-		o.schedules[key] = slot
-	} else {
-		if slot.current != nil {
-			slot.current.cancel.Cancel(v1.OperationStatus_STATUS_SYSTEM_CANCELLED)
-			slot.current = nil
-		}
-		slot.spec = spec
-		slot.halted = false
-	}
-
-	_, _, err := o.enqueueLocked(spec.Task, spec.Priority, slot, o.curTime(), time.Time{}, nil)
-	return err
-}
-
 // ScheduleTask enqueues an unmanaged one-off task for execution and returns its
 // assigned operation ID (or 0 if the task produced no operation or was never
 // scheduled).
