@@ -133,6 +133,7 @@ Hooks use Go templates for formatting notifications and scripts. The following v
 | `Edge`          | `v1.Hook_Edge`               | The triggering edge         | <code v-pre>{{ .EdgeName .Edge }}</code>             |
 | `Event`         | `v1.Hook_Condition`          | Condition equivalent, if any | <code v-pre>{{ .EventName .Event }}</code>   |
 | `Task`          | `string`                     | Task name                   | <code v-pre>{{ .Task }}</code>                     |
+| `Instance`      | `tasks.InstanceVars`         | Instance information        | <code v-pre>{{ .Instance.Id }}</code>              |
 | `Repo`          | `v1.Repo`                    | Repository information      | <code v-pre>{{ .Repo.Id }}</code>                  |
 | `Plan`          | `v1.Plan`                    | Plan information            | <code v-pre>{{ .Plan.Id }}</code>                  |
 | `SnapshotId`    | `string`                     | ID of associated snapshot (task scopes) | <code v-pre>{{ .SnapshotId }}</code>     |

@@ -22,6 +22,7 @@ type HookVars struct {
 	Event         v1.Hook_Condition           // the legacy condition equivalent, if any.
 	Scope         v1.Hook_Scope               // the scope that triggered the hook.
 	Edge          v1.Hook_Edge                // the edge that triggered the hook.
+	Instance      InstanceVars                // the backrest instance that triggered the hook.
 	Repo          *v1.Repo                    // the v1.Repo that triggered the hook.
 	Plan          *v1.Plan                    // the v1.Plan that triggered the hook.
 	SnapshotId    string                      // the snapshot ID that triggered the hook.
@@ -29,6 +30,11 @@ type HookVars struct {
 	CurTime       time.Time                   // the current time as time.Time
 	Duration      time.Duration               // the duration of the operation that triggered the hook.
 	Error         string                      // the error that caused the hook to run as a string.
+}
+
+// InstanceVars describes the backrest instance to a hook.
+type InstanceVars struct {
+	Id string // the instance ID from the config.
 }
 
 func (v HookVars) ScopeName(scope v1.Hook_Scope) string {

@@ -118,6 +118,7 @@ type ScopeFrame struct {
 	scope         v1.Hook_Scope
 	taskName      string
 	planID        string
+	instanceID    string
 	repo          *v1.Repo
 	plan          *v1.Plan
 	flowID        int64
@@ -222,6 +223,7 @@ func (s *ScopeStack) Push(ctx context.Context, sp scopeSpec) (*ScopeFrame, error
 		scope:         sp.Scope,
 		taskName:      sp.TaskName,
 		planID:        sp.PlanID,
+		instanceID:    cfg.GetInstance(),
 		repo:          repo,
 		plan:          plan,
 		flowID:        sp.FlowID,
@@ -561,9 +563,10 @@ func (f *ScopeFrame) buildEdgeEvent(scope v1.Hook_Scope, edge v1.Hook_Edge, res 
 	hv := tasks.HookVars{
 		Task:    f.taskName,
 		Event:   spec.TriggerToCondition(scope, edge),
-		Scope:   scope,
-		Edge:    edge,
-		Repo:    f.repo,
+		Scope:    scope,
+		Edge:     edge,
+		Instance: tasks.InstanceVars{Id: f.instanceID},
+		Repo:     f.repo,
 		Plan:    f.plan,
 		CurTime: now,
 	}
