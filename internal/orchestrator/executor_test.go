@@ -571,15 +571,15 @@ func TestPrepareRetryAttempt(t *testing.T) {
 			RunAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
 			Op:    parentOp,
 		}
-		entry := scheduledEntry{
+		job := &jobHandle{
 			ScheduledTask: st,
 			retryCount:    1,
 			originalOp:    originalOp,
 			cancel:        tok,
 		}
-		err = orch.runEntry(context.Background(), &entry, true)
+		err = orch.runJob(context.Background(), job, true)
 		if !errors.Is(err, tasks.TaskCancelledError{}) {
-			t.Fatalf("runEntry error = %v, want TaskCancelledError", err)
+			t.Fatalf("runJob error = %v, want TaskCancelledError", err)
 		}
 		if ran {
 			t.Fatal("cancelled retry task body must not execute")

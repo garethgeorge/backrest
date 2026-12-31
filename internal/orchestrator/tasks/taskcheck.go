@@ -11,8 +11,7 @@ import (
 
 type CheckTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	force bool
 }
 
 func NewCheckTask(repo *v1.Repo, planID string, force bool) Task {
@@ -31,10 +30,6 @@ func NewCheckTask(repo *v1.Repo, planID string, force bool) Task {
 
 func (t *CheckTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
 			Op: &v1.Operation{

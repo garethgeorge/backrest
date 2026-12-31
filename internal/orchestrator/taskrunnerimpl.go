@@ -2,16 +2,19 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/orchestrator/logging"
 	"github.com/garethgeorge/backrest/internal/orchestrator/tasks"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 )
 
 // taskRunnerImpl is an implementation of TaskRunner for the default orchestrator.
@@ -152,14 +155,68 @@ func (t *taskRunnerImpl) GetPlan(planID string) (*v1.Plan, error) {
 }
 
 func (t *taskRunnerImpl) GetRepoOrchestrator(repoID string) (tasks.RepoOrchestrator, error) {
-	if t.t.Type() == tasks.TaskTypeInitialize && repoID == t.t.RepoID() && t.t.Repo() != nil {
-		cfg, err := t.orchestrator.effectiveConfig()
-		if err != nil {
-			return nil, fmt.Errorf("get config for repo %q: %w", repoID, err)
-		}
-		return t.orchestrator.NewRepoOrchestrator(cfg, t.t.Repo())
-	}
 	return t.orchestrator.GetRepoOrchestrator(repoID)
+}
+
+func (t *taskRunnerImpl) RepoOrchestratorFor(repo *v1.Repo) (tasks.RepoOrchestrator, error) {
+	if repo == nil {
+		return nil, errors.New("repo is nil")
+	}
+	cfg, err := t.orchestrator.effectiveConfig()
+	if err != nil {
+		return nil, fmt.Errorf("get config for repo %q: %w", repo.GetId(), err)
+	}
+	return t.orchestrator.NewRepoOrchestrator(cfg, repo)
+}
+
+func (t *taskRunnerImpl) CommitRepoGUID(repoID, uri, guid string) (*v1.Repo, bool, error) {
+	o := t.orchestrator
+	if o.configMgr == nil {
+		return nil, false, nil
+	}
+
+	var committed *v1.Repo
+	var alreadyMatched bool
+	var wasPending bool
+	if err := o.configMgr.Transform(func(c *v1.Config) (*v1.Config, error) {
+		for _, r := range c.Repos {
+			if r.Id != repoID {
+				continue
+			}
+			if (r.Guid == "" || config.IsLegacyPlaceholderGUID(r)) && r.Uri == uri {
+				wasPending = r.Guid == ""
+				r.Guid = guid
+				committed = proto.Clone(r).(*v1.Repo)
+				c.Modno++
+				return c, nil
+			}
+			if r.Guid == guid && r.Uri == uri {
+				alreadyMatched = true
+			}
+			return nil, nil
+		}
+		return nil, nil
+	}); err != nil {
+		if errors.Is(err, config.ErrConfigReadOnly) {
+			return nil, false, fmt.Errorf("%w: %v", tasks.TaskCancelledError{System: true}, err)
+		}
+		return nil, false, fmt.Errorf("commit guid for repo %q: %w", repoID, err)
+	}
+
+	if committed == nil {
+		if alreadyMatched {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("%w: pending repo %q changed or was removed during initialization", tasks.TaskCancelledError{System: true}, repoID)
+	}
+
+	zap.L().Info("reconciled repo guid", zap.String("repo", repoID))
+
+	if err := o.RefreshConfig(); err != nil {
+		zap.L().Error("orchestrator failed to refresh config after resolving pending repo", zap.String("repo", repoID), zap.Error(err))
+		return committed, false, nil
+	}
+	return committed, wasPending && o.OpLog != nil, nil
 }
 
 func (t *taskRunnerImpl) ResolveBackupPaths(ctx context.Context, plan *v1.Plan) ([]string, []string, error) {

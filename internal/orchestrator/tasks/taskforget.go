@@ -69,8 +69,7 @@ func NewOneoffForgetTask(repoProto *v1.Repo, planID string, flowID int64, at tim
 // It applies the repo's forget policy retention to all snapshots, grouped by tags.
 type ScheduledForgetTask struct {
 	BaseTask
-	force  bool
-	didRun bool
+	force bool
 }
 
 func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task {
@@ -89,10 +88,6 @@ func NewScheduledForgetTask(repoProto *v1.Repo, planID string, force bool) Task 
 
 func (t *ScheduledForgetTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
 		return ScheduledTask{
 			RunAt: now,
 			Op: &v1.Operation{

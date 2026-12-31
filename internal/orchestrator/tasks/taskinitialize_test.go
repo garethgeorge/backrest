@@ -62,14 +62,14 @@ func TestExponentialBackoff(t *testing.T) {
 	})
 }
 
-func TestPendingInitializeTaskNextSchedulesOnce(t *testing.T) {
+func TestPendingInitializeTaskNextIsStateless(t *testing.T) {
 	t.Parallel()
 
 	repo := &v1.Repo{Id: "pending-repo", Uri: "/tmp/pending"}
 	runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{})
 	now := time.Now().Truncate(time.Millisecond)
 
-	task := NewPendingInitializeTask(repo, false, 10*time.Millisecond, 100*time.Millisecond, nil)
+	task := NewPendingInitializeTask(repo, false, 10*time.Millisecond, 100*time.Millisecond)
 	assert.Equal(t, TaskTypeInitialize, task.Type())
 	assert.Equal(t, PlanForSystemTasks, task.PlanID())
 	assert.Equal(t, "pending-repo", task.RepoID())
@@ -85,9 +85,12 @@ func TestPendingInitializeTaskNextSchedulesOnce(t *testing.T) {
 	require.NotNil(t, st.Op.GetOperationInitialize())
 	assert.Equal(t, "/tmp/pending", st.Op.GetOperationInitialize().GetRepositoryUri())
 
-	st2, err := task.Next(now.Add(time.Second), runner)
+	now2 := now.Add(time.Second)
+	st2, err := task.Next(now2, runner)
 	require.NoError(t, err)
-	assert.True(t, st2.Eq(NeverScheduledTask))
+	assert.True(t, st2.RunAt.Equal(now2))
+	require.NotNil(t, st2.Op)
+	assert.Equal(t, "/tmp/pending", st2.Op.GetOperationInitialize().GetRepositoryUri())
 }
 
 func TestPendingInitializeTaskRun(t *testing.T) {
@@ -95,7 +98,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 
 	const discoveredGUID = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 
-	t.Run("Exists succeeds discovers GUID without calling Init", func(t *testing.T) {
+	t.Run("Exists succeeds discovers GUID without calling Init and schedules snapshot index when newly initialized", func(t *testing.T) {
 		t.Parallel()
 
 		repo := &v1.Repo{Id: "repo1", Uri: "/srv/existing"}
@@ -104,12 +107,12 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 
 		var resolvedID, resolvedURI, resolvedGUID string
 		var resolvedCalls int
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, func(ctx context.Context, repoID, uri, guid string) error {
+		runner.commitRepoGUIDFn = func(repoID, uri, guid string) (*v1.Repo, bool, error) {
 			resolvedCalls++
 			resolvedID, resolvedURI, resolvedGUID = repoID, uri, guid
-			// Operation must already have RepoGuid updated before onResolved runs.
-			return nil
-		})
+			return &v1.Repo{Id: repoID, Uri: uri, Guid: guid}, true, nil
+		}
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		require.NoError(t, task.Run(context.Background(), st, runner))
@@ -127,6 +130,11 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, int32(0), st.Op.GetOperationInitialize().GetErrorCode())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetErrorMessage())
 		assert.Equal(t, "", st.Op.GetOperationInitialize().GetOutputLogref())
+		require.Len(t, runner.scheduledTasks, 1)
+		assert.Equal(t, TaskTypeIndexSnapshots, runner.scheduledTasks[0].Task.Type())
+		assert.Equal(t, "repo1", runner.scheduledTasks[0].Task.RepoID())
+		assert.Equal(t, discoveredGUID, runner.scheduledTasks[0].Task.Repo().GetGuid())
+		assert.Equal(t, TaskPriorityInteractive+TaskPriorityIndexSnapshots, runner.scheduledTasks[0].Priority)
 
 		stored, err := runner.GetOperation(st.Op.Id)
 		require.NoError(t, err)
@@ -139,6 +147,44 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, "", stored.GetOperationInitialize().GetErrorMessage())
 	})
 
+	t.Run("legacy placeholder upgrade with newlyInitialized=false does not schedule snapshot index", func(t *testing.T) {
+		t.Parallel()
+
+		repo := &v1.Repo{Id: "legacy-repo", Guid: "placeholder-guid", Uri: "/srv/legacy"}
+		fake := &fakeRepoOrchestrator{repoGUID: discoveredGUID}
+		runner := setupTestRunner(t, newTestConfig(repo), fake)
+
+		var resolvedCalls int
+		runner.commitRepoGUIDFn = func(repoID, uri, guid string) (*v1.Repo, bool, error) {
+			resolvedCalls++
+			return &v1.Repo{Id: repoID, Uri: uri, Guid: guid}, false, nil
+		}
+		task := NewPendingInitializeTask(repo, false, 10*time.Millisecond, 50*time.Millisecond)
+		st := nextAndCreate(t, task, runner)
+
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Equal(t, 1, resolvedCalls)
+		assert.Empty(t, runner.scheduledTasks)
+	})
+
+	t.Run("ScheduleTask failure for snapshot index does not fail already-committed initialization", func(t *testing.T) {
+		t.Parallel()
+
+		repo := &v1.Repo{Id: "repo1", Uri: "/srv/existing"}
+		fake := &fakeRepoOrchestrator{repoGUID: discoveredGUID}
+		runner := setupTestRunner(t, newTestConfig(repo), fake)
+		runner.scheduleTaskErr = errors.New("queue stopped")
+		runner.commitRepoGUIDFn = func(repoID, uri, guid string) (*v1.Repo, bool, error) {
+			return &v1.Repo{Id: repoID, Uri: uri, Guid: guid}, true, nil
+		}
+
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
+		st := nextAndCreate(t, task, runner)
+
+		require.NoError(t, task.Run(context.Background(), st, runner))
+		assert.Equal(t, discoveredGUID, st.Op.RepoGuid)
+	})
+
 	t.Run("Exists succeeds with RepoGUID error returns TaskRetryError and skips hooks", func(t *testing.T) {
 		t.Parallel()
 
@@ -147,10 +193,11 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
 		var resolvedCalls int
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, func(context.Context, string, string, string) error {
+		runner.commitRepoGUIDFn = func(string, string, string) (*v1.Repo, bool, error) {
 			resolvedCalls++
-			return nil
-		})
+			return nil, false, nil
+		}
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -169,7 +216,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		fake := &fakeRepoOrchestrator{repoGUID: ""}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -178,16 +225,17 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Contains(t, retryErr.Err.Error(), "empty guid")
 	})
 
-	t.Run("onResolved error returns TaskRetryError and reverts op RepoGuid", func(t *testing.T) {
+	t.Run("CommitRepoGUID error returns TaskRetryError and reverts op RepoGuid", func(t *testing.T) {
 		t.Parallel()
 
 		repo := &v1.Repo{Id: "repo1", Uri: "/srv/existing"}
 		fake := &fakeRepoOrchestrator{repoGUID: discoveredGUID}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
+		runner.commitRepoGUIDFn = func(string, string, string) (*v1.Repo, bool, error) {
+			return nil, false, errors.New("disk full")
+		}
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, func(context.Context, string, string, string) error {
-			return errors.New("disk full")
-		})
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -209,16 +257,17 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Contains(t, stored.GetOperationInitialize().GetErrorMessage(), "disk full")
 	})
 
-	t.Run("onResolved TaskCancelledError reverts op RepoGuid without wrapping in TaskRetryError", func(t *testing.T) {
+	t.Run("CommitRepoGUID TaskCancelledError reverts op RepoGuid without wrapping in TaskRetryError", func(t *testing.T) {
 		t.Parallel()
 
 		repo := &v1.Repo{Id: "repo1", Uri: "/srv/existing"}
 		fake := &fakeRepoOrchestrator{repoGUID: discoveredGUID}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
+		runner.commitRepoGUIDFn = func(string, string, string) (*v1.Repo, bool, error) {
+			return nil, false, fmt.Errorf("%w: repo changed during init", TaskCancelledError{})
+		}
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, func(context.Context, string, string, string) error {
-			return fmt.Errorf("%w: repo changed during init", TaskCancelledError{})
-		})
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -252,10 +301,11 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
 		var resolvedCalls int
-		task := NewPendingInitializeTask(repo, false, 10*time.Millisecond, 50*time.Millisecond, func(context.Context, string, string, string) error {
+		runner.commitRepoGUIDFn = func(string, string, string) (*v1.Repo, bool, error) {
 			resolvedCalls++
-			return nil
-		})
+			return nil, false, nil
+		}
+		task := NewPendingInitializeTask(repo, false, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -272,7 +322,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		assert.Equal(t, 0, resolvedCalls)
 	})
 
-	t.Run("ErrRepoNotFound with allowInit=true initializes repo with output logref and calls onResolved", func(t *testing.T) {
+	t.Run("ErrRepoNotFound with allowInit=true initializes repo with output logref and calls CommitRepoGUID", func(t *testing.T) {
 		t.Parallel()
 
 		repo := &v1.Repo{Id: "repo1", Uri: "/srv/new"}
@@ -284,10 +334,11 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
 		var resolvedGUID string
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, func(ctx context.Context, repoID, uri, guid string) error {
+		runner.commitRepoGUIDFn = func(repoID, uri, guid string) (*v1.Repo, bool, error) {
 			resolvedGUID = guid
-			return nil
-		})
+			return &v1.Repo{Id: repoID, Uri: uri, Guid: guid}, true, nil
+		}
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 		st.Op.DisplayMessage = "running after 1 retries"
 
@@ -318,7 +369,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -345,7 +396,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -376,7 +427,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -396,7 +447,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -413,7 +464,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		repo := &v1.Repo{Id: "repo1", Uri: "/srv/missing"}
 		runner := setupTestRunner(t, newTestConfig(repo), nil) // nil orchestrator triggers error
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(context.Background(), st, runner)
@@ -434,7 +485,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		}
 		runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(ctx, st, runner)
@@ -455,7 +506,7 @@ func TestPendingInitializeTaskRun(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond, nil)
+		task := NewPendingInitializeTask(repo, true, 10*time.Millisecond, 50*time.Millisecond)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(ctx, st, runner)
@@ -479,7 +530,7 @@ func TestPendingInitializeTaskAttemptTimeoutReturnsRetryError(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		task := NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute, nil)
+		task := NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute)
 		st := nextAndCreate(t, task, runner)
 
 		err := task.Run(t.Context(), st, runner)
@@ -501,7 +552,7 @@ func TestPendingInitializeTaskSkipsNotifyErrorOnRetryWithNonEmptyGUID(t *testing
 	}
 	runner := setupTestRunner(t, newTestConfig(repo), fake)
 
-	task := NewPendingInitializeTask(repo, false, 15*time.Second, 15*time.Minute, nil)
+	task := NewPendingInitializeTask(repo, false, 15*time.Second, 15*time.Minute)
 	st := nextAndCreate(t, task, runner)
 
 	err := task.Run(context.Background(), st, runner)
@@ -525,7 +576,7 @@ func TestPendingInitializeTaskSeparateExistsAndInitTimeouts(t *testing.T) {
 	for i, delay := range []time.Duration{20 * time.Second, 2 * initializeTimeout} {
 		runner := setupTestRunner(t, newTestConfig(repo), &fakeRepoOrchestrator{repoGUID: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", onExists: func(ctx context.Context) error { return wait(ctx, 25*time.Second, restic.ErrRepoNotFound) }, onInit: func(ctx context.Context, _ io.Writer) error { return wait(ctx, delay, nil) }})
 		synctest.Test(t, func(t *testing.T) {
-			start, task := time.Now(), NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute, nil)
+			start, task := time.Now(), NewPendingInitializeTask(repo, true, 15*time.Second, 15*time.Minute)
 			err := task.Run(t.Context(), nextAndCreate(t, task, runner), runner)
 			if i == 1 {
 				assert.IsType(t, &TaskRetryError{}, err)

@@ -30,7 +30,7 @@ func TestTaskConstructorScopes(t *testing.T) {
 		{"stats", NewStatsTask(repo, PlanForSystemTasks, false), v1.Hook_SCOPE_TASK},
 		{"unlock", NewOneoffUnlockTask(repo, now), v1.Hook_SCOPE_TASK},
 		{"oneoff initialize", NewOneoffInitializeTask(repo, now), v1.Hook_SCOPE_TASK},
-		{"pending initialize", NewPendingInitializeTask(repo, false, time.Second, time.Minute, nil), v1.Hook_SCOPE_TASK},
+		{"pending initialize", NewPendingInitializeTask(repo, false, time.Second, time.Minute), v1.Hook_SCOPE_TASK},
 		{"run command", NewOneoffRunCommandTask(repo, PlanForSystemTasks, 0, now, "version"), v1.Hook_SCOPE_TASK},
 		{"collect garbage", NewCollectGarbageTask(nil), v1.Hook_SCOPE_UNSPECIFIED},
 	}

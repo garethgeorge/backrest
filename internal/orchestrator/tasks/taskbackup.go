@@ -23,7 +23,6 @@ type BackupTask struct {
 	BaseTask
 	force  bool
 	dryRun bool
-	didRun bool
 	runAt  time.Time
 }
 
@@ -58,10 +57,6 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 
 func (t *BackupTask) Next(now time.Time, sctx ScheduleContext) (ScheduledTask, error) {
 	if t.force {
-		if t.didRun {
-			return NeverScheduledTask, nil
-		}
-		t.didRun = true
 		runAt := t.runAt
 		if runAt.IsZero() {
 			runAt = now
