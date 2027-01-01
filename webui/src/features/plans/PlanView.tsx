@@ -133,7 +133,15 @@ export const formatRetentionSummary = (
   }
 };
 
-export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
+export const PlanView = ({
+  plan,
+  selectedFlowId,
+  selectPending,
+}: React.PropsWithChildren<{
+  plan: Plan;
+  selectedFlowId?: string;
+  selectPending?: boolean;
+}>) => {
   const [config] = useConfig();
   const configMutable = canMutateConfig(useCapabilities());
   const showModal = useShowModal();
@@ -497,6 +505,8 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
               lastN: BigInt(MAX_OPERATION_HISTORY),
             })}
             isPlanView={true}
+            selectedFlowId={selectedFlowId}
+            selectPending={selectPending}
           />
         </TabsContent>
 
