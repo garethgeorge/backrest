@@ -1,6 +1,6 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useCallback, useState } from "react";
 import { create } from "@bufbuild/protobuf";
-import { Box, Code, Stack, Text } from "@chakra-ui/react";
+import { Box, Code, Flex, Stack, Text } from "@chakra-ui/react";
 import { FiAlertTriangle, FiClock, FiEdit2, FiEye } from "react-icons/fi";
 import { Repo_Engine } from "../../../gen/ts/v1/config_pb";
 import {
@@ -36,8 +36,30 @@ import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
 import { formatRetentionSummary, formatScheduleSummary } from "../plans/PlanView";
+import {
+  DisplayType,
+  FlowDisplayInfo,
+  getTypeForDisplay,
+} from "../../api/flowDisplayAggregator";
+import { Operation } from "../../../gen/ts/v1/operations_pb";
+import { OperationFilter } from "../operations/OperationFilter";
 
 const StatsPanel = React.lazy(() => import("../dashboard/StatsPanel"));
+
+const FILTER_TYPES = [
+  DisplayType.BACKUP,
+  DisplayType.BACKUP_DRYRUN,
+  DisplayType.SNAPSHOT,
+  DisplayType.FORGET,
+  DisplayType.PRUNE,
+  DisplayType.CHECK,
+  DisplayType.UNLOCK,
+  DisplayType.INITIALIZE,
+  DisplayType.RESTORE,
+  DisplayType.STATS,
+  DisplayType.RUNHOOK,
+  DisplayType.RUNCOMMAND,
+];
 
 export const RepoView = ({
   repo,
@@ -49,6 +71,40 @@ export const RepoView = ({
   const showModal = useShowModal();
   const [confirmForgetOpen, setConfirmForgetOpen] = React.useState(false);
   const [forgetLoading, setForgetLoading] = React.useState(false);
+
+  const [activeTypes, setActiveTypes] = useState<Set<DisplayType>>(
+    new Set(FILTER_TYPES),
+  );
+
+  const toggleType = (type: DisplayType) => {
+    setActiveTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(type)) {
+        next.delete(type);
+      } else {
+        next.add(type);
+      }
+      return next;
+    });
+  };
+
+  const selectAll = () => {
+    setActiveTypes(new Set(FILTER_TYPES));
+  };
+
+  const selectNone = () => {
+    setActiveTypes(new Set());
+  };
+
+  const treeFilter = useCallback(
+    (flow: FlowDisplayInfo) => activeTypes.has(flow.type),
+    [activeTypes],
+  );
+
+  const listFilter = useCallback(
+    (op: Operation) => activeTypes.has(getTypeForDisplay(op)),
+    [activeTypes],
+  );
 
   const handleIndexNow = async () => {
     try {
@@ -336,12 +392,31 @@ export const RepoView = ({
         </TabsList>
 
         <TabsContent value="tree">
-          <OperationTreeView req={operationsReq} />
+          <Box mb={2}>
+            <OperationFilter
+              types={FILTER_TYPES}
+              activeTypes={activeTypes}
+              onToggle={toggleType}
+              onSelectAll={selectAll}
+              onSelectNone={selectNone}
+            />
+          </Box>
+          <OperationTreeView req={operationsReq} filter={treeFilter} />
         </TabsContent>
 
         <TabsContent value="list">
+          <Flex mb={2} align="center" justify="flex-start" wrap="wrap">
+            <OperationFilter
+              types={FILTER_TYPES}
+              activeTypes={activeTypes}
+              onToggle={toggleType}
+              onSelectAll={selectAll}
+              onSelectNone={selectNone}
+            />
+          </Flex>
           <OperationListView
             req={operationsReq}
+            filter={listFilter}
             showPlan={true}
             showDelete={true}
           />
