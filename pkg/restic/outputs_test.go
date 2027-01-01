@@ -435,6 +435,46 @@ func TestErrorMessageCollector_TruncatesWithoutShortWrite(t *testing.T) {
 	}
 }
 
+func TestErrorMessageCollector_ValidUTF8(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{
+			name:   "character split by truncation",
+			output: strings.Repeat("a", outputBufferLimit-1) + "拒否",
+			want:   strings.Repeat("a", outputBufferLimit-1) + "\uFFFD\n... 5 bytes truncated ...",
+		},
+		{
+			name:   "output in another encoding",
+			output: "caf\xe9: permission denied",
+			want:   "caf\uFFFD: permission denied",
+		},
+		{
+			name:   "valid output is unchanged",
+			output: "書類: アクセスが拒否されました。",
+			want:   "書類: アクセスが拒否されました。",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var c ErrorMessageCollector
+			if _, err := io.WriteString(&c, tc.output); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			var got *ErrorWithOutput
+			if err := c.AddOutputToError(errors.New("exit status 1")); !errors.As(err, &got) {
+				t.Fatalf("AddOutputToError() = %v, want *ErrorWithOutput", err)
+			}
+			if got.Output != tc.want {
+				t.Errorf("Output = %q, want %q", got.Output, tc.want)
+			}
+		})
+	}
+}
+
 func TestJSONNullAndExitErrorCode(t *testing.T) {
 	t.Parallel()
 	in := "null\n" + `{"message_type":"summary","files_new":1,"total_files_processed":1,"snapshot_id":"d4558b360cc1b7966e416e010382ab8feb49d14da7832266832d69a43af10147"}`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 )
 
 const outputBufferLimit = 1000
@@ -173,7 +174,8 @@ func (e *ErrorMessageCollector) AddOutputToError(err error) error {
 	if e.Output == nil || e.Output.Len() == 0 {
 		return err
 	}
-	out := e.Output.String()
+	// Truncation can split a character, and operations with invalid UTF-8 cannot be saved.
+	out := strings.ToValidUTF8(e.Output.String(), "\uFFFD")
 	if e.DroppedBytes > 0 {
 		out = fmt.Sprintf("%s\n... %d bytes truncated ...", out, e.DroppedBytes)
 	}
