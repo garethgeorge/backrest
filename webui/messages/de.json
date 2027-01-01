@@ -571,7 +571,7 @@
   "add_repo_modal_hooks": "Hooks",
   "add_repo_modal_confirm": "Bestätigen",
   "add_repo_modal_this_repository_is_managed_by_remote_instance": "Dieses Repository wird verwaltet von der Remote-Instanz",
-  "add_repo_modal_and_cannot_be_edited_you_may_delete_it_to_remove_the_local_c": "und kann nicht bearbeitet werden. Sie können ihn löschen, um die lokale Kopie zu entfernen.",
+  "add_repo_modal_and_cannot_be_edited_you_may_delete_it_to_remove_the_local_c": "und kann nicht bearbeitet werden. Sie können es löschen, um die lokale Kopie zu entfernen.",
   "add_repo_modal_display_name_identifiers_and_unlock_behaviour": "Anzeigename, Kennungen und Entsperrverhalten.",
   "add_repo_modal_shared": "Geteilt",
   "add_repo_modal_where_the_repo_lives_and_how_backrest_authenticates": "Wo sich das Repository befindet und wie sich Backrest authentifiziert.",
